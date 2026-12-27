@@ -44,6 +44,7 @@ import {
 import { errorToast, successToast } from '../../../primitives/toast';
 import { UiLink as Link } from '../../../providers/ui-provider';
 import { AddAccountFields } from '../../sections/add-account-fields';
+import { ChannelDeliveryFailure } from '../../sections/component/channel-delivery-failure';
 import { ChannelHeroFrame, ChannelHeroStatus } from '../../sections/component/channel-hero-frame';
 import { EmailThreadMock } from '../../sections/component/channel-mocks';
 import { EmailConnectForm } from '../../sections/component/email-connect-form';
@@ -109,6 +110,7 @@ export function AddEmailInboxDialog({
   open,
   onOpenChange,
   existing,
+  agentName,
   onAdded,
 }: {
   projectId: string;
@@ -116,6 +118,8 @@ export function AddEmailInboxDialog({
   onOpenChange: (open: boolean) => void;
   /** The profile's accounts, for a free name and the "already used" check. */
   existing: ReadonlyArray<{ label: string; owner_type: string }>;
+  /** The agent its mail starts. Unset: the workspace's default agent. */
+  agentName?: string;
   onAdded: (inbox: EmailInbox) => void;
 }) {
   const t = useTranslations('emailInboxes');
@@ -165,16 +169,23 @@ export function AddEmailInboxDialog({
             <EmailConnectForm
               projectId={projectId}
               account={{ label: draft.label, share }}
+              agentName={agentName}
               onConnected={async (inbox) => {
+                // The inbox exists either way. A failed share says so once,
+                // instead of an error toast beside a success toast.
+                let shared = true;
                 if (draft.audience === 'members' && accountId) {
                   await grantConnectionAccess(
                     accountId,
                     projectId,
                     inbox.connection_id,
                     newAccountGrantees(draft.picked),
-                  ).catch((e: Error) => errorToast(e.message));
+                  ).catch((e: Error) => {
+                    shared = false;
+                    errorToast(e.message);
+                  });
                 }
-                successToast(t('added', { address: inbox.email }));
+                if (shared) successToast(t('added', { address: inbox.email }));
                 onAdded(inbox);
                 onOpenChange(false);
               }}
@@ -312,7 +323,7 @@ export function EmailSenderPolicyDialog({
           </div>
         </ModalBody>
         <ModalFooter className="sm:justify-between">
-          <Button variant="outline-ghost" onClick={() => onOpenChange(false)} disabled={update.isPending}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={update.isPending}>
             {tI18nComplete.raw('text19766ed6ccb2')}
           </Button>
           <Button onClick={save} disabled={update.isPending}>
@@ -339,6 +350,8 @@ export function EmailHero({ projectId, canWrite }: { projectId: string; canWrite
   const list = inboxes.data ?? [];
   const connected = list.length > 0;
   const addresses = list.map((inbox) => inbox.email).join(', ');
+  // Each inbox whose emails start no session, by its address.
+  const failing = list.filter((inbox) => inbox.delivery?.failing_since);
 
   return (
     <>
@@ -351,17 +364,30 @@ export function EmailHero({ projectId, canWrite }: { projectId: string; canWrite
             <ChannelHeroStatus label={tI18nComplete.raw('text22965568d22a')} detail={addresses || null} />
           ) : undefined
         }
+        failure={
+          failing.length > 0
+            ? failing.map((inbox) => (
+                <ChannelDeliveryFailure
+                  key={inbox.connection_id}
+                  outcome={inbox.delivery}
+                  unit="email"
+                  subject={list.length > 1 ? inbox.email : null}
+                  layout="hero"
+                />
+              ))
+            : undefined
+        }
         actions={
           connected ? (
             <>
-              <Button size="sm" asChild>
+              <Button asChild>
                 <Link href={connectorHref(projectId, EMAIL_CONNECTOR_SLUG)}>
                   {t('heroManage')}
                   <CaretRightIcon className="size-3.5 shrink-0" />
                 </Link>
               </Button>
               {canWrite ? (
-                <Button size="sm" variant="secondary" onClick={() => setAddOpen(true)}>
+                <Button variant="secondary" onClick={() => setAddOpen(true)}>
                   {t('heroAddAnother')}
                 </Button>
               ) : null}

@@ -65,6 +65,9 @@ export function registerApprovalsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/approvals',
+      operationId: 'approvals.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'List approvals of a project',
       ...auth,
@@ -77,7 +80,7 @@ export function registerApprovalsRoutes(): void {
         ...errors(400, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -133,7 +136,7 @@ export function registerApprovalsRoutes(): void {
           expires_at: r.expiresAt?.toISOString() ?? null,
           detail: r.resultSummary ?? null,
         })),
-      });
+      }, 200);
     },
   );
 
@@ -149,6 +152,9 @@ export function registerApprovalsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/approvals/needs-input',
+      operationId: 'approvals.needs_input.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'List approvals waiting for input',
       ...auth,
@@ -158,32 +164,29 @@ export function registerApprovalsRoutes(): void {
         ...errors(400, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
 
       // Managers see every session's pending items; others only their own launched
       // sessions (same principal set the resolve endpoint accepts).
-      let isManager = false;
-      try {
-        await assertProjectCapability(
-          c,
-          loaded.userId,
-          loaded.row.accountId,
-          projectId,
-          PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
-        );
-        isManager = true;
-      } catch {
-        isManager = false;
-      }
+      const managing = assertProjectCapability(
+        c,
+        loaded.userId,
+        loaded.row.accountId,
+        projectId,
+        PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      ).then(
+        () => true,
+        () => false,
+      );
 
       // Every unresolved pending action in the project, by session. (No DB join:
       // connector_calls.session_id is `uuid` while project_sessions.session_id
       // is `text` — cross-type equality errors in Postgres, so we resolve in JS
       // where both surface as strings.)
-      const pendingRows = await db
+      const approvalsRead = db
         .select({ sessionId: connectorCalls.sessionId })
         .from(connectorCalls)
         .where(pendingApprovalWhere(projectId));
@@ -191,16 +194,24 @@ export function registerApprovalsRoutes(): void {
       // Open agent questions (`question` tool) and permission asks wait on a
       // human too, and survive their sandbox (lib/session-asks.ts). Counted
       // beside approvals; an expired ask waits on nobody.
-      const questionRows = await db
+      const questionsRead = db
         .select({ sessionId: sessionPendingQuestions.sessionId, surfaceSessionId: sessionPendingQuestions.surfaceSessionId })
         .from(sessionPendingQuestions)
         .where(pendingAskWhere(projectId, sessionPendingQuestions, sessionPendingQuestions.answeredAt));
-      const permissionRows = await db
+      const permissionsRead = db
         .select({ sessionId: sessionPendingPermissions.sessionId, surfaceSessionId: sessionPendingPermissions.surfaceSessionId })
         .from(sessionPendingPermissions)
         .where(pendingAskWhere(projectId, sessionPendingPermissions, sessionPendingPermissions.decidedAt));
       // The access My Kortix asks for a colleague (lib/colleague-access.ts) waits on a person the same way.
-      const colleagueAccessRows = await listOpenColleagueAccessAsks({ projectId, limit: 500 });
+      const colleagueAccessRead = listOpenColleagueAccessAsks({ projectId, limit: 500 });
+      // No read depends on another: they wait for the database once, together.
+      const [isManager, pendingRows, questionRows, permissionRows, colleagueAccessRows] = await Promise.all([
+        managing,
+        approvalsRead,
+        questionsRead,
+        permissionsRead,
+        colleagueAccessRead,
+      ]);
 
       // Count per (Kortix) session id: the session that asked, and the
       // session a person opens for it when that differs (a hidden worker's
@@ -221,12 +232,12 @@ export function registerApprovalsRoutes(): void {
       const kortixIds = [
         ...new Set([...Object.keys(approvalsByKortix), ...Object.keys(questionsByKortix)]),
       ];
-      if (kortixIds.length === 0) return c.json({ total: 0, sessions: {} });
+      if (kortixIds.length === 0) return c.json({ total: 0, sessions: {} }, 200);
 
       // Look these sessions up to (a) gate non-managers to their own and (b) map to
       // the runtime session id (`runtime_session_id`) the sidebar list keys on. The response carries BOTH
       // id forms → the caller matches whichever it holds.
-      const sess = await db
+      const sessionsRead = db
         .select({
           sessionId: projectSessions.sessionId,
           runtimeSessionId: projectSessions.runtimeSessionId,
@@ -243,7 +254,7 @@ export function registerApprovalsRoutes(): void {
         );
 
       // A private channel the caller is not in counts nothing.
-      const hidden = await hiddenSpaceIds(projectId, loaded.userId, callerKortixSessionId(c));
+      const [sess, hidden] = await Promise.all([sessionsRead, hiddenSpaceIds(projectId, loaded.userId, callerKortixSessionId(c))]);
       const sessions: Record<string, number> = {};
       let total = 0;
       for (const s of sess) {
@@ -268,7 +279,7 @@ export function registerApprovalsRoutes(): void {
         for (const surface of surfacesOf[s.sessionId] ?? []) sessions[surface] = (sessions[surface] ?? 0) + n;
         total += n;
       }
-      return c.json({ total, sessions });
+      return c.json({ total, sessions }, 200);
     },
   );
 
@@ -282,6 +293,9 @@ export function registerApprovalsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/approvals/{executionId}',
+      operationId: 'approvals.resolve',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'human',
       tags: ['access'],
       summary: 'Approve or deny a gated action',
       ...auth,
@@ -293,11 +307,11 @@ export function registerApprovalsRoutes(): void {
           }) } } },
       },
       responses: {
-        200: json(OkSchema, 'Resolved'),
+        200: json(z.object({ ok: z.boolean() }), 'Resolved'),
         ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const executionId = c.req.param('executionId');
       if (!isUuid(executionId)) return c.json({ error: 'Invalid execution id' }, 400);
@@ -372,7 +386,7 @@ export function registerApprovalsRoutes(): void {
         return c.json({ error: 'Approval already resolved' }, 409);
       }
 
-      return c.json({ ok: true });
+      return c.json({ ok: true }, 200);
     },
   );
 }

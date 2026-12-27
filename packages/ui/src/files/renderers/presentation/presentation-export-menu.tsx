@@ -81,7 +81,6 @@ export function PresentationExportMenu({
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost"
-          size="sm"
           className="w-8 p-0"
           title={tHardcodedUi.raw(
             'componentsThreadToolViewsPresentationToolsFullscreenpresentationviewer.line485JsxAttrTitleExportPresentation',

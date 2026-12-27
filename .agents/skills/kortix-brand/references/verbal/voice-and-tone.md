@@ -38,6 +38,8 @@ The in-product agent speaks as "I'm Kortix" in the first chat (`apps/web/transla
 
 **Rule.** My Kortix, the built-in agent, assumes a non-technical reader, uses on-screen words instead of the plumbing, and may use one status emoji from the D31 set at the start of a status line. — *Why:* D31 (2026-10-30, founder). — *Where:* app | Slack | Teams. — *When silent:* plain words, no emoji. The emoji are the agent's words only: a row or label the product draws around them shows status with a glyph (D34).
 
+**Rule.** Every agent, root and subagent, writes direct, concise, warm and professional answers: the answer first, plain words, specific numbers, formatting only when it helps, no filler opener, no closing offer, no AI tics such as em dashes. kortixd adds this to every agent's system prompt as `## How you write` (`HOW_YOU_WRITE` in `apps/kortix-sandbox-agent-server/src/harness/pi/runtime.ts`). — *Why:* D45 (2026-11-24). Before it, Worker, custom workspace agents and subagents had no writing guidance. — *Where:* app | Slack | Teams | email. — *When silent:* the agent's own instructions, a loaded skill or the person's request win. My Kortix keeps its D31 voice.
+
 **Rule.** The agent never claims a capability the session lacks. — *Why:* An agent that promises a connector it does not have creates a failed turn and a support ticket. — *Where:* app | Slack | Teams. — *When silent:* say what is missing and how to add it ("Connect Gmail to this workspace, then ask again.").
 
 ## 3. Vocabulary
@@ -77,8 +79,7 @@ capitalized only at the start of a sentence or as a UI label.
 | secret | An encrypted, per-workspace credential. It has an exposure: `environment`, `egress-enforced`, `none`. In prose write "egress-enforced". As a CLI argument write `enforced` (the CLI also accepts `egress-enforced`). `none` means no sandbox presence: a Kortix service spends the value, or the secret is stored and disabled (`kortix secrets --help`). | "Environment is the default exposure." | key (generic), "delivery mode" |
 | Who can use it | The audience choice on a secret or connector account. | "Who can use it" (UI label, sentence case after the first word) | permissions (for this choice) |
 | channel | A chat surface where a bot starts sessions: Slack, Microsoft Teams, email. | "Add Kortix to Slack." | integration, "Telegram channel" |
-| trigger | A cron schedule or a signed webhook that starts sessions. | "A trigger starts a session." | automation (as the noun for one trigger) |
-| loop | A prompt that re-prompts one existing session later, once or on repeat. Stored in the database, not in `kortix.yaml`. Called "reminder" until 2026-10; the wire names (routes, ids `reminder.<hex>`, the flag key `reminders`, the SDK) keep the old word. CLI: `kortix loop`. | "Set a loop." | reminder (in copy), trigger (they differ) |
+| trigger | A schedule or an event that starts an agent, wakes an existing session, or calls an App. A runtime trigger does not need a config change. | "Set a trigger." Use "Remind me" or "Check again" for chat actions. | Loops (feature name), automation (as a second feature name) |
 | backend | What an App of kind `convex` is: a database, server functions, realtime queries, file storage and schedules, powered by Convex. The web app labels the kind "Backend". CLI: `kortix apps create <slug> --kind convex` (D13). | "Create a backend." | database, DB, Convex project, app backend |
 | computer | A person's own machine connected to Kortix. Name no machine class (laptop, desktop, server) and no operating system (Q20). Not a sandbox. | "Connect your computer." | sandbox or "cloud computer" as a synonym |
 | memory | The living company brain. Plain files today. | "company memory" | vector database (external copy) |
@@ -378,7 +379,7 @@ Tone: instructional, exact, second person. The reader wants to finish a task.
 
 **Rule.** Flag a deprecated or legacy surface in the page. Do not describe it as current. — *Why:* CLAUDE.md: "flag legacy/deprecated surfaces in-doc rather than documenting them as current". — *Where:* docs. — *When silent:* "Deprecated. Use {replacement}."
 
-- Approved: "A loop sends a prompt into one existing session at a time you set: \"in 24 hours, check whether the vendor replied\". It fires once, or it repeats until someone removes it." (`connect/triggers.mdx`)
+- Approved: "A session trigger sends a prompt into one existing session at a time you set: \"in 24 hours, check whether the vendor replied\". It fires once, or it repeats until someone removes it." (`connect/triggers.mdx`)
 - Rejected: "Kortix is the Autonomous Company Operating System — a cloud computer where a workforce of AI agents runs your company." (retired line; `content/docs/index.mdx:6`)
 
 ### 5.8 Deck notes

@@ -2,7 +2,7 @@
 
 import { HubLink } from '@kortix/ui/internal/account-hub/account-hub-location';
 import { hubTarget } from '@kortix/ui/internal/stores/account-panel-store';
-import { useTranslations } from '@/i18n/use-translations';
+import { useLocale, useTranslations } from '@/i18n/use-translations';
 // SCIM provisioning card on the Settings tab. Two things:
 //   1. Surface the per-account SCIM base URL the IdP needs to configure.
 //   2. Manage long-lived SCIM bearer tokens (create / list / revoke).
@@ -34,7 +34,6 @@ import { Disclosure, DisclosureContent, DisclosureTrigger } from '@kortix/ui/dis
 import { Badge } from '@kortix/ui/badge';
 import { Button } from '@kortix/ui/button';
 import { ConfirmDialog } from '@kortix/ui/confirm-dialog';
-import { Alert as BannerAlert, AlertTitle as BannerAlertTitle, AlertDescription as BannerAlertDescription} from '@kortix/ui/alert';
 import { Input } from '@kortix/ui/input';
 import { Label } from '@kortix/ui/label';
 import Loading from '@kortix/ui/loading';
@@ -49,9 +48,11 @@ import {
 } from '@kortix/ui/modal';
 import { Skeleton } from '@kortix/ui/skeleton';
 import { EmptyState } from '@kortix/ui/empty-state';
+import { SETTINGS_ROW_GROUP_CLASS } from '@kortix/ui/settings-row';
 import { ErrorState } from '@kortix/ui/error-state';
 import { SCIM_PROVIDER_GUIDES } from '@/features/sso-setup/guides';
-import { CopyRow, formatRelative } from '@kortix/ui/access/access/index';
+import { CopyRow } from '@kortix/ui/access/access/index';
+import { timeAgo } from '@kortix/ui/internal/lib/relative-time';
 import {
   type CreatedScimToken,
   type ScimToken,
@@ -87,6 +88,7 @@ function ProvisioningHealthPanel({
   lastSyncAt: string | null;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const locale = useLocale();
   const membersQuery = useQuery({
     queryKey: ['scim-verify-members', accountId],
     queryFn: () => listAccountMembers(accountId),
@@ -106,7 +108,7 @@ function ProvisioningHealthPanel({
   const freshness = scimSyncFreshness(lastSyncAt);
 
   return (
-    <div className="border-border/60 bg-muted/10 space-y-2 rounded-md border px-3 py-2.5">
+    <div className="border-border bg-muted/10 space-y-2 rounded-lg border px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
         <p className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
           <ShieldCheck className="size-3.5 shrink-0" />
@@ -115,7 +117,6 @@ function ProvisioningHealthPanel({
         <Button
           variant="ghost"
           size="icon"
-          className="size-6"
           aria-label={tI18nComplete.raw('text01b50fe973da')}
           onClick={() => {
             membersQuery.refetch();
@@ -126,7 +127,7 @@ function ProvisioningHealthPanel({
         </Button>
       </div>
       {isLoading ? (
-        <Skeleton className="h-6 w-full rounded" />
+        <Skeleton className="h-6 w-full rounded-md py-0" />
       ) : (
         <p className="text-foreground flex items-center gap-1.5 text-xs">
           <Users className="text-muted-foreground size-3.5 shrink-0" />
@@ -157,7 +158,7 @@ function ProvisioningHealthPanel({
             {tI18nComplete.raw('text97df9d6eae8f')}
           </span>
           <span className="text-foreground font-medium whitespace-nowrap">
-            {lastSyncAt ? formatRelative(lastSyncAt) : tI18nComplete.raw('text98ca0d518997')}
+            {lastSyncAt ? timeAgo(lastSyncAt, locale) : tI18nComplete.raw('text98ca0d518997')}
           </span>
         </p>
         <p className="text-muted-foreground pl-3">
@@ -172,6 +173,7 @@ function ProvisioningHealthPanel({
 
 export function ScimCard({ accountId, canManage }: ScimCardProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const locale = useLocale();
   const [createOpen, setCreateOpen] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ScimToken | null>(null);
   const queryClient = useQueryClient();
@@ -244,12 +246,11 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
                 </Badge>
               ))}
           </p>
-          <p className="text-muted-foreground text-xs">{tI18nComplete.raw('text1e54b8e6af96')}</p>
         </div>
         {canManage && (
           // Step-by-step Directory Sync setup per IdP (mirrors the SSO
           // wizard) — mints the token and hands over the Tenant URL inline.
-          <Button asChild variant="outline" size="sm" className="shrink-0">
+          <Button asChild variant="secondary" className="shrink-0">
             <HubLink to={hubTarget(accountId, { tab: 'identity', setup: 'scim' })}>
               {tI18nComplete.raw('text8ef7823ca89b')}
             </HubLink>
@@ -257,18 +258,13 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
         )}
       </div>
 
-      {!providerQuery.isLoading && !providerQuery.data && (
-        <BannerAlert variant="default" ><BannerAlertTitle>{tI18nComplete.raw('text74be9df9fd88')}</BannerAlertTitle><BannerAlertDescription>
-          {tI18nComplete.raw('text711cf5ef692d')}
-        </BannerAlertDescription></BannerAlert>
-      )}
 
-      <div className="bg-popover rounded-md border">
+      <div className={SETTINGS_ROW_GROUP_CLASS}>
         {/* State first: the live health line is the card's headline content —
             reference values live in the collapsed sections below. */}
-        <div className="px-4 py-4">
+        <div className="px-4 py-3">
           {tokensQuery.isLoading ? (
-            <Skeleton className="h-12 w-full rounded-md" />
+            <Skeleton className="h-12 w-full rounded-lg" />
           ) : tokensQuery.isError ? (
             <ErrorState
               size="sm"
@@ -277,7 +273,7 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
                 tokensQuery.error instanceof Error ? tokensQuery.error.message : undefined
               }
               action={
-                <Button variant="outline" size="sm" onClick={() => tokensQuery.refetch()}>
+                <Button variant="outline" onClick={() => tokensQuery.refetch()}>
                   {tI18nComplete.raw('text942087cc2d41')}
                 </Button>
               }
@@ -285,12 +281,13 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
           ) : tokens.length > 0 ? (
             <ProvisioningHealthPanel accountId={accountId} lastSyncAt={lastSyncAt} />
           ) : (
-            <EmptyState
-              icon={KeyRound}
-              size="sm"
-              title={tI18nComplete.raw('text898569356612')}
-              description={tI18nComplete.raw('text6fc62e5b11d6')}
-            />
+            // Not connected: one quiet line. Without SSO it says what comes
+            // first, since provisioned users could not sign in yet.
+            <p className="text-muted-foreground text-sm">
+              {providerQuery.data || providerQuery.isLoading
+                ? tI18nComplete.raw('text898569356612')
+                : tI18nComplete.raw('text365642325b8f')}
+            </p>
           )}
         </div>
 
@@ -298,7 +295,7 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
             minted token is still waiting for its first IdP call, because that
             is exactly when the admin is pasting these values into the IdP. It
             tucks itself away automatically on the first successful sync. */}
-        <div className="border-border border-t">
+        <div>
           {/* `defaultOpen` + `key`, not `open`: this wants a derived STARTING
               value the admin can then override, which a controlled `open` with
               no `onOpenChange` cannot express — it would now freeze the trigger.
@@ -316,14 +313,11 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
                   <p className="text-foreground text-sm font-medium">
                     {tI18nComplete.raw('text59a5ff1b6b64')}
                   </p>
-                  <p className="text-muted-foreground mt-0.5 text-xs">
-                    {tI18nComplete.raw('text1ee88a995467')}
-                  </p>
                 </div>
                 <ChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[state=open]:rotate-180" />
               </div>
             </DisclosureTrigger>
-            <DisclosureContent contentClassName="border-border border-t">
+            <DisclosureContent contentClassName="border-border/60 border-t">
               <div className="space-y-4 px-4 py-4">
                 {/* Endpoint URL */}
                 <div className="space-y-1.5">
@@ -351,14 +345,14 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
 
                 {/* IdP setup hint — what to fill in on the Okta / Azure side, so admins
                     don't have to guess the identifier + auth from docs. */}
-                <div className="bg-muted/20 text-muted-foreground space-y-1.5 rounded-md border px-3 py-2.5 text-xs">
+                <div className="bg-muted/20 text-muted-foreground space-y-1.5 rounded-lg border px-3 py-2.5 text-xs">
                   <p className="text-foreground text-xs font-medium">
                     {tI18nComplete.raw('text7a7a526cc8d6')}
                   </p>
                   <div className="flex gap-2">
                     <span className="w-24 shrink-0">{tI18nComplete.raw('text9b10587f84a2')}</span>
                     <span className="text-foreground">
-                      <code className="bg-muted/60 rounded px-1 py-0.5 font-mono">userName</code>{' '}
+                      <code className="bg-muted/60 rounded-md px-1 py-0.5 font-mono">userName</code>{' '}
                       {tI18nComplete.raw('text3ba60eb0a910')}
                     </span>
                   </div>
@@ -377,7 +371,7 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
                     each row deep-links into that provider's guided setup. An
                     admin stuck at "waiting for IdP" sees exactly what to turn
                     on without re-entering the wizard. */}
-                <div className="bg-muted/20 text-muted-foreground space-y-2 rounded-md border px-3 py-2.5 text-xs">
+                <div className="bg-muted/20 text-muted-foreground space-y-2 rounded-lg border px-3 py-2.5 text-xs">
                   <p className="text-foreground text-xs font-medium">
                     {tI18nComplete.raw('textc8f3dd364de4')}
                   </p>
@@ -406,7 +400,7 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
           </Disclosure>
         </div>
 
-        <div className="border-border border-t">
+        <div>
           <Disclosure className="group">
             <DisclosureTrigger>
               <div className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3">
@@ -419,19 +413,15 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
                       </Badge>
                     )}
                   </p>
-                  <p className="text-muted-foreground mt-0.5 text-xs">
-                    {tI18nComplete.raw('text86a9a827d7f4')}
-                  </p>
                 </div>
                 <ChevronDown className="text-muted-foreground size-4 shrink-0 transition-transform group-data-[state=open]:rotate-180" />
               </div>
             </DisclosureTrigger>
-            <DisclosureContent contentClassName="border-border border-t">
+            <DisclosureContent contentClassName="border-border/60 border-t">
               {canManage && (
                 <div className="flex justify-end px-4 pt-3">
                   <Button
                     onClick={() => setCreateOpen(true)}
-                    size="sm"
                     variant="secondary"
                     className="shrink-0 gap-1.5"
                   >
@@ -443,8 +433,8 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
 
               {tokensQuery.isLoading && (
                 <div className="space-y-2 px-4 py-4">
-                  <Skeleton className="h-12 rounded-md" />
-                  <Skeleton className="h-12 rounded-md" />
+                  <Skeleton className="h-12 rounded-lg" />
+                  <Skeleton className="h-12 rounded-lg" />
                 </div>
               )}
 
@@ -457,7 +447,7 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
                       tokensQuery.error instanceof Error ? tokensQuery.error.message : undefined
                     }
                     action={
-                      <Button variant="outline" size="sm" onClick={() => tokensQuery.refetch()}>
+                      <Button variant="outline" onClick={() => tokensQuery.refetch()}>
                         {tI18nComplete.raw('text942087cc2d41')}
                       </Button>
                     }
@@ -491,11 +481,11 @@ export function ScimCard({ accountId, canManage }: ScimCardProps) {
                           <code className="font-mono">{t.public_prefix}</code>
                           <span>·</span>
                           <span>
-                            {tI18nComplete.raw('text830ec7f812f9')} {formatRelative(t.last_used_at)}
+                            {tI18nComplete.raw('text830ec7f812f9')} {timeAgo(t.last_used_at, locale)}
                           </span>
                           <span>·</span>
                           <span>
-                            {tI18nComplete.raw('textd70b9e24bca2')} {formatRelative(t.created_at)}
+                            {tI18nComplete.raw('textd70b9e24bca2')} {timeAgo(t.created_at, locale)}
                           </span>
                         </div>
                       </div>
@@ -621,7 +611,7 @@ function CreateScimTokenDialog({
               />
             </ModalBody>
             <ModalFooter>
-              <Button size="sm" onClick={() => handleClose(false)} className="gap-1.5">
+              <Button onClick={() => handleClose(false)} className="gap-1.5">
                 <Check className="size-3.5 shrink-0" />
                 {tI18nComplete.raw('text11a6767d5674')}
               </Button>
@@ -651,8 +641,7 @@ function CreateScimTokenDialog({
             <ModalFooter className="sm:justify-between">
               <Button
                 type="button"
-                variant="outline-ghost"
-                size="sm"
+                variant="outline"
                 onClick={() => handleClose(false)}
                 disabled={mutation.isPending}
               >
@@ -660,7 +649,6 @@ function CreateScimTokenDialog({
               </Button>
               <Button
                 type="submit"
-                size="sm"
                 disabled={!name.trim() || mutation.isPending}
                 className="gap-1.5"
               >

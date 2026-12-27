@@ -19,9 +19,8 @@
 //      runners, the bun version and the electron-builder flags.
 //   4. The root .npmrc (install behavior).
 //
-// Not covered: secrets baked at build time (the Sentry DSN, the signing
-// certificates). After rotating one, dispatch deploy-prod with
-// rebuild_desktop=true.
+// Not covered: secrets used at build time (the signing certificates). After
+// rotating one, dispatch deploy-prod with rebuild_desktop=true.
 //
 // Usage (repo root): bun apps/desktop-electron/scripts/release-fingerprint.mjs [--explain]
 // Prints the hex fingerprint. --explain prints each input's hash as JSON.

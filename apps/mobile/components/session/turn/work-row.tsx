@@ -3,12 +3,14 @@
  *
  * Same shape as web `packages/ui/src/session/turn/turn-work-accordion.tsx`:
  * the label (`text-sm text-muted-foreground/70`), a trailing caret
- * (`size-3.5 text-muted-foreground/40`). While the row is open, a full-width
- * hairline under it marks where the work starts; a closed row has no line.
+ * (`size-3.5 text-muted-foreground/40`).
  *
- * The row owns only the toggle. `SessionTurn` keeps every segment in one keyed
- * list and hides the work in place while the row is closed, so an opened row
- * reads in call order and nothing remounts. Instant, no fold animation.
+ * A turn's own row never expands its work inline: without `open` it is a
+ * button that opens the activity sheet with the turn's steps (`SessionTurn`
+ * → `showWork`), and the caret always points right. Only an agent run's row
+ * (`label`, KRTX-4732) still folds in place, because it folds other turns'
+ * reports, not steps: with `open`, a full-width hairline under the opened row
+ * marks where the work starts. Instant, no fold animation.
  */
 
 import { Pressable, StyleSheet } from 'react-native';
@@ -21,14 +23,15 @@ export function WorkRow({
   label,
   durationMs,
   open,
-  onToggle,
+  onPress,
 }: {
   /** The row's words in place of "Worked for …": an agent run's (`sessionLogAgentRunLabel`, KRTX-4732). */
   label?: string;
   /** `turnDurationMs(turn)`; `null` reads "Worked". */
   durationMs: number | null;
-  open: boolean;
-  onToggle: () => void;
+  /** An agent run's fold state. Omitted: the row opens the activity sheet (`onPress`). */
+  open?: boolean;
+  onPress: () => void;
 }) {
   const palette = useTurnPalette();
   const Caret = open ? CaretDownIcon : CaretRightIcon;
@@ -36,9 +39,10 @@ export function WorkRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
+      accessibilityState={open === undefined ? undefined : { expanded: open }}
+      accessibilityHint={open === undefined ? 'Opens the activity' : undefined}
       hitSlop={{ top: 6 }}
-      onPress={onToggle}
+      onPress={onPress}
       style={{
         flexDirection: 'row',
         alignItems: 'center',

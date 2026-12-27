@@ -15,8 +15,6 @@
 // - Rate limited per user (createSetupEventRateLimitMiddleware): a setup run
 //   sends about ten events, and every one counts against the PostHog plan.
 import { createRoute, z } from '@hono/zod-openapi';
-import { projectSessions } from '@kortix/db';
-import { and, eq } from 'drizzle-orm';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { AppEnv } from '../types';
 import { auth, errors, json, makeOpenApiApp } from '../openapi';
@@ -24,7 +22,7 @@ import { supabaseAuth } from '../middleware/auth';
 import { analyticsSource } from '../middleware/analytics-source';
 import { callerKortixSessionId } from '../middleware/caller-session';
 import { createSetupEventRateLimitMiddleware } from '../middleware/rate-limit';
-import { db } from '../shared/db';
+import { sessionStarterOf } from '../analytics/actor-event';
 import {
   captureProductEvent,
   type ProductEvent,
@@ -121,19 +119,6 @@ const SetupEventReceiptSchema = z
   .object({ accepted: z.boolean().openapi({ description: 'False when the caller is not a person: nothing was sent.' }) })
   .openapi('SetupEventReceipt');
 
-/**
- * The person who started a session of this workspace, or null when no person
- * did (`initiator_type` trigger, channel, api or system).
- */
-async function sessionStarterOf(sessionId: string, workspaceId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ createdBy: projectSessions.createdBy, initiatorType: projectSessions.initiatorType })
-    .from(projectSessions)
-    .where(and(eq(projectSessions.sessionId, sessionId), eq(projectSessions.projectId, workspaceId)))
-    .limit(1);
-  return row?.initiatorType === 'member' ? (row.createdBy ?? null) : null;
-}
-
 /** The person a setup event counts for. `agent` overrides the CLI's guess when the API knows better. */
 interface SetupPerson {
   userId: string;
@@ -194,6 +179,9 @@ export function createCliSetupEventsApp(deps: CliSetupEventsDeps = {}) {
     createRoute({
       method: 'post',
       path: '/',
+      operationId: 'cli.setup_events.create',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'local',
       tags: ['cli'],
       summary: 'Report a guided-setup milestone from the CLI',
       description:

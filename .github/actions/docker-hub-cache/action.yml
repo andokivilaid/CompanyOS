@@ -1,0 +1,83 @@
+# docker-hub-cache: point a job's image build at the ECR pull-through cache of
+# Docker Hub (infra/terraform/security-baseline/ecr-docker-hub-cache.tf).
+#
+# WHY: every image build pulled its base images from Docker Hub with the shared
+# CI account. On 2026-12-10/11 that account ran out of pulls, and about 12 of
+# 40 dev deploys failed or needed reruns on `429 Too Many Requests` from
+# registry-1.docker.io. The cache asks Docker Hub for a tag at most once every
+# 24 h; every build in between reads ECR.
+#
+# WHAT IT DOES: exchanges the job's GitHub OIDC token for the role's
+# credentials, which exist only inside login.sh, logs Docker in to the ECR
+# registry, and exports to GITHUB_ENV:
+#   - DOCKER_HUB=<registry>/<prefix>. Pass it on as build-push-action
+#     `build-args: DOCKER_HUB=${{ env.DOCKER_HUB }}` (the Dockerfiles name
+#     every base image `${DOCKER_HUB}/<repository>:<tag>`) and as
+#     setup-buildx-action `driver-opts: image=${{ env.DOCKER_HUB }}/moby/buildkit:buildx-stable-1`.
+#   - BUILD_CACHE=<registry>/<build-cache-prefix>, the ECR home of the BuildKit
+#     layer caches (security-baseline/ecr-build-cache.tf). A build names its
+#     cache `${BUILD_CACHE}/<image>:<tag>` only when BUILD_CACHE is set. The
+#     same login serves both: one ECR token covers the whole registry.
+# When AWS or ECR refuses, it warns and exports DOCKER_HUB=docker.io and an
+# empty BUILD_CACHE, so the build pulls from Docker Hub as before and runs
+# without a layer cache. A job without `id-token: write` fails.
+#
+# `require-login: 'true'` turns that fallback into a failed step: a job that
+# pushes or reads the dev images in ECR (deploy-dev.yml, ecr-dev-images.tf)
+# has nothing to fall back to, and failing at the login names the cause
+# minutes before a push would.
+#
+# Run it from the `.aws-env` checkout of the workflow commit, after the aws-env
+# step when the job has one: tests/unit/aws-env-action.test.ts requires the
+# aws-env step right after that checkout.
+#
+# Contract test: tests/unit/docker-hub-cache-action.test.ts.
+name: docker-hub-cache
+description: >-
+  Log Docker in to the ECR pull-through cache of Docker Hub and export
+  DOCKER_HUB for the base images of the build and BUILD_CACHE for its layer
+  cache. Falls back to docker.io and no layer cache, with a warning, when AWS
+  or ECR refuses.
+
+inputs:
+  role-to-assume:
+    required: false
+    default: arn:aws:iam::935064898258:role/kortix-gha-ecs-deploy
+    description: >-
+      Role assumed through GitHub OIDC for the ECR login. Its policy
+      `docker-hub-cache-pull` (security-baseline/iam-gha-ecs-deploy.tf) allows
+      pulls from the cache only.
+  registry:
+    required: false
+    default: 935064898258.dkr.ecr.eu-central-1.amazonaws.com
+    description: The private ECR registry that holds the pull-through cache rule.
+  prefix:
+    required: false
+    default: docker-hub
+    description: The ECR repository prefix of the pull-through cache rule.
+  build-cache-prefix:
+    required: false
+    default: kortix-buildcache
+    description: >-
+      The ECR repository prefix of the BuildKit layer caches, one repository
+      per image (security-baseline/ecr-build-cache.tf). The role's policy
+      `build-cache-push-pull` (iam-gha-ecs-deploy.tf) allows push and pull there.
+  require-login:
+    required: false
+    default: 'false'
+    description: >-
+      'true' fails the step when the ECR login fails, instead of the warning
+      and the docker.io fallback. For jobs that push or read images in ECR.
+
+runs:
+  using: composite
+  steps:
+    - name: Log in to the Docker Hub cache
+      shell: bash
+      env:
+        CACHE_ROLE: ${{ inputs.role-to-assume }}
+        CACHE_REGISTRY: ${{ inputs.registry }}
+        CACHE_PREFIX: ${{ inputs.prefix }}
+        BUILD_CACHE_PREFIX: ${{ inputs.build-cache-prefix }}
+        REQUIRE_LOGIN: ${{ inputs.require-login }}
+      run: bash "$GITHUB_ACTION_PATH/login.sh"

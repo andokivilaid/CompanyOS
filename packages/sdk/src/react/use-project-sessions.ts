@@ -48,10 +48,18 @@ export const projectSessionsPageParam = workspaceSessionsPageParam;
  * paging makes that a shifted window, not a bug to fix server-side. Rendering
  * it twice would hand React two children with the same key.
  */
+const EMPTY_SESSION_LIST: ProjectSession[] = [];
+const flattenedPagesCache = new WeakMap<
+  { pages: ProjectSessionPage[]; pageParams: unknown[] },
+  ProjectSession[]
+>();
+
 export function flattenWorkspaceSessionPages(
   data: { pages: ProjectSessionPage[]; pageParams: unknown[] } | undefined,
 ): ProjectSession[] {
-  if (!data) return [];
+  if (!data) return EMPTY_SESSION_LIST;
+  const cached = flattenedPagesCache.get(data);
+  if (cached) return cached;
   const seen = new Set<string>();
   const flat: ProjectSession[] = [];
   for (const page of data.pages) {
@@ -61,6 +69,7 @@ export function flattenWorkspaceSessionPages(
       flat.push(session);
     }
   }
+  flattenedPagesCache.set(data, flat);
   return flat;
 }
 
@@ -151,13 +160,14 @@ export function useWorkspaceSessions(projectId: string, options?: UseProjectSess
     if (typeof interval !== 'function') return interval ?? false;
     return interval(flattenWorkspaceSessionPages(data));
   };
+  const enabled = options?.enabled ?? true;
   const pollFirstPageOnly = options?.pollFirstPageOnly === true;
   const query = useInfiniteQuery({
     queryKey,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) => readPage(pageParam),
     getNextPageParam: workspaceSessionsPageParam,
-    enabled: options?.enabled ?? true,
+    enabled,
     refetchOnWindowFocus: options?.refetchOnWindowFocus,
     placeholderData: options?.keepPreviousData ? keepPreviousData : undefined,
     ...contract('inventory'),
@@ -168,7 +178,8 @@ export function useWorkspaceSessions(projectId: string, options?: UseProjectSess
   // is not focused (as `refetchInterval` does), or a failed read, re-arms it.
   const queryClient = useQueryClient();
   const [rearm, setRearm] = useState(0);
-  const pollMs = pollFirstPageOnly && query.isSuccess ? intervalFor(query.data) : false;
+  const labelsKey = labels?.join('\u0000') ?? '';
+  const pollMs = enabled && pollFirstPageOnly && query.isSuccess ? intervalFor(query.data) : false;
   useEffect(() => {
     if (!pollMs) return;
     let live = true;
@@ -187,7 +198,7 @@ export function useWorkspaceSessions(projectId: string, options?: UseProjectSess
     };
     // The answer's timestamp re-arms the timer; the key's parts identify the list.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pollMs, query.dataUpdatedAt, rearm, projectId, scope, parent, startedBy, q, view, spaceId, group, createdBy, agent, updatedAfter, options?.limit]);
+  }, [pollMs, query.dataUpdatedAt, rearm, projectId, scope, parent, startedBy, q, labelsKey, view, spaceId, group, createdBy, agent, updatedAfter, options?.limit]);
 
   // A failed fetch ends the scan: Load more (or a refetch) is the retry.
   const isScanning = shouldScanPastEmptySessionPages(query.data, query.hasNextPage) && !query.isError;

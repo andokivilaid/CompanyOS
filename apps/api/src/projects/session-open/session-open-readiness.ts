@@ -4,6 +4,7 @@
  * writers. Split out of the former routes/shared.ts (KRTX-274); every
  * block below moved verbatim.
  */
+import { recordSessionStarted } from '../speed/session-timings';
 import type { SessionStartResult } from '@kortix/api-contract';
 import { sessionSandboxes } from '@kortix/db';
 import { and, eq, sql } from 'drizzle-orm';
@@ -24,10 +25,12 @@ import {
   RUNTIME_UNREACHABLE_CAUSE_KEYS,
   runtimeBootErrorMessage,
   STALE_RUNTIME_BOOT_HARD_MS,
+  notReadyBudgetMs,
   hasRuntimeReadinessClock,
   readinessValue,
   runtimeReadyWaitPatch,
   runtimeBootEpochMs,
+  runtimeBootIsWake,
   runtimeProvenThisBoot,
   servesThroughProbeMiss,
   shouldWarnRuntimeUnreachable,
@@ -44,7 +47,7 @@ import {
   serializeSandboxRow,
   sessionRuntimeUrlPath,
 } from './stopped-wake-result';
-import { captureProductEvent } from '../../shared/product-analytics';
+import { recordProviderEvent } from '../../platform/services/provider-events';
 
 // A provider-running box normally binds the daemon within seconds. A daemon
 // that remains unreachable for 30 seconds needs an explicit restart, not five
@@ -132,11 +135,21 @@ export async function markRuntimeReadyWaitStarted(
  */
 async function markRuntimeAnswered(
   row: typeof sessionSandboxes.$inferSelect,
-): Promise<{ firstProof: boolean; bootEpochMs: number | null; bootMs: number | null }> {
+): Promise<{
+  firstProof: boolean;
+  bootEpochMs: number | null;
+  bootMs: number | null;
+  afterWake: boolean;
+}> {
   const metadata = sandboxMetadata(row);
   const proven = runtimeProvenThisBoot(metadata);
   const bootEpochMs = runtimeBootEpochMs(metadata);
-  const answer = { firstProof: false, bootEpochMs, bootMs: null as number | null };
+  const answer = {
+    firstProof: false,
+    bootEpochMs,
+    bootMs: null as number | null,
+    afterWake: runtimeBootIsWake(metadata),
+  };
   if (!hasRuntimeReadinessClock(metadata) && proven) return answer;
   try {
     await db
@@ -400,9 +413,10 @@ export async function judgeBootBudget(
       metadataForBudget,
       ensured.reason,
       Date.now(),
-      ensured.reason === 'unreachable'
-        ? STALE_RUNTIME_UNREACHABLE_MS
-        : STALE_RUNTIME_NOT_READY_MS,
+      notReadyBudgetMs(row.provider, ensured.reason === 'unreachable' ? 'unreachable' : 'not_ready', {
+        unreachableMs: STALE_RUNTIME_UNREACHABLE_MS,
+        notReadyMs: STALE_RUNTIME_NOT_READY_MS,
+      }),
       STALE_RUNTIME_BOOT_HARD_MS,
     );
     if (staleBoot && ensured.reason === 'unreachable') {
@@ -481,19 +495,36 @@ export async function judgeBootBudget(
     const answered = await markRuntimeAnswered(row);
     if (answered.firstProof) {
       // Once per boot: the runtime of this session answered for the first time.
-      captureProductEvent({
+      // `session_started` carries the boot's step timings (projects/speed): it
+      // goes out once the box's own boot report is in too.
+      void recordSessionStarted({
         userId: loaded.userId,
         accountId: loaded.row.accountId,
-        event: 'session_started',
-        dedupeKey: `${row.sandboxId}:${answered.bootEpochMs ?? 'unknown'}`,
-        properties: {
-          project_id: projectId,
-          session_id: sessionId,
-          provider: visible.row.sandboxProvider,
-          boot_ms: answered.bootMs,
-          stage: 'ready',
-        },
+        sandboxId: row.sandboxId,
+        projectId,
+        sessionId,
+        provider: visible.row.sandboxProvider,
+        bootMs: answered.bootMs,
+        bootEpochMs: answered.bootEpochMs,
+        afterWake: answered.afterWake,
       });
+      // The last phase of a resume (KRTX-1642): provider running to the
+      // runtime's first answer. The admin provider analytics pairs it with the
+      // `wake` row of the same boot (`bootEpochMs`).
+      if (answered.afterWake && answered.bootMs !== null) {
+        recordProviderEvent({
+          provider: row.provider,
+          kind: 'wake-ready',
+          outcome: 'ok',
+          totalMs: answered.bootMs,
+          marks: [
+            { label: 'runtime-ready', atMs: answered.bootMs, deltaMs: answered.bootMs },
+            { bootEpochMs: answered.bootEpochMs },
+          ],
+          sessionId: row.sessionId,
+          accountId: row.accountId,
+        });
+      }
     }
   }
   return null;

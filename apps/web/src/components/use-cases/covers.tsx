@@ -46,8 +46,6 @@ import {
   ScrollIcon as ScrollText,
   PaperPlaneTiltIcon as Send,
   ShareNetworkIcon as Share2,
-  ShieldWarningIcon as ShieldAlert,
-  ShieldCheckIcon as ShieldCheck,
   SirenIcon as Siren,
   TagIcon as Tag,
   TargetIcon as Target,
@@ -113,7 +111,7 @@ function CoverBackdrop({ children }: { children: ReactNode }) {
 }
 
 const TILE =
-  'border-border relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md border sm:size-14';
+  'border-border relative flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border sm:size-14';
 const ROW =
   'absolute inset-0 flex items-center justify-center gap-3 transition-transform duration-slow ease-out group-hover:scale-[1.03] sm:gap-4';
 // Logo tiles: avatar logos fill the tile; mark logos sit on a white chip.
@@ -168,7 +166,7 @@ function FeatureCover({ children }: { children: ReactNode; glow?: string }) {
   return (
     <CoverBackdrop>
       <div className="absolute inset-0 flex items-center justify-center transition-transform duration-slow ease-out group-hover:scale-[1.03]">
-        <div className="bg-card border-border flex size-16 items-center justify-center rounded-md border sm:size-20">
+        <div className="bg-card border-border flex size-16 items-center justify-center rounded-lg border sm:size-20">
           {children}
         </div>
       </div>
@@ -182,10 +180,10 @@ function HeroCover({ children }: { children: ReactNode }) {
     <CoverBackdrop>
       <div className="absolute inset-0 flex items-center justify-center transition-transform duration-slow ease-out group-hover:scale-[1.03]">
         <div className="relative">
-          <div className="border-border grid size-16 place-items-center rounded-md border bg-white sm:size-20">
+          <div className="border-border grid size-16 place-items-center rounded-lg border bg-white sm:size-20">
             {children}
           </div>
-          <div className="border-border absolute -right-1.5 -bottom-1.5 overflow-hidden rounded-sm border bg-white">
+          <div className="border-border absolute -right-1.5 -bottom-1.5 overflow-hidden rounded-md border bg-white">
             <img
               src="/usecases/logos/kortix.png"
               alt={tI18nComplete.raw('textab54cf5e1d9d')}
@@ -392,11 +390,6 @@ const LOGO_COVERS: Record<string, ComponentType<UseCaseCoverProps>> = {
   'competitor-watch': () => (
     <FeatureCover glow="bg-cyan-500/15">
       <Radar weight="fill" className={cn(big, 'text-cyan-500')} />
-    </FeatureCover>
-  ),
-  'compliance-monitoring': () => (
-    <FeatureCover glow="bg-teal-500/15">
-      <ShieldCheck weight="fill" className={cn(big, 'text-teal-500')} />
     </FeatureCover>
   ),
   'contract-review': () => (
@@ -670,16 +663,6 @@ const LOGO_COVERS: Record<string, ComponentType<UseCaseCoverProps>> = {
     <FeatureCover glow="bg-blue-500/15">
       <FileSearch weight="fill" className={cn(big, 'text-blue-500')} />
     </FeatureCover>
-  ),
-  'phishing-triage': () => (
-    <DuoCover
-      a={
-        <IconTile>
-          <ShieldAlert weight="fill" className={cn(ic, 'text-red-500')} />
-        </IconTile>
-      }
-      b={<Slack />}
-    />
   ),
 };
 

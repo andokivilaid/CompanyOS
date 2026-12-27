@@ -50,7 +50,7 @@ FOUND=0
 EXCLUDE_RE='(globals\.css|packages/ui/src/styles/|\.test\.|\.stories\.|\.generated\.|packages/ui/src/i18n/en\.ts|/browser-noise/|/lib/blog-posts|node_modules|\.next)'
 
 # Art layer (D4d): raw hex, gradients and WebGL live here and only here.
-ART_RE='(/paper-wallpaper-shaders\.|/wallpaper-gradients\.|/gradient-wallpaper|/wallpaper-shaders\.|/wallpaper-background\.|/shader-wallpaper\.|/shader-safe\.|/pixel-kortix-mark\.|/dot-matrix/|/kortix-hyper-logo\.|/prismatic-burst\.|/animated-bg\.|/dotmatrix-loader\.|/kortix-logo\.tsx|/components/brand/brand-logos\.)'
+ART_RE='(/paper-wallpaper-shaders\.|/wallpaper-gradients\.|/gradient-wallpaper|/wallpaper-shaders\.|/wallpaper-background\.|/shader-wallpaper\.|/shader-safe\.|/pixel-kortix-mark\.|/pixel-bot/core/|/dot-matrix/|/kortix-hyper-logo\.|/prismatic-burst\.|/animated-bg\.|/dotmatrix-loader\.|/kortix-logo\.tsx|/components/brand/brand-logos\.|/marketing/stories/art/)'
 
 # Third-party logo files: provider colors are the escape hatch. House glyphs in the
 # same folder (kortix, home, download, solid-check-icon, sidebar-toggle, plus, close,
@@ -228,6 +228,71 @@ scan "Uppercase label in app chrome" \
 scan "Icon used as a spinner" \
   '\banimate-(spin|spinner-spin)\b|\b(CircleNotch|SpinnerGap|Spinner)Icon\b' \
   "Loading is the spinner (import Loading from '@kortix/ui/loading'). SessionDotMatrix marks session-scoped work" all "$LOADING_RE"
+
+# ── Components (kortix-design-system) ────────────────────────────────────────
+
+# The primitives themselves and the /design-system page (marketing scope) import these.
+# sonner is enforced by tests/unit/toast-single-source.test.ts, not here.
+scan "Banned primitive in feature code" \
+  "from ['\"]@kortix/ui/(section-card|list|dialog)['\"]|import \\{[^}]*\\b(Tooltip|TooltipTrigger|TooltipContent)\\b[^}]*\\} from ['\"]@kortix/ui/tooltip['\"]" \
+  'Modal for a dialog, Hint for a tooltip, Card or hairline rows for SectionCard and List (kortix-design-system references/banned-and-required.md)' \
+  app '(/primitives/)'
+
+# Line-based: it sees a control whose tag and className share one line; check
+# multi-line JSX by hand (kortix-design-system self-check). TabsList may set a
+# horizontal inset (panels.md, Tabs pattern), so only its height is checked.
+scan "Control resized with a className" \
+  '<(Button|Input|SelectTrigger)[[:space:]][^>]*className="([^"]* )?(h|py|px|size)-[0-9]|<TabsList[[:space:]][^>]*className="([^"]* )?(h|py)-[0-9]' \
+  'pick the step on the ladder (node .agents/skills/kortix-design-system/scripts/controls.mjs), never h-*, py-*, px-* or size-* (kortix-design-system references/controls.md)' \
+  app
+
+scan "Legacy Button variant" \
+  '<Button[[:space:]][^>]*variant="(brand|blue|blue-ghost|blue-secondary|danger|secondary-outline|sidebar|background|input|accent|muted|foreground|outline-foreground|inverse|invert-outline-foreground|transparent|text|ghost-input|ghost-sidebar|outline-sidebar|success|error|info|warning)"' \
+  'variants: default, outline, secondary, ghost, destructive, link; outline-ghost for Cancel. Sizes: sm, lg, icon, icon-sm, or no prop (kortix-design-system references/controls.md, Button variants)' \
+  app
+
+# The floating primitives draw their own surface, border, radius and shadow
+# (menu-recipe.ts, modal.tsx, sheet.tsx). Line-based, like the scans above.
+scan "Floating panel restyled" \
+  '<(DropdownMenuContent|DropdownMenuSubContent|ContextMenuContent|PopoverContent|HoverCardContent|SelectContent|ModalContent)[[:space:]][^>]*className="([^"]* )?(shadow|rounded|bg)-' \
+  'the primitive draws the surface, radius and shadow: delete the class (kortix-design-system references/menus-and-popovers.md, The surface is shared)' \
+  app '(/primitives/)'
+
+scan "Modal width that does nothing" \
+  '<ModalContent[[:space:]][^>]*className="([^"]* )?((sm|md):)?max-w-' \
+  'ModalContent is lg:max-w-lg by default; only lg:max-w-* changes it (kortix-design-system references/overlays.md, Modal)' \
+  app '(/primitives/)'
+
+scan "Modal footer restyled" \
+  '<ModalFooter[[:space:]][^>]*className="([^"]* )?(sm:justify-between|justify-between|pb-[0-9]|py-[0-9]|border-t)' \
+  'the footer is Cancel and the action together at the right, with no className (kortix-design-system references/overlays.md, Modal)' \
+  app '(/primitives/)'
+
+# The menu floor is min-w-[14rem]; w-32 to w-60 sit under it and do nothing.
+scan "Dropdown width under the 14rem floor" \
+  '<DropdownMenu(Sub)?Content[[:space:]][^>]*className="([^"]* )?w-(3[2-9]|[45][0-9]|60)([ "]|$)' \
+  'write no width, or min-w-40 for a narrower menu, w-76 for a wider one (kortix-design-system references/menus-and-popovers.md, DropdownMenu)' \
+  app '(/primitives/)'
+
+scan "Tabs look set in the wrong place" \
+  '<TabsList[[:space:]]([^>]*[[:space:]])?variant=|<TabsTrigger[[:space:]]([^>]*[[:space:]])?(variant|size)=' \
+  'write type on TabsList (underline, secondary, or none); a TabsTrigger takes its look and size from the list (kortix-design-system references/tabs-and-search.md)' \
+  app '(/primitives/)'
+
+scan "Search field with no size" \
+  '<InputGroupSearchInput[[:space:]][^>]*>' \
+  'with no size it renders 37px: size="sm" in a 33px row, size="xs" in a 29px row (kortix-design-system references/tabs-and-search.md, Search)' \
+  app '([[:space:]]size=|/primitives/)'
+
+scan "Badge size that does nothing, or a restyled Badge" \
+  '<Badge[[:space:]]([^>]*[[:space:]])?(size="(sm|xs|default)"|className="([^"]* )?(rounded|border|uppercase|normal-case|font)-?)' \
+  'sm, xs and default render the same: write variant only, and no className for font, radius, case or border (kortix-design-system references/feedback.md, Badge)' \
+  app '(/primitives/)'
+
+scan "Raw z-index on a layer" \
+  '\bz-\[[0-9]+\]' \
+  'overlay layers come from @kortix/ui/lib/z-stack; in-flow stacking uses z-10 / z-20' \
+  app '(/lib/z-stack\.|/primitives/)'
 
 # ── Motion ──────────────────────────────────────────────────────────────────
 # D3: duration-fast/normal/moderate/slow/slower compile (tokens.css emits

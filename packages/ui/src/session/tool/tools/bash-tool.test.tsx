@@ -413,17 +413,18 @@ describe('BashTool trigger renders the title the helper answers (W9)', () => {
     expect(triggerTitle(html)).toBe(
       '<span class="min-w-0 truncate text-foreground">Install the workspace dependencies</span>',
     );
-    // The command is not replaced by the summary, only demoted.
-    expect(html).toContain('>pnpm install</span>');
+    // The command is not replaced by the summary, only demoted to a dim secondary.
+    expect(html).toContain('<span class="min-w-0 truncate font-mono text-muted-foreground/70">pnpm install</span>');
     expect(html).not.toContain('Ran command');
   });
 
-  test('a call with no description still reads "Ran command"', () => {
+  test('a call with no description reads "Ran command" as the verb and the command as the subject', () => {
     const html = renderToStaticMarkup(withProviders(<BashTool call={toolCallBlock(makePart('ls -la', 'out'))} />));
 
     expect(triggerTitle(html)).toBe(
-      '<span class="min-w-0 truncate text-foreground">Ran command</span>',
+      '<span class="min-w-0 truncate text-muted-foreground">Ran command</span>',
     );
+    expect(html).toContain('<span class="min-w-0 truncate font-mono text-foreground">ls -la</span>');
   });
 
   test('a failed call stays red and refuses the description', () => {
@@ -440,7 +441,7 @@ describe('BashTool trigger renders the title the helper answers (W9)', () => {
     );
 
     expect(triggerTitle(html)).toBe(
-      '<span class="min-w-0 truncate text-foreground">Command failed</span>',
+      '<span class="min-w-0 truncate text-muted-foreground">Command failed</span>',
     );
     // Neither as written nor sentence-cased.
     expect(html).not.toContain('run the unit suite');
@@ -704,7 +705,7 @@ describe('BashTool command card de-nests on the panel (gate finding 5, fourth ca
   test('inline: the card draws its own frame and both panes take the full 12px inset', () => {
     const html = render('inline');
 
-    expect(cardTag(html)).toContain('border-border bg-popover rounded-md border');
+    expect(cardTag(html)).toContain('border-border bg-popover rounded-lg border');
     expect(commandPaneTag(html)).toContain('p-3 pr-11');
     expect(outputPaneTag(html)).toContain('p-3 pr-11');
   });
@@ -714,7 +715,7 @@ describe('BashTool command card de-nests on the panel (gate finding 5, fourth ca
     const card = cardTag(html);
 
     expect(card).not.toContain('bg-popover');
-    expect(card).not.toContain('rounded-md');
+    expect(card).not.toContain('rounded-lg');
     expect(card).not.toContain('border');
     // The card element itself survives; only its chrome went.
     expect(card).toContain('relative');
@@ -748,7 +749,7 @@ describe('BashTool command card de-nests on the panel (gate finding 5, fourth ca
   test('panel: the hairline BETWEEN the two panes stays — it is not the frame', () => {
     // The de-nest drops edges the row card can redraw. This one separates the
     // command from what it printed, which nothing outside the card can say.
-    expect(render('panel')).toContain('border-border/60 border-t');
+    expect(render('panel')).toContain('border-border border-t');
   });
 });
 

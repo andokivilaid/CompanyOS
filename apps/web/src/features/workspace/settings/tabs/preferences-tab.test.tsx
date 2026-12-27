@@ -21,22 +21,28 @@ const html = () => renderToStaticMarkup(<PreferencesTabView copy={englishCopy} /
  * its own file. Language leads here (Jay: "in the preferences we need to show
  * the language selection for the whole app").
  */
-const EXPECTED_HEADINGS = [
-  'h2:Language &amp; shortcuts',
-  'h3:Language',
-  'h3:Reduce motion',
-  'h3:Keyboard shortcuts',
-];
+// Language and Reduce motion are rows of one card (row labels, not headings).
+const EXPECTED_HEADINGS = ['h2:Language &amp; shortcuts', 'h3:Keyboard shortcuts'];
 
 describe('PreferencesTabView', () => {
   test('language leads — it is the first section heading, right after the pane heading', () => {
     expect(headings(html())).toEqual(EXPECTED_HEADINGS);
   });
 
+  test('under Appearance it drops the whole keyboard section', () => {
+    const out = renderToStaticMarkup(<PreferencesTabView copy={englishCopy} embedded />);
+    // No pane heading of its own: Appearance is the page. One quiet group heading.
+    expect(headings(out)).toEqual(['h3:Language and motion']);
+    expect(out).not.toContain(englishCopy.modifierKey);
+    expect(out).not.toContain('Ctrl+,');
+    // One id per element: the Language trigger is the anchor an old Language address lands on.
+    expect(out.match(/id="preferences-language"/g)).toHaveLength(1);
+  });
+
   test('the pane title outranks its sections — one h2, the rest h3', () => {
     const found = headings(html());
     expect(found.filter((h) => h.startsWith('h2:'))).toEqual(['h2:Language &amp; shortcuts']);
-    expect(found.filter((h) => h.startsWith('h3:'))).toHaveLength(3);
+    expect(found.filter((h) => h.startsWith('h3:'))).toHaveLength(1);
   });
 
   test('the language control names itself and shows the current language', () => {
@@ -52,8 +58,10 @@ describe('PreferencesTabView', () => {
     }
   });
 
-  test('a separator sits between each pair of sections', () => {
-    expect([...html().matchAll(/data-slot="separator"/g)]).toHaveLength(2);
+  test('settings sit in bordered cards of rows, with no separators', () => {
+    const out = html();
+    expect([...out.matchAll(/data-slot="settings-row-group"/g)].length).toBeGreaterThanOrEqual(3);
+    expect(out).not.toContain('data-slot="separator"');
   });
 
   test('the reduce-motion switch names itself and shows its state', () => {
@@ -63,6 +71,37 @@ describe('PreferencesTabView', () => {
     expect(switchTag(off)).toContain('aria-label="Reduce motion"');
     expect(switchTag(off)).toContain('aria-checked="false"');
     expect(switchTag(on)).toContain('aria-checked="true"');
+  });
+
+  test('the desktop app gets a Tabs switch that shows its state; the web does not', () => {
+    const switchTag = (out: string) => out.match(/<button[^>]*id="preferences-desktop-tabs"[^>]*>/)?.[0] ?? '';
+    const web = renderToStaticMarkup(<PreferencesTabView copy={englishCopy} />);
+    expect(switchTag(web)).toBe('');
+    expect(web).not.toContain('>Tabs<');
+
+    const on = renderToStaticMarkup(
+      <PreferencesTabView copy={englishCopy} desktopTabs={{ enabled: true, onChange: () => {} }} />,
+    );
+    expect(on).toContain('Open sessions, artifacts and pages in tabs in the title bar.');
+    expect(switchTag(on)).toContain('aria-label="Tabs"');
+    expect(switchTag(on)).toContain('aria-checked="true"');
+
+    const off = renderToStaticMarkup(
+      <PreferencesTabView copy={englishCopy} desktopTabs={{ enabled: false, onChange: () => {} }} />,
+    );
+    expect(switchTag(off)).toContain('aria-checked="false"');
+  });
+
+  test('under Appearance the ring switch names the context window and shows its state', () => {
+    const switchTag = (out: string) => out.match(/<button[^>]*id="preferences-context-ring"[^>]*>/)?.[0] ?? '';
+    const ring = (enabled: boolean) =>
+      renderToStaticMarkup(
+        <PreferencesTabView copy={englishCopy} embedded contextRing={{ enabled, onChange: () => {} }} />,
+      );
+    expect(switchTag(ring(true))).toContain('aria-label="Show context window usage"');
+    expect(switchTag(ring(true))).toContain('aria-checked="true"');
+    expect(switchTag(ring(false))).toContain('aria-checked="false"');
+    expect(ring(true)).not.toContain('chat memory');
   });
 
   test('offers both modifier keys and every shortcut', () => {
@@ -132,8 +171,11 @@ describe('PreferencesTabView', () => {
           languageDescription: 'Језик који Кортикс приказује у целој апликацији.',
           motionTitle: 'Смањи покрете',
           motionDescription: 'Зауставља светлуцање, пулсирање и прелазе у целој апликацији.',
+          tabsTitle: 'Картице',
+          tabsDescription: 'Отвара сесије, артефакте и странице у картицама на насловној траци.',
           keyboardTitle: 'Пречице на тастатури',
           keyboardDescription: 'Тастер за измену картица и све пречице у апликацији.',
+          languageGroupTitle: 'Језик и покрет',
           modifierKey: 'Тастер модификатора',
           shortcuts: {
             newTab: 'Нова картица',
@@ -159,8 +201,6 @@ describe('PreferencesTabView', () => {
 
     expect(headings(out)).toEqual([
       'h2:Језик и пречице',
-      'h3:Језик',
-      'h3:Смањи покрете',
       'h3:Пречице на тастатури',
     ]);
     expect(out).toContain('Тастер модификатора');

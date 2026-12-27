@@ -1,40 +1,30 @@
-/**
- * `kortix sessions files` — the sandbox filesystem, the way the dashboard's
- * file panel drives it.
- *
- * `kortix files` reads the REPO through the API (any ref, no sandbox needed).
- * This is the other half: the LIVE workspace of one session — what the agent
- * has actually written this turn, before anything is committed. Every call
- * goes to that session's own sandbox daemon through the SDK session handle, so
- * two open sessions never cross wires.
- */
+/** Session workspace files; the SDK routes reads to their storage provider. */
 
 import { readFile as fsReadFile } from 'node:fs/promises';
 
 import { toSandboxAbsolutePath } from '@kortix/sdk';
 
 import { kortixFromAuth, withKortixScope } from '../api/sdk.ts';
-import type { Auth } from '../api/auth.ts';
 import { splitHelp } from '../command-argv.ts';
-import { emitJson, surfaceApiError, takeFlagBool, takeFlagValue, fail } from '../command-helpers.ts';
+import { emitJson, locateSessionAnywhere, surfaceApiError, takeFlagBool, takeFlagValue, fail } from '../command-helpers.ts';
 import { confirm } from '../prompts.ts';
+import { resolveSessionRuntime } from '../session-runtime.ts';
 import { C, help, pad, status } from '../style.ts';
-import { loadSessionForChat } from './sessions-chat.ts';
 
 type CtxOpts = { projectArg?: string; hostArg?: string };
 
 const FILES_HELP = help`Usage: kortix sessions files <session-id> <subcommand> [options]
 
-Read and edit the LIVE workspace of one session's sandbox — the working tree
-the agent is editing right now, before anything is committed. (\`kortix files\`
-reads the committed repo instead.) Paths resolve under /workspace unless they
-start with /workspace, /tmp, /home or /opt. Wakes the sandbox if it is asleep.
+Read the current session workspace without starting its sandbox when a
+workspace volume exists. Writes, status, and runtime-only paths may start the
+sandbox. Paths resolve under /workspace unless they start with /workspace,
+/drives, /tmp, /home or /opt. (\`kortix files\` reads the committed repo.)
 
 Subcommands:
   ls [<path>]              List a directory (default /workspace). --json.
   status                   Uncommitted changes, with +/- line counts. --json.
   find <query>             Fuzzy filename search. --content searches file
-                           contents (ripgrep) instead. --limit <N>. --json.
+                           contents instead. --limit <N>. --json.
   write <path>             Overwrite a file atomically (upload → rename →
                            drop backup). Reads stdin, or --from <local file>.
   touch <path>             Create an empty file (fails if the path exists).
@@ -116,22 +106,21 @@ export async function runSessionsFiles(argv: string[]): Promise<number> {
   if (sub === 'mv' && (!arg1 || !arg2)) return fail('`files mv` needs <from> and <to>.');
 
   const opts: CtxOpts = { projectArg, hostArg };
-  const resolved = await loadSessionForChat(sessionId, opts, 'sessions files', {
-    onNotRunning: 'ignore',
-  });
-  if (!resolved) return 1;
-  const auth: Auth = resolved.auth;
-  const files = kortixFromAuth(auth).session(
-    resolved.ctx.projectId,
-    resolved.session.session_id,
-  ).files;
+  const found = await locateSessionAnywhere(sessionId, opts, (host) => `kortix sessions files ${sessionId} ${sub} --host ${host}`);
+  if (!found) return 1;
+  const { auth, client, projectId, session } = found.located;
+  const handle = kortixFromAuth(auth).session(projectId, session.session_id);
+  const { files } = handle;
 
   try {
     return await withKortixScope(auth, async () => {
+      if (sub !== 'ls' && sub !== 'list' && sub !== 'find') {
+        await resolveSessionRuntime({ auth, client, projectId, session, onNotRunning: 'ignore' });
+      }
       switch (sub) {
         case 'ls':
         case 'list': {
-          const dir = toSandboxAbsolutePath(arg1 ?? '/workspace');
+          const dir = arg1 ?? '/workspace';
           const nodes = await files.list(dir);
           if (json) {
             emitJson(nodes);
@@ -273,7 +262,7 @@ export async function runSessionsFiles(argv: string[]): Promise<number> {
           const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
           if (!assumeYes && !json && interactive) {
             process.stdout.write(
-              `${status.warn(`Deleting ${path} in ${resolved.session.session_id.split('-')[0]} — directories go recursively.`)}\n`,
+              `${status.warn(`Deleting ${path} in ${session.session_id.split('-')[0]} — directories go recursively.`)}\n`,
             );
             if (!(await confirm('Delete it?', false))) {
               process.stdout.write(`${status.info('Left it alone.')}\n`);

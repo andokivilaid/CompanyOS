@@ -18,14 +18,16 @@ mock.module('@kortix/sdk', () => ({
 }));
 mock.module('@/lib/auth-token', () => ({
   getSupabaseAccessToken: async () => token,
+  invalidateTokenCache: () => {},
 }));
-mock.module('@/lib/supabase/client', () => ({
-  createClient: () => ({ auth: {
-    refreshSession: async () => {
-      calls.push('refresh');
-      return { data: { session: hasSession ? { access_token: 'refreshed-token' } : null }, error: refreshError };
-    },
-  } }),
+// The refresh runs server-side (GET /api/auth/session?refresh=1): the new
+// claims land in the HttpOnly cookie and the browser gets the public part.
+mock.module('@/lib/auth/browser-session', () => ({
+  getBrowserSession: async (options?: { force?: boolean }) => {
+    calls.push(options?.force ? 'refresh' : 'read');
+    if (refreshError) throw refreshError;
+    return hasSession ? { access_token: 'refreshed-token' } : null;
+  },
 }));
 
 const { updateProfileMetadata, NotSignedInError } = await import('./update-profile');

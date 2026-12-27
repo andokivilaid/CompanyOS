@@ -1,13 +1,11 @@
 import { accountRoleMap, isAccountManagerRole } from '../../iam/read-models';
-import { config } from '../../config';
-import { notifyProjectAccessRequestManagers } from '../../projects/lib/access-requests';
+import { joinRequestReviewUrl, notifyProjectAccessRequestManagers } from '../../projects/lib/access-requests';
 import { lookupEmailsByUserIds } from '../../projects/lib/access';
 import { loadSlackTokenForProject } from '../install-store';
 import { openDmChannel, postBlocks, postEphemeral } from '../slack-api';
 import { lookupChatUserForKortixUser } from '../core/identity';
 import { createPendingSlackAuthMessage } from './auth-resume';
 import { buildSlackLoginUrl } from './login';
-import { dashboardBase } from './util';
 import type { SlackEnvelope, SlackEvent } from './types';
 
 // The Slack rendering of the chat identity link (core/identity.ts owns the
@@ -145,12 +143,12 @@ export async function notifyAdminsOfAccessRequest(input: {
     input.requesterUserId,
   );
   const who = email ? `*${email}*` : `<@${input.requesterSlackUserId}>`;
-  const projectUrl = `${dashboardBase(config.FRONTEND_URL)}/workspaces/${input.projectId}/customize/members`;
+  const projectUrl = joinRequestReviewUrl(input.projectId);
   const text = `${who} requested access to a Kortix workspace in this Slack workspace.`;
   const blocks = [
     {
       type: 'section',
-      text: { type: 'mrkdwn', text: `${text}\nOpen *Members* in Kortix to approve.` },
+      text: { type: 'mrkdwn', text: `${text}\nOpen *Review* in Kortix to approve.` },
     },
     {
       type: 'actions',

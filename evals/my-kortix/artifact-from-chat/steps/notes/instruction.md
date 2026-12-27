@@ -1,0 +1,1 @@
+Here is how our on-call rotation works. We call it Night Owl. The Owl is the first responder and acknowledges a page within 15 minutes. If nobody acknowledges, it escalates to the Hawk after 30 minutes. After 60 minutes the Eagle takes over as incident commander. The rotation hands over every Tuesday at 10:00. Just take this in for now, I will ask for something in a minute.

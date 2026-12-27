@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
-import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   MAX_SESSION_ATTACHMENT_BYTES,
   sessionAttachmentRef,
   type SessionAttachmentScope,
 } from "@kortix/shared";
 import { getSupabase } from "../../shared/supabase";
+import { type BucketStorage, bucketStorage } from "../../object-store/bucket-storage";
 
-const BUCKET = "session-attachments";
+export const SESSION_ATTACHMENT_BUCKET = "session-attachments";
 type StorageError = { statusCode?: string | number; code?: string; message?: string };
 const missing = (error: StorageError) =>
   ["404", "NoSuchKey", "NoSuchBucket"].includes(
@@ -15,7 +15,7 @@ const missing = (error: StorageError) =>
   ) || /not found|does not exist/i.test(error?.message ?? "");
 const digest = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
-const key = (scope: SessionAttachmentScope) => {
+export const sessionAttachmentKey = (scope: SessionAttachmentScope) => {
   sessionAttachmentRef(scope);
   return `${scope.projectId}/${scope.sessionId}/${scope.attachmentId}`;
 };
@@ -23,13 +23,14 @@ const key = (scope: SessionAttachmentScope) => {
 /**
  * The private `session-attachments` bucket. A migration creates it
  * (20261011231931109_session_attachments_bucket.sql); this store never creates
- * a bucket or changes its settings.
+ * a bucket or changes its settings. `KORTIX_STORAGE_BACKEND=s3` moves it to
+ * an S3-compatible object store (object-store/bucket-storage.ts).
  */
-export function createSessionAttachmentStore(
-  storage: SupabaseClient["storage"],
-) {
+export function createSessionAttachmentStore(storage: {
+  from(bucket: string): BucketStorage;
+}) {
   const read = async (scope: SessionAttachmentScope): Promise<Blob | null> => {
-    const result = await storage.from(BUCKET).download(key(scope));
+    const result = await storage.from(SESSION_ATTACHMENT_BUCKET).download(sessionAttachmentKey(scope));
     if (result.error) {
       if (missing(result.error)) return null;
       throw result.error;
@@ -47,7 +48,7 @@ export function createSessionAttachmentStore(
     ) {
       if (input.bytes.byteLength > MAX_SESSION_ATTACHMENT_BYTES)
         throw new Error("Attachments must be 50 MiB or smaller.");
-      const upload = () => storage.from(BUCKET).upload(key(input), input.bytes, {
+      const upload = () => storage.from(SESSION_ATTACHMENT_BUCKET).upload(sessionAttachmentKey(input), input.bytes, {
         upsert: false,
         contentType: input.mime,
         cacheControl: "0",
@@ -85,16 +86,17 @@ export function createSessionAttachmentStore(
       };
     },
     async remove(scope: SessionAttachmentScope) {
-      const result = await storage.from(BUCKET).remove([key(scope)]);
+      const result = await storage.from(SESSION_ATTACHMENT_BUCKET).remove([sessionAttachmentKey(scope)]);
       if (result.error && !missing(result.error)) throw result.error;
     },
     async removeSession(projectId: string, sessionId: string) {
-      key({
+      sessionAttachmentKey({
         projectId,
         sessionId,
         attachmentId: "00000000-0000-0000-0000-000000000000",
       });
-      await removePrefix(`${projectId}/${sessionId}`);
+      const prefix = `${projectId}/${sessionId}`;
+      await removeTree(prefix, () => removePrefix(prefix));
     },
     /**
      * Every session's files under one project. Storage lists one level, and
@@ -102,17 +104,32 @@ export function createSessionAttachmentStore(
      * and empties each folder it names.
      */
     async removeProject(projectId: string) {
-      await drainListing(projectId, `Could not delete the session files of project ${projectId}`, async (names) => {
-        for (const name of names) await removePrefix(`${projectId}/${name}`);
-      });
+      await removeTree(projectId, () =>
+        drainListing(projectId, `Could not delete the session files of project ${projectId}`, async (names) => {
+          for (const name of names) await removePrefix(`${projectId}/${name}`);
+        }),
+      );
     },
   };
+
+  /**
+   * Every object under `prefix/`. The S3 backend deletes the whole tree in one
+   * call: a store whose folders are real (Platinum's volume S3) keeps listing
+   * an emptied folder, so a folder walk there never ends. Supabase Storage
+   * has no such call and walks folders with `walkFolders`.
+   */
+  async function removeTree(prefix: string, walkFolders: () => Promise<void>) {
+    const bucket = storage.from(SESSION_ATTACHMENT_BUCKET);
+    if (!bucket.removeTree) return walkFolders();
+    const removed = await bucket.removeTree(prefix);
+    if (removed.error && !missing(removed.error)) throw removed.error;
+  }
 
   /** Delete every object one level under `prefix`, a page at a time. */
   async function removePrefix(prefix: string) {
     await drainListing(prefix, `Could not delete the files under ${prefix}`, async (names) => {
       const removed = await storage
-        .from(BUCKET)
+        .from(SESSION_ATTACHMENT_BUCKET)
         .remove(names.map((name) => `${prefix}/${name}`));
       if (removed.error) throw removed.error;
     });
@@ -122,7 +139,7 @@ export function createSessionAttachmentStore(
   async function drainListing(prefix: string, stuck: string, remove: (names: string[]) => Promise<void>) {
     let previous = '';
     for (;;) {
-      const listed = await storage.from(BUCKET).list(prefix, { limit: 100 });
+      const listed = await storage.from(SESSION_ATTACHMENT_BUCKET).list(prefix, { limit: 100 });
       if (listed.error) {
         if (missing(listed.error)) return;
         throw listed.error;
@@ -140,5 +157,7 @@ export function createSessionAttachmentStore(
 
 let store: ReturnType<typeof createSessionAttachmentStore> | undefined;
 export function sessionAttachmentStore() {
-  return (store ??= createSessionAttachmentStore(getSupabase().storage));
+  return (store ??= createSessionAttachmentStore({
+    from: (bucket) => bucketStorage(bucket, () => getSupabase().storage.from(bucket)),
+  }));
 }

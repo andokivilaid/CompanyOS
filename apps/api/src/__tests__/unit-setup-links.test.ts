@@ -157,14 +157,14 @@ describe('setup-link token codec', () => {
     expect(r.payload.sid).toBeNull();
   });
 
-  test('default secret-link TTL is 7 days', () => {
+  test('default workspace secret-link TTL is 30 days', () => {
     const before = Date.now();
     const { expiresAt } = mintSetupLink(PROJECT_A, {
       kind: 'secret',
       fields: [{ name: 'FOO_KEY' }],
     });
     const ttlMs = expiresAt - before;
-    expect(ttlMs).toBeGreaterThan(7 * 24 * 60 * 60 * 1000 - 5000);
-    expect(ttlMs).toBeLessThan(7 * 24 * 60 * 60 * 1000 + 5000);
+    expect(ttlMs).toBeGreaterThan(30 * 24 * 60 * 60 * 1000 - 5000);
+    expect(ttlMs).toBeLessThan(30 * 24 * 60 * 60 * 1000 + 5000);
   });
 });

@@ -9,9 +9,10 @@
  * (`config-release-proven`). The box never checks out the project repository.
  */
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { agentEnvDirIsTmpfs, writeAgentEnvFile } from '../shared/agent-env-file'
 import { relayBootTimelineToApi } from '../shared/boot-timeline-relay'
+import { pinEgressFamilies } from '../shared/egress-pin-relay'
 import { createRuntimeAuditRelay, type AuditRelay } from '../shared/audit-relay'
 import { createSessionTreeWatch, scheduleRuntimeProjectionPush } from '../shared/projection-relay'
 import {
@@ -38,6 +39,7 @@ import { startLlmProxy } from '@/services/llm-proxy/llm-proxy'
 import { logger } from '@/lib/log/logger'
 import { runSandboxOnBoot } from '../shared/on-boot'
 import { parseWorkspaceSetup, runWorkspaceSetup } from '../shared/workspace-setup'
+import { dropCopiedTree, sessionWorkspaceTree } from '@/services/workspace-tree'
 import { createProjectEnvStore } from '@/services/sandbox-env/project-env'
 import { configureRuntimeConvergence, scheduleRuntimeAssetsReconcile } from '@/services/runtime-assets/runtime-assets'
 import { configureRuntimeTruth, startRuntimeTruthTicker } from '@/services/runtime-assets/runtime-truth'
@@ -52,6 +54,10 @@ import { reconcileSessionLog, type SessionLogBoot } from '../shared/session-log-
 import { readPiSnapshot } from './session-log-restore'
 import { afterFirstTurn } from '../shared/after-first-turn'
 import { preloadPiRuntimeModules } from './runtime'
+import { parseRuntimePromptBody } from '../shared/prompt-body'
+import { toPrompt } from './turns'
+import type { PromptInput } from './runtime'
+import type { InitialTurnClaim } from '@/types/control-plane'
 
 /** The waits between boot's start attempts: a transient failure (a catalog or package fetch) gets two more tries. */
 export const BOOT_START_RETRY_DELAYS_MS = [2_000, 10_000] as const
@@ -83,6 +89,9 @@ export async function startRuntimeAtBoot(lifecycle: { start(): Promise<void> }, 
 
 /** The first runtime-assets pass waits for the first turn to end, at most this long after ready. */
 const FIRST_ASSETS_PASS_MAX_DELAY_MS = 15_000
+
+/** The boot command and the agent's setup wait this long for the workspace's files. */
+const TREE_SETTLE_WAIT_MS = 60_000
 
 export async function runPi(context: HarnessBootContext & { cfg: PiConfig; bootState: PiBootState }): Promise<void> {
   const { cfg, bootState, bootMark, serve } = context
@@ -147,12 +156,12 @@ export async function runPi(context: HarnessBootContext & { cfg: PiConfig; bootS
     onTurnBegin: ({ rootId, messageId }) => {
       turnOrder.begin(messageId, relayTurnBegin(rootId, messageId))
     },
-    onTurnEnd: ({ rootId, messageId, status, error, finalText }) => {
+    onTurnEnd: ({ rootId, messageId, status, error, finalText, timing }) => {
       assetsGate.turnEnded()
       kortixEventBus().publishDaemon('kortix.turn', { runtime_session_id: rootId, verdict: status, error: error ?? null }, rootId)
       const begun = turnOrder.end(messageId)
       if (relayedTurnEnds.has(messageId)) return
-      void begun.then(() => relayTurnEnd({ runtimeSessionId: rootId, messageId, status, error, finalText })).then((settled) => {
+      void begun.then(() => relayTurnEnd({ runtimeSessionId: rootId, messageId, status, error, finalText, timing })).then((settled) => {
         if (settled) relayedTurnEnds.add(messageId)
       })
     },
@@ -177,7 +186,21 @@ export async function runPi(context: HarnessBootContext & { cfg: PiConfig; bootS
       }
     },
   }
-  const harness = createPiHarnessService(cfg, projectEnv, { onStartupMark: bootMark, hooks, sessionId })
+  // The workspace's files in the session's own folder (`config_one_tree`). They land beside the boot; only
+  // the clean-up of a copied folder holds the runtime (`prepared`, a file open when there is nothing to clean).
+  const folder = cfg.projectTarget || cfg.workspace
+  const workspaceSetup = parseWorkspaceSetup(process.env.KORTIX_WORKSPACE_SETUP)
+  // An agent that clones the repository into the folder itself works with Git there.
+  const clonedThere = workspaceSetup?.repos.some((repo) => resolve(repo.path) === resolve(folder)) ?? false
+  // A workspace that moves to one tree while this box runs starts it then (config-release.ts `onFlags`).
+  const tree = sessionWorkspaceTree(
+    { dir: folder, cloned: clonedThere, apiUrl: cfg.apiUrl, workspaceId: cfg.projectId, sessionId, token: cfg.sandboxToken },
+    process.env,
+    () => harness.treeChanged(),
+  )
+  // Read after the release: its answer can start the tree.
+  const treePrepared = () => tree?.prepared ?? (cfg.projectId && sessionId ? dropCopiedTree(folder, cfg.projectId, sessionId) : Promise.resolve())
+  const harness: PiHarnessService = createPiHarnessService(cfg, projectEnv, { onStartupMark: bootMark, hooks, sessionId, tree })
   const { shutdown } = serve(harness, projectEnv)
   configureRuntimeConvergence({
     assets: harness.assets,
@@ -234,7 +257,7 @@ export async function runPi(context: HarnessBootContext & { cfg: PiConfig; bootS
     logger.error('[boot] session log restore failed; the session does not start', { err: bootState.initialRuntimeSessionError })
     return
   }
-  await gitReady
+  await Promise.all([gitReady, treePrepared()])
   if (!(await startRuntimeAtBoot(harness.lifecycle, bootState))) return
   const runtime = harness.runtime()!
   // A restore at boot means this box did not hold the conversation: on a volume session that is a new
@@ -258,17 +281,16 @@ export async function runPi(context: HarnessBootContext & { cfg: PiConfig; bootS
   assetsGate.start()
 
   // Everything below runs in the project: hooks, the first turn.
-  runSandboxOnBoot(cfg, undefined, harness.releases.projectRoot())
-  // The agent's `workspace: { repos, setup }`: detached, so it never holds readiness or the first turn.
-  const workspaceSetup = parseWorkspaceSetup(process.env.KORTIX_WORKSPACE_SETUP)
-  if (workspaceSetup) {
-    void runWorkspaceSetup(workspaceSetup, {
-      workspace: cfg.projectTarget || cfg.workspace,
-      repoUrl: cfg.repoUrl,
-      branch: cfg.branchName,
-      baseRef: cfg.defaultBranch,
-    })
+  const configRoot = harness.releases.projectRoot()
+  const startCommands = () => {
+    // With the workspace's files in the folder, its `kortix.yaml` can hold unsaved edits: the command comes from the release or not at all.
+    if (configRoot || !tree?.active()) runSandboxOnBoot(cfg, undefined, configRoot)
+    if (workspaceSetup) void runWorkspaceSetup(workspaceSetup, { workspace: folder, repoUrl: cfg.repoUrl, branch: cfg.branchName, baseRef: cfg.defaultBranch })
   }
+  // The agent's `workspace: { repos, setup }` and the boot command: detached, so they never hold readiness or
+  // the first turn. They work on the workspace's files, so they start once those landed, or after a while without.
+  if (tree?.active()) void Promise.race([tree.settled, Bun.sleep(TREE_SETTLE_WAIT_MS)]).then(startCommands)
+  else startCommands()
 
   if (!sessionId) {
     // A builder boot with no session (image warm-up): nothing to claim or pin.
@@ -280,7 +302,7 @@ export async function runPi(context: HarnessBootContext & { cfg: PiConfig; bootS
   // Before the first turn, so its turn end flushes it, at the generation and
   // with the cursors the boot reconcile returned. pi's export is safe mid-turn
   // (an open reply is `streaming`), so a box that dies mid-turn loses at most 5 s.
-  if (logBoot && startSessionLogJournal(createPiSessionLogPort(() => harness.runtime()?.sessionLogSnapshot() ?? null), { ...logBoot, midTurnMs: JOURNAL_MID_TURN_MS })) {
+  if (logBoot && startSessionLogJournal(createPiSessionLogPort(() => harness.runtime()?.sessionLogSnapshot() ?? null, undefined, (thread, message) => harness.runtime()?.sessionLogLive(thread, message) ?? null), { ...logBoot, midTurnMs: JOURNAL_MID_TURN_MS })) {
     logger.info('[session-log] journal started', { harness: 'pi', generation: logBoot.generation, restored: logBoot.cursors.length > 0, dumpDir: process.env.KORTIX_SESSION_LOG_DUMP_DIR?.trim() || null })
   }
 
@@ -290,11 +312,7 @@ export async function runPi(context: HarnessBootContext & { cfg: PiConfig; bootS
   const claim = await claimPromise
   if (claim?.prompt) {
     try {
-      // ponytail: pi's admission takes plain text only, so the harness context
-      // still rides inside the prompt here; the transcript shows the caller's
-      // words plus the contract tail until pi grows a synthetic-part carrier.
-      const text = claim.context ? `${claim.prompt}\n\n${claim.context}` : claim.prompt
-      const admitted = runtime.admit({ messageID: claim.messageId, text, files: [] })
+      const admitted = runtime.admit(initialPromptInput(claim))
       bootMark('initial-prompt-delivered')
       // Published AFTER admission: the control plane must never promote a
       // `delivering` record for a turn the runtime has not accepted.
@@ -312,9 +330,33 @@ export async function runPi(context: HarnessBootContext & { cfg: PiConfig; bootS
   }
   bootMark('runtime-ready')
   logger.info('[boot] pi session ready', { rootId: runtime.rootId, timeline: bootState.timeline })
+  // Before the boot relay: the API binds the session credential to this box's
+  // address of each IP family (egress-pin-relay.ts).
+  pinEgressFamilies()
   relayBootTimelineToApi(bootState.timeline)
   scheduleRuntimeProjectionPush('boot')
   assetsGate.request()
+}
+
+/**
+ * The runtime input of the claimed first turn. A composer's prompt comes as a
+ * turn route body (`claim.body`): pi admits it exactly as the route would, with
+ * the picks, the author and the turn's system text apps/api built for it. A CLI,
+ * trigger or eval prompt is plain text.
+ */
+export function initialPromptInput(claim: InitialTurnClaim): PromptInput {
+  if (claim.body !== undefined) {
+    const parsed = parseRuntimePromptBody(claim.body)
+    if (typeof parsed === 'string') throw new Error(`initial turn body refused: ${parsed}`)
+    const prompt = toPrompt({ ...parsed, messageId: claim.messageId })
+    if ('status' in prompt) throw new Error(`initial turn body refused: ${JSON.stringify(prompt.body)}`)
+    return prompt
+  }
+  // ponytail: pi's admission takes plain text only, so the harness context
+  // still rides inside the prompt here; the transcript shows the caller's
+  // words plus the contract tail until pi grows a synthetic-part carrier.
+  const text = claim.context ? `${claim.prompt}\n\n${claim.context}` : claim.prompt
+  return { messageID: claim.messageId, text, files: [] }
 }
 
 /**

@@ -92,7 +92,11 @@ export async function loadSessionAccessRows(sessionIds: readonly string[]): Prom
 export async function maySeeSessions(
   userId: string,
   rows: readonly SessionAccessRow[],
-  /** `prompt`: account oversight reads a hidden private channel's thread, it never posts to one. */
+  /**
+   * `prompt`: may the person start a turn in it? Account session oversight
+   * reads another person's private session's chat and nothing more: it never
+   * counts for `prompt`.
+   */
   purpose: 'read' | 'prompt' = 'read',
 ): Promise<Set<string>> {
   const visible = new Set<string>();
@@ -108,7 +112,7 @@ export async function maySeeSessions(
       const [r, m, o] = await Promise.all([
         projectAccess(userId, accountId, PROJECT_ACTIONS.PROJECT_SESSION_READ),
         projectAccess(userId, accountId, PROJECT_ACTIONS.PROJECT_TRIGGER_UPDATE),
-        hasAccountSessionOversight(userId, accountId).catch(() => false),
+        purpose === 'read' ? hasAccountSessionOversight(userId, accountId).catch(() => false) : false,
       ]);
       read.set(accountId, r);
       manage.set(accountId, m);
@@ -137,9 +141,7 @@ export async function maySeeSessions(
           initiatorType: row.initiatorType,
           canManageProject: allows(manage.get(row.accountId)!, row.projectId),
           spaceVisible: spaceVisibleFor(hiddenByProject.get(row.projectId)!, row.spaceId),
-          accountSessionOversight:
-            oversight.get(row.accountId) === true &&
-            (purpose === 'read' || spaceVisibleFor(hiddenByProject.get(row.projectId)!, row.spaceId)),
+          accountSessionOversight: purpose === 'read' && oversight.get(row.accountId) === true,
         },
       );
       if (ok) visible.add(row.sessionId);
@@ -200,6 +202,19 @@ export async function mayReadProjects(
   return out;
 }
 
+/** The projects among `projectIds` whose change requests `userId` may read now (`project.gitops.read`): a `review_waiting` row's gate. */
+export async function mayReadProjectChangeRequests(
+  userId: string,
+  accountId: string,
+  projectIds: readonly string[],
+): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (!userId || projectIds.length === 0) return out;
+  const accessible = await projectAccess(userId, accountId, PROJECT_ACTIONS.PROJECT_GITOPS_READ);
+  for (const projectId of projectIds) if (allows(accessible, projectId)) out.add(projectId);
+  return out;
+}
+
 /** The people among `userIds` who hold `action` (default `project.read`) on one project now. */
 export async function filterProjectRecipients(
   accountId: string,
@@ -225,7 +240,8 @@ export async function filterTriggerRecipients(
 /**
  * The sessions among `sessionIds` that `userId` may send a prompt to now:
  * `project.session.start` on the session's project and the session visible to
- * them.
+ * them without account session oversight (oversight reads a chat, it never
+ * starts a turn).
  */
 export async function mayPromptSessions(
   userId: string,

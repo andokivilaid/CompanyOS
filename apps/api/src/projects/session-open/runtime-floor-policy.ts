@@ -245,7 +245,7 @@ export function decideRuntimeFloorWhileBooting(
  * SIGKILL on purpose. Every supervisor that installs a staged daemon (since
  * 2026-08-20) runs the next one after a SIGKILL exit (137, since 2026-08-28) or
  * after any exit on Platinum (since 2026-09-29). A SIGTERM exit (143) ends an
- * older Daytona supervisor instead. The daemon is matched on its exact binary
+ * older supervisor (Daytona, since removed) instead. The daemon is matched on its exact binary
  * path: a pattern match would also match this exec's own shell.
  */
 export function runtimeFloorRestartCommand(): string[] {

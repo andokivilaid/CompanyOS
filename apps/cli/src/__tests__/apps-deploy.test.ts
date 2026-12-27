@@ -1,10 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const ORIGINAL_ENV = { ...process.env };
 const PROJECT = '11111111-2222-4333-8444-555555555555';
 const APP_ID = '99999999-8888-4777-8666-555555555555';
@@ -77,7 +76,7 @@ function deployment(overrides: Record<string, unknown> = {}) {
     status: 'ready',
     source_kind: 'bundle',
     hosting_type: 'sandbox',
-    hosting_provider: 'daytona',
+    hosting_provider: 'platinum',
     runtime_spec: {},
     build_spec: {},
     error_code: null,
@@ -222,7 +221,7 @@ async function runCli(args: string[], configFile?: string) {
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdout: 'pipe',
@@ -529,10 +528,14 @@ describe('kortix apps deploy (characterization)', () => {
     const register = calls.find(
       (c) => c.method === 'POST' && c.path === `/v1/workspaces/${PROJECT}/apps/artifacts`,
     );
-    expect(register?.body).toEqual({ kind: 'archive', media_type: 'application/gzip' });
-    // The directory went up as a gzip archive, not raw.
+    // The directory went up as a gzip archive, with its exact byte count declared.
     expect(uploaded?.[0]).toBe(0x1f);
     expect(uploaded?.[1]).toBe(0x8b);
+    expect(register?.body).toEqual({
+      kind: 'archive',
+      media_type: 'application/gzip',
+      size_bytes: uploaded?.byteLength,
+    });
     expect(deploymentCall()?.body).toEqual({ artifact_id: 'art-1', source: { kind: 'bundle' } });
     expect(r.stderr).toContain('Uploaded');
     expect(r.stdout).toContain('deployment ready');

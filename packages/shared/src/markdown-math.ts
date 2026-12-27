@@ -141,42 +141,64 @@ function findClosingDelimiter(text: string, delimiter: '\\)' | '\\]', start: num
 }
 
 function normalizeLatexText(text: string): string {
-  let output = '';
+  if (!text.includes('\\(') && !text.includes('\\[')) return text;
+
+  const parts: string[] = [];
+  let hasOutput = false;
+  let endsWithNewline = false;
+  const pushPart = (s: string) => {
+    if (s.length === 0) return;
+    parts.push(s);
+    hasOutput = true;
+    endsWithNewline = s.charCodeAt(s.length - 1) === 10;
+  };
+
+  let segmentStart = 0;
   let index = 0;
 
   while (index < text.length) {
-    const delimiter = text.slice(index, index + 2);
-    const isInline = delimiter === '\\(';
-    const isDisplay = delimiter === '\\[';
+    const backslash = text.indexOf('\\', index);
+    if (backslash === -1) break;
 
-    if ((!isInline && !isDisplay) || isEscapedDelimiter(text, index)) {
-      output += text[index];
-      index += 1;
+    const next = text[backslash + 1];
+    const isInline = next === '(';
+    const isDisplay = next === '[';
+
+    if ((!isInline && !isDisplay) || isEscapedDelimiter(text, backslash)) {
+      index = backslash + 1;
       continue;
     }
 
     const closingDelimiter = isInline ? '\\)' : '\\]';
-    const closingStart = findClosingDelimiter(text, closingDelimiter, index + 2);
+    const closingStart = findClosingDelimiter(text, closingDelimiter, backslash + 2);
     if (closingStart === -1) {
-      output += delimiter;
-      index += 2;
+      index = backslash + 2;
       continue;
     }
 
-    const math = text.slice(index + 2, closingStart);
+    if (backslash > segmentStart) {
+      pushPart(text.slice(segmentStart, backslash));
+    }
+
+    const math = text.slice(backslash + 2, closingStart);
     if (isInline) {
-      output += `$${math}$`;
+      pushPart(`$${math}$`);
     } else {
       const displayMath = math.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
-      if (output && !output.endsWith('\n')) output += '\n';
-      output += `$$\n${displayMath}\n$$`;
+      if (hasOutput && !endsWithNewline) pushPart('\n');
+      pushPart(`$$\n${displayMath}\n$$`);
       const afterDelimiter = closingStart + closingDelimiter.length;
-      if (afterDelimiter < text.length && text[afterDelimiter] !== '\n') output += '\n';
+      if (afterDelimiter < text.length && text[afterDelimiter] !== '\n') pushPart('\n');
     }
     index = closingStart + closingDelimiter.length;
+    segmentStart = index;
   }
 
-  return output;
+  if (segmentStart === 0) return text;
+  if (segmentStart < text.length) {
+    parts.push(text.slice(segmentStart));
+  }
+  return parts.join('');
 }
 
 /**
@@ -185,6 +207,7 @@ function normalizeLatexText(text: string): string {
  */
 export function normalizeLatexDelimiters(text: string): string {
   if (!text || typeof text !== 'string') return text;
+  if (!text.includes('\\(') && !text.includes('\\[')) return text;
   return splitMarkdownCode(text)
     .map((chunk) => (chunk.code ? chunk.content : normalizeLatexText(chunk.content)))
     .join('');
@@ -204,6 +227,7 @@ export function prepareMarkdownForKatex(text: string): string {
  */
 export function prepareMarkdownForMath(text: string): string {
   if (!text || typeof text !== 'string') return text;
+  if (!text.includes('$') && !text.includes('\\(') && !text.includes('\\[')) return text;
   return splitMarkdownCode(text)
     .map((chunk) => (chunk.code ? chunk.content : normalizeLatexText(escapeCurrencyDollars(chunk.content))))
     .join('');

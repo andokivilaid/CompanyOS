@@ -77,6 +77,14 @@ export function bindProjectAccessResources(projectId: string) {
         restore: (...a: DropFirst<Parameters<typeof P.restoreAppVolume>>) => P.restoreAppVolume(projectId, ...a),
         fork: (...a: DropFirst<Parameters<typeof P.forkAppVolume>>) => P.forkAppVolume(projectId, ...a),
       },
+      /** Custom domains (capability `custom_domains`): a TXT record proves ownership, a CNAME routes; each costs `credits_per_month` per 30 days. */
+      domains: {
+        list: (appId: string) => P.listAppDomains(projectId, appId),
+        add: (appId: string, hostname: string) => P.addAppDomain(projectId, appId, hostname),
+        get: (appId: string, domainId: string) => P.getAppDomain(projectId, appId, domainId),
+        verify: (appId: string, domainId: string) => P.verifyAppDomain(projectId, appId, domainId),
+        remove: (appId: string, domainId: string) => P.removeAppDomain(projectId, appId, domainId),
+      },
     },
     /** Project-scoped CLI PATs (auto-minted at session-create as `KORTIX_TOKEN`; can also be minted by hand). */
   };

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  composioLogoUrl,
   composioToolkitKey,
   fallbackIconSource,
   iconForHost,
@@ -164,15 +165,77 @@ describe('resolveFallbackIcons', () => {
     });
   });
 
-  test('a failing or slow source yields no icon and never rejects', async () => {
+  test('a host the catalogue cannot place takes its own site icon, never over a catalogue icon', async () => {
+    const asked: string[] = [];
+    const icons = await resolveFallbackIcons(rows, {
+      composioLogo: async () => null,
+      catalogIcons: async () => CATALOG,
+      siteIcon: async (host) => {
+        asked.push(host);
+        return host === 'mcp.internal.test' ? null : `https://${host}/site.png`;
+      },
+    });
+    expect(Object.fromEntries(icons)).toEqual({
+      github: 'https://logos.composio.dev/api/github',
+      resend: 'https://icons.example.test/resend.png',
+      todoist: 'https://icons.example.test/todoist.png',
+    });
+    const custom = await resolveFallbackIcons(
+      [{ slug: 'snaps', name: 'snaps-design', provider: 'mcp', config: { url: 'https://mcp.snaps.test/mcp' } }],
+      {
+        composioLogo: async () => null,
+        catalogIcons: async () => CATALOG,
+        siteIcon: async (host) => `https://${host}/site.png`,
+      },
+    );
+    expect(custom.get('snaps')).toBe('https://mcp.snaps.test/site.png');
+    // Only hosts no cheaper source placed are asked; never a composio app.
+    expect(asked).toEqual(['mcp.internal.test']);
+  });
+
+  test('site lookups run at most four at a time', async () => {
+    let running = 0;
+    let peak = 0;
+    const many = Array.from({ length: 12 }, (_, i) => ({
+      slug: `c${i}`,
+      name: `custom-${i}`,
+      provider: 'mcp',
+      config: { url: `https://mcp.site${i}.test/mcp` },
+    }));
+    const icons = await resolveFallbackIcons(many, {
+      composioLogo: async () => null,
+      catalogIcons: async () => CATALOG,
+      siteIcon: async (host) => {
+        running++;
+        peak = Math.max(peak, running);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        running--;
+        return `https://${host}/i.png`;
+      },
+    });
+    expect(icons.size).toBe(12);
+    expect(peak).toBe(4);
+  });
+
+  test('a failing or slow source never rejects; a composio connector still gets its stable logo URL', async () => {
     const icons = await resolveFallbackIcons(rows, {
       composioLogo: async () => {
         throw new Error('provider down');
       },
       catalogIcons: () => new Promise(() => {}),
+      siteIcon: () => new Promise(() => {}),
       capMs: 10,
     });
-    expect(icons.size).toBe(0);
+    expect(Object.fromEntries(icons)).toEqual({ github: 'https://logos.composio.dev/api/github' });
+  });
+
+  test('a cold composio cache past the cap still lists the logo (no blank icon on first read)', async () => {
+    const icons = await resolveFallbackIcons([rows[0]!], {
+      composioLogo: () => new Promise(() => {}),
+      catalogIcons: async () => CATALOG,
+      capMs: 10,
+    });
+    expect(icons.get('github')).toBe('https://logos.composio.dev/api/github');
   });
 
   test('calls no source when no connector needs one', async () => {
@@ -183,5 +246,16 @@ describe('resolveFallbackIcons', () => {
     });
     expect(icons.size).toBe(0);
     expect(calls).toBe(0);
+  });
+});
+
+describe('composioLogoUrl', () => {
+  test('builds the stable logo address from a toolkit slug', () => {
+    expect(composioLogoUrl('GitHub')).toBe('https://logos.composio.dev/api/github');
+    expect(composioLogoUrl('perplexityai')).toBe('https://logos.composio.dev/api/perplexityai');
+  });
+  test('refuses a slug that is not a plain toolkit key', () => {
+    expect(composioLogoUrl('../x')).toBeNull();
+    expect(composioLogoUrl('a b')).toBeNull();
   });
 });

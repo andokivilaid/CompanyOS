@@ -213,8 +213,12 @@ jobs:
           grep -q " ${archive}$" checksums.txt
           curl -sSfL "${base}/${archive}" -o "${archive}"
           sha256sum -c --ignore-missing checksums.txt
-          tar -xzf "${archive}" -C /usr/local/bin gitleaks
-          gitleaks version
+          # Platinum runners (CI_RUNNER_S since 2026-11-28) cannot write
+          # /usr/local/bin: install into the job's temp dir, like Trivy above.
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "${archive}" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" version
       - name: Scan full history
         run: |
           # This workflow is report-oriented (see header). The blocking PR secret

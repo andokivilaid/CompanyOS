@@ -1,9 +1,10 @@
 'use client';
 
-import { binaryBlobKeys, fileContentKeys, useRuntimeStore } from '@kortix/sdk/react';
+import { binaryBlobKeys, fileContentKeys } from '@kortix/sdk/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
 import { clearMissingFileReadsUnder } from '../../../internal/files/file-read-retry';
+import { useFilesScope } from './use-files-scope';
 
 /**
  * The viewer's manual Refresh — the safety net under the automatic one.
@@ -22,7 +23,7 @@ import { clearMissingFileReadsUnder } from '../../../internal/files/file-read-re
  */
 export function useFileRefresh(filePath: string | null | undefined) {
   const queryClient = useQueryClient();
-  const serverUrl = useRuntimeStore((s) => s.getActiveServerUrl());
+  const serverUrl = useFilesScope();
   const [refreshing, setRefreshing] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 

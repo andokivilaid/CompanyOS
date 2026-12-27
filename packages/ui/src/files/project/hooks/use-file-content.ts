@@ -4,6 +4,7 @@ import type { FileContent } from '../../../internal/files/types';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { readFile } from '../api/runtime-files';
 import { useProjectContext } from '../context';
+import { rereadMovedHeldChange } from './use-change-requests';
 
 export const fileContentKeys = {
   all: ['project-files', 'content'] as const,
@@ -19,12 +20,17 @@ export function useFileContent(
   options?: { enabled?: boolean; staleTime?: number },
 ) {
   const ctx = useProjectContext();
+  const qc = useQueryClient();
   const projectId = ctx?.projectId ?? '';
   const ref = ctx?.ref ?? '';
 
   return useQuery<FileContent>({
     queryKey: filePath ? fileContentKeys.file(projectId, ref, filePath) : [],
-    queryFn: () => readFile(projectId, ref, filePath!),
+    queryFn: () =>
+      readFile(projectId, ref, filePath!).catch((error: unknown) => {
+        rereadMovedHeldChange(qc, projectId, ref, error);
+        throw error;
+      }),
     enabled: !!projectId && !!ref && !!filePath && options?.enabled !== false,
     staleTime: options?.staleTime ?? 10_000,
     gcTime: 5 * 60_000,
@@ -44,23 +50,4 @@ export function useFileContent(
     },
     retryDelay: (attempt) => Math.min(1000 * Math.pow(2, attempt), 5000),
   });
-}
-
-export function useInvalidateFileContent() {
-  const queryClient = useQueryClient();
-  const ctx = useProjectContext();
-  const projectId = ctx?.projectId ?? '';
-  const ref = ctx?.ref ?? '';
-
-  return (filePath?: string) => {
-    if (filePath) {
-      queryClient.invalidateQueries({
-        queryKey: fileContentKeys.file(projectId, ref, filePath),
-      });
-    } else {
-      queryClient.invalidateQueries({
-        queryKey: fileContentKeys.all,
-      });
-    }
-  };
 }

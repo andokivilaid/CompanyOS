@@ -94,7 +94,7 @@ export function CreditsAddedDialog() {
   const { open, accountId, title, description, openedAt, close } = useCreditsAddedStore();
   return (
     <Modal open={open} onOpenChange={(next) => !next && close()}>
-      <ModalContent className="gap-0 space-y-0 p-0 sm:max-w-sm" data-testid="credits-added-dialog">
+      <ModalContent className="gap-0 space-y-0 p-0 lg:max-w-sm" data-testid="credits-added-dialog">
         {/* Kept mounted after close, so the exit animation plays on the
             receipt, not on an empty shell. A new opening remounts it. */}
         {openedAt > 0 ? (
@@ -147,7 +147,7 @@ function CreditsAddedBody({
         <ModalTitle className="text-lg font-medium tracking-tight">{title}</ModalTitle>
         <ModalDescription className="text-sm text-pretty">{description}</ModalDescription>
       </div>
-      <div className="bg-popover flex w-full items-center justify-between rounded-md border px-4 py-3">
+      <div className="bg-popover flex w-full items-center justify-between rounded-lg border px-4 py-3">
         <span className="text-muted-foreground text-sm">{t('newBalance')}</span>
         {typeof total === 'number' ? (
           <span className="text-foreground text-sm font-medium tabular-nums">
@@ -160,14 +160,13 @@ function CreditsAddedBody({
           <Button
             type="button"
             variant="ghost"
-            size="xs"
             className="text-muted-foreground hover:text-foreground"
             onClick={() => void fresh.refetch()}
           >
             {t('balanceRetry')}
           </Button>
         ) : (
-          <Skeleton className="h-4 w-20 rounded-sm" />
+          <Skeleton className="h-4 w-20 rounded-md" />
         )}
       </div>
       <Button

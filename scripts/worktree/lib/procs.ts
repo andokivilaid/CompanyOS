@@ -304,7 +304,7 @@ export async function killTree(
   const stubborn = targeted.filter(alive);
   if (stubborn.length) {
     signalAll(stubborn, 'SIGKILL');
-    await waitGone(stubborn, 1500);
+    await waitGone(stubborn, 8000); // a multi-GB process on a swapping machine takes seconds to exit after SIGKILL
   }
   return { targeted, survived: targeted.filter(alive) };
 }

@@ -99,7 +99,7 @@ export function CodePanel({
   };
 
   return (
-    <div className={cn('border-border bg-card flex h-full flex-col rounded-sm border', className)}>
+    <div className={cn('border-border bg-card flex h-full flex-col rounded-md border', className)}>
       <div className="border-border flex items-center gap-3 border-b px-4 py-3">
         <span className="text-muted-foreground truncate font-mono text-xs">{title}</span>
       </div>
@@ -107,7 +107,7 @@ export function CodePanel({
       <div
         className={cn(
           'bg-background min-h-0 flex-1 overflow-x-auto px-5 py-4',
-          caption ? '' : 'rounded-b-sm',
+          caption ? '' : 'rounded-b-md',
         )}
       >
         <pre className="font-mono text-[12.5px] leading-[1.85]">

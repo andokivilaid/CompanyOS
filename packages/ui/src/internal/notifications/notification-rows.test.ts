@@ -215,6 +215,8 @@ describe('tags and types', () => {
 
   test('the open action names the page the row url opens', () => {
     expect(rowDestination(row({ session_id: 'ses-b' }))).toBe('session');
+    // An access request names the session asked for, and opens where the person decides it.
+    expect(rowDestination(row({ session_id: 'ses-b', url: '/projects/p1/review?notification=n1' }))).toBe('review');
     const alert = { kind: 'automation_failed', session_id: null } as const;
     expect(
       rowDestination(row({ ...alert, trigger_slug: 'reminder.0a1b2c3d4e5f', url: '/workspaces/p1/admin/loops?notification=n1' })),
@@ -226,6 +228,10 @@ describe('tags and types', () => {
     expect(
       rowDestination(row({ ...alert, trigger_slug: 'nightly', url: '/workspaces/p1/admin/triggers?notification=n1' })),
     ).toBe('triggers');
+    // A channel health alert opens the workspace's channels, whatever its stored path.
+    for (const kind of ['channel_failed', 'channel_recovered'] as const) {
+      expect(rowDestination(row({ kind, session_id: null, url: '/workspaces/p1/admin/connectors?notification=n1' }))).toBe('channels');
+    }
   });
 
   test('the badge clamps at 99+', () => {
@@ -320,9 +326,16 @@ describe('tabRows', () => {
     expect(tabUnreadCount(all, 'needs')).toBe(3);
   });
 
-  test('a read turn_error or automation_failed stays in Needs you', () => {
+  test('a read turn_error, automation_failed or channel_failed stays in Needs you', () => {
     const failed = row({ kind: 'turn_error', read: true });
     const automation = row({ kind: 'automation_failed', read: true });
-    expect(tabRows([failed, automation], 'needs')).toHaveLength(2);
+    const channel = row({ kind: 'channel_failed', read: true, session_id: null });
+    expect(tabRows([failed, automation, channel], 'needs')).toHaveLength(3);
+  });
+
+  test('a channel that works again is Done, not Needs you', () => {
+    const recovered = row({ kind: 'channel_recovered', session_id: null });
+    expect(tabRows([recovered], 'needs')).toHaveLength(0);
+    expect(tabRows([recovered], 'done')).toHaveLength(1);
   });
 });

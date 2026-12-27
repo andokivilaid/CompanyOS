@@ -73,7 +73,7 @@ describe('genui map', () => {
     expect(settled).toMatch(/<figure[^>]*class="(?![^"]*\bborder\b)[^"]*"/);
     // The well is MAP_BOX, the box the pending block reserves (its height lives in pending.tsx).
     const boxHeight = MAP_BOX.match(/h-\[\d+px\]/)![0];
-    expect(settled).toContain(`${boxHeight} w-full overflow-hidden bg-card rounded-md border-0`);
+    expect(settled).toContain(`${boxHeight} w-full overflow-hidden bg-card rounded-lg border-0`);
     // The pins carry the names; the rows and their Directions buttons show only with the map off.
     expect(settled).not.toMatch(/>Directions<\/a>/);
 

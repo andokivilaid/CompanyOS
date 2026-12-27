@@ -16,6 +16,10 @@ describe('personal-email classification', () => {
       'jane@icloud.com',
       'jane@proton.me',
       'jane@yopmail.com',
+      'jane@yahoo.es',
+      'jane@qq.com',
+      'jane@mozmail.com',
+      'jane@privaterelay.appleid.com',
     ]) {
       expect(classifyEmailKind(email)).toBe('personal');
     }

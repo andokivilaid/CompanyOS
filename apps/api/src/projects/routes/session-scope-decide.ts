@@ -14,7 +14,6 @@ import { SessionScopeInputSchema } from '@kortix/api-contract';
 import { projectSessionConnectorBindings, serviceAccounts } from '@kortix/db';
 import { and, eq } from 'drizzle-orm';
 import { PROJECT_ACTIONS } from '../../iam';
-import { assertAgentScope } from '../../iam/agent-scope';
 import { db } from '../../shared/db';
 import { readJsonObject } from '../../shared/http-body';
 import { DEFAULT_AGENT_SENTINEL } from '../agents';
@@ -25,7 +24,11 @@ import {
   projectCapabilityAllowed,
 } from '../lib/access';
 import { callerKortixSessionId } from '../../middleware/caller-session';
+import { actorOf } from '../../middleware/actor';
+import { actsAsFullIdentity } from '../../iam/person-credential';
 import { resolveSessionPersonalOwner } from '../lib/personal-resources';
+import { ownSecretsCallerMayAdd } from '../lib/session-own-secrets';
+import { resolveFeatureFlag } from '../../feature-flags/registry';
 import { secretAudienceSubject } from '../lib/secret-audience';
 import { resolveSessionAgentGrant } from '../lib/secret-grant';
 import {
@@ -71,7 +74,6 @@ export async function authorizeScopeRescope({
     projectId,
     PROJECT_ACTIONS.PROJECT_SESSION_STOP,
   );
-  assertAgentScope(c, PROJECT_ACTIONS.PROJECT_SESSION_STOP);
   const visible = await loadVisibleSession(loaded, sessionId, callerKortixSessionId(c), callerKortixSessionId(c));
   if (!visible) return { ok: false, status: 404, body: { error: 'Not found' } };
   // Seeing a session is not permission to re-scope it — same gate as the model
@@ -240,10 +242,28 @@ export async function decideSecretsRescope({
   let narrowedSecrets = false;
   let canReadSecretNames = false;
   if (wantsSecrets) {
+    const requested = (body.secrets ?? null) as string[] | null;
+    // AD97: the session's own person may add their own secrets on top of the
+    // agent's grant; the ceiling widens by those only. Only the person themselves
+    // (a browser sign-in or their unscoped personal token): never a session acting
+    // for them, an app holding their OAuth token, or a key narrowed to a project.
+    const own =
+      callerKortixSessionId(c) || !actsAsFullIdentity(c.get('authType') as string | undefined, await actorOf(c, loaded.row.accountId))
+      ? []
+      : await ownSecretsCallerMayAdd({
+          projectId,
+          sessionId: visible.row.sessionId,
+          accountId: loaded.row.accountId,
+          callerUserId: loaded.userId,
+          pathAccess: resolveFeatureFlag(loaded.row.metadata, 'path_access'),
+          grantEnv: grant?.env,
+          requested,
+        });
     const decided = rescopeSessionSecrets({
       current: visible.row.secretsAllowlist ?? null,
-      requested: (body.secrets ?? null) as string[] | null,
+      requested,
       agentGrantEnv: grant?.env,
+      ownSecrets: own,
     });
     if (!decided.ok) {
       return { ok: false, status: 403, body: { error: decided.message, code: decided.code } };

@@ -133,6 +133,7 @@ test('a decision leaves the card alone in a Slack workspace the project no longe
     resolvedAt: null,
     resultSummary: { chat_card: { platform: 'slack', team_id: TEAM, channel: CHANNEL, ts: '200.0002' } },
     expiresAt: null,
+    createdAt: new Date(),
   };
   await db.delete(chatInstalls).where(eq(chatInstalls.projectId, project.project_id));
   try {

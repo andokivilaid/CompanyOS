@@ -1,8 +1,8 @@
 // IAM V2 routes: account session oversight.
 //
 // One account-level policy: when enabled, account owners and admins can open
-// EVERY session in the account, including members' private ones. Off by
-// default. Any member may READ it (the share dialog discloses it to them);
+// EVERY session and channel in the account, including members' private ones,
+// and every person's own Drive folder (`/Users/<name>`). Off by default. Any member may READ it (the share dialog discloses it to them);
 // only an account OWNER may change it — an admin must not be able to grant
 // themselves read access to everyone's work. Every flip is audit-logged, and
 // every read that only this policy allowed is audited by `loadVisibleSession`.
@@ -12,7 +12,7 @@ import { eq } from 'drizzle-orm';
 import { json, errors, auth } from '../../openapi';
 import { db } from '../../shared/db';
 import { ACCOUNT_ACTIONS, assertAuthorized } from '../../iam';
-import { actorOf } from '../../iam/actor';
+import { actingPrincipal, actorOf, type Actor } from '../../iam/actor';
 import { accountRoleFor } from '../../iam/read-models';
 import { invalidateSessionOversight } from '../../iam/session-oversight';
 import { iamRouter, AccountIdParam } from './app';
@@ -27,8 +27,9 @@ const SessionOversightStatus = z.object({
   can_change: z.boolean(),
 });
 
-async function callerIsOwner(accountId: string, userId: string): Promise<boolean> {
-  return (await accountRoleFor(accountId, userId)) === 'owner';
+async function callerIsOwner(actor: Actor): Promise<boolean> {
+  const principal = actingPrincipal(actor);
+  return principal.type === 'user' && (await accountRoleFor(actor.accountId, principal.id)) === 'owner';
 }
 
 export function registerIamSessionOversightRoutes(): void {
@@ -36,6 +37,9 @@ export function registerIamSessionOversightRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/iam/session-oversight',
+      operationId: 'iam.session_oversight.get',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['iam'],
       summary: 'Get whether account owners and admins can open every session',
       ...auth,
@@ -46,9 +50,9 @@ export function registerIamSessionOversightRoutes(): void {
       },
     }),
     async (c) => {
-      const userId = c.get('userId');
       const accountId = accountIdParam(c);
-      await assertAuthorized(await actorOf(c, accountId), ACCOUNT_ACTIONS.ACCOUNT_READ);
+      const actor = await actorOf(c, accountId);
+      await assertAuthorized(actor, ACCOUNT_ACTIONS.ACCOUNT_READ);
 
       const [row] = await db
         .select({ enabled: accountsView.adminsSeeAllSessions })
@@ -56,7 +60,7 @@ export function registerIamSessionOversightRoutes(): void {
         .where(eq(accountsView.accountId, accountId))
         .limit(1);
       if (!row) return c.json({ error: 'account not found' }, 404);
-      return c.json({ enabled: row.enabled, can_change: await callerIsOwner(accountId, userId) });
+      return c.json({ enabled: row.enabled, can_change: await callerIsOwner(actor) });
     },
   );
 
@@ -64,6 +68,9 @@ export function registerIamSessionOversightRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/iam/session-oversight',
+      operationId: 'iam.session_oversight.update',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['iam'],
       summary: 'Enable or disable owner/admin access to every session (owner only)',
       ...auth,
@@ -80,10 +87,10 @@ export function registerIamSessionOversightRoutes(): void {
       },
     }),
     async (c) => {
-      const userId = c.get('userId');
       const accountId = accountIdParam(c);
-      await assertAuthorized(await actorOf(c, accountId), ACCOUNT_ACTIONS.ACCOUNT_WRITE);
-      if (!(await callerIsOwner(accountId, userId))) {
+      const actor = await actorOf(c, accountId);
+      await assertAuthorized(actor, ACCOUNT_ACTIONS.ACCOUNT_WRITE);
+      if (!(await callerIsOwner(actor))) {
         return c.json(
           {
             error: 'Only an account owner can change who can open every session.',

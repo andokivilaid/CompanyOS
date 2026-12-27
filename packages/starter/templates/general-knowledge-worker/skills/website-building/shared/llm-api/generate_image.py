@@ -30,7 +30,7 @@ SIZES = {
     "4:3": "1536x1024",
     "16:9": "1536x1024",
 }
-DEFAULT_MODEL = os.getenv("IMAGE_MODEL", "gpt-image-1")
+DEFAULT_MODEL = os.getenv("IMAGE_MODEL", "gpt-image-2")
 
 
 async def generate_image(

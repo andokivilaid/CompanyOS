@@ -99,6 +99,7 @@ export function createSSEStream(options: SSEStreamOptions): SSEStream {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let pendingCR = false;
       let currentEvent = 'message';
       let dataLines: string[] = [];
 
@@ -119,28 +120,42 @@ export function createSSEStream(options: SSEStreamOptions): SSEStream {
         else if (field === 'data') dataLines.push(value);
         else if (field === 'id' && !value.includes('\0')) lastEventId = value;
       };
-      // Lines end in CRLF, LF or a lone CR. A chunk may end between CR and LF:
-      // hold a trailing CR back until the next chunk shows whether an LF follows.
-      const consume = (final: boolean) => {
-        let held = '';
-        if (!final && buffer.endsWith('\r')) {
-          held = '\r';
-          buffer = buffer.slice(0, -1);
+      // Lines end in CRLF, LF or a lone CR. Normalize only each incoming chunk and
+      // scan from the previous buffer tail so long lines stay O(N) instead of O(K^2).
+      const consumeChunk = (raw: string, final: boolean) => {
+        if (!raw) return;
+        let chunk = raw;
+        if (pendingCR) {
+          pendingCR = false;
+          if (chunk.charCodeAt(0) === 10) chunk = chunk.slice(1);
         }
-        const lines = buffer.split(/\r\n|\n|\r/);
-        buffer = (lines.pop() ?? '') + held;
-        for (const line of lines) processLine(line);
+        if (!final && chunk.length > 0 && chunk.charCodeAt(chunk.length - 1) === 13) {
+          pendingCR = true;
+        }
+        if (chunk.includes('\r')) {
+          chunk = chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        }
+        const prevLen = buffer.length;
+        if (chunk.length > 0) buffer += chunk;
+        let cursor = 0;
+        let searchFrom = prevLen;
+        while (true) {
+          const nl = buffer.indexOf('\n', searchFrom);
+          if (nl === -1) break;
+          processLine(buffer.slice(cursor, nl));
+          cursor = nl + 1;
+          searchFrom = cursor;
+        }
+        if (cursor > 0) buffer = buffer.slice(cursor);
       };
 
       while (!closed) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        consume(false);
+        consumeChunk(decoder.decode(value, { stream: true }), false);
       }
       if (!closed) {
-        buffer += decoder.decode();
-        consume(true);
+        consumeChunk(decoder.decode(), true);
         // A frame cut off at end of stream is incomplete: the spec discards it.
         onClose?.();
       }

@@ -12,9 +12,20 @@ import { runWithContext } from '../../../lib/request-context';
 const errorLines: Array<{ message: string; context: Record<string, unknown> | undefined }> = [];
 const refunds: string[] = [];
 let authMode: 'kortix-key' | 'own-key' = 'kortix-key';
-
 mock.module('../../../config', () => ({
-  config: { KORTIX_BILLING_INTERNAL_ENABLED: true },
+  config: {
+    KORTIX_BILLING_INTERNAL_ENABLED: true,
+    SERPER_API_KEY: '',
+    SERPER_API_URL: 'https://google.serper.dev',
+  },
+}));
+
+// No account here has the EU data boundary on (integration-web-search-eu.test.ts covers it).
+mock.module('../../../accounts/data-boundary-core', () => ({
+  accountDataBoundary: async () => null,
+  dataBoundaryRefusal: () => ({}),
+  EU_WEB_SEARCH_FROM: '9999-12-31',
+  euWebSearchState: () => 'no_key',
 }));
 
 mock.module('./helpers', () => ({
@@ -44,6 +55,7 @@ mock.module('../../../lib/logger', () => ({
 }));
 
 const { handleProxy } = await import('./handlers');
+const { config } = await import('../../../config');
 
 const originalFetch = globalThis.fetch;
 
@@ -79,6 +91,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  config.SERPER_API_KEY = '';
 });
 
 describe("a provider refusing Kortix's own key (KRTX-3022)", () => {
@@ -140,6 +153,46 @@ describe("a provider refusing Kortix's own key (KRTX-3022)", () => {
     expect(response.status).toBe(432);
     expect(await response.text()).toBe(TAVILY_PLAN_LIMIT);
     expect(errorLines).toHaveLength(0);
+  });
+
+  test('a refusal the web fallback covers is served by Serper and logs no error (KRTX-5993)', async () => {
+    config.SERPER_API_KEY = 'serper-synthetic-key';
+    globalThis.fetch = (async (url: string) => {
+      if (String(url).startsWith('https://api.tavily.com')) {
+        return new Response('{"error":"Insufficient credits"}', {
+          status: 402,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return Response.json({ organic: [{ title: 'Desk tray', link: 'https://example.com', snippet: 'A tray' }] });
+    }) as unknown as typeof fetch;
+
+    const response = await call();
+    const body = (await response.json()) as { results: Array<{ title: string }> };
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-kortix-backend')).toBe('serper');
+    expect(body.results[0].title).toBe('Desk tray');
+    expect(errorLines).toHaveLength(0);
+  });
+
+  test('a refusal the fallback cannot cover stays an error and answers 503 (KRTX-5993)', async () => {
+    config.SERPER_API_KEY = 'serper-synthetic-key';
+    globalThis.fetch = (async (url: string) => {
+      if (String(url).startsWith('https://api.tavily.com')) {
+        return new Response('{"error":"Insufficient credits"}', {
+          status: 402,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{"message":"Unauthorized"}', { status: 401 });
+    }) as unknown as typeof fetch;
+
+    const response = await call();
+
+    expect(response.status).toBe(503);
+    expect(errorLines).toHaveLength(1);
+    expect(errorLines[0].message).toContain("tavily refused Kortix's key: upstream 402");
   });
 
   test("a bad request (400) and a refused target (403) are about the request, and pass through", async () => {

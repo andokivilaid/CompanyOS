@@ -2,16 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
 import {
-  ACCOUNT_SCOPED_SETTINGS_TABS,
-  isSettingsTabAllowed,
-} from '@/features/workspace/settings/settings-panel-body';
-import {
-  DEFAULT_SETTINGS_TAB,
   SETTINGS_TABS,
   resolveSettingsOverlayHref,
   type SettingsTab,
 } from '@kortix/ui/customize/settings/settings-tabs';
-import { STANDALONE_DEFAULT_SETTINGS_TAB } from '@/features/workspace/settings/standalone-settings-route';
+import { isSimpleSettingsPath } from '@kortix/ui/workspace/admin/simple-settings';
 import { getItemsForSurface } from '@/lib/menu-registry';
 import { firstChatMatchesPaletteQuery, sessionMatchesPaletteQuery } from './command-palette';
 import {
@@ -95,56 +90,16 @@ describe('settings tab coverage', () => {
   });
 });
 
-/**
- * The two constants `settings-palette-items.ts` mirrors rather than imports —
- * see that file's header for why (importing either source drags the whole
- * settings tab tree into the command-palette chunk, including on
- * `/accounts/**` where the panel never mounts). The mirror is only safe
- * because these assertions fail the moment it drifts.
- */
-describe('mirrored settings-panel constants', () => {
-  test('PALETTE_ACCOUNT_SCOPED_TABS equals ACCOUNT_SCOPED_SETTINGS_TABS', () => {
-    expect([...PALETTE_ACCOUNT_SCOPED_TABS]).toEqual([...ACCOUNT_SCOPED_SETTINGS_TABS]);
-  });
-
-  test('PALETTE_NO_PROJECT_DEFAULT_TAB equals STANDALONE_DEFAULT_SETTINGS_TAB', () => {
-    expect(PALETTE_NO_PROJECT_DEFAULT_TAB).toBe(STANDALONE_DEFAULT_SETTINGS_TAB);
-    // The two defaults converged when project configuration left the overlay:
-    // `DEFAULT_SETTINGS_TAB` was `general`, a project tab, and is `profile`
-    // now. What still has to hold is that this one renders with no project.
-    expect(ACCOUNT_SCOPED_SETTINGS_TABS).toContain(PALETTE_NO_PROJECT_DEFAULT_TAB);
-    expect(isSettingsTabAllowed(DEFAULT_SETTINGS_TAB, { hasProject: false })).toBe(true);
-  });
-});
-
-/**
- * The palette must not offer a destination that gets filtered away on
- * arrival. `isSettingsTabAllowed` is the panel's own rule; every tab the
- * palette offers is run through it here with the same inputs, so an
- * offered-but-unreachable tab is a test failure rather than a dead click.
- */
-describe('offered tabs survive the panel filter', () => {
-  const allowedParams = (hasProject: boolean) => ({ hasProject });
-
-  test('with a project, every offered tab is allowed', () => {
-    for (const tab of tabsFor(IN_A_PROJECT)) {
-      expect(isSettingsTabAllowed(tab, allowedParams(true))).toBe(true);
-    }
-  });
-
-  test('with NO project, every offered tab is allowed', () => {
-    const offered = tabsFor(NO_PROJECT);
-    expect(offered.length).toBeGreaterThan(0);
-    for (const tab of offered) {
-      expect(isSettingsTabAllowed(tab, allowedParams(false))).toBe(true);
-    }
+describe('what the palette offers', () => {
+  test('the default tab with no project is one that needs none', () => {
+    expect(PALETTE_ACCOUNT_SCOPED_TABS).toContain(PALETTE_NO_PROJECT_DEFAULT_TAB);
   });
 
   test('with NO project, every live tab but Computer is offered — all of them are personal', () => {
     const offered = tabsFor(NO_PROJECT);
     // Computer pairs a machine from a project, so it needs one open.
     expect([...offered].sort()).toEqual(SETTINGS_TABS.filter((tab) => tab !== 'computer').sort());
-    for (const tab of offered) expect(ACCOUNT_SCOPED_SETTINGS_TABS).toContain(tab);
+    for (const tab of offered) expect(PALETTE_ACCOUNT_SCOPED_TABS).toContain(tab);
     // The project configuration tabs specifically — these were the ones the
     // old `Customize · X` entries offered from `/accounts/**`. They are not
     // offered from anywhere in this list now: they are `?section=` values on
@@ -324,14 +279,16 @@ describe('search terms carried across from the removed registry entries', () => 
  * had to go, or every tab would list twice.
  */
 describe('the registry no longer carries palette settings destinations', () => {
-  test('only two commandPalette hrefs still resolve to a settings tab, both deliberate', () => {
+  test('no commandPalette href opens the settings overlay', () => {
     const resolved = paletteItems
+      // The palette always navigates to a workspace's settings page.
+      .filter((item) => !isSimpleSettingsPath(item.href))
       .map((item) => ({ id: item.id, match: resolveSettingsOverlayHref(item.href ?? '') }))
       .filter((entry) => entry.match.opensOverlay);
 
     // Nothing does any more. `nav-accounts` left this list when the account
     // surfaces moved to `/accounts/[id]`; `proj-customize` left it when
-    // project configuration moved to `/workspaces/[id]/admin/general`. Every settings
+    // project configuration moved to `/workspaces/[id]/settings/general`. Every settings
     // destination in the palette is either a derived row (which opens the
     // overlay by tab id, not by href) or a plain navigation.
     expect(resolved.map((entry) => entry.id).sort()).toEqual([]);
@@ -356,7 +313,7 @@ describe('the registry no longer carries palette settings destinations', () => {
     // rail.
     //
     // `proj-config-feature-flags` outlived the other two by a day. It was
-    // still shipping on 2026-09-03 with `href: '/workspaces/{projectId}/admin/general
+    // still shipping on 2026-09-03 with `href: '/workspaces/{projectId}/settings/general
     // ?section=feature-flags'`, so typing "feature flag" offered it under
     // Navigation — above the derived row that works — and selecting it
     // navigated to a deleted route. `menu-registry-destinations.test.ts` now
@@ -413,7 +370,7 @@ describe('the registry no longer carries palette settings destinations', () => {
     // because it is no longer a settings destination.
     // `resolveSettingsOverlayHref` must not claim its href — that is what
     // would re-open the retired overlay tabs.
-    const href = '/workspaces/{projectId}/admin/triggers';
+    const href = '/workspaces/{projectId}/settings/triggers';
     const item = paletteItems.find((entry) => entry.id === 'proj-triggers');
     expect(item?.href).toBe(href);
     expect(item?.kind).toBe('navigate');
@@ -444,7 +401,6 @@ describe('the registry no longer carries palette settings destinations', () => {
   test('every account section is an account row, with no href to navigate to', () => {
     const ids = [
       'account-general',
-      'account-members',
       'account-billing',
       'account-usage',
       'account-groups',
@@ -510,6 +466,23 @@ describe('palette session search', () => {
     expect(sessionMatchesPaletteQuery(session, 'ses_abc')).toBe(true);
     expect(sessionMatchesPaletteQuery(session, 'abc123')).toBe(false);
     expect(sessionMatchesPaletteQuery(session, 'quarterly')).toBe(true);
+  });
+
+  // KRTX-1415: palette rows used `branch_name` (equal to the session id) as the
+  // label of an untitled session and ignored a rename. They now carry the
+  // sidebar's title, so the palette finds a session by the label it shows.
+  test('labels a session like the sidebar: rename first, untitled as "New session"', () => {
+    const untitled = {
+      ...session,
+      session_id: '11111111-2222-3333-4444-555555555555',
+      branch_name: '11111111-2222-3333-4444-555555555555',
+      name: null,
+    };
+    const renamed = { ...session, custom_name: 'Launch plan' };
+
+    expect(sessionMatchesPaletteQuery(untitled, 'new session')).toBe(true);
+    expect(sessionMatchesPaletteQuery(untitled, '2222-3333')).toBe(false);
+    expect(sessionMatchesPaletteQuery(renamed, 'launch plan')).toBe(true);
   });
 });
 

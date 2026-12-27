@@ -107,6 +107,24 @@ describe('updateAgentConfig', () => {
     expect(calls).toHaveLength(0);
   });
 
+  test('a refused save rejects, and reaches the host onError unless the caller shows it', async () => {
+    const onError = mock(() => {});
+    configureKortix({
+      backendUrl: 'http://test.local',
+      getToken: async () => 'token',
+      onError,
+      fetch: async () => Response.json({ error: 'refused' }, { status: 403 }),
+    });
+    try {
+      await expect(updateAgentConfig('project-1', 'support', {}, { showErrors: false })).rejects.toThrow('refused');
+      expect(onError).not.toHaveBeenCalled();
+      await expect(updateAgentConfig('project-1', 'support', {})).rejects.toThrow('refused');
+      expect(onError).toHaveBeenCalledTimes(1);
+    } finally {
+      configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'token' });
+    }
+  });
+
   test('normalizes a deprecated response alias to canonical', async () => {
     nextBody = {
       ok: true,
@@ -226,5 +244,48 @@ describe('the current workspace map', () => {
     calls = [];
     await updateAgentConfig('project-1', 'dev', { workspace: { project_repository: true } as never, connectors: 'all' });
     expect(calls[0]?.body).toEqual({ connectors: 'all' });
+  });
+});
+
+// AD93: `permission` is the old name of `tool_permissions` (same value).
+describe('tool_permissions', () => {
+  const RULES = { bash: { 'git push *': 'ask', '*': 'allow' }, webfetch: 'deny' } as const;
+  const OTHER = { bash: 'deny' } as const;
+
+  test('a read from an API that answers only the old name carries both names', async () => {
+    nextBody = { agent: 'support', block: { behavior: { permission: RULES } } };
+    const { block } = await getAgentConfig('p1', 'support');
+    expect(block?.behavior?.tool_permissions).toEqual(RULES);
+    expect(block?.behavior?.permission).toEqual(RULES);
+  });
+
+  test('a read from an API that answers only the new name carries both names', async () => {
+    nextBody = { agent: 'support', block: { behavior: { tool_permissions: RULES } } };
+    const { block } = await getAgentConfig('p1', 'support');
+    expect(block?.behavior?.tool_permissions).toEqual(RULES);
+    expect(block?.behavior?.permission).toEqual(RULES);
+  });
+
+  test('a write of both names with the same rules sends only `tool_permissions`', async () => {
+    await updateAgentConfig('p1', 'support', { behavior: { tool_permissions: RULES, permission: RULES } });
+    const behavior = calls[0]!.body.behavior as Record<string, unknown>;
+    expect(behavior.tool_permissions).toEqual(RULES);
+    expect(behavior).not.toHaveProperty('permission');
+  });
+
+  test('a write of the old name alone sends it as written: every API version reads it', async () => {
+    // An API built before the rename refuses `tool_permissions` (a strict schema); the current
+    // API reads `permission` and saves `tool_permissions` in the file.
+    await updateAgentConfig('p1', 'support', { behavior: { permission: RULES } });
+    const behavior = calls[0]!.body.behavior as Record<string, unknown>;
+    expect(behavior.permission).toEqual(RULES);
+    expect(behavior).not.toHaveProperty('tool_permissions');
+  });
+
+  test('a write of both names with different rules sends both: the API keeps the one that changed', async () => {
+    await updateAgentConfig('p1', 'support', { behavior: { tool_permissions: OTHER, permission: RULES } });
+    const behavior = calls[0]!.body.behavior as Record<string, unknown>;
+    expect(behavior.tool_permissions).toEqual(OTHER);
+    expect(behavior.permission).toEqual(RULES);
   });
 });

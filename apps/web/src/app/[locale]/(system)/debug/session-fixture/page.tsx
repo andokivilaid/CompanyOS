@@ -23,10 +23,19 @@ import { useEffect, useMemo, useState } from 'react';
 // card, including the connector_get notes block this page exists to show.
 import '@kortix/ui/session/tool/tools/register';
 
-import { QuestionPrompt, SessionTurn, ToolPartRenderer, TurnViewport } from '@kortix/ui/session';
+import {
+  NeedsInputStatus,
+  QuestionPrompt,
+  SessionAccessNotice,
+  SessionPermissionPrompt,
+  SessionTurn,
+  ToolPartRenderer,
+  TurnViewport,
+} from '@kortix/ui/session';
 import { SESSION_TRANSCRIPT_CLASS } from '@kortix/ui/session/thread/session-body';
 import { FOREIGN_TOOL_CALLS } from '@kortix/ui/session/tool/foreign-tool-calls';
 import { SESSION_FIXTURE } from '@kortix/shared/session-fixture';
+import type { SessionAsk } from '@kortix/sdk';
 
 import {
   type FixtureStatusMode,
@@ -41,6 +50,30 @@ const WORKING_TURN_ID = SESSION_FIXTURE.working.userMessageId;
 const PENDING_TURN_IDS = fixturePendingTurnIds();
 const NOOP = () => {};
 const noopAsync = async () => {};
+
+/** A runtime permission ask and a colleague-access ask, for the decision cards. */
+const FIXTURE_PERMISSION = [
+  {
+    id: 'perm-fixture',
+    sessionID: SESSION_ID,
+    permission: 'bash',
+    patterns: ['pnpm --filter api test -- jobs/queue'],
+    metadata: {},
+    always: ['pnpm *'],
+  },
+];
+const FIXTURE_ACCESS_ASK = {
+  id: 'access:fixture',
+  kind: 'access',
+  session_id: SESSION_ID,
+  surface_session_id: SESSION_ID,
+  request_id: 'fixture',
+  title: 'A colleague for "Research" needs connectors slack and github and secret OPENAI_API_KEY',
+  asked_at: '2026-12-07T10:00:00.000Z',
+  expires_at: '2026-12-08T10:00:00.000Z',
+  access: { colleague: 'Research', connectors: ['slack', 'github'], secrets: ['OPENAI_API_KEY'] },
+} as SessionAsk;
+const FIXTURE_CONNECTOR_LOGOS = { github: { domain: 'github.com' } };
 const NO_OUTCOME = {};
 
 function ControlButton({ label, onClick }: { label: string; onClick: () => void }) {
@@ -48,7 +81,7 @@ function ControlButton({ label, onClick }: { label: string; onClick: () => void 
     <button
       type="button"
       onClick={onClick}
-      className="border-border text-muted-foreground hover:text-foreground rounded-md border px-3 py-1.5 text-xs"
+      className="border-border text-muted-foreground hover:text-foreground rounded-lg border px-3 py-1.5 text-xs"
     >
       {label}
     </button>
@@ -58,6 +91,7 @@ function ControlButton({ label, onClick }: { label: string; onClick: () => void 
 export default function SessionFixturePage() {
   const [mode, setMode] = useState<FixtureStatusMode>('busy');
   const [showQuestion, setShowQuestion] = useState(true);
+  const [showDecisions, setShowDecisions] = useState(false);
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } }),
   );
@@ -84,6 +118,10 @@ export default function SessionFixturePage() {
               <ControlButton
                 label={showQuestion ? 'Question: on' : 'Question: off'}
                 onClick={() => setShowQuestion((v) => !v)}
+              />
+              <ControlButton
+                label={showDecisions ? 'Decisions: on' : 'Decisions: off'}
+                onClick={() => setShowDecisions((v) => !v)}
               />
             </div>
           </header>
@@ -145,6 +183,30 @@ export default function SessionFixturePage() {
                 })}
               </div>
             </div>
+            {showDecisions ? (
+              <div className="flex flex-col gap-6 px-4 pt-6" data-testid="decision-cards">
+                <div>
+                <SessionPermissionPrompt
+                  sessionId={SESSION_ID}
+                  permissions={FIXTURE_PERMISSION}
+                  onReply={noopAsync}
+                />
+                </div>
+                <div>
+                  <NeedsInputStatus ask="access" />
+                  <div className="bg-background w-full overflow-hidden rounded-xl border">
+                  <SessionAccessNotice
+                    asks={[FIXTURE_ACCESS_ASK]}
+                    current={null}
+                    deciding={null}
+                    connectorLogos={FIXTURE_CONNECTOR_LOGOS}
+                    onSelect={NOOP}
+                    onDecide={NOOP}
+                  />
+                  </div>
+                </div>
+              </div>
+            ) : null}
             <section className="border-border mt-12 flex flex-col gap-2 border-t px-4 pt-3" data-testid="foreign-tools">
               <p className="text-sm font-medium">Foreign harness tools</p>
               {FOREIGN_TOOL_CALLS.map((call) => (
@@ -155,6 +217,7 @@ export default function SessionFixturePage() {
 
           {showQuestion && question ? (
             <div className="border-border bg-background sticky bottom-0 border-t px-4 py-3">
+              <NeedsInputStatus />
               <QuestionPrompt request={question} onReply={NOOP} onReject={NOOP} />
             </div>
           ) : null}

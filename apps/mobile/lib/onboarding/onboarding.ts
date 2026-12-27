@@ -57,6 +57,21 @@ export function startDestination(
 }
 
 /**
+ * Whether `/new` asks how the person heard about Kortix before it shows the
+ * create screen: once per user, and only someone who came on their own. An
+ * invited person heard about it from a colleague, and a person with a
+ * workspace is past their first run.
+ */
+export function asksHeardFrom(input: {
+  userId: string | null;
+  askedByUser: Readonly<Record<string, true>>;
+  hasWorkspace: boolean;
+  inviteCount: number;
+}): boolean {
+  return !!input.userId && !input.askedByUser[input.userId] && !input.hasWorkspace && input.inviteCount === 0;
+}
+
+/**
  * The account the upgrade screen shows the plan of: the selected account
  * when a project can be created in it (`project.create` verdict), else the
  * first account where one can, else the selected account, else the first

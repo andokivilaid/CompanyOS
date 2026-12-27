@@ -49,7 +49,7 @@ function UseCaseTile({ post }: { post: Post }) {
   return (
     <Link
       href={post.url}
-      className="group outline-ring flex h-full flex-col rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4"
+      className="group outline-ring flex h-full flex-col rounded-md focus-visible:outline-2 focus-visible:outline-offset-4"
     >
       <UseCaseCover post={post} className="aspect-video w-full shrink-0" />
       <span className="text-muted-foreground mt-5 text-xs">{labelOf(teamOf(post), tMarketing)}</span>
@@ -133,7 +133,7 @@ export function UseCasesBrowser({ posts }: { posts: Post[] }) {
         aria-pressed={filter === id}
         onClick={() => setFilter(id)}
         className={cn(
-          'outline-ring duration-normal flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm transition-colors ease-out focus-visible:outline-2',
+          'outline-ring duration-normal flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors ease-out focus-visible:outline-2',
           filter === id
             ? 'bg-muted text-foreground'
             : 'text-muted-foreground hover:text-foreground',
@@ -148,7 +148,7 @@ export function UseCasesBrowser({ posts }: { posts: Post[] }) {
   return (
     <div className="grid grid-cols-1 gap-10 lg:grid-cols-[15rem_1fr] lg:gap-12">
       <aside className="lg:sticky lg:top-24 lg:self-start">
-        <label className="bg-background focus-within:outline-ring flex items-center gap-2 rounded-md border px-3 py-2 focus-within:outline-2">
+        <label className="bg-background focus-within:outline-ring flex items-center gap-2 rounded-lg border px-3 py-2 focus-within:outline-2">
           <MagnifyingGlassIcon weight="fill" className="text-muted-foreground size-4 shrink-0" aria-hidden />
           <input
             type="search"

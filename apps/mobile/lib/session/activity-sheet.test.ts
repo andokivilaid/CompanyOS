@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { toolCallBlock, type ToolPart } from '@kortix/sdk';
+import { toolCallBlock, type ToolCallBlock, type ToolPart } from '@kortix/sdk';
 import { blocksOf } from '@/lib/testing/session-log';
 
 import { burstView } from './activity';
@@ -7,7 +7,9 @@ import {
   activitySheetEntries,
   burstHasPendingPermission,
   ownsBurst,
+  sheetCallIds,
   toolHasDetail,
+  workSheetSteps,
 } from './activity-sheet';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -163,11 +165,24 @@ describe('activitySheetEntries', () => {
     expect(entries.map((e) => (e.kind === 'tool' ? e.failed : null))).toEqual([true, false]);
   });
 
-  test('tool entries carry their block, icon key, and a stable key', () => {
+  test('a failed call carries its error as one line; a call that succeeded carries none', () => {
+    const entries = entriesFor([
+      tool('bash', 'error', { command: 'ls' }),
+      tool('bash', 'completed', { command: 'cat x' }, { output: 'Error: No such file\nmore detail' }),
+      tool('bash', 'completed', { command: 'pwd' }, { output: '/w' }),
+    ]);
+    expect(entries.map((e) => [e.failed, e.error])).toEqual([
+      [true, 'boom'],
+      [true, 'Error: No such file'],
+      [false, undefined],
+    ]);
+  });
+
+  test('tool entries carry their block and a stable key', () => {
     const part = tool('grep', 'completed', { pattern: 'queue' });
     const blocks = blocksOf([part, reasoning('x')]);
     const [entry] = activitySheetEntries(burstView(blocks, false, false));
-    expect(entry).toMatchObject({ kind: 'tool', key: part.id, icon: 'search', openable: true });
+    expect(entry).toMatchObject({ kind: 'tool', key: part.id, openable: true });
     expect(entry?.block).toBe(blocks[0]);
   });
 
@@ -179,5 +194,35 @@ describe('activitySheetEntries', () => {
   test('plumbing never becomes an entry', () => {
     const entries = entriesFor([tool('get_mem', 'completed'), tool('bash', 'completed'), tool('read', 'completed')]);
     expect(entries.map((e) => e.title)).toEqual(['Ran', 'Read']);
+  });
+});
+
+describe('workSheetSteps', () => {
+  test('a settled turn\'s work lists bursts, standalone calls and interim text in call order', () => {
+    const [read, bash, agent] = blocksOf([
+      tool('read', 'completed', { filePath: '/w/a.ts' }),
+      tool('bash', 'completed', { command: 'ls' }),
+      tool('task', 'completed', { description: 'Check docs' }),
+    ]);
+    const steps = workSheetSteps([
+      { kind: 'burst', blocks: [read!] },
+      { kind: 'text', block: { id: 't1', text: '  Now listing the folder.  ' } },
+      { kind: 'text', block: { id: 't2', text: '   ' } },
+      { kind: 'burst', blocks: [bash!] },
+      { kind: 'standalone', block: agent as ToolCallBlock },
+    ]);
+    const entries = activitySheetEntries({ running: false, steps });
+    expect(entries.map((e) => [e.kind, e.title])).toEqual([
+      ['tool', 'Read a.ts'],
+      ['text', 'Now listing the folder.'],
+      ['tool', 'Ran ls'],
+      ['tool', entries[3]!.title],
+    ]);
+    expect(entries[1]).toMatchObject({ openable: false, running: false, failed: false });
+    expect(sheetCallIds(steps)).toEqual([
+      (read as ToolCallBlock).call_id,
+      (bash as ToolCallBlock).call_id,
+      (agent as ToolCallBlock).call_id,
+    ]);
   });
 });

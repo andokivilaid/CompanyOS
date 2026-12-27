@@ -6,6 +6,17 @@ struct ContextMenuAction: Record {
   @Field var title: String = ""
   /// An SF Symbol name.
   @Field var systemImage: String?
+  /// A second line under the title.
+  @Field var subtitle: String?
+  /// Red title and glyph (`UIMenuElement.Attributes.destructive`).
+  @Field var destructive: Bool = false
+  /// Dimmed and not tappable (`UIMenuElement.Attributes.disabled`).
+  @Field var disabled: Bool = false
+  /// A checkmark (`UIMenuElement.State.on`).
+  @Field var checked: Bool = false
+  /// Consecutive actions with the same `section` form one inline group; a
+  /// divider separates two groups.
+  @Field var section: Int = 0
 }
 
 public final class KortixContextMenuModule: Module {

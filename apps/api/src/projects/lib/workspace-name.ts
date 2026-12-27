@@ -9,6 +9,8 @@ import { and, eq } from 'drizzle-orm';
 
 import { db } from '../../shared/db';
 import { commitProjectName, MANIFEST_PROJECT_NAME_KEY } from './manifest-project-name';
+import { heldBodyOf, type ConfigWriterRef } from './config-save';
+import type { HeldChangeAnswer } from '../held-changes';
 import { accountsView, metadataMerge, projectsView, updateAccountRows, updateProjectRowsReturning } from '../../workspaces/rows';
 
 type ProjectRow = typeof projectsView.$inferSelect;
@@ -40,25 +42,32 @@ export async function renameAccountOfSoleProject(project: Pick<ProjectRow, 'proj
 
 export type SoleProjectRenameResult =
   | { ok: true; project: ProjectRow | null }
-  | { ok: false; error: string; code: string; status: 400 | 409 };
+  /** An agent's rename waits for a person (P4.4): nothing was renamed. The route answers `body` alone, with 202. */
+  | { ok: false; held: true; status: 202; body: HeldChangeAnswer }
+  | { ok: false; held?: false; error: string; code: string; status: 400 | 409 | 422 | 503; body?: Record<string, unknown> };
 
 /**
  * Before an account rename: rename the account's only active project. The
  * project name lives in kortix.yaml (`commitProjectName`), so the commit runs
  * first; a refused commit refuses the whole rename, and the two names never
- * drift apart. `project: null` when the account is not one workspace.
+ * drift apart. A held commit renames neither row (`held`). `project: null`
+ * when the account is not one workspace.
  */
-export async function renameSoleProjectOfAccount(accountId: string, name: string): Promise<SoleProjectRenameResult> {
+export async function renameSoleProjectOfAccount(accountId: string, name: string, writer?: ConfigWriterRef): Promise<SoleProjectRenameResult> {
   const sole = await soleActiveProjectOf(accountId);
   if (!sole) return { ok: true, project: null };
   if (sole.name === name) return { ok: true, project: sole };
-  const declared = await commitProjectName(sole, name);
+  const declared = await commitProjectName(sole, name, writer);
   if (!declared.ok) {
+    const held = heldBodyOf(declared);
+    if (held) return { ok: false, held: true, status: 202, body: held };
     return {
       ok: false,
       error: declared.error,
       code: declared.code ?? 'manifest_write_failed',
-      status: declared.status === 400 ? 400 : 409,
+      // A config volume refusal keeps its status (422 a secret, 503 busy); a git one answers 400 or 409, as before.
+      status: declared.body && (declared.status === 422 || declared.status === 503) ? declared.status : declared.status === 400 ? 400 : 409,
+      ...(declared.body ? { body: declared.body } : {}),
     };
   }
   const [row] = await updateProjectRowsReturning(eq(projectsView.projectId, sole.projectId), { name, metadata: metadataMerge({ [MANIFEST_PROJECT_NAME_KEY]: name }), updatedAt: new Date() });

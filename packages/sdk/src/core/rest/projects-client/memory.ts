@@ -1,6 +1,7 @@
 // Memory — `/v1/projects/:id/memory/*` (apps/api/src/projects/routes/project-memory.ts).
 // Memory is the Markdown files of the project's Drive. A layer is one folder:
-// the project's Company memory (key `company`, `/Company/Memory`), one
+// workspace memory (key `company`: the project folder's `/Project/Memory`,
+// flag `config_volume` on; 404 with it off), one
 // channel's (key = the space id, `/Company/Channels/<slug>/Memory`) or one
 // DM's (key = the space id: the owner's `/Users/<person>/Memory`, its agent
 // folder `Memory/<agent>` first), or the caller's My Kortix memory (key
@@ -346,13 +347,16 @@ export type WorkspaceMemorySearchInput = ProjectMemorySearchInput;
 export interface SessionMemoryUsageLayer {
   layer_key: ProjectMemoryLayerKey;
   scope: ProjectMemoryLayerScope;
+  store?: { kind: MemoryStore; agent: string | null };
   name: string;
-  pages: { page_id: string; type: ProjectMemoryPageType; title: string }[];
+  pages: { page_id: string; name?: string; path?: string; type: ProjectMemoryPageType; title: string }[];
 }
 
 /** What `getSessionMemoryUsage` resolves. */
 export interface SessionMemoryUsage {
-  /** When the thread's first turn listed the pages; null before the first turn. */
+  /** `reads` accumulates page opens over turns; absent on the legacy first-turn list. */
+  mode?: 'reads';
+  /** First recorded page open in v2, or first listed turn in v1; null before either. */
   loaded_at: string | null;
   layers: SessionMemoryUsageLayer[];
 }
@@ -482,4 +486,93 @@ export const searchProjectMemory = searchWorkspaceMemory;
  */
 export async function getSessionMemoryUsage(projectId: string, sessionId: string): Promise<SessionMemoryUsage> {
   return unwrap(await backendApi.get<SessionMemoryUsage>(`/workspaces/${projectId}/sessions/${sessionId}/memory-usage`, quiet));
+}
+
+/** A wiki, an agent's shared playbook, or the caller's personal memory. */
+export type MemoryStore = 'workspace' | 'agent' | 'me';
+export const MEMORY_STORE_TYPES = {
+  workspace: ['company', 'person', 'customer', 'decision', 'playbook', 'workstream', 'reference', 'note'],
+  agent: ['playbook', 'gotcha', 'note'],
+  me: ['profile', 'preferences', 'feedback', 'work', 'note'],
+} as const;
+export type MemoryStorePageType = (typeof MEMORY_STORE_TYPES)[MemoryStore][number];
+export type MemoryStoreSource = { session: string; message?: string } | { url: string };
+export interface MemoryStoreEntry {
+  name: string;
+  title: string;
+  description: string;
+  type: MemoryStorePageType;
+  pin: boolean;
+  status: 'current' | 'superseded';
+  superseded_by?: string;
+  updated_by: string | null;
+  updated_at: string;
+  path: string;
+}
+export interface MemoryStorePage extends MemoryStoreEntry {
+  body: string;
+  etag: string | null;
+  sources: MemoryStoreSource[];
+}
+export interface MemoryStoreIndex {
+  entries: MemoryStoreEntry[];
+  can_write: boolean;
+  folder: string;
+  truncated: boolean;
+}
+export interface MemoryStorePageInput {
+  description: string;
+  type: MemoryStorePageType;
+  body: string;
+  title?: string;
+  pin?: boolean;
+  status?: MemoryStoreEntry['status'];
+  superseded_by?: string;
+  sources?: MemoryStoreSource[];
+  etag?: string;
+  folder?: string;
+}
+export interface MemoryStoreSearchResult {
+  hits: (MemoryStoreEntry & { store: MemoryStore; agent: string | null; snippet: string })[];
+}
+
+const storePath = (workspaceId: string, store: MemoryStore | 'all') => `${memory(workspaceId)}/stores/${store}`;
+const storePage = (workspaceId: string, store: MemoryStore, name: string) => `${storePath(workspaceId, store)}/pages/${encodeURIComponent(name)}`;
+
+/** List the visible pages of a memory store. An agent may omit its own name. */
+export async function listMemoryStore(workspaceId: string, store: MemoryStore, agent?: string): Promise<MemoryStoreIndex> {
+  return unwrap(await backendApi.get<MemoryStoreIndex>(`${storePath(workspaceId, store)}${appendQuery({ agent })}`, quiet));
+}
+
+/** Read one page by slug. */
+export async function getMemoryStorePage(workspaceId: string, store: MemoryStore, name: string, agent?: string): Promise<MemoryStorePage> {
+  return unwrap(await backendApi.get<MemoryStorePage>(`${storePage(workspaceId, store, name)}${appendQuery({ agent })}`, quiet));
+}
+
+/** Replace one page, or create it. Set `input.etag` to reject a stale edit. */
+export async function saveMemoryStorePage(workspaceId: string, store: MemoryStore, name: string, input: MemoryStorePageInput, agent?: string): Promise<MemoryStorePage> {
+  return unwrap(await backendApi.put<MemoryStorePage>(`${storePage(workspaceId, store, name)}${appendQuery({ agent })}`, input, quiet));
+}
+
+/** Delete one page. Pass the ETag from the page view to reject a stale edit. */
+export async function deleteMemoryStorePage(workspaceId: string, store: MemoryStore, name: string, agent?: string, etag?: string): Promise<{ ok: true; name: string }> {
+  return unwrap(await backendApi.delete<{ ok: true; name: string }>(`${storePage(workspaceId, store, name)}${appendQuery({ agent, etag })}`, quiet));
+}
+
+/** Read the Drive history of one page. */
+export async function listMemoryStorePageHistory(workspaceId: string, store: MemoryStore, name: string, agent?: string): Promise<WorkspaceMemoryVersionList> {
+  return unwrap(await backendApi.get<WorkspaceMemoryVersionList>(`${storePage(workspaceId, store, name)}/history${appendQuery({ agent })}`, quiet));
+}
+
+/** Search one memory store or all stores the caller can read. */
+export async function searchMemoryStore(workspaceId: string, store: MemoryStore | 'all', q: string, agent?: string): Promise<MemoryStoreSearchResult> {
+  return unwrap(await backendApi.get<MemoryStoreSearchResult>(`${storePath(workspaceId, store)}/search${appendQuery({ q, agent })}`, quiet));
+}
+
+/** Preview or copy legacy pages into the caller's personal store. */
+export async function migrateMemoryStore(workspaceId: string, apply = false): Promise<{
+  dry_run: boolean; scanned: number;
+  pages: { source: string; destination: string | null; sha256: string; outcome: 'copy' | 'copied' | 'already_copied' | 'full' | 'conflict' }[];
+}> {
+  return unwrap(await backendApi.post(`${storePath(workspaceId, 'me')}/migrate${appendQuery({ apply: String(apply) })}`, undefined, quiet));
 }

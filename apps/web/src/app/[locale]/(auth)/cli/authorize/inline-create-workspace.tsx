@@ -9,6 +9,7 @@ import { Button } from '@kortix/ui/button';
 import { Input } from '@kortix/ui/input';
 import Loading from '@kortix/ui/loading';
 import { FieldError, FieldLabel } from '@kortix/ui/internal/auth/auth-primitives';
+import { useAuth } from '@/features/providers/auth-provider';
 import { INITIAL_FORM_STATE, isSubmittable } from '@kortix/ui/workspace/new/new-workspace-form';
 import { useCreateWorkspace } from '@kortix/ui/workspace/new/use-create-workspace';
 import {
@@ -26,13 +27,16 @@ import {
  * callback is called and no device code is approved here. The page's query
  * (callback, state, label, user_code) is never touched, so a failure or a
  * cancel leaves the sign-in where it was.
+ *
+ * "More options" always reaches Advanced on `/workspaces/new`, the same
+ * rule as the `/workspaces` chooser.
  */
 export function InlineCreateWorkspace({
   moreOptionsHref,
   onCreated,
   onCancel,
 }: {
-  /** `/workspaces/new` with a `returnUrl` back to this sign-in: the icon and the repository source. */
+  /** `/workspaces/new` with a `returnUrl` back to this sign-in: the GitHub choice where managed git is missing. */
   moreOptionsHref: string;
   onCreated: (project: KortixProject) => void;
   /** Absent when creating is the only way forward (no workspace yet). */
@@ -42,9 +46,10 @@ export function InlineCreateWorkspace({
   const tChooser = useTranslations('workspaces.chooser');
   const tNew = useTranslations('newWorkspace');
   const tCommon = useTranslations('common');
-  // A random name is safe in the initializer here: the page renders this form
-  // only after the session loads, never on the server.
-  const [name, setName] = useState(suggestWorkspaceName);
+  // The owner's name is known in the initializer here: the page renders this
+  // form only after the session loads, never on the server.
+  const { user } = useAuth();
+  const [name, setName] = useState(() => suggestWorkspaceName(user?.user_metadata));
   const [touched, setTouched] = useState(false);
   const { create, status, error, retry, canRetry } = useCreateWorkspace({
     enterProject: (_projectId, project) => onCreated(project),
@@ -73,7 +78,7 @@ export function InlineCreateWorkspace({
       <FieldLabel htmlFor="cli-workspace-name">{tNew('name.label')}</FieldLabel>
       <Input
         id="cli-workspace-name"
-        size="md"
+        size="lg"
         autoComplete="off"
         autoCapitalize="none"
         autoCorrect="off"
@@ -104,7 +109,6 @@ export function InlineCreateWorkspace({
             <Button
               type="button"
               variant="ghost"
-              size="sm"
               className="text-muted-foreground hover:text-foreground"
               onClick={retry}
             >
@@ -114,7 +118,7 @@ export function InlineCreateWorkspace({
         </div>
       ) : null}
       {creating ? null : (
-        <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-foreground self-center">
+        <Button asChild variant="ghost" className="text-muted-foreground hover:text-foreground self-center">
           <Link href={moreOptionsHref}>{tChooser('moreOptions')}</Link>
         </Button>
       )}

@@ -22,20 +22,42 @@ export function isAttachmentPartRef(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith(ATTACHMENT_PART_REF_PREFIX);
 }
 
+/** Where {@link fetchAttachmentPart} reads a part from, and how to cancel it. */
+export interface FetchAttachmentPartOptions {
+  /**
+   * The runtime base of the session that owns the part, such as
+   * `${backendUrl}/p/<external_id>/8000`. Default: the active runtime. Pass it
+   * for a part of any other session, for example a sub-agent in a side panel.
+   */
+  baseUrl?: string;
+  /** Cancels the read. */
+  signal?: AbortSignal;
+}
+
 /**
  * The bytes of one attachment part, as a Blob carrying the part's mime type.
  *
- * Throws when no runtime is bound yet (the caller shows its loading state and
- * retries on the next render, the way every sandbox read does) or when the
- * daemon answers anything but 200.
+ * Throws when the reference is not a part path or leaves the part endpoint,
+ * when no runtime is bound yet and no `baseUrl` is given (the caller shows its
+ * loading state and retries on the next render, the way every sandbox read
+ * does), or when the daemon answers anything but 200.
  */
-export async function fetchAttachmentPart(ref: string): Promise<Blob> {
+export async function fetchAttachmentPart(ref: string, options: FetchAttachmentPartOptions = {}): Promise<Blob> {
   if (!isAttachmentPartRef(ref)) {
     throw new Error(`not an attachment part reference: ${ref}`);
   }
-  const base = getActiveRuntimeUrl();
+  const raw = options.baseUrl ?? getActiveRuntimeUrl() ?? '';
+  // Trailing slashes off, in one pass (a regex here backtracks on a long run of them).
+  let end = raw.length;
+  while (end > 0 && raw[end - 1] === '/') end--;
+  const base = raw.slice(0, end);
   if (!base) throw new Error('runtime url not bound');
-  const res = await authenticatedFetch(`${base}${ref}`);
+  // A `..` segment would leave the part endpoint once the URL is resolved.
+  const url = new URL(`${base}${ref}`);
+  if (!url.href.startsWith(`${base}${ATTACHMENT_PART_REF_PREFIX}`)) {
+    throw new Error(`not an attachment part reference: ${ref}`);
+  }
+  const res = await authenticatedFetch(url.href, { signal: options.signal });
   if (!res.ok) throw new Error(`attachment part fetch failed: ${res.status}`);
   return res.blob();
 }

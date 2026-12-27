@@ -2,17 +2,14 @@
 // injected as `allowed` + `isEnabled` — so it unit-tests without env/DB and stays
 // importable in isolation. Used by createProjectSession (projects/lib/sessions.ts).
 
-import { isDeprecatedProvider } from '../../platform/providers/deprecated';
-
 /**
  * Resolve the sandbox provider for a new session. Precedence:
- *   1. explicit request (`body.provider`) — validated against ALLOWED, 400 on miss
- *      (a deprecated provider never gets here: session create refuses it first);
+ *   1. explicit request (`body.provider`) — validated against ALLOWED, 400 on miss;
  *   2. the per-project pin (`metadata.default_sandbox_provider`) — used only if
  *      still ENABLED (allowed + API key present). This intentionally bypasses the
  *      distribution WEIGHTS, so a project can be pinned to e.g. platinum even when
- *      platinum's weight is 0. A stale/disabled pin or a deprecated (Daytona) pin
- *      is silently ignored, never a hard create failure;
+ *      platinum's weight is 0. A stale/disabled pin or a pin to a removed provider
+ *      (Daytona: never enabled) is silently ignored, never a hard create failure;
  *   3. `{ fallback: true }` → the caller runs the weighted balancer (selectProvider()).
  */
 export function resolveSessionProvider(opts: {
@@ -25,7 +22,7 @@ export function resolveSessionProvider(opts: {
     if (!opts.allowed.includes(opts.requested)) return { badRequest: opts.requested };
     return { provider: opts.requested };
   }
-  if (opts.projectPin && !isDeprecatedProvider(opts.projectPin) && opts.isEnabled(opts.projectPin)) {
+  if (opts.projectPin && opts.isEnabled(opts.projectPin)) {
     return { provider: opts.projectPin };
   }
   return { fallback: true };
@@ -69,4 +66,37 @@ export function nextFailoverProvider(input: {
 }): string | null {
   if (input.providerLocked || input.fallbackAttempted || !input.fallbackEnabled) return null;
   return input.allowed.find((p) => p !== input.current) ?? null;
+}
+
+/** The only sandbox provider that runs inside the EU (its home region). */
+export const EU_BOUNDARY_SANDBOX_PROVIDER = 'platinum';
+
+/**
+ * The provider of a new session whose account keeps its data in the EU
+ * (accounts/data-boundary.ts). Platinum only, and locked: no failover can
+ * hand the session to a provider outside the EU. Refused when the request or
+ * an enabled project pin names another provider, or when Platinum is not
+ * enabled on this deployment.
+ */
+export function euBoundarySessionProvider(
+  picked: ReturnType<typeof resolveSessionProvider>,
+  isEnabled: (provider: string) => boolean,
+): { provider: typeof EU_BOUNDARY_SANDBOX_PROVIDER } | { refused: true } {
+  if ('provider' in picked && picked.provider !== EU_BOUNDARY_SANDBOX_PROVIDER) return { refused: true };
+  if (!isEnabled(EU_BOUNDARY_SANDBOX_PROVIDER)) return { refused: true };
+  return { provider: EU_BOUNDARY_SANDBOX_PROVIDER };
+}
+
+/**
+ * Why a box of an EU-boundary account may not be created on `provider` in
+ * `location` (undefined = the home region, which is the EU), or null when it
+ * may. The backstop in `provisionSessionSandbox`.
+ */
+export function euBoundarySandboxRefusal(input: {
+  provider: string;
+  location: string | undefined;
+}): 'sandbox_provider' | 'sandbox_region' | null {
+  if (input.provider !== EU_BOUNDARY_SANDBOX_PROVIDER) return 'sandbox_provider';
+  if (input.location !== undefined) return 'sandbox_region';
+  return null;
 }

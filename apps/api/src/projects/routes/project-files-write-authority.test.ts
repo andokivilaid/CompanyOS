@@ -18,13 +18,18 @@ mock.module('../lib/access', () => ({ ...access,
 const view = await import('../lib/project-read-view');
 mock.module('../lib/project-read-view', () => ({ ...view, projectReadView: async () => ({ refsVisible: async () => true }) }));
 const resources = await import('../lib/project-resources');
-mock.module('../lib/project-resources', () => ({ ...resources, resourceDenierForRequest: async () => ({ isDenied: (path: string) => path === deniedPath }) }));
+mock.module('../lib/project-resources', () => ({ ...resources, resourceDenierAtRef: async () => ({ isDenied: (path: string) => path === deniedPath }) }));
 const git = await import('../lib/git');
 mock.module('../lib/git', () => ({ ...git, withProjectGitAuth: async () => ({}) }));
 const branches = await import('../git/branches');
 mock.module('../git/branches', () => ({ ...branches, remoteBranchExists: async () => true }));
+// The default branch's grant ceiling reads the manifests at one tip; the commit lands on that tip only.
+const checkedTip = 'c'.repeat(40);
+let expectedCommit: string | undefined;
+const saveGrants = await import('../config-source/file-save-grants');
+mock.module('../config-source/file-save-grants', () => ({ ...saveGrants, assertFileSaveGivesNoGrant: async () => checkedTip }));
 const writer = await import('../git/commit-writer');
-mock.module('../git/commit-writer', () => ({ ...writer, commitFileToBranch: async (_project: unknown, options: { path: string }) => { committedPath = options.path; commits++; return { commitSha: 'a'.repeat(40) }; } }));
+mock.module('../git/commit-writer', () => ({ ...writer, commitFileToBranch: async (_project: unknown, options: { path: string; expectedCommit?: string }) => { committedPath = options.path; expectedCommit = options.expectedCommit; commits++; return { commitSha: 'a'.repeat(40) }; } }));
 const { projectsApp } = await import('../lib/app');
 (await import('./project-files')).registerProjectFilesRoutes();
 async function write(ref: string, path = 'kortix.yaml') {
@@ -37,11 +42,13 @@ test('session credentials cannot commit to default or sibling branches', async (
   expect((await write('colleague')).status).toBe(403);
   expect(commits).toBe(0);
 });
-test('session own branch and human default branch remain writable', async () => {
+test('session own branch and human default branch remain writable; the default branch commits on the tip its grant check read', async () => {
   caller = sessionId; commits = 0;
   expect((await write(sessionId)).status).toBe(200);
+  expect(expectedCommit).toBeUndefined();
   caller = null;
   expect((await write('main')).status).toBe(200);
+  expect(expectedCommit).toBe(checkedTip);
   expect(commits).toBe(2);
 });
 

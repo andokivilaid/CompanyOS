@@ -1,6 +1,8 @@
 /** Server-side `kortix.yaml` manifest validation. */
 import { auth, boundedIssues, errors, json, lenientBody } from '../../openapi';
 import { createRoute, z } from '@hono/zod-openapi';
+import type { ManifestIssue } from '@kortix/manifest-schema';
+import { resolveFeatureFlag } from '../../feature-flags/registry';
 import { loadProjectForUser } from '../lib/access';
 import { projectsApp } from '../lib/app';
 import { readJsonObject } from '../../shared/http-body';
@@ -23,6 +25,9 @@ export function registerManifestValidationRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/manifest/validate',
+      operationId: 'manifest.validate',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['projects'],
       summary: 'Validate a project kortix.yaml manifest',
       ...auth,
@@ -37,7 +42,7 @@ export function registerManifestValidationRoutes(): void {
           ...errors(400, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -48,7 +53,7 @@ export function registerManifestValidationRoutes(): void {
       return c.json({ error: 'Missing `raw` (manifest string) in body.' }, 400);
     }
 
-    const { convertLegacyManifest, legacyFormatOf, locateIssues, validateManifest } = await import('@kortix/manifest-schema');
+    const { convertLegacyManifest, kortixPermissionsKeyIssues, legacyFormatOf, locateIssues, validateManifest } = await import('@kortix/manifest-schema');
     const verdict = validateManifest(raw);
     // A legacy format (`kortix_version: 2`) runs converted: validate what runs. The text has no repo files beside it.
     const from = legacyFormatOf(verdict.parsed);
@@ -56,6 +61,15 @@ export function registerManifestValidationRoutes(): void {
       const converted = validateManifest(convertLegacyManifest(verdict.parsed, from, 'kortix.yaml', { paths: [], read: () => null }).raw).issues;
       locateIssues(raw, converted);
       verdict.issues.push(...converted);
+    }
+    // A seeded Drive-style workspace: an agent list that adds a config path action opens no path; say so (A2.3).
+    const { seededPermissionWarnings } = await import('../path-access-seed');
+    const warnings: ManifestIssue[] = await seededPermissionWarnings(loaded.row, raw);
+    // With Drive-style access an agent's Kortix permissions are kortix rules (AD95): the older key there is a warning.
+    if (resolveFeatureFlag(loaded.row.metadata, 'path_access') && verdict.parsed) warnings.push(...kortixPermissionsKeyIssues(verdict.parsed.agents, 'agents'));
+    if (warnings.length) {
+      locateIssues(raw, warnings);
+      verdict.issues.push(...warnings);
     }
     const valid = !verdict.issues.some((issue) => issue.severity === 'error');
     return c.json({

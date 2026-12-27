@@ -4,13 +4,13 @@
  * 2026-11-10: onboarding was 13 hand-run steps; one run of these commands now
  * makes kortix.yaml real and says exactly what a person still has to do.
  */
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT_ID = '00000000-0000-4000-a000-000000000901';
 const ACCOUNT_ID = '00000000-0000-4000-a000-000000000902';
 const BASE = `/v1/workspaces/${PROJECT_ID}`;
@@ -80,6 +80,10 @@ process.stderr.write('fake gh: unhandled ' + args.join(' ')); process.exit(2);
 let root = '';
 let repoDir = '';
 let server: ReturnType<typeof Bun.serve> | null = null;
+let setupRead: ((path: string) => Response | undefined) | undefined;
+let doctorSeen = false;
+let setupStarted = 0;
+let setupPolls = 0;
 let hits: Array<{ method: string; path: string; body: Record<string, unknown> | null }> = [];
 /** Server-side state the fake API serves. */
 let api: {
@@ -99,7 +103,7 @@ function git(args: string[], cwd: string) {
   return r.stdout;
 }
 
-async function runCli(args: string[]) {
+async function runCli(args: string[], overrides: Record<string, string | undefined> = {}) {
   const binDir = join(root, 'bin');
   const env: Record<string, string | undefined> = {
     ...process.env,
@@ -116,7 +120,8 @@ async function runCli(args: string[]) {
     KORTIX_ONBOARD_POLL_MS: '50',
   };
   for (const key of ['KORTIX_API_URL', 'KORTIX_TOKEN', 'KORTIX_CLI_TOKEN', 'KORTIX_PROJECT_ID', 'GH_TOKEN', 'GITHUB_TOKEN']) delete env[key];
-  const child = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd: repoDir, env, stdout: 'pipe', stderr: 'pipe' });
+  Object.assign(env, overrides);
+  const child = Bun.spawn({ cmd: [...cliCommand, ...args], cwd: repoDir, env, stdout: 'pipe', stderr: 'pipe' });
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { code, stdout, stderr };
 }
@@ -132,6 +137,10 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'kortix-onboard-'));
   repoDir = join(root, 'repo');
   hits = [];
+  setupRead = undefined;
+  doctorSeen = false;
+  setupStarted = 0;
+  setupPolls = 0;
   api = { secrets: new Map(), triggers: ['issues-labeled', 'nightly'], slackInstalled: false, connectorState: 'needs_account', connectorsSynced: true, ready: true, buildStarted: false };
 
   mkdirSync(join(root, 'bin'));
@@ -145,6 +154,16 @@ beforeEach(() => {
       const path = url.pathname;
       const body = request.method === 'POST' ? ((await request.json().catch(() => null)) as Record<string, unknown> | null) : null;
       hits.push({ method: request.method, path, body });
+      if (doctorSeen && request.method === 'GET') {
+        expect(request.headers.get('authorization')).toBe('Bearer token-onboard-test');
+        if (path === `${BASE}/secrets`) {
+          if (!setupStarted) setupStarted = performance.now();
+          setupPolls += 1;
+        }
+        const response = setupRead?.(path);
+        if (response) return response;
+      }
+      if (path === `${BASE}/model-picker`) doctorSeen = true;
       const origin = `http://127.0.0.1:${server!.port}`;
       if (path === `${BASE}/secrets` && request.method === 'GET') {
         return Response.json({ items: [...api.secrets.keys()].map((name) => ({ name, configured: true })), required: [], optional: [] });
@@ -410,3 +429,135 @@ test('doctor --loops --fix: a missing webhook rotates its secret and creates the
   expect(posts(`${BASE}/sandbox-templates/tpl-dev/build`)).toHaveLength(1);
   expect(fixed.stdout + fixed.stderr).not.toContain(rotated);
 }, 60_000);
+
+// These tests intentionally use a real clock: the contract is a CLI process
+// canceling a real HTTP body, not an imported polling helper or a fake timer.
+const WAIT = [...ONBOARD, '--wait', '--wait-timeout', '0.28'];
+
+function expectWaiting(run: Awaited<ReturnType<typeof runCli>>) {
+  expect(run.code).toBe(4);
+  const out = JSON.parse(run.stdout);
+  expect(out.user_actions.map((a: { kind: string }) => a.kind).sort()).toEqual(['connector_sign_in', 'secret_request', 'slack_install']);
+  expect(out.setup_url).toBe(SETUP_URL);
+  expect(out.doctor.ready).toBe(false);
+  expect(out.next).not.toContain('Ready.');
+  expect(posts(`${BASE}/secret-requests`)).toHaveLength(1);
+  expect(posts(`${EX}/connectors/tickets/connect`)).toHaveLength(1);
+  expect(run.stderr.match(/validate {2,}/g)).toHaveLength(1);
+  return out;
+}
+
+test('--wait deadline: default 5s cadence cannot start a second poll after 0.28s', async () => {
+  const run = await runCli(WAIT, { KORTIX_ONBOARD_POLL_MS: undefined });
+  expectWaiting(run);
+  const elapsed = performance.now() - setupStarted;
+  console.log(`default cadence: ${elapsed.toFixed(1)}ms from first setup read to exit`);
+  expect(elapsed).toBeGreaterThanOrEqual(200);
+  expect(elapsed).toBeLessThan(800);
+  expect(setupPolls).toBe(1);
+}, 15_000);
+
+for (const path of [`${BASE}/secrets`, `${BASE}/channels/slack/installation`, `${EX}/connectors`]) {
+  for (const poll of [1, 2]) {
+    test(`--wait deadline: abort ${path} body on poll ${poll}, without repeating writes`, async () => {
+      let canceled = false;
+      let release: ReturnType<typeof setTimeout> | undefined;
+      setupRead = (readPath) => {
+        if (readPath !== path || setupPolls !== poll) return;
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(' '));
+            release = setTimeout(() => {
+              // A late all-ready reply must never trigger the finishing pass.
+              controller.enqueue(new TextEncoder().encode(JSON.stringify(path === `${BASE}/secrets` ? { items: [] } : path === `${EX}/connectors` ? { connectors: [] } : null)));
+              controller.close();
+            }, 1200);
+          },
+          cancel() { canceled = true; clearTimeout(release); },
+        }), { headers: { 'content-type': 'application/json' } });
+      };
+      try {
+        const run = await runCli(WAIT);
+        const out = expectWaiting(run);
+        const elapsed = performance.now() - setupStarted;
+        console.log(`stalled ${path} body poll ${poll}: ${elapsed.toFixed(1)}ms; canceled=${canceled}`);
+        expect(elapsed).toBeLessThan(800);
+        expect(canceled).toBe(true);
+        expect(setupPolls).toBe(poll);
+        expect(out.next).toContain(poll === 1 ? 'could not be confirmed' : 'PERSON_KEY, Slack, tickets');
+      } finally { clearTimeout(release); }
+    }, 15_000);
+  }
+}
+
+test('--wait deadline: zero budget makes no setup poll and preserves unknown readiness', async () => {
+  const run = await runCli([...ONBOARD, '--wait', '--wait-timeout', '0']);
+  const out = expectWaiting(run);
+  expect(setupPolls).toBe(0);
+  expect(out.next).toContain('could not be confirmed');
+});
+
+test('--wait preserves the initial typed non-timeout error', async () => {
+  setupRead = (path) => path === `${BASE}/secrets` ? Response.json({ error: 'synthetic setup refusal' }, { status: 403 }) : undefined;
+  const run = await runCli(WAIT);
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain('synthetic setup refusal');
+  expect(posts(`${BASE}/secret-requests`)).toHaveLength(1);
+});
+
+test('--wait keeps the last pending list when a later read fails before the deadline', async () => {
+  setupRead = (path) => path === `${BASE}/secrets` && setupPolls > 1 ? Response.json({ error: 'synthetic setup refusal' }, { status: 403 }) : undefined;
+  const out = expectWaiting(await runCli(WAIT));
+  expect(setupPolls).toBeGreaterThan(1);
+  expect(out.next).toContain('PERSON_KEY, Slack, tickets');
+});
+
+test('--wait already ready: no polling or repeated write phases', async () => {
+  await runCli(ONBOARD);
+  api.slackInstalled = true;
+  api.connectorState = 'connected';
+  api.secrets.set('PERSON_KEY', 'synthetic-person-key');
+  hits = [];
+  doctorSeen = false;
+  const run = await runCli([...ONBOARD.filter((arg) => arg !== '--channels' && arg !== 'eng,#secret-room'), '--wait', '--wait-timeout', '0']);
+  expect(run.code).toBe(0);
+  expect(JSON.parse(run.stdout).doctor.ready).toBe(true);
+  expect(setupPolls).toBe(0);
+  expect(hits.filter((hit) => hit.method === 'POST')).toHaveLength(0);
+});
+
+test('--wait deadline: a late all-ready reply cannot start the finishing pass', async () => {
+  let canceled = false;
+  let release: ReturnType<typeof setTimeout> | undefined;
+  setupRead = (path) => {
+    if (path === `${BASE}/secrets`) return Response.json({ items: ['LOCAL_TOKEN', 'PERSON_KEY'].map((name) => ({ name, configured: true })) });
+    if (path === `${BASE}/channels/slack/installation`) return Response.json({ installed: true });
+    if (path !== `${EX}/connectors`) return;
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"connectors":'));
+        release = setTimeout(() => { controller.enqueue(new TextEncoder().encode('[]}')); controller.close(); }, 1200);
+      },
+      cancel() { canceled = true; clearTimeout(release); },
+    }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const out = expectWaiting(await runCli(WAIT));
+    expect(out.next).toContain('could not be confirmed');
+    expect(canceled).toBe(true);
+    expect(setupPolls).toBe(1);
+  } finally { clearTimeout(release); }
+});
+
+test('--wait uses the linked host credential rather than an ambient token', async () => {
+  const run = await runCli(WAIT, { KORTIX_TOKEN: 'synthetic-other-token', KORTIX_API_URL: 'http://127.0.0.1:1' });
+  expect(run.code).toBe(4);
+  expect(JSON.parse(run.stdout).next).toContain('PERSON_KEY');
+  expect(setupPolls).toBeGreaterThan(0);
+});
+
+test('--wait preserves the fail-safe Slack error as a pending step', async () => {
+  setupRead = (path) => path === `${BASE}/channels/slack/installation` ? Response.json({ error: 'synthetic Slack refusal' }, { status: 403 }) : undefined;
+  const out = expectWaiting(await runCli(WAIT));
+  expect(out.next).toContain('PERSON_KEY, Slack, tickets');
+});

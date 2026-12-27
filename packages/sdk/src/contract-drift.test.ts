@@ -21,6 +21,8 @@ import type * as SL from '../../api-contract/src/session-log';
 import type * as MA from '../../api-contract/src/multi-agent';
 import type * as TC from '../../api-contract/src/kortix-tool-card';
 import type * as RR from '../../api-contract/src/runtime-relay';
+import type * as CL from '../../api-contract/src/computer-link';
+import type { SessionComputerStatus, SessionComputerUnavailableReason } from './core/session/computer-status';
 import type { RuntimeCapability, RuntimeThreadStatus } from './index';
 import type { SessionWorkingVerdict } from './core/session/working-server';
 import type {
@@ -35,9 +37,30 @@ import type {
   WorkflowRunMetadata,
 } from './core/rest/projects-client/multi-agent';
 import type { SessionLogPage } from './core/session-log/source';
-import type { KortixAccount } from './core/rest/projects-client/accounts';
+import type { AccountInviteDescribeRedacted, KortixAccount } from './core/rest/projects-client/accounts';
+import type { RoleAssignment } from './core/rest/projects-client/assignments';
 import type { ChangeRequest } from './core/rest/projects-client/change-requests';
-import type { KortixProject } from './core/rest/projects-client/projects';
+import type { ConfigExportRunResult, ConfigExportState } from './core/rest/projects-client/config-export';
+import type { GitSyncRunResult, GitSyncState } from './core/rest/projects-client/git-sync';
+import type {
+  ConfigChangeInput,
+  ConfigChangeApplied,
+  ConfigChangeHeld,
+  ConfigChangeResult,
+  ConfigRefusal,
+  ConfigRestoreInput,
+  ConfigRevertInput,
+  ConfigVersionDetail,
+  ConfigVersionList,
+} from './core/rest/projects-client/config-versions';
+import type { ConnectorSyncResult, setConnectorSecretBinding } from './core/rest/projects-client/connectors';
+import type { getRolePermissions, updateRolePermissions } from './core/rest/projects-client/iam-roles';
+import type { archiveWorkspace, KortixProject } from './core/rest/projects-client/projects';
+import type { SchedulingState, WorkspaceSchedulingState } from './core/rest/projects-client/scheduling';
+import type { ProjectSecret, setWorkspaceSecretStrategy, upsertWorkspaceSecret } from './core/rest/projects-client/secrets';
+import type { ApprovalLinkDetails } from './core/rest/projects-client/setup-links';
+import type { GitHubAppStatus } from './core/rest/platform-client/github-app';
+import type { ProvidersInfo } from './core/rest/platform-client/types';
 import type {
   SessionStartImageState,
   SessionStartImageStep,
@@ -69,12 +92,14 @@ import type {
   SessionAuditAction,
   SessionOpenBundle,
   SessionPrompt,
+  SessionScope,
   SessionTurn,
   SessionTurnEnded,
   SessionTurnFailure,
   SessionTurnStatus,
 } from './core/rest/projects-client/sessions';
 import type {
+  FireProjectTriggerResponse,
   ProjectTrigger,
   ProjectTriggerDryRunResult,
   ProjectTriggerListing,
@@ -82,6 +107,55 @@ import type {
   ProjectTriggerRunList,
 } from './core/rest/projects-client/triggers';
 import type { CaptureSearchHit, CaptureSearchResult, CaptureWorkspace } from './core/rest/platform-client/capture';
+import type {
+  Bot,
+  BotAvatar,
+  BotChannel,
+  BotChat,
+  BotChatWorker,
+  BotChatWorkerStatus,
+  BotCreateInput,
+  BotImessageHandle,
+  BotImessageHandleList,
+  BotImessagePairing,
+  BotInboxItem,
+  BotInboxResolveInput,
+  BotMember,
+  BotMemberPrincipalType,
+  BotRun,
+  BotUpdateInput,
+  BotCapability,
+  BotDeleteResponse,
+  BotLastMessage,
+  BotSuggestionsRequestResponse,
+  BotLayoutResponse,
+  BotTab,
+  BotTabsResponse,
+  BotTask,
+  BotTaskCounts,
+  BotTaskCreateInput,
+  BotTaskDetail,
+  BotTaskListResponse,
+  BotTaskStatus,
+  BotTaskUpdateInput,
+  BotTaskView,
+  BotMessage,
+  BotMessageArtifact,
+  BotMessageOrigin,
+  BotMessageAuthor,
+  BotMessageListOptions,
+  BotMessageSendInput,
+  BotMessageSource,
+  BotMessagesResponse,
+} from './core/rest/projects-client/bots';
+import type { NeedsYouItem, NeedsYouKind, NeedsYouResponse } from './core/rest/projects-client/needs-you';
+import type {
+  BoardChannel,
+  BoardChannelCreateInput,
+  BoardChannelMessageInput,
+  BoardChannelUpdateInput,
+  BoardChannelWorker,
+} from './core/rest/projects-client/board';
 
 declare function fits<Sdk>(contract: Sdk): void;
 /** A parsed JSON body: `readonly` in a server-side type does not reach the wire. */
@@ -109,6 +183,12 @@ export function contractDrift(): void {
   fits<RuntimeThreadStatus>(wire<RR.RuntimeThreadStatus>());
   // The turn verdict `kortix.control.turn` carries.
   fits<SessionWorkingVerdict>(wire<C.SessionWorking>());
+  // `GET /kortix/computer` (the daemon's `ComputerLinkStatus`): both directions, so the copy stays equal.
+  fits<SessionComputerStatus>(wire<CL.ComputerLinkStatus>());
+  fits<CL.ComputerLinkStatus>(wire<SessionComputerStatus>());
+  noPhantom<NoPhantom<SessionComputerStatus, CL.ComputerLinkStatus>>();
+  fits<SessionComputerUnavailableReason>(wire<CL.ComputerLinkUnavailable>());
+  fits<CL.ComputerLinkUnavailable>(wire<SessionComputerUnavailableReason>());
   noPhantom<NoPhantom<SessionWorkingVerdict, C.SessionWorking>>();
 
   fits<ProjectSession>(wire<C.ProjectSession>());
@@ -148,6 +228,12 @@ export function contractDrift(): void {
   fits<C.ChannelsOnboardingMark>(wire<ChannelsOnboardingMark>());
   fits<ChannelsOnboardingMark>(wire<C.ChannelsOnboardingMark>());
 
+  // Paused scheduling (`scheduling` on a loop or runtime trigger; `GET …/triggers/scheduling-state`).
+  fits<SchedulingState>(wire<C.SchedulingState>());
+  noPhantom<NoPhantom<SchedulingState, C.SchedulingState>>();
+  fits<WorkspaceSchedulingState>(wire<C.WorkspaceSchedulingState>());
+  noPhantom<NoPhantom<WorkspaceSchedulingState, C.WorkspaceSchedulingState>>();
+
   // Memory (`/projects/:id/memory/*`, files in Drive). The inputs are checked the other way: what the SDK sends parses.
   fits<ProjectMemoryLayer>(wire<C.MemoryLayer>());
   noPhantom<NoPhantom<ProjectMemoryLayer, C.MemoryLayer>>();
@@ -168,6 +254,148 @@ export function contractDrift(): void {
   fits<SessionMemoryUsage>(wire<C.MemoryUsage>());
   noPhantom<NoPhantom<SessionMemoryUsage, C.MemoryUsage>>();
   noPhantom<NoPhantom<SessionMemoryUsage['layers'][number], C.MemoryUsage['layers'][number]>>();
+
+  // Bots (`/projects/:id/bots/*`, flag `kortix_v2_ux`). Both directions for every record;
+  // the inputs are checked the other way: what the SDK sends parses.
+  fits<Bot>(wire<C.Bot>());
+  fits<C.Bot>(wire<Bot>());
+  noPhantom<NoPhantom<Bot, C.Bot>>();
+  noPhantom<NoPhantom<C.Bot, Bot>>();
+  // The Agent page's tabs: the record and the response both ways.
+  fits<BotTab>(wire<C.BotTab>());
+  fits<C.BotTab>(wire<BotTab>());
+  fits<BotDeleteResponse>(wire<C.BotDeleteResponse>());
+  fits<C.BotDeleteResponse>(wire<BotDeleteResponse>());
+  noPhantom<NoPhantom<BotDeleteResponse, C.BotDeleteResponse>>();
+  noPhantom<NoPhantom<C.BotDeleteResponse, BotDeleteResponse>>();
+  // The person's arrangement of the Agents list.
+  fits<BotLayoutResponse>(wire<C.BotLayoutResponse>());
+  fits<C.BotLayoutResponse>(wire<BotLayoutResponse>());
+  noPhantom<NoPhantom<BotLayoutResponse, C.BotLayoutResponse>>();
+  noPhantom<NoPhantom<C.BotLayoutResponse, BotLayoutResponse>>();
+  fits<BotTabsResponse>(wire<C.BotTabsResponse>());
+  fits<C.BotTabsResponse>(wire<BotTabsResponse>());
+  noPhantom<NoPhantom<BotTabsResponse, C.BotTabsResponse>>();
+  noPhantom<NoPhantom<C.BotTabsResponse, BotTabsResponse>>();
+  fits<BotChat>(wire<C.BotChat>());
+  noPhantom<NoPhantom<BotChat, C.BotChat>>();
+  noPhantom<NoPhantom<C.BotChat, BotChat>>();
+  fits<BotChatWorker>(wire<C.BotChatWorker>());
+  fits<C.BotChatWorker>(wire<BotChatWorker>());
+  noPhantom<NoPhantom<BotChatWorker, C.BotChatWorker>>();
+  noPhantom<NoPhantom<C.BotChatWorker, BotChatWorker>>();
+  fits<BotChatWorkerStatus>(wire<C.BotChatWorker['status']>());
+  fits<C.BotChatWorker['status']>(wire<BotChatWorkerStatus>());
+  fits<BotRun>(wire<C.BotRun>());
+  noPhantom<NoPhantom<BotRun, C.BotRun>>();
+  noPhantom<NoPhantom<C.BotRun, BotRun>>();
+  fits<BotInboxItem>(wire<C.BotInboxItem>());
+  noPhantom<NoPhantom<BotInboxItem, C.BotInboxItem>>();
+  noPhantom<NoPhantom<C.BotInboxItem, BotInboxItem>>();
+  fits<BotChannel>(wire<C.BotChannel>());
+  noPhantom<NoPhantom<BotChannel, C.BotChannel>>();
+  noPhantom<NoPhantom<C.BotChannel, BotChannel>>();
+  fits<BotMember>(wire<C.BotMember>());
+  noPhantom<NoPhantom<BotMember, C.BotMember>>();
+  noPhantom<NoPhantom<C.BotMember, BotMember>>();
+  fits<C.BotMember['principal_type']>(wire<BotMemberPrincipalType>());
+  fits<C.BotCreateInput>(wire<BotCreateInput>());
+  noPhantom<NoPhantom<BotCreateInput, C.BotCreateInput>>();
+  fits<C.BotUpdateInput>(wire<BotUpdateInput>());
+  fits<C.BotInboxResolveInput>(wire<BotInboxResolveInput>());
+  // Bots v1 (Bots = Agents): the capability ids, the sidebar's last message, and the needs-you feed.
+  fits<BotCapability>(wire<C.BotCapability>());
+  fits<C.BotCapability>(wire<BotCapability>());
+  fits<BotLastMessage>(wire<C.BotLastMessage>());
+  noPhantom<NoPhantom<BotLastMessage, C.BotLastMessage>>();
+  noPhantom<NoPhantom<C.BotLastMessage, BotLastMessage>>();
+  fits<NeedsYouKind>(wire<C.NeedsYouKind>());
+  fits<C.NeedsYouKind>(wire<NeedsYouKind>());
+  fits<NeedsYouItem>(wire<C.NeedsYouItem>());
+  noPhantom<NoPhantom<NeedsYouItem, C.NeedsYouItem>>();
+  noPhantom<NoPhantom<C.NeedsYouItem, NeedsYouItem>>();
+  fits<NeedsYouResponse>(wire<C.NeedsYouResponse>());
+  noPhantom<NoPhantom<NeedsYouResponse, C.NeedsYouResponse>>();
+  noPhantom<NoPhantom<C.NeedsYouResponse, NeedsYouResponse>>();
+  // Bot chat messages (flag `kortix_v2_ux`): the stored DM, both ways; the list options are the query's keys.
+  fits<BotMessageAuthor>(wire<C.BotMessageAuthor>());
+  fits<C.BotMessageAuthor>(wire<BotMessageAuthor>());
+  fits<BotMessageSource>(wire<C.BotMessageSource>());
+  fits<C.BotMessageSource>(wire<BotMessageSource>());
+  fits<BotMessage>(wire<C.BotMessage>());
+  fits<C.BotMessage>(wire<BotMessage>());
+  noPhantom<NoPhantom<BotMessage, C.BotMessage>>();
+  noPhantom<NoPhantom<C.BotMessage, BotMessage>>();
+  fits<BotMessageArtifact>(wire<C.BotMessageArtifact>());
+  fits<C.BotMessageArtifact>(wire<BotMessageArtifact>());
+  noPhantom<NoPhantom<BotMessageArtifact, C.BotMessageArtifact>>();
+  noPhantom<NoPhantom<C.BotMessageArtifact, BotMessageArtifact>>();
+  fits<BotMessageOrigin>(wire<C.BotMessageOrigin>());
+  fits<C.BotMessageOrigin>(wire<BotMessageOrigin>());
+  noPhantom<NoPhantom<BotMessageOrigin, C.BotMessageOrigin>>();
+  noPhantom<NoPhantom<C.BotMessageOrigin, BotMessageOrigin>>();
+  fits<BotMessagesResponse>(wire<C.BotMessagesResponse>());
+  noPhantom<NoPhantom<BotMessagesResponse, C.BotMessagesResponse>>();
+  noPhantom<NoPhantom<C.BotMessagesResponse, BotMessagesResponse>>();
+  fits<Partial<C.BotMessagesQuery>>(wire<BotMessageListOptions>());
+  noPhantom<NoPhantom<BotMessageListOptions, C.BotMessagesQuery>>();
+  noPhantom<NoPhantom<C.BotMessagesQuery, BotMessageListOptions>>();
+  // What `sendBotMessage` sends parses as the person-message body, and covers every key of it.
+  fits<C.PostPersonMessageBody>(wire<BotMessageSendInput>());
+  noPhantom<NoPhantom<BotMessageSendInput, C.PostPersonMessageBody>>();
+  noPhantom<NoPhantom<C.PostPersonMessageBody, BotMessageSendInput>>();
+  // Board channels (flag `kortix_v2_ux`): the records both ways, the inputs the way the SDK sends them.
+  fits<BoardChannel>(wire<C.BoardChannel>());
+  fits<C.BoardChannel>(wire<BoardChannel>());
+  noPhantom<NoPhantom<BoardChannel, C.BoardChannel>>();
+  noPhantom<NoPhantom<C.BoardChannel, BoardChannel>>();
+  fits<BoardChannelWorker>(wire<C.BoardChannelWorker>());
+  fits<C.BoardChannelWorker>(wire<BoardChannelWorker>());
+  noPhantom<NoPhantom<BoardChannelWorker, C.BoardChannelWorker>>();
+  noPhantom<NoPhantom<C.BoardChannelWorker, BoardChannelWorker>>();
+  fits<C.BoardChannelCreateInput>(wire<BoardChannelCreateInput>());
+  noPhantom<NoPhantom<BoardChannelCreateInput, C.BoardChannelCreateInput>>();
+  noPhantom<NoPhantom<C.BoardChannelCreateInput, BoardChannelCreateInput>>();
+  fits<C.BoardChannelUpdateInput>(wire<BoardChannelUpdateInput>());
+  noPhantom<NoPhantom<BoardChannelUpdateInput, C.BoardChannelUpdateInput>>();
+  noPhantom<NoPhantom<C.BoardChannelUpdateInput, BoardChannelUpdateInput>>();
+  fits<C.PostChannelMessageBody>(wire<BoardChannelMessageInput>());
+  noPhantom<NoPhantom<BoardChannelMessageInput, C.PostChannelMessageBody>>();
+  noPhantom<NoPhantom<C.PostChannelMessageBody, BoardChannelMessageInput>>();
+  // Bot tasks (flag `kortix_v2_ux`): every record both ways, the inputs the way the SDK sends them.
+  fits<BotTaskStatus>(wire<C.BotTaskStatus>());
+  fits<C.BotTaskStatus>(wire<BotTaskStatus>());
+  fits<C.BotTaskView>(wire<BotTaskView>());
+  fits<BotTaskView>(wire<C.BotTaskView>());
+  fits<BotTask>(wire<C.BotTask>());
+  fits<C.BotTask>(wire<BotTask>());
+  noPhantom<NoPhantom<BotTask, C.BotTask>>();
+  noPhantom<NoPhantom<C.BotTask, BotTask>>();
+  fits<BotTaskDetail>(wire<C.BotTaskDetail>());
+  noPhantom<NoPhantom<BotTaskDetail, C.BotTaskDetail>>();
+  noPhantom<NoPhantom<C.BotTaskDetail, BotTaskDetail>>();
+  fits<BotTaskCounts>(wire<C.BotTaskCounts>());
+  noPhantom<NoPhantom<C.BotTaskCounts, BotTaskCounts>>();
+  fits<BotTaskListResponse>(wire<C.BotTaskListResponse>());
+  noPhantom<NoPhantom<BotTaskListResponse, C.BotTaskListResponse>>();
+  fits<C.BotTaskCreateInput>(wire<BotTaskCreateInput>());
+  noPhantom<NoPhantom<BotTaskCreateInput, C.BotTaskCreateInput>>();
+  fits<C.BotTaskUpdateInput>(wire<BotTaskUpdateInput>());
+  noPhantom<NoPhantom<BotTaskUpdateInput, C.BotTaskUpdateInput>>();
+  fits<BotSuggestionsRequestResponse>(wire<C.BotSuggestionsRequestResponse>());
+  noPhantom<NoPhantom<BotSuggestionsRequestResponse, C.BotSuggestionsRequestResponse>>();
+  noPhantom<NoPhantom<C.BotSuggestionsRequestResponse, BotSuggestionsRequestResponse>>();
+  // iMessage (flag `kortix_v2_ux`, with a configured provider).
+  fits<BotImessagePairing>(wire<C.BotImessagePairing>());
+  noPhantom<NoPhantom<BotImessagePairing, C.BotImessagePairing>>();
+  noPhantom<NoPhantom<C.BotImessagePairing, BotImessagePairing>>();
+  fits<BotImessageHandle>(wire<C.BotImessageHandle>());
+  noPhantom<NoPhantom<BotImessageHandle, C.BotImessageHandle>>();
+  noPhantom<NoPhantom<C.BotImessageHandle, BotImessageHandle>>();
+  fits<BotImessageHandle[]>(wire<C.BotImessageHandleListResponse['handles']>());
+  fits<BotImessageHandleList>(wire<C.BotImessageHandleListResponse>());
+  noPhantom<NoPhantom<BotImessageHandleList, C.BotImessageHandleListResponse>>();
+  noPhantom<NoPhantom<C.BotImessageHandleListResponse, BotImessageHandleList>>();
   noPhantom<NoPhantom<SessionMemoryUsage['layers'][number]['pages'][number], C.MemoryUsage['layers'][number]['pages'][number]>>();
 
   fits<SessionStartResult>(wire<C.SessionStartResult>());
@@ -183,14 +411,46 @@ export function contractDrift(): void {
 
   fits<ProjectTrigger>(wire<C.Trigger>());
   noPhantom<NoPhantom<ProjectTrigger, C.Trigger>>();
+  noPhantom<NoPhantom<C.Trigger, ProjectTrigger>>();
   fits<ProjectTriggerListing>(wire<C.TriggerList>());
   noPhantom<NoPhantom<ProjectTriggerListing, C.TriggerList>>();
   fits<ProjectTriggerRun>(wire<C.TriggerRun>());
   noPhantom<NoPhantom<ProjectTriggerRun, C.TriggerRun>>();
   fits<ProjectTriggerRunList>(wire<C.TriggerRunList>());
+  noPhantom<NoPhantom<C.TriggerRunList, ProjectTriggerRunList>>();
   noPhantom<NoPhantom<ProjectTriggerRunList, C.TriggerRunList>>();
   fits<ProjectTriggerDryRunResult>(wire<C.TriggerDryRunResult>());
   noPhantom<NoPhantom<ProjectTriggerDryRunResult, C.TriggerDryRunResult>>();
+
+  fits<ProjectSecret>(wire<C.Secret>());
+  noPhantom<NoPhantom<C.Secret, ProjectSecret>>();
+  noPhantom<NoPhantom<NonNullable<C.Secret['mine']>, NonNullable<ProjectSecret['mine']>>>();
+
+  fits<SessionScope>(wire<C.SessionScope>());
+  noPhantom<NoPhantom<C.SessionScope, SessionScope>>();
+  fits<Pick<SessionOpenBundle, 'log'>>({ log: { known: true, page: null } });
+  fits<Pick<Awaited<ReturnType<typeof archiveWorkspace>>, 'deleted' | 'archived' | 'repo_deleted' | 'deletion_scheduled_for'>>({
+    deleted: true, archived: true, repo_deleted: false, deletion_scheduled_for: null,
+  });
+
+  fits<Pick<FireProjectTriggerResponse, 'event_id'>>({ event_id: null });
+  fits<Pick<AccountInviteDescribeRedacted, 'projects'>>({ projects: [] });
+  fits<Pick<RoleAssignment, 'scope' | 'workspace_id'>>({ scope: 'object', workspace_id: null });
+  fits<Pick<ApprovalLinkDetails, 'run_state'>>({ run_state: null });
+  fits<Pick<GitHubAppStatus, 'reason'>>({ reason: 'installation_not_found_for_app' });
+  fits<Pick<ProvidersInfo, 'capabilities'>>({
+    capabilities: { platinum: { async: true, events: false, polling: false } },
+  });
+  fits<Pick<Awaited<ReturnType<typeof setConnectorSecretBinding>>, 'sync'>>({
+    sync: wire<ConnectorSyncResult>(),
+  });
+  fits<Pick<Awaited<ReturnType<typeof getRolePermissions>>, 'workspace_actions'>>({ workspace_actions: [] });
+  fits<Pick<Awaited<ReturnType<typeof updateRolePermissions>>, 'workspace_actions'>>({ workspace_actions: [] });
+  const delivery_sync = { ok: false, targeted: 1, synced: 0, failed: 1, failures: [
+    { session_id: 'session', sandbox_id: null, reason: 'not running' },
+  ] };
+  fits<Pick<Awaited<ReturnType<typeof upsertWorkspaceSecret>>, 'delivery_sync'>>({ delivery_sync });
+  fits<Pick<Awaited<ReturnType<typeof setWorkspaceSecretStrategy>>, 'delivery_sync'>>({ delivery_sync });
 
   fits<SessionTurnStatus>(wire<C.SessionTurnStatus>());
   noPhantom<NoPhantom<SessionTurnStatus, C.SessionTurnStatus>>();
@@ -204,12 +464,45 @@ export function contractDrift(): void {
   noPhantom<NoPhantom<CreateSessionPromptResult, C.CreateSessionPromptResult>>();
 
   // The transcript leg is the pointer only (P8.3/P8.4): the v1 window is gone on both sides.
-  fits<SessionOpenBundle>(wire<C.SessionSnapshot>());
+  fits<Omit<SessionOpenBundle, 'log'>>(wire<C.SessionSnapshot>());
+  fits<SnapshotLogEnvelope<SessionOpenBundle['log']>>(wire<SnapshotLogEnvelope<C.SessionSnapshot['log']>>());
   noPhantom<NoPhantom<SessionOpenBundle, C.SessionSnapshot>>();
   noPhantom<NoPhantom<SessionAuditAction, C.SessionAuditAction>>();
 
   fits<ChangeRequest>(wire<C.ChangeRequest>());
   noPhantom<NoPhantom<ChangeRequest, C.ChangeRequest>>();
+
+  // Config versions (P4.3 routes, P4.6 SDK). What the SDK sends fits the request schemas;
+  // what the server answers fits the SDK types.
+  fits<C.ConfigChangeRequest>(wire<ConfigChangeInput>());
+  noPhantom<NoPhantom<ConfigChangeInput, C.ConfigChangeRequest>>();
+  fits<C.ConfigRestoreRequest>(wire<ConfigRestoreInput>());
+  noPhantom<NoPhantom<ConfigRestoreInput, C.ConfigRestoreRequest>>();
+  fits<C.ConfigRevertRequest>(wire<ConfigRevertInput>());
+  noPhantom<NoPhantom<ConfigRevertInput, C.ConfigRevertRequest>>();
+  fits<ConfigVersionList>(wire<C.ConfigVersionList>());
+  noPhantom<NoPhantom<ConfigVersionList, C.ConfigVersionList>>();
+  noPhantom<NoPhantom<ConfigVersionList['versions'][number], C.ConfigVersionEntry>>();
+  fits<ConfigVersionDetail>(wire<C.ConfigVersionDetail>());
+  noPhantom<NoPhantom<ConfigVersionDetail, C.ConfigVersionDetail>>();
+  noPhantom<NoPhantom<ConfigVersionDetail['files'][number], C.ConfigVersionFile>>();
+  noPhantom<NoPhantom<ConfigVersionDetail['diff'][number], C.ConfigVersionDiffFile>>();
+  // The two answers of a write: 200 applied, 202 held (P4.4).
+  fits<ConfigChangeApplied>(wire<C.ConfigChangeResult>());
+  noPhantom<NoPhantom<ConfigChangeApplied, C.ConfigChangeResult>>();
+  fits<ConfigChangeHeld>(wire<C.ConfigChangeHeldResult>());
+  noPhantom<NoPhantom<ConfigChangeHeld, C.ConfigChangeHeldResult>>();
+  fits<ConfigChangeResult>(wire<C.ConfigChangeResult | C.ConfigChangeHeldResult>());
+  fits<ConfigRefusal>(wire<C.ConfigRouteRefused>());
+  noPhantom<NoPhantom<ConfigRefusal, C.ConfigRouteRefused>>();
+  fits<ConfigExportState>(wire<C.ConfigExportState>());
+  noPhantom<NoPhantom<ConfigExportState, C.ConfigExportState>>();
+  fits<ConfigExportRunResult>(wire<C.ConfigExportRunResult>());
+  noPhantom<NoPhantom<ConfigExportRunResult, C.ConfigExportRunResult>>();
+  fits<GitSyncState>(wire<C.GitSyncState>());
+  noPhantom<NoPhantom<GitSyncState, C.GitSyncState>>();
+  fits<GitSyncRunResult>(wire<C.GitSyncRunResult>());
+  noPhantom<NoPhantom<GitSyncRunResult, C.GitSyncRunResult>>();
 
   fits<KortixAccount>(wire<C.AccountSummary>());
   noPhantom<NoPhantom<KortixAccount, C.AccountSummary>>();
@@ -220,6 +513,11 @@ export function contractDrift(): void {
   fits<CaptureSearchResult>(wire<C.CaptureSearchResult>());
   noPhantom<NoPhantom<CaptureSearchResult, C.CaptureSearchResult>>();
   noPhantom<NoPhantom<CaptureSearchHit, C.CaptureSearchHit>>();
+
+  fits<BotAvatar>(wire<C.BotAvatar>());
+  fits<C.BotAvatar>(wire<BotAvatar>());
+  noPhantom<NoPhantom<BotAvatar, C.BotAvatar>>();
+  noPhantom<NoPhantom<C.BotAvatar, BotAvatar>>();
 
   // GET .../log (P4.2). `SessionLogPage` is written out in the SDK (no zod). Its envelope is
   // checked both ways here; the records inside (`SessionLogMessage`, the thread and session
@@ -236,6 +534,9 @@ export function contractDrift(): void {
 
 /** A page with its records reduced to their presence: the envelope fields keep their types. */
 type PageEnvelope<P> = { [K in keyof P]: K extends 'session' | 'threads' | 'messages' ? unknown : P[K] };
+type SnapshotLogEnvelope<L> = L extends { known: true; page: infer P }
+  ? { known: true; page: PageEnvelope<P> }
+  : L;
 
 test('the contract drift checks are a typecheck target', () => {
   expect(typeof contractDrift).toBe('function');

@@ -180,29 +180,28 @@ export async function downloadAndExtractProjectSnapshot(
   let violation: ProjectSnapshotError | null = null
   let decoderError: unknown = null
   const gunzip = createGunzip()
-  const parser = new tar.Parser({
-    strict: true,
-    filter: (path, entry) => {
-      if (violation) return false
-      const problem = guard.check(path, entry as unknown as TarEntryLike)
-      if (problem) violation = guardViolationError(problem)
-      return false // headers only: every entry's data is drained, nothing is written
-    },
-  })
-  parser.on('error', (err) => {
-    decoderError ??= err
-  })
   gunzip.on('error', (err) => {
     decoderError ??= err
   })
   // The file sink can finish before the decompressor/parser. Its completion
   // does not prove that the archive guard has inspected every header.
-  const guardFinished = new Promise<void>((resolve) => {
-    parser.once('end', resolve)
-    parser.once('error', () => resolve())
-    gunzip.once('error', () => resolve())
-  })
-  gunzip.pipe(parser)
+  // Headers only: no body is read and nothing is written. The iterator keeps
+  // the decompressor open when the reader stops at the end-of-archive marker,
+  // and resume() drains the rest, so the download never waits on this tap.
+  const guardFinished = tar
+    .list({
+      input: gunzip.iterator({ destroyOnReturn: false }),
+      strict: true,
+      onEntry: (entry) => {
+        if (violation) return
+        const problem = guard.check(entry.path, entry as TarEntryLike)
+        if (problem) violation = guardViolationError(problem)
+      },
+    })
+    .catch((err: unknown) => {
+      decoderError ??= err
+    })
+    .finally(() => gunzip.resume())
 
   await mkdir(dirname(file), { recursive: true })
   const t0 = Date.now()

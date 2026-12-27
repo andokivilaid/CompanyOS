@@ -9,14 +9,20 @@ import {
 } from '../internal/lib/capability-tab-routes';
 import { projectSessionHref } from '../internal/lib/navigation/session-href';
 import { canonicalAppPath } from '../internal/lib/onboarding/landing-destination';
-import { isProjectPath, sessionIdFromPath, setUiRoutes, uiRoutes } from './routes';
+import { adminPath, isProjectPath, sessionIdFromPath, setUiRoutes, uiRoutes } from './routes';
 
 afterEach(() => setUiRoutes({}));
+
+test('a settings section whose page has another name links to that page, its query kept', () => {
+  expect(adminPath('p', 'members?invite=1')).toBe('/workspaces/p/settings/people?invite=1');
+  expect(adminPath('p', 'connectors/slack/main')).toBe('/workspaces/p/settings/connectors/slack/main');
+  expect(adminPath('p')).toBe('/workspaces/p/settings');
+});
 
 test('the defaults are apps/web paths', () => {
   expect(uiRoutes().session('p', 's')).toBe('/workspaces/p/sessions/s');
   expect(uiRoutes().sessions('p', 'archived')).toBe('/workspaces/p/sessions?view=archived');
-  expect(capabilityTabHref('p', 'models')).toBe('/workspaces/p/admin/models');
+  expect(capabilityTabHref('p', 'models')).toBe('/workspaces/p/settings/models');
   expect(filesRow('p', 'drive')).toEqual({ label: 'drive', href: '/workspaces/p/drive' });
 });
 
@@ -65,7 +71,7 @@ test('a route the host maps to null hides its row; the customize pages keep thei
   setUiRoutes({ drive: () => null, customize: () => null });
   expect(filesRow('p', 'drive')).toBeNull();
   expect(uiRoutes().customize('p', 'models')).toBeNull();
-  expect(capabilityTabHref('p', 'models')).toBe('/workspaces/p/admin/models');
+  expect(capabilityTabHref('p', 'models')).toBe('/workspaces/p/settings/models');
   // Links from outside the customize pages hide: sidebar row, review and reminders links.
   expect(capabilityLinkHref('p', 'agent')).toBeNull();
   expect(reviewHref('p')).toBeNull();

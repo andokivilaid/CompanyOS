@@ -1,4 +1,4 @@
-import { KeyIcon, RobotIcon } from '@phosphor-icons/react';
+import { KeyIcon } from '@phosphor-icons/react';
 import { describe, expect, test } from 'bun:test';
 import { IntlTestProvider } from '../../test-utils/intl';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -8,12 +8,13 @@ import {
   SessionOverridesControlContent,
   type SessionOverrideRow,
 } from './session-overrides-control';
+import { AgentIcon } from '../../icons';
 
 const rows = (overrides: Partial<SessionOverrideRow>[] = []): SessionOverrideRow[] => [
   {
     id: 'agent',
     name: 'Agent',
-    icon: RobotIcon,
+    icon: AgentIcon,
     hint: 'Who answers',
     summary: 'Project default',
     description: 'The agent that answers your next prompt.',
@@ -56,7 +57,7 @@ describe('SessionOverridesControlContent', () => {
     expect(html).toContain('agent editor');
     expect(html).not.toContain('secrets editor');
     expect(html).toContain('The agent that answers your next prompt.');
-    expect(html).toContain('Changes apply to the next prompt.');
+    expect(html).toContain('Changes apply to the next message.');
   });
 
   test('every untouched axis reads as the project default, never "none"', () => {
@@ -107,7 +108,7 @@ describe('SessionOverridesControlContent', () => {
       withMessages(<SessionOverridesControl rows={rows()} onSave={() => true} />),
     );
 
-    expect(html).toContain('aria-label="Session overrides"');
+    expect(html).toContain('aria-label="What this chat can reach"');
     expect(html).toContain('type="button"');
   });
 
@@ -130,7 +131,7 @@ describe('SessionOverridesControlContent', () => {
     const quiet = renderToStaticMarkup(
       withMessages(<SessionOverridesControl rows={rows()} onSave={() => true} />),
     );
-    expect(quiet).toContain('text-muted-foreground');
+    expect(quiet).toContain('size-8');
     expect(quiet).not.toContain('Session<');
 
     const withOverrides = renderToStaticMarkup(

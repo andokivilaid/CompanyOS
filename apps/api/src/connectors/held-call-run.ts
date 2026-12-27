@@ -18,9 +18,12 @@
  *
  * A crash between 3 and 5 is the only `unknown` window. The held input never
  * leaves this module: only `output_preview` (≤ 4 KB, redacted) and error text
- * (≤ 500 chars) go to the outcome, the resume text and the audit event.
+ * (≤ 500 chars) go to the outcome and the audit event. The resume text carries
+ * the output for the agent that asked (≤ 16 KB, credentials redacted the same
+ * way, `agentOutput`): a preview cut for reviewers cannot answer a read. It also names when the session asked and the redacted arguments
+ * reviewers saw (`approvalRequestLine`), so the agent can match it to its call.
  */
-import { connectorCalls, connectorHeldCalls, sessionLifecycleCommands } from '@kortix/db';
+import { connectorCalls, connectorHeldCalls, connectors, sessionLifecycleCommands } from '@kortix/db';
 import { and, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { logger } from '../lib/logger';
 import { buildContinueSessionCommandValues, drainSessionLifecycleQueue } from '../projects/surface';
@@ -28,7 +31,8 @@ import { recordAuditEvent } from '../shared/audit';
 import { db } from '../shared/db';
 import { registerJobHandler } from '../shared/job-queue';
 import { qualifiedColumn } from '../shared/sql-qualified-column';
-import { CALLER_ONLY_KEY, buildArgsPreviewDetails } from './args-preview';
+import { CALLER_ONLY_KEY, buildArgsPreviewDetails, capped, outputForAgent } from './args-preview';
+import { approvalRequestLine } from './approval-request-line';
 import { approvalRunAuditEvent } from './call-audit';
 import { rebuildHeldCallPrincipal } from './db-deps-principal';
 import { makeDbGatewayDeps } from './db-deps-gateway';
@@ -40,6 +44,7 @@ import {
   HeldInputRefusedError,
   openHeldInput,
 } from './held-call-store';
+import { kortixAgentServiceForUrl } from './kortix-agent/host';
 import type { ConnectorPrincipal } from './router-contract';
 
 const MAX_OUTPUT_PREVIEW = 4_096;
@@ -72,6 +77,9 @@ interface HeldRunRow {
   requestDigest: string | null;
   approvedBy: string | null;
   chatDecider: Record<string, unknown> | null;
+  /** When the session asked, and the gate's redacted args preview: the resume text names both. */
+  requestedAt: Date;
+  requestSummary: unknown;
 }
 
 const TERMINAL = new Set(['ok', 'error', 'refused', 'unknown', 'cancelled']);
@@ -145,7 +153,8 @@ export async function runHeldCall(
   }
 
   const { principal, policySet } = caller;
-  const base = makeDeps(principal);
+  // A person approved this exact call: the `kortix` connector tells the API (approvedExecutionId).
+  const base = makeDeps({ ...principal, approvedExecutionId: executionId });
   let lastRecorded: string | null = null;
   const deps: GatewayDeps = {
     ...base,
@@ -170,6 +179,7 @@ export async function runHeldCall(
       approvalContext: held.approval_context,
       policySet,
       heldApproval: { executionId, approvedBy: row.approvedBy },
+      agentGrant: principal.agentGrant ?? null,
     });
   } catch (error) {
     logger.warn('[approvals] held call run threw after dispatch', {
@@ -180,8 +190,10 @@ export async function runHeldCall(
     return;
   }
   const outcome = outcomeOf(result);
-  const callerOnly = result.status === 'ok' ? callerOnlyText(result.output) : null;
-  await settleAfterDispatch(row, outcome, result.status === 'pending_approval' ? null : lastRecorded, callerOnly);
+  const withheld = result.status === 'ok' && callerOnlyText(result.output) !== null && (await withholdsCallerOnly(row.connectorId));
+  const callerOnly = result.status === 'ok' && !withheld ? callerOnlyText(result.output) : null;
+  const output = result.status === 'ok' ? outputForAgent(withoutCallerOnly(result.output)) : null;
+  await settleAfterDispatch(row, outcome, result.status === 'pending_approval' ? null : lastRecorded, { output, callerOnly, withheld });
 }
 
 const SETTLE_ATTEMPTS = 3;
@@ -196,11 +208,11 @@ async function settleAfterDispatch(
   row: HeldRunRow,
   outcome: HeldRunOutcome,
   runExecutionId: string | null,
-  callerOnly: string | null = null,
+  extras: HeldRunResumeExtras = {},
 ): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await settle(row, 'dispatched', outcome, runExecutionId, callerOnly);
+      await settle(row, 'dispatched', outcome, runExecutionId, extras);
       return;
     } catch (error) {
       const name = error instanceof Error ? error.name : 'unknown';
@@ -228,6 +240,8 @@ async function loadHeldRun(executionId: string): Promise<HeldRunRow | null> {
       requestDigest: connectorCalls.requestDigest,
       approvedBy: connectorCalls.approvedBy,
       chatDecider: connectorHeldCalls.chatDecider,
+      requestedAt: connectorCalls.createdAt,
+      requestSummary: connectorCalls.resultSummary,
     })
     .from(connectorHeldCalls)
     .innerJoin(connectorCalls, eq(connectorCalls.executionId, connectorHeldCalls.executionId))
@@ -268,8 +282,7 @@ function outcomeOf(result: CallResult): HeldRunOutcome {
 /** The call output with credential-shaped fields redacted, as JSON, at most 4 KB. */
 function outputPreview(output: unknown): string {
   const preview = buildArgsPreviewDetails({ output }).preview?.output ?? null;
-  const text = JSON.stringify(preview) ?? 'null';
-  return text.length > MAX_OUTPUT_PREVIEW ? `${text.slice(0, MAX_OUTPUT_PREVIEW)}… [truncated]` : text;
+  return capped(JSON.stringify(preview) ?? 'null', MAX_OUTPUT_PREVIEW);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -285,26 +298,58 @@ export function withoutCallerOnly(output: unknown): unknown {
 /** The caller-only field as JSON for the resume prompt, at most 4 KB; null when the output has none. */
 export function callerOnlyText(output: unknown): string | null {
   if (!isRecord(output) || !isRecord(output[CALLER_ONLY_KEY])) return null;
-  const text = JSON.stringify(output[CALLER_ONLY_KEY]);
-  return text.length > MAX_OUTPUT_PREVIEW ? `${text.slice(0, MAX_OUTPUT_PREVIEW)}… [truncated]` : text;
+  return capped(JSON.stringify(output[CALLER_ONLY_KEY]), MAX_OUTPUT_PREVIEW);
+}
+
+/**
+ * Whether the connector's caller-only values stay out of the resume message, which is the session's
+ * transcript. The Browser connector's is its browser's CDP URL, a credential: agent-browser in the
+ * session drives that browser, so the agent never needs it. A lookup that fails withholds too.
+ */
+async function withholdsCallerOnly(connectorId: string | null): Promise<boolean> {
+  if (!connectorId) return false;
+  try {
+    const [row] = await db.select({ config: connectors.config }).from(connectors).where(eq(connectors.connectorId, connectorId)).limit(1);
+    const url = (row?.config as { url?: unknown } | null | undefined)?.url;
+    return typeof url === 'string' && kortixAgentServiceForUrl(url) === 'browser';
+  } catch {
+    return true;
+  }
+}
+
+/** What the resume prompt adds to the outcome. */
+export interface HeldRunResumeExtras {
+  /** The output as the agent reads it (`agentOutput`); the outcome's preview without it. */
+  output?: string | null;
+  /** The caller-only output field as JSON (`callerOnlyText`). */
+  callerOnly?: string | null;
+  /** The caller-only values were kept out (the Browser connector's CDP URL). */
+  withheld?: boolean;
+  /** When the session asked and with which arguments (`approvalRequestLine`). */
+  request?: string;
 }
 
 /** The prompt that tells the agent what its approved call did. */
-export function heldRunResumeText(actionPath: string, outcome: HeldRunOutcome, callerOnly: string | null = null): string {
+export function heldRunResumeText(actionPath: string, outcome: HeldRunOutcome, extras: HeldRunResumeExtras = {}): string {
+  const { output = null, callerOnly = null, withheld = false, request = '' } = extras;
+  const asked = request ? `\n${request}` : '';
   switch (outcome.status) {
     case 'ok':
       return (
-        `Your approved call ${actionPath} ran once. Do not repeat it. Result:\n${outcome.output_preview ?? 'null'}` +
-        (callerOnly ? `\n${CALLER_ONLY_KEY} (for you only, not shown to reviewers):\n${callerOnly}` : '')
+        `Your approved call ${actionPath} ran once. Do not repeat it.${asked}\nResult:\n${output ?? outcome.output_preview ?? 'null'}` +
+        (callerOnly ? `\n${CALLER_ONLY_KEY} (for you only, not shown to reviewers):\n${callerOnly}` : '') +
+        (withheld ? '\nIts connection details are not shown: agent-browser in this session drives that browser.' : '')
       );
     case 'error':
-      return `Your approved call ${actionPath} ran, but failed: ${outcome.message ?? 'unknown error'}. Check its effect before you repeat it.`;
+      return `Your approved call ${actionPath} ran, but failed: ${outcome.message ?? 'unknown error'}. Check its effect before you repeat it.${asked}`;
     case 'unknown':
-      return `Your approved call ${actionPath} may have run: Kortix lost track of it. Check its effect before you repeat it.`;
+      return `Your approved call ${actionPath} may have run: Kortix lost track of it. Check its effect before you repeat it.${asked}`;
     case 'refused':
-      return outcome.reason === 'content_changed'
-        ? `Your approved call ${actionPath} did not run: the content changed after approval. A new approval ${outcome.new_execution_id ?? ''} is waiting for a human. Do not repeat the call.`
-        : `Your approved call ${actionPath} did not run: ${outcome.message ?? outcome.reason ?? 'refused'}. Repeat the call to ask for approval again.`;
+      return (
+        (outcome.reason === 'content_changed'
+          ? `Your approved call ${actionPath} did not run: the content changed after approval. A new approval ${outcome.new_execution_id ?? ''} is waiting for a human. Do not repeat the call.`
+          : `Your approved call ${actionPath} did not run: ${outcome.message ?? outcome.reason ?? 'refused'}. Repeat the call to ask for approval again.`) + asked
+      );
   }
 }
 
@@ -324,7 +369,7 @@ async function settle(
   from: 'queued' | 'dispatched',
   outcome: HeldRunOutcome,
   runExecutionId: string | null,
-  callerOnly: string | null = null,
+  extras: HeldRunResumeExtras = {},
 ): Promise<void> {
   const now = new Date();
   const idempotencyKey = `approval-run:${row.executionId}`;
@@ -352,7 +397,13 @@ async function settle(
             accountId: row.accountId,
             sessionId: row.sessionId,
             actorUserId: row.approvedBy,
-            text: withReplyTarget(heldRunResumeText(row.actionPath, outcome, callerOnly), row.chatDecider),
+            text: withReplyTarget(
+              heldRunResumeText(row.actionPath, outcome, {
+                ...extras,
+                request: approvalRequestLine({ createdAt: row.requestedAt, resultSummary: row.requestSummary }),
+              }),
+              row.chatDecider,
+            ),
             executionId: row.executionId,
             availableAt: now,
             idempotencyKey,

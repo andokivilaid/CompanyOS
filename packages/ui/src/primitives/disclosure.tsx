@@ -1,9 +1,23 @@
 'use client';
 
+import { DisclosureInPlaceContext } from '../lib/disclosure-in-place';
 import { cn } from '../lib/utils';
 import { AnimatePresence, m, MotionConfig, Transition, Variant, Variants } from 'motion/react';
 import * as React from 'react';
-import { createContext, useCallback, useContext, useId, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useId, useMemo, useRef, useState } from 'react';
+
+export const DISCLOSURE_TRANSITION = { duration: 0.15, ease: 'easeOut' } as const;
+
+const BASE_DISCLOSURE_VARIANTS: Variants = {
+  expanded: {
+    height: 'auto',
+    opacity: 1,
+  },
+  collapsed: {
+    height: 0,
+    opacity: 0,
+  },
+};
 
 export type DisclosureContextType = {
   open: boolean;
@@ -89,12 +103,22 @@ function DisclosureProvider({
   const [uncontrolledOpen, setUncontrolledOpen] = useState<boolean>(defaultOpen);
   const open = isControlled ? openProp : uncontrolledOpen;
 
+  const openRef = useRef(open);
+  openRef.current = open;
+  const isControlledRef = useRef(isControlled);
+  isControlledRef.current = isControlled;
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
   const toggle = useCallback(() => {
-    const { nextOpen, writesInternalState } = resolveDisclosureToggle({ open, isControlled });
+    const { nextOpen, writesInternalState } = resolveDisclosureToggle({
+      open: openRef.current,
+      isControlled: isControlledRef.current,
+    });
     if (writesInternalState) setUncontrolledOpen(nextOpen);
     // In the event handler, once — never inside a state updater.
-    onOpenChange?.(nextOpen);
-  }, [open, isControlled, onOpenChange]);
+    onOpenChangeRef.current?.(nextOpen);
+  }, []);
 
   /**
    * A fresh object here re-rendered every `useDisclosure()` consumer on every
@@ -157,10 +181,11 @@ export function Disclosure({
   onOpenChange,
   children,
   className,
-  transition,
+  transition = DISCLOSURE_TRANSITION,
   variants,
   variant = 'default',
 }: DisclosureProps) {
+  const childArray = React.Children.toArray(children);
   return (
     <MotionConfig transition={transition}>
       <DisclosureProvider
@@ -171,12 +196,12 @@ export function Disclosure({
       >
         <DisclosureRoot
           className={cn(
-            variant === 'outline' && 'group border-border w-full rounded-md border shadow-none',
+            variant === 'outline' && 'group border-border w-full rounded-lg border shadow-none',
             className,
           )}
         >
-          {React.Children.toArray(children)[0]}
-          {React.Children.toArray(children)[1]}
+          {childArray[0]}
+          {childArray[1]}
         </DisclosureRoot>
       </DisclosureProvider>
     </MotionConfig>
@@ -224,9 +249,11 @@ export function DisclosureTrigger({
           onClick: activate,
           role: 'button',
           'aria-expanded': open,
-          // The region is unmounted while collapsed, so only promise an id that
-          // is actually in the document.
-          'aria-controls': open ? contentId : undefined,
+          // The region is unmounted or hidden while collapsed, so only promise an
+          // id that is actually on the page. A trigger whose content lives outside
+          // `DisclosureContent` declares the prop itself, even as `undefined`
+          // when no ids exist (`TurnWorkFold`), and that wins.
+          'aria-controls': !open ? undefined : 'aria-controls' in typedChild.props ? typedChild.props['aria-controls'] : contentId,
           tabIndex: 0,
           onKeyDown: (e: React.KeyboardEvent) => {
             typedChild.props.onKeyDown?.(e);
@@ -251,40 +278,64 @@ export function DisclosureTrigger({
   );
 }
 
-export function DisclosureContent({
-  children,
-  className,
-  contentClassName,
-  variant = 'default',
-}: {
+type DisclosureContentProps = {
   children: React.ReactNode;
   className?: string;
   contentClassName?: string;
   variant?: 'default' | 'outline';
-}) {
+};
+
+/**
+ * Content that takes its whole height in one layout and fades in. Once opened it stays mounted
+ * and `hidden` while closed: opening it again highlights nothing anew, and a row inside it keeps
+ * its own open state and scroll position. It still renders with its parent, so a body closed while
+ * its work runs settles when the work does (its rows are memoized: an unchanged one is skipped).
+ */
+function InPlaceContent({ children, className, contentClassName, variant }: DisclosureContentProps) {
+  const { open, contentId } = useDisclosure();
+  const [mounted, setMounted] = useState(open);
+  // Content that is open when it mounts was already there: only an opening fades in.
+  const [fades, setFades] = useState(!open);
+  if (open && !mounted) setMounted(true);
+  if (!open && !fades) setFades(true);
+  return (
+    <div className={cn('overflow-hidden', variant === 'outline' && 'group-data-[state=open]:rounded-b-lg', className)}>
+      {mounted && (
+        <div
+          id={contentId}
+          hidden={!open}
+          className={cn(fades && 'animate-in fade-in-0 duration-normal ease-out', contentClassName)}
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function DisclosureContent(props: DisclosureContentProps) {
+  return useContext(DisclosureInPlaceContext) ? <InPlaceContent {...props} /> : <AnimatedContent {...props} />;
+}
+
+function AnimatedContent({ children, className, contentClassName, variant = 'default' }: DisclosureContentProps) {
   const { open, variants, contentId } = useDisclosure();
 
-  const BASE_VARIANTS: Variants = {
-    expanded: {
-      height: 'auto',
-      opacity: 1,
-    },
-    collapsed: {
-      height: 0,
-      opacity: 0,
-    },
-  };
-
-  const combinedVariants = {
-    expanded: { ...BASE_VARIANTS.expanded, ...variants?.expanded },
-    collapsed: { ...BASE_VARIANTS.collapsed, ...variants?.collapsed },
-  };
+  const combinedVariants = useMemo<Variants>(
+    () =>
+      variants
+        ? {
+            expanded: { ...BASE_DISCLOSURE_VARIANTS.expanded, ...variants.expanded },
+            collapsed: { ...BASE_DISCLOSURE_VARIANTS.collapsed, ...variants.collapsed },
+          }
+        : BASE_DISCLOSURE_VARIANTS,
+    [variants],
+  );
 
   return (
     <div
       className={cn(
         'overflow-hidden',
-        variant === 'outline' && 'group-data-[state=open]:rounded-b-md',
+        variant === 'outline' && 'group-data-[state=open]:rounded-b-lg',
         className,
       )}
     >

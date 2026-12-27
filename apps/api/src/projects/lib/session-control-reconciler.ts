@@ -49,7 +49,7 @@
 
 import { registerSessionRuntimeTurnEnds, forgetSessionRuntimeTurnEnds } from './session-runtime-turn-ends';
 import { listInboxPrompts } from '../session-lifecycle/inbox-rows';
-import { listSentPrompts } from '../session-lifecycle/sent-prompts';
+import { readSentPrompts } from '../session-lifecycle/sent-prompts';
 import { serializePrompt } from './session-prompt-view';
 import { readSessionTurnState } from './session-turn-read';
 import {
@@ -385,7 +385,7 @@ async function tick(sessionId: string, reconciler: Reconciler): Promise<void> {
     const full = reconciler.fullRefs > 0;
     const [turn, queue, runtime, audit, session] = await Promise.allSettled([
       full ? readSessionTurnState(sessionId) : null,
-      Promise.all([listInboxPrompts(sessionId, PROMPT_LIST_LIMIT), listSentPrompts(sessionId)]),
+      Promise.all([listInboxPrompts(sessionId, PROMPT_LIST_LIMIT), readSentPrompts(sessionId)]),
       full ? readRuntimeControlState(sessionId) : null,
       full ? readSessionAuditWatermark(sessionId, reconciler) : null,
       full ? readSessionControlState(sessionId) : null,
@@ -406,8 +406,9 @@ async function tick(sessionId: string, reconciler: Reconciler): Promise<void> {
         {
           known: true,
           prompts,
-          // Accepted prompts the log does not hold yet (`listSentPrompts`).
-          sent: queue.value[1],
+          // Accepted prompts the log does not hold yet, and the recent sends' id pairings (`readSentPrompts`).
+          sent: queue.value[1].sent,
+          paired: queue.value[1].paired,
           held: prompts.some(
             (prompt) => prompt.state === 'waiting' && prompt.reason === 'held',
           ),

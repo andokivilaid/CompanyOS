@@ -46,6 +46,16 @@ run_with_rekor_retry() {
       continue
     fi
 
+    # cosign writes the signature to the image's registry, and Docker Hub
+    # answers 429 when the account's pull limit is spent. Wait longer than for
+    # Rekor: 60 s, then 120 s at the default delay.
+    if [ "$attempt" -lt "$max_attempts" ] \
+      && grep -Eqi 'toomanyrequests|429 Too Many Requests' <<<"$output"; then
+      echo "${label}: registry rate limit on attempt ${attempt}/${max_attempts}; retrying."
+      sleep "$((retry_delay_seconds * 6 * attempt))"
+      continue
+    fi
+
     return "$status"
   done
 }

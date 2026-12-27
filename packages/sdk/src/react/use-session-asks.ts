@@ -9,6 +9,7 @@ import {
   type SessionAsk,
   type SessionAskAnswer,
   type SessionAsksResponse,
+  tappableAskOptions,
 } from '../core/rest/projects-client';
 import { contract } from './query-contracts';
 import { qk } from './query-keys';
@@ -34,9 +35,20 @@ export function sessionNeedsYou(asks: readonly SessionAsk[] | undefined, session
   return mine.length ? { needsYou: true, asks: mine } : NOTHING;
 }
 
-/** The list without a decided ask, so the next one shows before the refetch lands. Pure; exported for tests. */
-export function asksAfterDecision(list: SessionAsksResponse | undefined, askId: string): SessionAsksResponse | undefined {
+/**
+ * The list without a decided ask, so the next one shows before the refetch
+ * lands. A single pick on a quorum question is only a vote: that ask stays.
+ * Pure; exported for tests.
+ */
+export function asksAfterDecision(
+  list: SessionAsksResponse | undefined,
+  askId: string,
+  answer?: SessionAskAnswer,
+): SessionAsksResponse | undefined {
   if (!list) return list;
+  const decided = list.asks.find((ask) => ask.id === askId);
+  const pick = answer && 'answers' in answer && answer.answers.length === 1 && answer.answers[0]?.length === 1;
+  if (decided && pick && tappableAskOptions(decided)?.quorum) return list;
   const asks = list.asks.filter((ask) => ask.id !== askId);
   return { asks, total: asks.length };
 }
@@ -73,22 +85,30 @@ export function useSessionNeedsYou(projectId: string, sessionId: string, options
 /**
  * Decide one ask. The ask leaves the cached list at once (the next card
  * shows), and the asks, the needs-input counts and the review summary refetch.
- * On a refusal (an ask someone else already decided) the list refetches too.
+ * On a refusal the list is put back as it was before the decision, and then
+ * refetches.
  */
 export function useAnswerSessionAsk(projectId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ askId, answer }: { askId: string; answer: SessionAskAnswer }) => answerSessionAsk(projectId, askId, answer),
-    onMutate: async ({ askId }) => {
+    onMutate: async ({ askId, answer }) => {
       await queryClient.cancelQueries({ queryKey: qk.project.asks(projectId) });
       const before = queryClient.getQueryData<SessionAsksResponse>(qk.project.asks(projectId));
-      queryClient.setQueryData(qk.project.asks(projectId), asksAfterDecision(before, askId));
+      queryClient.setQueryData(qk.project.asks(projectId), asksAfterDecision(before, askId, answer));
       return { before };
+    },
+    // A refusal (a private session the viewer may not answer, an ask someone
+    // else decided) puts the list back: the card stays until the refetch says
+    // it is gone, and the host shows the error.
+    onError: (_error, _input, context) => {
+      if (context?.before) queryClient.setQueryData(qk.project.asks(projectId), context.before);
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: qk.project.asks(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.project.needsInput(projectId) });
       void queryClient.invalidateQueries({ queryKey: qk.project.reviewSummary(projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.project.needsYou(projectId) });
     },
   });
 }

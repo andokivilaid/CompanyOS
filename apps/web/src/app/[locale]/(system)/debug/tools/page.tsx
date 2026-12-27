@@ -1389,7 +1389,7 @@ description: The tokens, primitives and rules for building any surface in apps/w
 Compose from \`@/components/ui/*\` before inventing local chrome. Neutral
 surfaces, one earned accent, token-driven spacing.
 
-- Radius is \`rounded-md\` on panel rows, \`rounded-md\` on page cards
+- Radius is \`rounded-lg\` on panel rows, \`rounded-lg\` on page cards
 - Colour comes from \`kortix-*\` tokens, never a literal hex
 - A status needs a tinted icon tile, not a coloured card
 `;
@@ -1675,7 +1675,7 @@ function PanelDetailFixture({
   return (
     <div data-panel-fixture={fixture}>
       <div className="text-muted-foreground mb-2 font-mono text-xs">{label}</div>
-      <div className="border-border bg-popover w-[420px] rounded-md border p-4 shadow">
+      <div className="border-border bg-popover w-[420px] rounded-lg border p-4 shadow">
         <ToolParts calls={parts.map(blockOf)} sessionId={fixture} summary={summary} />
       </div>
     </div>
@@ -1689,7 +1689,7 @@ export default function DebugToolsPage() {
 
   return (
     <div className="bg-background text-foreground min-h-screen w-full">
-      <div className="border-border/60 bg-background/80 sticky top-0 z-10 flex items-center justify-between border-b px-6 py-3 backdrop-blur">
+      <div className="border-border bg-background/80 sticky top-0 z-10 flex items-center justify-between border-b px-6 py-3 backdrop-blur">
         <div>
           <h1 className="text-base font-semibold">
             {tHardcodedUi.raw('appDebugToolsPage.line268JsxTextToolRenderers')}
@@ -1715,7 +1715,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.textd6915875decb')}
             </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-md border">
+            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
               <EasyFixture sessionId="debug-easy" messages={EASY_MESSAGES} />
             </div>
           </div>
@@ -1723,7 +1723,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.text9f088dbebd6c')}
             </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-md border">
+            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
               <AdvancedFixture sessionId="debug-easy" messages={EASY_MESSAGES} />
             </div>
           </div>
@@ -1731,7 +1731,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.textc793951cc86e')}
             </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-md border">
+            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
               <EasyFixture sessionId="debug-easy-empty" messages={EMPTY_MESSAGES} />
             </div>
           </div>
@@ -1739,7 +1739,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.text6070217168a4')}
             </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-md border">
+            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
               <EasyFixture
                 sessionId="debug-easy-completed"
                 messages={COMPLETED_MESSAGES}
@@ -1751,7 +1751,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.textfafdc02f3d3b')}
             </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-md border">
+            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
               <EasyFixture
                 sessionId="debug-easy-failed"
                 messages={FAILED_MESSAGES}
@@ -1767,7 +1767,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.text03748cd6138a')}
             </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-md border">
+            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
               <AdvancedFixture sessionId="debug-advanced-failed" messages={FAILED_MESSAGES} />
             </div>
           </div>
@@ -1775,7 +1775,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.text9b8a8503b147')}
             </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-md border">
+            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
               <EasyFixture
                 sessionId="debug-easy-stopped"
                 messages={STOPPED_MESSAGES}
@@ -1789,7 +1789,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               Outputs fold — mixed hidden rows (KRTX-1779): says "3 more items"
             </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-md border">
+            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
               <EasyFixture sessionId="debug-easy-fold" messages={FOLD_MESSAGES} />
             </div>
           </div>
@@ -1862,7 +1862,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.textd912982e31da')}
             </div>
-            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-md border">
+            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-lg border">
               <FileViewer
                 content={MARKDOWN_PREVIEW_CONTENT}
                 fileName="jay-suthar.md"
@@ -1875,7 +1875,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.text28f8a1bd60bb')}
             </div>
-            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-md border">
+            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-lg border">
               <FileViewer
                 content={HTML_PREVIEW_CONTENT}
                 fileName="report.html"
@@ -1888,7 +1888,7 @@ export default function DebugToolsPage() {
             <div className="text-muted-foreground mb-2 font-mono text-xs">
               {tI18nHardcoded.raw('i18nComplete.texte5bd74e98514')}
             </div>
-            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-md border">
+            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-lg border">
               <FileViewer
                 content={TS_SOURCE_CONTENT}
                 fileName="example.ts"
@@ -1906,7 +1906,7 @@ export default function DebugToolsPage() {
         <h2 className="text-muted-foreground mb-4 text-xs font-semibold">
           {tHardcodedUi.raw('appDebugToolsPage.line286JsxTextSidePanelActions')}
         </h2>
-        <div className="border-border bg-card h-[560px] w-full overflow-hidden rounded-md border">
+        <div className="border-border bg-card h-[560px] w-full overflow-hidden rounded-lg border">
           <AdvancedFixture sessionId="debug" messages={ALL_ROWS_MESSAGES} />
         </div>
       </div>
@@ -1917,7 +1917,7 @@ export default function DebugToolsPage() {
         <h2 className="text-muted-foreground mb-4 text-xs font-semibold">
           {tHardcodedUi.raw('appDebugToolsPage.line305JsxTextSidePanelChanges')}
         </h2>
-        <div className="border-border bg-card h-[420px] w-full overflow-hidden rounded-md border">
+        <div className="border-border bg-card h-[420px] w-full overflow-hidden rounded-lg border">
           <SessionFilesPanel />
         </div>
       </div>
@@ -1929,7 +1929,7 @@ export default function DebugToolsPage() {
         <h2 className="text-muted-foreground mb-4 text-xs font-semibold">
           {tI18nHardcoded.raw('autoAppSystemDebugToolsPageJsxTextSidePanelFileseba2e222')}
         </h2>
-        <div className="border-border bg-card h-[420px] w-full overflow-hidden rounded-md border">
+        <div className="border-border bg-card h-[420px] w-full overflow-hidden rounded-lg border">
           <SessionFilesExplorer />
         </div>
       </div>
@@ -1950,7 +1950,7 @@ export default function DebugToolsPage() {
                     <div className="text-muted-foreground mb-1 font-mono text-xs">
                       {row.label}
                     </div>
-                    <div className="border-border/40 bg-card/30 rounded-md border px-4 py-3">
+                    <div className="border-border bg-card/30 rounded-lg border px-4 py-3">
                       {(row.group ? showRowCalls(row.group) : [blockOf(row.node)]).map((call) => (
                         <ToolPartRenderer key={call.id} call={call} sessionId="debug" disableNavigation />
                       ))}

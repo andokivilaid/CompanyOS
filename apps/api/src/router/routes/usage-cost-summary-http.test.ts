@@ -10,6 +10,7 @@ const PROJECT_ID = '00000000-0000-4000-a000-000000000002';
 const SECONDARY_ACCOUNT_ID = '00000000-0000-4000-a000-000000000003';
 const USER_ID = '00000000-0000-4000-a000-000000000004';
 const SESSION_ID = 'session-cost-summary-test';
+const OTHER_MEMBER_ID = '00000000-0000-4000-a000-000000000005';
 
 let authType = 'supabase';
 let sandboxId: string | null = null;
@@ -24,8 +25,12 @@ let projectCapabilityInput: {
 } | null = null;
 let projectCapabilityDenied = false;
 let summaryGate: Promise<void> | null = null;
-/** `visibleDirectory`: an admin sees every owner; a plain member only themselves. */
-let directoryView: 'full' | 'own-only' = 'full';
+/**
+ * `visibleDirectory` and `project.read`: an admin sees every member and project;
+ * a plain member only themselves and PROJECT_ID; `members-only` holds
+ * `member.read` but reads only PROJECT_ID.
+ */
+let directoryView: 'full' | 'own-only' | 'members-only' = 'full';
 /** The stored owner of SESSION_ID; undefined = no such session in the account. */
 let sessionOwner: string | null | undefined = USER_ID;
 
@@ -50,6 +55,9 @@ const summary = {
   previous: { total_cost: 37.74 },
   series: [],
   models: [],
+  model_series: [],
+  members: [],
+  member_series: [],
 };
 
 mock.module('../../middleware/auth', () => ({
@@ -76,6 +84,9 @@ mock.module('../../iam/authorize', () => ({
   assertAuthorized: async (_actor: unknown, action: string) => {
     authorizedActions.push(action);
   },
+  // `project.read`: an admin reads every project; a plain member only PROJECT_ID.
+  listAccessible: async () =>
+    directoryView === 'full' ? { mode: 'all' } : { mode: 'allow_only', allowed: new Set([PROJECT_ID]) },
 }));
 
 // Spread the real module: `mock.module` replaces it WHOLESALE, so a stub that
@@ -123,9 +134,9 @@ mock.module('../../shared/cost-rollups', () => ({
 mock.module('../../iam/directory-visibility', () => ({
   ...realDirectoryVisibility,
   visibleDirectory: async () =>
-    directoryView === 'full'
-      ? { userIds: null, groupIds: null, projectIds: null }
-      : { userIds: new Set([USER_ID]), groupIds: new Set(), projectIds: new Set() },
+    directoryView === 'own-only'
+      ? { userIds: new Set([USER_ID]), groupIds: new Set(), projectIds: new Set([PROJECT_ID]) }
+      : { userIds: null, groupIds: null, projectIds: null },
 }));
 
 // session-costs.ts is a real module usage.ts also imports (for the sibling
@@ -268,6 +279,65 @@ describe('GET /v1/usage/cost-summary', () => {
     );
     expect(response.status).toBe(200);
     expect(summaryInput?.sessionId).toBe(SESSION_ID);
+  });
+
+  test('a caller who reads only their own spend gets member rows narrowed to themselves and their readable projects, and 403 for another member_id', async () => {
+    directoryView = 'own-only';
+    const app = createTestApp();
+
+    expect((await app.request(`/v1/usage/cost-summary?account_id=${ACCOUNT_ID}`)).status).toBe(200);
+    expect(summaryInput?.memberUserIds).toEqual(new Set([USER_ID]));
+    expect(summaryInput?.memberProjectIds).toEqual(new Set([PROJECT_ID]));
+
+    summaryInput = null;
+    const refused = await app.request(`/v1/usage/cost-summary?account_id=${ACCOUNT_ID}&member_id=${OTHER_MEMBER_ID}`);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'You can read only your own spend' });
+    expect(summaryInput).toBeNull();
+
+    expect((await app.request(`/v1/usage/cost-summary?account_id=${ACCOUNT_ID}&member_id=${USER_ID}`)).status).toBe(200);
+    // Read through a cast: the reset above narrows the let to `null`.
+    const own = summaryInput as Record<string, unknown> | null;
+    expect(own?.memberId).toBe(USER_ID);
+    expect(own?.memberProjectIds).toEqual(new Set([PROJECT_ID]));
+  });
+
+  test('a caller who sees every member gets the whole member dimension and any member_id', async () => {
+    const response = await createTestApp().request(`/v1/usage/cost-summary?account_id=${ACCOUNT_ID}&member_id=${OTHER_MEMBER_ID}`);
+
+    expect(response.status).toBe(200);
+    expect(summaryInput?.memberId).toBe(OTHER_MEMBER_ID);
+    expect(summaryInput?.memberUserIds).toBeUndefined();
+    expect(summaryInput?.memberProjectIds).toBeUndefined();
+  });
+
+  test('a caller with member.read but a restricted project.read sees every member, narrowed to the projects they read', async () => {
+    directoryView = 'members-only';
+    const response = await createTestApp().request(`/v1/usage/cost-summary?account_id=${ACCOUNT_ID}&member_id=${OTHER_MEMBER_ID}`);
+
+    expect(response.status).toBe(200);
+    expect(summaryInput?.memberId).toBe(OTHER_MEMBER_ID);
+    expect(summaryInput?.memberUserIds).toBeUndefined();
+    expect(summaryInput?.memberProjectIds).toEqual(new Set([PROJECT_ID]));
+  });
+
+  test('a project token: only its own member row unless its directory shows every member (an owner whose sole workspace it is)', async () => {
+    tokenProjectId = PROJECT_ID;
+    directoryView = 'own-only';
+    const app = createTestApp();
+
+    expect((await app.request(`/v1/usage/cost-summary?project_id=${PROJECT_ID}`)).status).toBe(200);
+    expect(summaryInput?.projectId).toBe(PROJECT_ID);
+    expect(summaryInput?.memberUserIds).toEqual(new Set([USER_ID]));
+    // The named project was checked already: member spend is not narrowed again.
+    expect(summaryInput?.memberProjectIds).toBeUndefined();
+    expect((await app.request(`/v1/usage/cost-summary?project_id=${PROJECT_ID}&member_id=${OTHER_MEMBER_ID}`)).status).toBe(403);
+
+    directoryView = 'full';
+    summaryInput = null;
+    expect((await app.request(`/v1/usage/cost-summary?project_id=${PROJECT_ID}`)).status).toBe(200);
+    const all = summaryInput as Record<string, unknown> | null;
+    expect(all?.memberUserIds).toBeUndefined();
   });
 
   test('rejects an inverted window with 400', async () => {

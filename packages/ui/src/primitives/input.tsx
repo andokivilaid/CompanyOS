@@ -8,13 +8,13 @@ import * as React from 'react';
  *
  * `bg-popover` is the top surface in both themes (white / #141414), so the well
  * lifts off any substrate instead of sinking into a `bg-card` panel the way the
- * old `bg-input` fill did. Focus is the `ring` token twice: a solid 1px border
- * plus a 3px 15% halo.
+ * old `bg-input` fill did. The corner is `rounded-lg`, the radius of `Button`. The focus
+ * ring is a `ring` border plus a 3px halo at 15%.
  */
-const inputSurfaceClasses = 'bg-popover border-border rounded-md border';
+const inputSurfaceClasses = 'bg-popover border-border rounded-lg border';
 const inputFocusClasses = 'focus:border-ring focus:ring-ring/15 focus:ring-3 focus:outline-none';
 const inputInvalidClasses =
-  'aria-invalid:border-destructive aria-invalid:ring-destructive/15 aria-invalid:ring-3 aria-invalid:motion-safe:animate-shake';
+  'aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 aria-invalid:motion-safe:animate-shake';
 /** Border and halo change on every focus move, so they swap fast and never move layout. */
 const inputTransitionClasses =
   'transition-[border-color,box-shadow] duration-(--duration-fast) ease-out motion-reduce:transition-none';
@@ -25,7 +25,8 @@ export type InputProps = Omit<React.ComponentProps<'input'>, 'size'> & {
    * callers compile; the value is ignored.
    */
   variant?: 'default' | 'secondary' | 'transparent' | 'popover';
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  /** The heights of `Button` under the same names: `sm` 29px (the default), `md` 33px, `lg` 37px; `xl` 40px and `2xl` 44px for auth and marketing. */
+  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
 };
 
 function Input({ className, type, variant: _variant, size = 'sm', ...props }: InputProps) {
@@ -38,16 +39,17 @@ function Input({ className, type, variant: _variant, size = 'sm', ...props }: In
         inputFocusClasses,
         inputInvalidClasses,
         inputTransitionClasses,
-        'text-foreground file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground flex h-10 w-full min-w-0 px-3 py-1 text-sm font-medium file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50',
+        'text-foreground file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground flex h-10 w-full min-w-0 px-3 py-1 text-base md:text-sm file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50',
         type === 'search' &&
           '[&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none [&::-webkit-search-results-button]:appearance-none [&::-webkit-search-results-decoration]:appearance-none',
         type === 'file' &&
           'text-muted-foreground file:border-border file:text-foreground p-0 pr-3 italic file:me-3 file:h-full file:border-0 file:border-r file:border-solid file:bg-transparent file:px-3 file:text-sm file:font-medium file:not-italic',
-        size === 'xs' && 'h-8 text-xs',
-        size === 'sm' && 'h-9 text-sm',
-        size === 'md' && 'h-10 text-sm',
-        size === 'lg' && 'h-11 text-sm',
-        size === 'xl' && 'h-12 text-base',
+        // 16px on a phone (no zoom on focus), 14px from `md` up.
+        size === 'sm' && 'h-8',
+        size === 'md' && 'h-9',
+        size === 'lg' && 'h-10',
+        size === 'xl' && 'h-11',
+        size === '2xl' && 'h-12 md:text-base',
         className,
       )}
       {...props}

@@ -65,6 +65,20 @@ const RETIRED: Array<[method: string, template: string]> = [
   // call the canonical workspace path, older ones the project path.
   ['POST', '/v1/projects/:workspaceId/marketplace/install-session'],
   ['POST', '/v1/workspaces/:workspaceId/marketplace/install-session'],
+  // The workspace calendar (removed 2026-12-04): every route, on both bases.
+  ...(['workspaces', 'projects'] as const).flatMap((base) =>
+    (
+      [
+        ['GET', '/calendar'],
+        ['POST', '/calendar'],
+        ['GET', '/calendar/people'],
+        ['GET', '/calendar/:itemId'],
+        ['PATCH', '/calendar/:itemId'],
+        ['DELETE', '/calendar/:itemId'],
+        ['POST', '/calendar/:itemId/comments'],
+      ] as const
+    ).map(([method, path]): [string, string] => [method, `/v1/${base}/:workspaceId${path}`]),
+  ),
 ];
 
 const ANY_UUID = '00000000-0000-4000-a000-000000000000';
@@ -79,7 +93,7 @@ flow(
     await ctx.step('every retired route answers ANON with 410 ENDPOINT_RETIRED', async () => {
       for (const [method, template] of RETIRED) {
         const r = await ctx.client.as(ctx.P.ANON).request(method, template, {
-          params: { model: 'any-model', accountId: ANY_UUID, id: ANY_UUID, workspaceId: ANY_UUID, artifactId: ANY_UUID, commentId: ANY_UUID, threadId: ANY_UUID },
+          params: { model: 'any-model', accountId: ANY_UUID, id: ANY_UUID, workspaceId: ANY_UUID, artifactId: ANY_UUID, commentId: ANY_UUID, threadId: ANY_UUID, itemId: ANY_UUID },
           body: method === 'GET' || method === 'DELETE' ? undefined : {},
         });
         r.status(410).body().has('$.code', 'ENDPOINT_RETIRED');

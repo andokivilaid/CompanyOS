@@ -28,7 +28,7 @@ import {
   type WorkspaceKeyList,
   type WorkspaceKeyPrincipal,
 } from '@kortix/sdk';
-import { KeyIcon, PlusIcon, ProhibitIcon, RobotIcon, TerminalWindowIcon, TrashIcon, UserIcon } from '@phosphor-icons/react';
+import { PlusIcon, ProhibitIcon, TrashIcon } from '@phosphor-icons/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { defaultKeyExpiryOption, keyExpiresAt, keyExpiryOptions } from '../../../access/iam/api-key-expiry';
@@ -48,7 +48,6 @@ import { MFA_REQUIRED_EVENT } from '../../../internal/auth/mfa-pending-action';
 import { Badge } from '../../../primitives/badge';
 import { Button } from '../../../primitives/button';
 import { ConfirmDialog } from '../../../primitives/confirm-dialog';
-import { EmptyState } from '../../../primitives/empty-state';
 import { ErrorState } from '../../../primitives/error-state';
 import { Alert as BannerAlert, AlertTitle as BannerAlertTitle, AlertDescription as BannerAlertDescription, AlertActions as BannerAlertActions} from '../../../primitives/alert';
 import { Input } from '../../../primitives/input';
@@ -57,15 +56,16 @@ import Loading from '../../../primitives/loading';
 import { Modal, ModalBody, ModalContent, ModalDescription, ModalFooter, ModalHeader, ModalTitle } from '../../../primitives/modal';
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../../../primitives/select';
 import { SettingsSubsectionHeader } from '../../../primitives/settings-subsection-header';
-import { Skeleton } from '../../../primitives/skeleton';
+import { CountSkeleton, KeylineListSkeleton } from '../../shared/capability-skeleton';
 import { errorToast, successToast } from '../../../primitives/toast';
-import { PermissionPicker, formatShortDate, localizedRelativeTime } from './tokens-tab';
+import { PermissionPicker, localizedRelativeTime } from './tokens-tab';
+import { cn } from '../../../internal/lib/utils';
+import { SETTINGS_ROW_GROUP_CLASS } from '../../../primitives/settings-row';
 
 const KEYS_QUERY = (workspaceId: string) => ['workspace-keys', workspaceId];
 
 const STATUS_BADGE = { active: 'success', expired: 'update', revoked: 'muted' } as const;
 
-const ACTS_AS_ICON: Record<WorkspaceKeyPrincipal, typeof KeyIcon> = { me: UserIcon, agent: RobotIcon, bot: TerminalWindowIcon };
 
 type KeyAccess = 'full' | 'read' | 'custom';
 
@@ -140,7 +140,7 @@ export function WorkspaceKeysSection({
   const relative = (iso: string) => localizedRelativeTime(iso, locale, now);
 
   const newKeyButton = (variant: 'secondary' | 'outline' | 'ghost') => (
-    <Button size="sm" variant={variant} className="gap-1.5" onClick={() => setCreateOpen(true)}>
+    <Button variant={variant} className="gap-1.5" onClick={() => setCreateOpen(true)}>
       <PlusIcon className="size-3.5 shrink-0" />
       {t('newKey')}
     </Button>
@@ -148,17 +148,14 @@ export function WorkspaceKeysSection({
 
   let body: ReactNode;
   if (keysQuery.isLoading) {
-    body = (
-      <div className="space-y-2">
-        <Skeleton className="h-14 rounded-md" />
-        <Skeleton className="h-14 rounded-md" />
-      </div>
-    );
+    // One row in the card the list draws, at the loaded row's height: an
+    // empty list (one line) and a first key both paint in place.
+    body = <KeylineListSkeleton rows={1} rowClassName="min-h-14 py-0" trailing={false} />;
   } else if (keysQuery.isError) {
     body = isMfaRequired(keysQuery.error) ? (
       <BannerAlert variant="warning" ><BannerAlertTitle>{tTokens('confirmIdentity')}</BannerAlertTitle><BannerAlertDescription>
         {tTokens('mfaDescription')}
-      </BannerAlertDescription><BannerAlertActions>{<Button variant="outline" size="sm" onClick={() => window.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT))}>
+      </BannerAlertDescription><BannerAlertActions>{<Button variant="outline" onClick={() => window.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT))}>
             {tTokens('verify')}
           </Button>}</BannerAlertActions></BannerAlert>
     ) : (
@@ -167,27 +164,30 @@ export function WorkspaceKeysSection({
         title={tTokens('loadFailed')}
         description={keysQuery.error instanceof Error ? keysQuery.error.message : undefined}
         action={
-          <Button variant="outline" size="sm" onClick={() => keysQuery.refetch()}>
+          <Button variant="outline" onClick={() => keysQuery.refetch()}>
             {tTokens('retry')}
           </Button>
         }
       />
     );
   } else if (keys.length === 0) {
-    body = <EmptyState icon={KeyIcon} size="sm" title={t('emptyTitle')} description={t('emptyDescription')} action={newKeyButton('outline')} />;
+    // One quiet line in the card a filled list draws; New key stays in the
+    // section header above it, so the first key adds a row, not a new layout.
+    body = (
+      <p className={cn(SETTINGS_ROW_GROUP_CLASS, 'text-muted-foreground flex min-h-14 items-center px-4 py-3 text-sm text-pretty')}>
+        {t('emptyDescription')}
+      </p>
+    );
   } else {
     body = (
-      // One card of flat rows, the key list's established layout.
-      <div className="bg-surface overflow-hidden rounded-lg border">
-        <div className="flex h-12 items-center justify-between gap-3 border-b pr-2 pl-4">
-          <span className="text-foreground text-sm font-medium">{t('count', { count: keys.length })}</span>
-          {heading ? null : newKeyButton('ghost')}
-        </div>
-        <ul className="divide-y" aria-label={t('title')}>
+      // One card of rows, the same card every settings section uses. The
+      // count and New key sit above it, in the section header.
+      // The General settings card: rows on the page's text edge (keyline),
+      // hairlines inset to that edge.
+      <ul className={SETTINGS_ROW_GROUP_CLASS} aria-label={t('title')}>
           {keys.map((key) => {
             const status = keyStatus(key, now);
             const action = keyRowAction(key, list?.can_manage_principals === true, now);
-            const Icon = ACTS_AS_ICON[key.acts_as.type];
             const kebab: KebabItem[] = action
               ? [
                   {
@@ -198,28 +198,32 @@ export function WorkspaceKeysSection({
                   },
                 ]
               : [];
+            // Second line: what the key can do and how long it lives. The
+            // status badge already says "Revoked", so the line never repeats it.
             const meta = [
               accessLabel(key),
-              key.last_used_at ? tTokens('lastUsed', { time: relative(key.last_used_at) }) : tTokens('neverUsed'),
               status === 'revoked'
-                ? tTokens('status.revoked')
+                ? null
                 : key.expires_at
                   ? status === 'expired'
                     ? tTokens('expiredAt', { time: relative(key.expires_at) })
                     : tTokens('expiresAt', { time: relative(key.expires_at) })
                   : tTokens('neverExpires'),
+              // Who made it matters only when the key does not act as you.
               key.acts_as.type !== 'me' && key.created_by_email
                 ? t('createdBy', { email: key.created_by_email })
-                : tTokens('createdOn', { date: formatShortDate(key.created_at, locale) }),
-            ];
+                : null,
+            ].filter(Boolean);
+            const lastUsed = key.last_used_at
+              ? tTokens('lastUsed', { time: relative(key.last_used_at) })
+              : tTokens('neverUsed');
             return (
-              <li key={key.key_id} className="flex items-center gap-3 px-4 py-3" data-acts-as={key.acts_as.type}>
-                <span className="bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-md">
-                  <Icon className="size-4" />
-                </span>
+              <li key={key.key_id} className="flex min-h-16 items-center gap-4 px-4 py-3" data-acts-as={key.acts_as.type}>
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-2">
-                    <span className="text-foreground truncate text-sm font-medium">{key.name}</span>
+                    <span className="text-foreground truncate text-sm font-medium" title={key.public_key}>
+                      {key.name}
+                    </span>
                     <span className="text-muted-foreground shrink-0 text-xs">{actsAsLabel(key.acts_as)}</span>
                     {status !== 'active' ? (
                       <Badge variant={STATUS_BADGE[status]} size="sm">
@@ -227,22 +231,31 @@ export function WorkspaceKeysSection({
                       </Badge>
                     ) : null}
                   </span>
-                  <span className="text-muted-foreground block truncate text-xs">
-                    <span className="font-mono">{key.public_key}</span> · {meta.join(' · ')}
+                  <span className="text-muted-foreground mt-0.5 block truncate text-xs">
+                    {meta.join(' · ')}
                   </span>
+                </span>
+                <span className="text-muted-foreground hidden shrink-0 text-xs tabular-nums sm:block">
+                  {lastUsed}
                 </span>
                 {kebab.length > 0 ? <RowKebab items={kebab} label={tTokens('actionsFor', { name: key.name })} /> : null}
               </li>
             );
           })}
-        </ul>
-      </div>
+      </ul>
     );
   }
 
   return (
-    <section className="mx-auto w-full max-w-2xl space-y-4">
-      {heading ? <SettingsSubsectionHeader title={t('title')} description={t('description')} action={newKeyButton('secondary')} /> : null}
+    <section className="mx-auto w-full max-w-2xl space-y-3">
+      {heading ? (
+        <SettingsSubsectionHeader title={t('title')} description={t('description')} action={newKeyButton('secondary')} />
+      ) : (
+        <SettingsSubsectionHeader
+          title={keysQuery.isLoading ? <CountSkeleton /> : t('count', { count: keys.length })}
+          action={newKeyButton('secondary')}
+        />
+      )}
       {body}
       <CreateWorkspaceKeyDialog
         workspaceId={workspaceId}
@@ -429,7 +442,7 @@ function CreateWorkspaceKeyDialog({
               <CopyRow value={created.secret} successMessage={tTokens('keyCopied')} />
             </ModalBody>
             <ModalFooter>
-              <Button type="button" size="sm" onClick={close}>
+              <Button type="button" onClick={close}>
                 {tTokens('done')}
               </Button>
             </ModalFooter>
@@ -470,7 +483,7 @@ function CreateWorkspaceKeyDialog({
                     onValueChange={(value) => setDraft((d) => ({ ...d, actsAs: value as WorkspaceKeyPrincipal }))}
                     disabled={mutation.isPending}
                   >
-                    <SelectTrigger id="workspace-key-acts-as" size="md" className="w-full">
+                    <SelectTrigger id="workspace-key-acts-as" className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -493,7 +506,7 @@ function CreateWorkspaceKeyDialog({
                   <div className="space-y-1.5">
                     <Label htmlFor="workspace-key-agent">{t('agent')}</Label>
                     <Select value={draft.agent} onValueChange={(agent) => setDraft((d) => ({ ...d, agent }))} disabled={mutation.isPending}>
-                      <SelectTrigger id="workspace-key-agent" size="md" className="w-full">
+                      <SelectTrigger id="workspace-key-agent" className="w-full">
                         <SelectValue placeholder={t('agentPlaceholder')} />
                       </SelectTrigger>
                       <SelectContent>
@@ -511,7 +524,7 @@ function CreateWorkspaceKeyDialog({
                   <div className="space-y-1.5">
                     <Label htmlFor="workspace-key-bot">{t('bot')}</Label>
                     <Select value={draft.bot} onValueChange={(bot) => setDraft((d) => ({ ...d, bot }))} disabled={mutation.isPending}>
-                      <SelectTrigger id="workspace-key-bot" size="md" className="w-full">
+                      <SelectTrigger id="workspace-key-bot" className="w-full">
                         <SelectValue placeholder={t('botPlaceholder')} />
                       </SelectTrigger>
                       <SelectContent>
@@ -561,7 +574,7 @@ function CreateWorkspaceKeyDialog({
                       }}
                       disabled={mutation.isPending}
                     >
-                      <SelectTrigger id="workspace-key-works-in" size="md" className="w-full">
+                      <SelectTrigger id="workspace-key-works-in" className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -579,7 +592,7 @@ function CreateWorkspaceKeyDialog({
                 <div className="space-y-1.5">
                   <Label htmlFor="workspace-key-access">{tWorkspaces('keyAccess')}</Label>
                   <Select value={access} onValueChange={(value) => setAccess(value as KeyAccess)} disabled={mutation.isPending}>
-                    <SelectTrigger id="workspace-key-access" size="md" className="w-full">
+                    <SelectTrigger id="workspace-key-access" className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -612,7 +625,7 @@ function CreateWorkspaceKeyDialog({
                 <div className="space-y-1.5">
                   <Label htmlFor="workspace-key-expiry">{tTokens('expires')}</Label>
                   <Select value={selectedExpiry} onValueChange={setExpiry} disabled={mutation.isPending}>
-                    <SelectTrigger id="workspace-key-expiry" size="md" className="w-full">
+                    <SelectTrigger id="workspace-key-expiry" className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -627,10 +640,10 @@ function CreateWorkspaceKeyDialog({
                 </div>
               </ModalBody>
               <ModalFooter className="sm:justify-between">
-                <Button type="button" variant="outline-ghost" size="sm" onClick={close} disabled={mutation.isPending}>
+                <Button type="button" variant="outline" onClick={close} disabled={mutation.isPending}>
                   {tTokens('cancel')}
                 </Button>
-                <Button type="submit" size="sm" disabled={!ready || mutation.isPending} className="gap-1.5">
+                <Button type="submit" disabled={!ready || mutation.isPending} className="gap-1.5">
                   {mutation.isPending ? <Loading className="size-3.5 shrink-0" /> : null}
                   {tTokens('createKey')}
                 </Button>

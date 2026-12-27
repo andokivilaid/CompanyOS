@@ -57,7 +57,7 @@ function InstallRow({ audience }: { audience: Audience }) {
   return (
     <div className="flex w-full max-w-3xl flex-col gap-2 sm:flex-row">
       {/* Fixed one-line height: the command and the agent prompt render at the same size. */}
-      <div className="border-border bg-card flex h-11 w-full min-w-0 shrink-0 items-center gap-3 rounded-lg border px-3 text-left sm:h-12 sm:w-auto sm:flex-1 sm:px-4">
+      <div className="border-border bg-card flex h-11 w-full min-w-0 shrink-0 items-center gap-3 rounded-xl border px-3 text-left sm:h-12 sm:w-auto sm:flex-1 sm:px-4">
         <code
           aria-live="polite"
           title={text}
@@ -92,7 +92,7 @@ function FileWindow() {
   const tab = hero.fileTabs[active];
 
   return (
-    <div className="border-border bg-card w-full max-w-3xl overflow-hidden rounded-lg border text-left shadow-xl">
+    <div className="border-border bg-card w-full max-w-3xl overflow-hidden rounded-xl border text-left shadow-md">
       <div className="border-border flex overflow-x-auto border-b">
         <div className="border-border flex shrink-0 items-center gap-1 border-r px-4" aria-hidden>
           {[0, 1, 2].map((i) => (

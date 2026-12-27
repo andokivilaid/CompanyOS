@@ -114,29 +114,3 @@ export interface AccountState {
     local_mode?: boolean;
   };
 }
-
-// =============================================================================
-// SELECTORS - Helper functions to extract data from account state
-// =============================================================================
-
-export const accountStateSelectors = {
-  canRun: (state: AccountState | undefined) => state?.credits.can_run ?? false,
-  totalCredits: (state: AccountState | undefined) => state?.credits.total ?? 0,
-  tierKey: (state: AccountState | undefined) => state?.subscription.tier_key ?? 'none',
-  tierDisplayName: (state: AccountState | undefined) =>
-    state?.subscription.tier_display_name ?? 'No Plan',
-  isTrial: (state: AccountState | undefined) => state?.subscription.is_trial ?? false,
-  isCancelled: (state: AccountState | undefined) => state?.subscription.is_cancelled ?? false,
-  allowedModels: (state: AccountState | undefined) => state?.models.filter((m) => m.allowed) ?? [],
-  isModelAllowed: (state: AccountState | undefined, modelId: string) =>
-    state?.models.find((m) => m.id === modelId)?.allowed ?? false,
-  scheduledChange: (state: AccountState | undefined) => state?.subscription.scheduled_change,
-  hasScheduledChange: (state: AccountState | undefined) =>
-    state?.subscription.has_scheduled_change ?? false,
-  canPurchaseCredits: (state: AccountState | undefined) =>
-    state?.subscription.can_purchase_credits ?? false,
-  dailyCreditsInfo: (state: AccountState | undefined) => state?.credits.daily_refresh,
-};
-
-// Re-export types for backward compatibility
-export type { SubscriptionInfo, CreditBalance, BillingStatus } from './hooks';

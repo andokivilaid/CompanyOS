@@ -68,7 +68,7 @@ export function SessionFilesPanel({
   const sessionQuery = useProjectSession(projectId, gitSessionId);
   const baseRef = sessionQuery.data?.base_ref ?? 'main';
 
-  const { openPreview } = useFilePreviewStore();
+  const openPreview = useFilePreviewStore((s) => s.openPreview);
   const sendToSession = useChatSendStore((s) => s.sendToSession);
   const [asking, setAsking] = useState(false);
 
@@ -107,7 +107,7 @@ export function SessionFilesPanel({
   return (
     <div className="flex h-full flex-col">
       {/* What this is + the one action. */}
-      <div className="border-border/40 shrink-0 space-y-3 border-b p-4">
+      <div className="border-border shrink-0 space-y-3 border-b p-4">
         <div className="space-y-1.5">
           <h3 className="text-foreground text-sm font-medium">
             {tHardcodedUi.raw(
@@ -133,7 +133,6 @@ export function SessionFilesPanel({
           </p>
         </div>
         <Button
-          size="sm"
           className="w-full"
           onClick={askAgentToOpenChangeRequest}
           disabled={asking}
@@ -147,7 +146,7 @@ export function SessionFilesPanel({
 
       {/* The currently-changed files (git status). */}
       <div className="min-h-0 flex-1 overflow-auto p-3">
-        <div className="text-muted-foreground mb-2 flex items-center gap-1.5 px-1 text-xs font-medium tracking-wide uppercase">
+        <div className="text-muted-foreground mb-2 flex items-center gap-1.5 px-1 text-xs font-medium">
           <FileDiff className="size-3.5" />
           {tHardcodedUi.raw('i18nComplete.textbbd4b6a86bc6')}
           {changedCount > 0 && <span className="text-muted-foreground">· {changedCount}</span>}
@@ -169,7 +168,7 @@ export function SessionFilesPanel({
                   key={file.path}
                   type="button"
                   onClick={() => openPreview(file.path)}
-                  className="hover:bg-muted/60 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors"
+                  className="hover:bg-muted/60 flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-xs transition-colors"
                 >
                   <span
                     className={cn('w-3 shrink-0 text-center font-mono font-semibold', badge.cls)}

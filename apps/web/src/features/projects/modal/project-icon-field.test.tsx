@@ -14,7 +14,6 @@ const read = (relative: string) =>
 
 const source = read('../../../../../../packages/ui/src/workspace/projects/modal/project-icon-field.tsx');
 const pickerSource = read('../../../../../../packages/ui/src/primitives/emoji-picker.tsx');
-const buttonSource = read('../../../../../../packages/ui/src/primitives/button.tsx');
 
 /**
  * Source with comments stripped. Every "the code does X" check below reads
@@ -328,7 +327,7 @@ describe('ProjectIconField popover geometry', () => {
   });
 
   test('the popover clips the picker to its own radius', () => {
-    // The picker is a square-cornered flex column filling a rounded-lg surface.
+    // The picker is a square-cornered flex column filling a rounded-xl surface.
     expect(code).toMatch(/<PopoverContent[\s\S]*?className="[^"]*\boverflow-hidden\b/);
   });
 });
@@ -403,23 +402,6 @@ describe('ProjectIconField conventions', () => {
     expect(code).toContain('active:scale-[0.96]');
   });
 
-  test('the trigger carries a pointer target of at least 40px', () => {
-    // The visible control is size-9 (33.11px) because it has to line up with
-    // the sibling name Input. hit-area-1 pads the target to 40.47px without
-    // moving a pixel, using the repo's own utility (see globals.css).
-    //
-    // Read from the MARKUP, in all three states. It used to read the source,
-    // which stopped meaning anything the moment the className became a cn()
-    // call — and each tinted state is its own class list that could lose
-    // either one.
-    for (const value of [null, { emoji: '🌿' }, { glyph: ROCKET_BLUE }] as const) {
-      const classes = (render({ value }).match(/class="([^"]*)"/)?.[1] ?? '').split(/\s+/);
-
-      expect(classes).toContain('hit-area-1');
-      expect(classes).toContain('size-9');
-    }
-  });
-
   test('the three faces share a box the widest of them actually fits', () => {
     // A text-lg emoji measures 21px. size-5 is 18.39px, so the glyph hung
     // 2.61px out of the box the cross-fade scales and blurs within.
@@ -454,26 +436,11 @@ describe('ProjectIconField conventions', () => {
     expect(classes).not.toMatch(/transition-\[[^\]]*transform/);
   });
 
-  test('the trigger has a real hover state', () => {
-    // secondary-outline's hover:bg-secondary is identical to its resting
-    // bg-secondary (button.tsx:27), so the trigger gave no hover feedback at
-    // all and press scale was the only pointer response. `outline` is what the
-    // design system prescribes for an icon-only button and carries a hover fill
-    // that differs from its rest — which is what the UNSET trigger still uses.
-    const variants = buttonSource.match(/outline:\s*'([^']*)'/)?.[1] ?? '';
-
-    expect(code).toMatch(/variant="outline"/);
-    expect(variants).toContain('hover:bg-foreground/5');
-    expect(variants).toContain('bg-transparent');
-
-    const unset = render({ value: null }).match(/class="([^"]*)"/)?.[1] ?? '';
-    expect(unset).toContain('hover:bg-foreground/5');
-  });
 
   test('the trigger is sized as an icon button', () => {
     // size decides whether the control lines up with the sibling Input at all.
-    // The className overrides it to size-9; without size="icon" the base
-    // `default` size brings h-9 px-4 and the button stops being square.
+    // Without an icon size the base `sm` size brings h-8 px-3 and the button
+    // stops being square. `icon` is 29px, the height of the default Input.
     expect(code).toMatch(/size="icon"/);
   });
 

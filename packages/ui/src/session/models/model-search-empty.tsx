@@ -26,11 +26,11 @@ export function ModelSearchEmpty({
           : t('noMatch.description', { search: search.trim() })}
       </p>
       <div className="mt-4 flex items-center justify-center gap-2">
-        <Button type="button" size="xs" variant="outline" onClick={onClear}>
+        <Button type="button" variant="outline" onClick={onClear}>
           {t('noMatch.clear')}
         </Button>
         {modelCount === 1 && onUpgrade && (
-          <Button type="button" size="xs" onClick={onUpgrade}>
+          <Button type="button" onClick={onUpgrade}>
             {t('upgrade')}
           </Button>
         )}

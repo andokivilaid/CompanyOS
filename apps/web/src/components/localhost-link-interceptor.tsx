@@ -30,6 +30,7 @@
 
 import { parseArtifactUrl } from '@kortix/ui/artifacts';
 import { isKortixAppUrl } from '@kortix/ui/apps';
+import { openInChatSidePanel } from '@kortix/ui/internal/stores/chat-side-panel-store';
 import { openSessionQuickView } from '@kortix/ui/session-panel';
 import { createSandboxProxyContext, rewriteSandboxPath } from '@kortix/ui/internal/lib/utils/sandbox-proxy';
 import {
@@ -79,13 +80,17 @@ export function LocalhostLinkInterceptor() {
       if (!href) return;
 
       // An artifact's app link (same origin) opens as the artifact in the session panel,
-      // like a Kortix App; off a session page it navigates as usual. A link marked
-      // `data-no-panel` (the panel's own "Open full page") always navigates.
-      if (parseArtifactUrl(href) && getCurrentSessionId() && !anchor.hasAttribute('data-no-panel')) {
-        e.preventDefault();
-        e.stopPropagation();
-        openSessionQuickView('browser', 'chat', { url: href });
-        return;
+      // like a Kortix App, and in the right panel of an Agent chat or a channel. Elsewhere it
+      // navigates as usual. A link marked `data-no-panel` (the panel's own "Open full page")
+      // always navigates.
+      if (parseArtifactUrl(href) && !anchor.hasAttribute('data-no-panel')) {
+        const inSession = !!getCurrentSessionId();
+        if (inSession) openSessionQuickView('browser', 'chat', { url: href });
+        if (inSession || openInChatSidePanel({ kind: 'artifact', url: href })) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
       }
 
       try {
@@ -138,6 +143,10 @@ export function LocalhostLinkInterceptor() {
         if (sessionId) openInPanel(sessionId, { url: href, port: 0, originalUrl: href, path: '/' });
         return;
       }
+
+      // An embedded transcript already resolved its links against its own
+      // session. Do not rewrite them against the active session on click.
+      if (anchor.closest('[data-embedded-session]')) return;
 
       // ── Case 1: Fresh localhost:PORT URL (not yet proxied) ──
       if (isProxiableLocalhostUrl(href)) {

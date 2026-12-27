@@ -79,7 +79,7 @@ describe('URLs follow the domain a request arrived on', () => {
 
   test('preview hosts under both domains resolve, from any request', () => {
     for (const base of ['p.kortix.acme.cloud', 'p.kortix.acme.com']) {
-      expect(resolvePreviewHost(`dev-p3000-${LABEL}.${base}`)).toEqual({ port: 3000, sandboxLabel: LABEL, local: false });
+      expect(resolvePreviewHost(`dev-p3000-${LABEL}.${base}`)).toEqual({ port: 3000, sandboxLabel: LABEL, local: false, hostname: `dev-p3000-${LABEL}.${base}` });
     }
   });
 });

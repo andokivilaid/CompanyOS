@@ -44,13 +44,17 @@ describe('terminal keymap', () => {
       true,
     );
     expect(matchesTerminalBinding(key('return'), 'terminal.reconnect')).toBe(false);
+    expect(matchesTerminalBinding(key('j', { option: true }), 'terminal.leave')).toBe(true);
+    expect(matchesTerminalBinding(key('j'), 'terminal.leave')).toBe(false);
   });
 
-  test('the app keeps Tab, Shift+Tab, Alt+T and Ctrl+Q — the shell keeps Ctrl+C', () => {
-    expect(isReservedWhileTerminalFocused(key('tab'))).toBe(true);
-    expect(isReservedWhileTerminalFocused(key('tab', { shift: true }))).toBe(true);
+  test('the app keeps Alt+J, Alt+T and Ctrl+Q — the shell keeps Tab, Shift+Tab and Ctrl+C', () => {
+    expect(isReservedWhileTerminalFocused(key('j', { option: true }))).toBe(true);
     expect(isReservedWhileTerminalFocused(key('t', { option: true }))).toBe(true);
     expect(isReservedWhileTerminalFocused(key('q', { ctrl: true }))).toBe(true);
+    // Shell completion, and the key a coding agent switches modes with.
+    expect(isReservedWhileTerminalFocused(key('tab'))).toBe(false);
+    expect(isReservedWhileTerminalFocused(key('tab', { shift: true }))).toBe(false);
     // The one that must NOT be swallowed: a shell without Ctrl+C is not a shell.
     expect(isReservedWhileTerminalFocused(key('c', { ctrl: true }))).toBe(false);
     expect(isReservedWhileTerminalFocused(key('a'))).toBe(false);

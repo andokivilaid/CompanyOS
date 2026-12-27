@@ -59,6 +59,12 @@ function lintSandboxDockerfiles(
   const root = dirname(manifestPath);
   const issues: ProjectIssue[] = [];
   for (const tpl of extractSandboxTemplates(parsed)) {
+    // An inline Dockerfile is linted like a file: the same build runs it.
+    if (tpl.dockerfileInline) {
+      const shown = `kortix.yaml environments.${tpl.slug}.dockerfile_inline`;
+      issues.push(...lintDockerfile(tpl.dockerfileInline, { path: shown }).map((issue) => ({ ...issue, file: manifestPath })));
+      continue;
+    }
     if (!tpl.dockerfile) continue;
     const abs = resolve(root, tpl.dockerfile);
     if (!existsSync(abs)) continue;

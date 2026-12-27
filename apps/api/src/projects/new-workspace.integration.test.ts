@@ -1,10 +1,11 @@
 /**
  * DB suite: which account `new_workspace: true` provisions into
  * (projects/new-workspace.ts): always a new one, except an idempotent replay
- * (review findings 1 and 9). Real schema, real role store; nothing mocked.
+ * (review findings 1 and 9) and the unused account that holds the person's
+ * signup trial. Real schema, real role store; nothing mocked.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
-import { accountDeletionRequests, accountMembers, accounts, projects } from '@kortix/db';
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { accountDeletionRequests, accountMembers, accounts, freeCreditClaims, projects } from '@kortix/db';
 import { eq, inArray, sql } from 'drizzle-orm';
 
 import { insertIntoView } from '../__tests__/helpers/compat-views';
@@ -53,6 +54,7 @@ async function resolve(caller: NewWorkspaceCaller, key: string | null = null) {
 }
 
 afterAll(async () => {
+  if (users.length) await db.delete(freeCreditClaims).where(inArray(freeCreditClaims.userId, users));
   await db.delete(projects).where(inArray(projects.accountId, created));
   await db.delete(accountDeletionRequests).where(inArray(accountDeletionRequests.accountId, created));
   await db.delete(accounts).where(inArray(accounts.accountId, created));
@@ -189,6 +191,49 @@ describe('new_workspace account choice', () => {
     expect(bound).toMatchObject({ ok: false, result: { status: 403, body: { code: 'new_workspace_requires_person' } } });
     expect(bound.ok ? '' : String((bound.result.body as { error: string }).error)).toContain('choose All my workspaces');
     expect(await resolve({ ...caller, authType: 'oauth' })).toMatchObject({ ok: true, created: true });
+  });
+});
+
+describe('the unused account that holds the signup trial', () => {
+  const mutable = config as { KORTIX_SIGNUP_TRIAL_ENABLED: boolean };
+  const before = mutable.KORTIX_SIGNUP_TRIAL_ENABLED;
+  beforeEach(() => {
+    mutable.KORTIX_SIGNUP_TRIAL_ENABLED = true;
+  });
+  afterEach(() => {
+    mutable.KORTIX_SIGNUP_TRIAL_ENABLED = before;
+  });
+  const claim = (userId: string, accountId: string) => db.insert(freeCreditClaims).values({ userId, accountId });
+
+  test('is the one a create provisions into, however old: the person keeps the trial', async () => {
+    const caller = await person();
+    const left = await account(caller.userId, 'owner', { createdAt: '2026-06-01T00:00:00Z' });
+    await claim(caller.userId, left);
+    for (const key of [null, 'nw-trial-key']) {
+      expect(await resolve(caller, key)).toEqual({ ok: true, accountId: left, created: false });
+    }
+    mutable.KORTIX_SIGNUP_TRIAL_ENABLED = false;
+    expect(await resolve(caller)).toMatchObject({ ok: true, created: true });
+  });
+
+  test('is never reused once it has a project, another member, or another owner', async () => {
+    const busy = await person();
+    const withProject = await account(busy.userId, 'owner', { projects: 1 });
+    await claim(busy.userId, withProject);
+    expect(await resolve(busy)).toMatchObject({ ok: true, created: true });
+
+    const team = await person();
+    const shared = await account(team.userId, 'owner');
+    await insertIntoView(db, accountMembers, [{ accountId: shared, userId: (await person()).userId, accountRole: 'member' }]);
+    await claim(team.userId, shared);
+    expect(await resolve(team)).toMatchObject({ ok: true, created: true });
+
+    const former = await person();
+    const foreign = await account((await person()).userId, 'owner');
+    await claim(former.userId, foreign);
+    const result = await resolve(former);
+    expect(result).toMatchObject({ ok: true, created: true });
+    if (result.ok) expect(result.accountId).not.toBe(foreign);
   });
 });
 

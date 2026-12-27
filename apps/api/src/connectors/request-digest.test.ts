@@ -13,9 +13,9 @@ describe('connectorRequestDigest', () => {
         },
         {
           connectionId: 'connection-1',
-          provider: 'pipedream',
+          provider: 'composio',
           baseUrl: null,
-          binding: { kind: 'pipedream' },
+          binding: { kind: 'composio' },
         },
       ),
     ).toBe(
@@ -27,9 +27,9 @@ describe('connectorRequestDigest', () => {
           subject: 'Invoice',
         },
         {
-          binding: { kind: 'pipedream' },
+          binding: { kind: 'composio' },
           baseUrl: null,
-          provider: 'pipedream',
+          provider: 'composio',
           connectionId: 'connection-1',
         },
       ),
@@ -46,9 +46,9 @@ describe('connectorRequestDigest', () => {
       },
       {
         connectionId: 'connection-1',
-        provider: 'pipedream',
+        provider: 'composio',
         baseUrl: null,
-        binding: { kind: 'pipedream' },
+        binding: { kind: 'composio' },
       },
     );
     const changedRecipient = connectorRequestDigest(
@@ -60,9 +60,9 @@ describe('connectorRequestDigest', () => {
       },
       {
         connectionId: 'connection-1',
-        provider: 'pipedream',
+        provider: 'composio',
         baseUrl: null,
-        binding: { kind: 'pipedream' },
+        binding: { kind: 'composio' },
       },
     );
     expect(changedRecipient).not.toBe(approved);
@@ -72,21 +72,21 @@ describe('connectorRequestDigest', () => {
     const args = { to: 'finance@example.com', subject: 'Invoice' };
     const approved = connectorRequestDigest('gmail', 'send_email', args, {
       connectionId: 'connection-1',
-      provider: 'pipedream',
+      provider: 'composio',
       baseUrl: null,
-      binding: { kind: 'pipedream', actionKey: 'send-v1' },
+      binding: { kind: 'composio', toolkit: 'gmail', toolSlug: 'GMAIL_SEND_EMAIL' },
     });
     const changedConnection = connectorRequestDigest('gmail', 'send_email', args, {
       connectionId: 'connection-2',
-      provider: 'pipedream',
+      provider: 'composio',
       baseUrl: null,
-      binding: { kind: 'pipedream', actionKey: 'send-v1' },
+      binding: { kind: 'composio', toolkit: 'gmail', toolSlug: 'GMAIL_SEND_EMAIL' },
     });
     const changedBinding = connectorRequestDigest('gmail', 'send_email', args, {
       connectionId: 'connection-1',
-      provider: 'pipedream',
+      provider: 'composio',
       baseUrl: null,
-      binding: { kind: 'pipedream', actionKey: 'send-v2' },
+      binding: { kind: 'composio', toolkit: 'gmail', toolSlug: 'GMAIL_SEND_DRAFT' },
     });
     expect(changedConnection).not.toBe(approved);
     expect(changedBinding).not.toBe(approved);

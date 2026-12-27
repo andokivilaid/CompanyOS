@@ -914,6 +914,13 @@ describe('triggers — a program agent (`agents.<name>.run`)', () => {
     const { specs, errors } = extractTriggers(parseManifestString(programManifest('  - slug: hourly\n    on: { every: 1h }\n    run: { agent: janitor }\n')));
     expect(errors).toEqual([]);
     expect(specs[0]!.promptTemplate).toBe('');
+    // The fire needs no model for it (agents/program.ts).
+    expect(specs[0]!.runsProgram).toBe(true);
+  });
+
+  test('a model agent trigger does not run a program', () => {
+    const { specs } = extractTriggers(parseManifestString(programManifest('  - slug: hourly\n    on: { every: 1h }\n    run: { agent: writer, prompt: Go }\n')));
+    expect(specs[0]!.runsProgram).toBeUndefined();
   });
 
   test('default_agent counts: a trigger naming no agent runs it', () => {

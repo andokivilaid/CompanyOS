@@ -11,9 +11,13 @@
  */
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import * as realWatchers from '../../notifications/watchers';
+import * as realProducers from '../events/producers';
 import * as realAccess from '../lib/access';
+import * as realAgentAccess from '../lib/agent-access';
 import * as realLifecycle from '../session-lifecycle';
+import * as realAgentLock from '../lib/session-agent-lock';
 import * as realHoldSettle from '../session-lifecycle/inbox-hold-settle';
 import * as realTurnLifecycle from '../sandbox-turn-lifecycle';
 import { mintWireMessageId } from '../wire-message-id';
@@ -37,6 +41,8 @@ type CommandRow = {
   lastError: string | null;
   createdAt: Date;
   availableAt: Date;
+  /** NOT NULL in kortix.session_lifecycle_commands: a delivered prompt's delivery time (sent-prompts.ts). */
+  updatedAt: Date;
   /** The member the prompt runs as. Only they edit, send or retry it. */
   actorUserId?: string | null;
 };
@@ -63,6 +69,7 @@ function row(overrides: Partial<CommandRow> = {}): CommandRow {
     lastError: null,
     createdAt: new Date('2026-08-18T00:00:00.000Z'),
     availableAt: new Date('2026-08-18T00:00:00.000Z'),
+    updatedAt: new Date('2026-08-18T00:00:00.000Z'),
     // The caller of every route below sent it.
     actorUserId: USER_ID,
     ...overrides,
@@ -80,15 +87,24 @@ let dbReadDelayMs = 0;
 const afterReadDelay = <T>(value: () => T): Promise<T> =>
   new Promise((resolve) => setTimeout(() => resolve(value()), dbReadDelayMs));
 
+// Drizzle tables stringify to `[object Object]`; the handler's SELECT/UPDATE
+// targets are told apart by drizzle's name symbol.
+const tableName = (table: unknown): string | undefined => {
+  if (typeof table !== 'object' || table === null) return undefined;
+  const name = (table as Record<symbol, unknown>)[Symbol.for('drizzle:Name')];
+  return typeof name === 'string' ? name : undefined;
+};
+
 const queryMock = {
   select: () => ({
     from: (table: unknown) => ({
       where: (predicate: unknown) => {
         const stage = {
           orderBy: () => stage,
+          for: () => stage,
           limit: (n: number) => afterReadDelay(() => stage.rows().slice(0, n)),
           rows: () => {
-            if (String(table) === 'project_sessions') {
+            if (tableName(table) === 'project_sessions') {
               return [{ metadata: sessionMetadata, accountId: ACCOUNT_ID }];
             }
             return commandTable.filter((r) => predicateOf(predicate)(r));
@@ -101,21 +117,36 @@ const queryMock = {
       },
     }),
   }),
-  update: () => ({
+  update: (table?: unknown) => ({
     set: (values: Record<string, unknown>) => ({
-      where: (predicate: unknown) => ({
-        returning: async () => {
-          const hit = commandTable.filter((r) => predicateOf(predicate)(r));
-          for (const r of hit) applyValues(r, values);
-          return hit;
-        },
-        // biome-ignore lint/suspicious/noThenProperty: awaitable query builder.
-        then: (resolve: (v: unknown) => unknown) => {
-          const hit = commandTable.filter((r) => predicateOf(predicate)(r));
-          for (const r of hit) applyValues(r, values);
-          return Promise.resolve(hit).then(resolve);
-        },
-      }),
+      where: (predicate: unknown) => {
+        if (tableName(table) === 'project_sessions') {
+          return {
+            returning: async () => {
+              sessionMetadata = (values.metadata as Record<string, unknown> | undefined) ?? sessionMetadata;
+              return [{ sessionId: SESSION_ID }];
+            },
+            // biome-ignore lint/suspicious/noThenProperty: awaitable query builder.
+            then: (resolve: (v: unknown) => unknown) => {
+              sessionMetadata = (values.metadata as Record<string, unknown> | undefined) ?? sessionMetadata;
+              return Promise.resolve([{ sessionId: SESSION_ID }]).then(resolve);
+            },
+          };
+        }
+        return {
+          returning: async () => {
+            const hit = commandTable.filter((r) => predicateOf(predicate)(r));
+            for (const r of hit) applyValues(r, values);
+            return hit;
+          },
+          // biome-ignore lint/suspicious/noThenProperty: awaitable query builder.
+          then: (resolve: (v: unknown) => unknown) => {
+            const hit = commandTable.filter((r) => predicateOf(predicate)(r));
+            for (const r of hit) applyValues(r, values);
+            return Promise.resolve(hit).then(resolve);
+          },
+        };
+      },
     }),
   }),
   delete: () => ({
@@ -272,6 +303,7 @@ mock.module('../session-lifecycle', () => ({
   enqueueContinueSessionCommand: async (input: Record<string, unknown>) => {
     if (enqueueDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, enqueueDelayMs));
     enqueueSettledAtMs = Date.now();
+    if (movedTo.length > 0) throw new SessionAgentMoved(movedTo.shift()!);
     enqueued.push(input);
     if (enqueueResult) return enqueueResult;
     const created = row({
@@ -344,7 +376,10 @@ mock.module('../lib/access', () => ({
 // handler throws before enqueueing and every assertion below sees an empty
 // queue. `agentCalls` keeps the gate observable: it must still RUN.
 const agentAccessCalls: Array<{ requested: unknown; sessionAgent: unknown }> = [];
+/** Set to make the agent gate refuse, as it does for a withdrawn grant. */
+let agentRefused = false;
 mock.module('../lib/agent-access', () => ({
+  namedAgent: realAgentAccess.namedAgent,
   resolveAndAuthorizeAgent: async (
     _c: unknown,
     _loaded: unknown,
@@ -353,8 +388,34 @@ mock.module('../lib/agent-access', () => ({
     sessionAgent?: unknown,
   ) => {
     agentAccessCalls.push({ requested, sessionAgent });
+    if (agentRefused) throw new HTTPException(403, { message: 'agent_not_accessible' });
     return { agentName: 'kortix', accessible: ['kortix'], memberTier: false };
   },
+}));
+
+// One agent switch (KRTX-5912): a prompt that names another agent switches the
+// session first, through `switchSessionAgentForRequest` (its own contract is
+// SESS-72 and SESS-68). Here it is observable and can refuse.
+/** A key the first send gets accepted while its retry asks for the switch. */
+let acceptedDuringSwitch: string | null = null;
+const switchCalls: Array<{ to: string; queuedBefore: number }> = [];
+const acceptedKeys = new Set<string>();
+/** The agents the session runs instead when the prompt is written, one per try (null: a switch still runs). */
+let movedTo: Array<string | null> = [];
+let switchRefusal: { status: 409; body: { error: string; code: string } } | null = null;
+mock.module('../lib/http-agent-access', () => ({
+  switchSessionAgentForRequest: async (_c: unknown, _loaded: unknown, _visible: unknown, _projectId: string, _sessionId: string, to: string) => {
+    switchCalls.push({ to, queuedBefore: enqueued.length });
+    if (acceptedDuringSwitch) acceptedKeys.add(acceptedDuringSwitch);
+    return switchRefusal ? { ok: false, ...switchRefusal } : { ok: true, agent_name: to, previous_agent: 'kortix', applied_live: false };
+  },
+}));
+
+// Is the prompt already accepted? Read from the rows this suite's enqueue wrote.
+const { SessionAgentMoved } = realAgentLock;
+mock.module('../lib/session-agent-lock', () => ({
+  ...realAgentLock,
+  promptAccepted: async (key: string) => acceptedKeys.has(key),
 }));
 
 // The Stop's first request is the hold, and the hold's background settle can
@@ -405,12 +466,35 @@ mock.module('../session-lifecycle/inbox-hold-settle', () => ({
   },
 }));
 
+// Each send is a `session.message.received` event in the workspace log (the
+// event log's own DB suites cover the write).
+let produced: Array<{ projectId: string; type: string; subject: string | null | undefined; audience: string[] | null | undefined }> = [];
+mock.module('../events/producers', () => ({
+  ...realProducers,
+  produce: async (projectId: string, input: { type: string; subject?: string | null; audience?: string[] | null }) => {
+    produced.push({ projectId, type: input.type, subject: input.subject, audience: input.audience });
+    return 'event-id';
+  },
+}));
+
 // KRTX-1742: who starts following a session by prompting it.
 let autoWatches: Array<{ projectId: string; sessionId: string; userId: string }> = [];
 mock.module('../../notifications/watchers', () => ({
   ...realWatchers,
   autoWatchSession: async (projectId: string, sessionId: string, userId: string) => {
     autoWatches.push({ projectId, sessionId, userId });
+  },
+}));
+
+// KRTX-5987: the prompt route's model-admission gate on `save_model`.
+const realModelKeys = await import('../lib/session-model-keys');
+let modelAdmitted = true;
+const modelAdmissionCalls: Array<Record<string, unknown>> = [];
+mock.module('../lib/session-model-keys', () => ({
+  ...realModelKeys,
+  admitSessionModelChange: async (input: Record<string, unknown>) => {
+    modelAdmissionCalls.push(input);
+    return modelAdmitted;
   },
 }));
 
@@ -468,12 +552,19 @@ beforeEach(() => {
   loadProjectCalls = [];
   capabilityCalls = [];
   agentAccessCalls.length = 0;
+  switchCalls.length = 0;
+  switchRefusal = null;
+  acceptedKeys.clear();
+  acceptedDuringSwitch = null;
+  movedTo = [];
   stopLog.length = 0;
   loadedProject = { row: { accountId: ACCOUNT_ID, projectId: PROJECT_ID }, userId: USER_ID };
   visibleSession = { row: { sessionId: SESSION_ID, metadata: {} } };
   autoWatches = [];
   callerAuthType = 'pat';
   callerSessionId = undefined;
+  modelAdmitted = true;
+  modelAdmissionCalls.length = 0;
   turnRunning = false;
   turnPrompter = null;
   stopChecks = [];
@@ -492,6 +583,12 @@ describe('POST .../prompts', () => {
     const response = await post(validBody);
     expect(response.status).toBe(202);
     expect(enqueued).toHaveLength(1);
+  });
+  test("records the send as a session.message.received event with the session's audience", async () => {
+    produced = [];
+    const response = await post(validBody);
+    expect(response.status).toBe(202);
+    expect(produced).toEqual([{ projectId: PROJECT_ID, type: 'session.message.received', subject: SESSION_ID, audience: [`session:${SESSION_ID}`] }]);
   });
   test('queues the prompt and answers 202 with the row it created', async () => {
     const response = await post(validBody);
@@ -531,7 +628,8 @@ describe('POST .../prompts', () => {
     expect(enqueued[0].clientMessageId).toBe('q_1');
     expect(enqueued[0].parts).toEqual([{ type: 'text', text: 'say hi' }]);
     expect(enqueued[0].overrides).toEqual({
-      agent: 'build',
+      // The named agent switched the session; the row runs the session's saved agent (KRTX-5912).
+      agent: null,
       model: { providerID: 'p', modelID: 'm' },
       variant: null,
       directory: '/workspace',
@@ -539,6 +637,65 @@ describe('POST .../prompts', () => {
     // The legacy text field still carries the flattened prompt: the title
     // generator and every pre-inbox reader read it.
     expect(enqueued[0].text).toBe('say hi');
+  });
+
+  test('save_model: true stores the prompt model on the session pin', async () => {
+    visibleSession = { row: { sessionId: SESSION_ID, metadata: {}, createdBy: USER_ID }, canManageLifecycle: true };
+    const response = await post({
+      ...validBody,
+      overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+      save_model: true,
+    });
+    expect(response.status).toBe(202);
+    expect(enqueued[0].overrides).toMatchObject({ model: { providerID: 'kortix', modelID: 'glm-5.3' } });
+    expect(modelAdmissionCalls).toHaveLength(1);
+    expect(sessionMetadata).toMatchObject({ model: 'kortix/glm-5.3', model_source: 'explicit' });
+    // No acceptance-time stamp may outrank a newer local pick.
+    expect(sessionMetadata).not.toHaveProperty('model_picked_at');
+  });
+
+  test('a prompt without save_model: true leaves the session pin unchanged', async () => {
+    const metadata = { model: 'kortix/old-model', model_source: 'explicit' };
+    visibleSession = { row: { sessionId: SESSION_ID, metadata, createdBy: USER_ID }, canManageLifecycle: true };
+    sessionMetadata = { ...metadata };
+    const response = await post({
+      ...validBody,
+      overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+    });
+    expect(response.status).toBe(202);
+    expect(enqueued[0].overrides).toMatchObject({ model: { providerID: 'kortix', modelID: 'glm-5.3' } });
+    expect(modelAdmissionCalls).toHaveLength(0);
+    expect(sessionMetadata).toEqual(metadata);
+  });
+
+  test('a member who may not change the session model keeps the pin on save_model: true', async () => {
+    const metadata = { model: 'kortix/old-model', model_source: 'explicit' };
+    visibleSession = { row: { sessionId: SESSION_ID, metadata, createdBy: OTHER_MEMBER }, canManageLifecycle: false };
+    sessionMetadata = { ...metadata };
+    const response = await post({
+      ...validBody,
+      overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3' } },
+      save_model: true,
+    });
+    expect(response.status).toBe(202);
+    expect(modelAdmissionCalls).toHaveLength(0);
+    expect(sessionMetadata).toEqual(metadata);
+  });
+
+  test('an unadmitted model is not saved, though the prompt still carries the override', async () => {
+    const metadata = { model: 'kortix/old-model', model_source: 'explicit' };
+    visibleSession = { row: { sessionId: SESSION_ID, metadata, createdBy: USER_ID }, canManageLifecycle: true };
+    sessionMetadata = { ...metadata };
+    modelAdmitted = false;
+    const response = await post({
+      ...validBody,
+      overrides: { model: { providerID: 'kortix', modelID: 'retired-model' } },
+      save_model: true,
+    });
+    expect(response.status).toBe(202);
+    expect(enqueued[0].overrides).toMatchObject({ model: { providerID: 'kortix', modelID: 'retired-model' } });
+    expect(modelAdmissionCalls).toHaveLength(1);
+    expect(sessionMetadata).toEqual(metadata);
   });
 
   // A producer that KNOWS its client-minted id is stale asks for the re-mint.
@@ -657,6 +814,76 @@ describe('POST .../prompts', () => {
     // The REQUESTED agent is what gets checked; the session's own agent is only
     // the fallback for a send that names none.
     expect(agentAccessCalls).toEqual([{ requested: 'other-agent', sessionAgent: 'kortix' }]);
+  });
+
+  test('a prompt that names another agent switches the session before it is queued (KRTX-5912)', async () => {
+    visibleSession = { row: { sessionId: SESSION_ID, metadata: {}, agentName: 'kortix' } };
+    expect((await post({ ...validBody, overrides: { agent: 'reviewer' } })).status).toBe(202);
+    expect(switchCalls).toEqual([{ to: 'reviewer', queuedBefore: 0 }]);
+    expect(enqueued).toHaveLength(1);
+    // The row names no agent: a retry after a later switch runs the session's agent then, never this one.
+    expect(enqueued[0].overrides).toMatchObject({ agent: null });
+  });
+
+  test('a refused switch answers with its status and code and queues nothing', async () => {
+    visibleSession = { row: { sessionId: SESSION_ID, metadata: {}, agentName: 'kortix' } };
+    switchRefusal = { status: 409, body: { error: 'This session is working.', code: 'SESSION_BUSY' } };
+    const res = await post({ ...validBody, overrides: { agent: 'reviewer' } });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { code: string }).code).toBe('SESSION_BUSY');
+    expect(enqueued).toEqual([]);
+  });
+
+  test('a retry of an accepted prompt answers its acceptance and switches nothing, whatever the session runs now (KRTX-5912)', async () => {
+    visibleSession = { row: { sessionId: SESSION_ID, metadata: {}, agentName: 'kortix' } };
+    acceptedKeys.add(`prompt:${SESSION_ID}:q_1`);
+    enqueueResult = { deduped: true, row: row({ status: 'succeeded' }) };
+    // The session works now: a switch would answer 409 for a message it already took.
+    switchRefusal = { status: 409, body: { error: 'This session is working.', code: 'SESSION_BUSY' } };
+    const res = await post({ ...validBody, overrides: { agent: 'reviewer' } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ prompt_id: PROMPT_ID, deduped: true });
+    expect(switchCalls).toEqual([]);
+  });
+
+  test('a retry refused by the turn its own first send started answers that acceptance', async () => {
+    visibleSession = { row: { sessionId: SESSION_ID, metadata: {}, agentName: 'kortix' } };
+    switchRefusal = { status: 409, body: { error: 'This session is working.', code: 'SESSION_BUSY' } };
+    acceptedDuringSwitch = `prompt:${SESSION_ID}:q_1`;
+    enqueueResult = { deduped: true, row: row() };
+    expect((await post({ ...validBody, overrides: { agent: 'reviewer' } })).status).toBe(200);
+  });
+
+  test('a prompt whose agent moved before it was queued: named → 409 and no event; unnamed → checked for the new agent', async () => {
+    visibleSession = { row: { sessionId: SESSION_ID, metadata: {}, agentName: 'kortix' } };
+    produced = [];
+    movedTo = ['writer'];
+    const named = await post({ ...validBody, overrides: { agent: 'reviewer' } });
+    expect([named.status, ((await named.json()) as { code: string }).code]).toEqual([409, 'AGENT_CHANGED']);
+    movedTo = [null];
+    const switching = await post(validBody);
+    expect([switching.status, ((await switching.json()) as { code: string }).code]).toEqual([409, 'SESSION_BUSY']);
+    expect(enqueued).toEqual([]);
+    expect(produced).toEqual([]);
+
+    movedTo = ['writer'];
+    agentAccessCalls.length = 0;
+    expect((await post({ ...validBody, client_message_id: 'q_2' })).status).toBe(202);
+    expect(agentAccessCalls.map((call) => call.sessionAgent)).toEqual(['kortix', 'writer']);
+    expect(enqueued[0]).toMatchObject({ runsAgent: 'writer' });
+  });
+
+  test("a prompt naming the session's own agent, the workspace default or none switches nothing", async () => {
+    visibleSession = { row: { sessionId: SESSION_ID, metadata: {}, agentName: 'kortix' } };
+    await post({ ...validBody, client_message_id: 'q_own', overrides: { agent: 'kortix' } });
+    await post({ ...validBody, client_message_id: 'q_default', overrides: { agent: 'default' } });
+    await post({ ...validBody, client_message_id: 'q_none' });
+    // A legacy session with no agent runs the workspace default: naming it is no switch.
+    visibleSession = { row: { sessionId: SESSION_ID, metadata: {}, agentName: null } };
+    loadedProject = { row: { accountId: ACCOUNT_ID, projectId: PROJECT_ID, metadata: { default_agent: 'kortix' } }, userId: USER_ID };
+    await post({ ...validBody, client_message_id: 'q_legacy', overrides: { agent: 'kortix' } });
+    expect(switchCalls).toEqual([]);
+    expect(enqueued).toHaveLength(4);
   });
 
   test('a prompt with no message_id gets a server-minted id, placed on delivery (R5.2)', async () => {
@@ -1113,6 +1340,33 @@ describe('POST .../prompts/:promptId/retry', () => {
     expect(commandTable[0].payload.remintOnDelivery).toBe(true);
     expect(commandTable[0].payload.wireMessageId).toBe(WIRE_ID);
     expect(drains).toEqual([{ idempotencyKey: `prompt:${SESSION_ID}:q_1` }]);
+  });
+
+  test('"send now" re-checks the agent the prompt runs, as POST /prompts did', async () => {
+    // The row runs `reviewer` (its override); a grant withdrawn since the
+    // prompt was queued must not run again (Strix CWE-863 on #13923).
+    agentAccessCalls.length = 0;
+    commandTable = [
+      row({
+        status: 'dead_lettered',
+        payload: { text: 'say hi', clientMessageId: 'q_1', wireMessageId: WIRE_ID, overrides: { agent: 'reviewer' } },
+      }),
+    ];
+    expect((await retry()).status).toBe(200);
+    expect(agentAccessCalls.map((call) => call.requested)).toEqual(['reviewer']);
+  });
+
+  test('a refused agent leaves the prompt where it was and drains nothing', async () => {
+    agentRefused = true;
+    try {
+      commandTable = [row({ status: 'dead_lettered', attempts: 5, lastError: 'delivery outcome: failed' })];
+      expect((await retry()).status).toBe(403);
+      expect(commandTable[0].status).toBe('dead_lettered');
+      expect(commandTable[0].attempts).toBe(5);
+      expect(drains).toEqual([]);
+    } finally {
+      agentRefused = false;
+    }
   });
 
   test('404s a prompt that is not retryable', async () => {

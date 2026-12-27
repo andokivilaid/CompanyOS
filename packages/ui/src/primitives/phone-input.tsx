@@ -64,7 +64,7 @@ const InputComponent = React.forwardRef<HTMLInputElement, InputProps>(
     <Input
       type="text"
       // The wrapper owns the shake — a second one here would compound the translate.
-      size="md"
+      size="lg"
       // The wrapper owns the shake — a second one here would compound the translate.
       className={cn('aria-invalid:animate-none!! aria-invalid:animate-none', className)}
       {...props}
@@ -99,7 +99,7 @@ const CountrySelect = ({
         <Button
           type="button"
           variant="outline"
-          className={cn('border-border bg-input flex h-10 items-center gap-1 rounded-md px-3', {
+          className={cn('border-border bg-input flex h-10 items-center gap-1 rounded-lg px-3', {
             'cursor-not-allowed opacity-50': disabled,
           })}
           disabled={disabled}
@@ -196,7 +196,7 @@ const FlagComponent = ({
   const Flag = flags[country];
 
   return (
-    <span className="bg-foreground/20 flex h-4 w-6 overflow-hidden rounded-sm [&_svg:not([class*='size-'])]:size-full">
+    <span className="bg-foreground/20 flex h-4 w-6 overflow-hidden rounded-md [&_svg:not([class*='size-'])]:size-full">
       {Flag && <Flag title={countryName ?? ''} />}
     </span>
   );

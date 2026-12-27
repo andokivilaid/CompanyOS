@@ -1,7 +1,7 @@
 'use client';
 
 import type { Variants } from 'motion/react';
-import { motion, useAnimation } from 'motion/react';
+import { m, useAnimation } from 'motion/react';
 import type { HTMLAttributes } from 'react';
 import { useCallback, useEffect, useRef } from 'react';
 
@@ -124,8 +124,8 @@ function ArrowRightIcon({ onMouseEnter, onMouseLeave, className, size = 28, ...p
           width={size}
           xmlns="http://www.w3.org/2000/svg"
         >
-          <motion.path animate={controls} d="M5 12h14" variants={PATH_VARIANTS} />
-          <motion.path animate={controls} d="m12 5 7 7-7 7" variants={SECONDARY_PATH_VARIANTS} />
+          <m.path animate={controls} d="M5 12h14" variants={PATH_VARIANTS} />
+          <m.path animate={controls} d="m12 5 7 7-7 7" variants={SECONDARY_PATH_VARIANTS} />
         </svg>
       </div>
     );

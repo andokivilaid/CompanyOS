@@ -2,6 +2,7 @@ import { flow } from '../core/flow';
 import { Client } from '../core/client';
 import { log } from '../core/log';
 import { sleep } from '../core/poll';
+import { openWorld } from '../fixtures/agent-principals';
 import { subscribe } from '../fixtures/billing';
 
 flow('GW-1', { domain: 'llm-gateway', tags: ['deployed', 'smoke'], routes: ['GET /health'] }, async (ctx) => {
@@ -320,7 +321,7 @@ flow(
       for (const [name, value] of Object.entries(fields)) form.append(name, value);
       return form;
     };
-    const clip = () => new File([new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00])], 'turn.wav', { type: 'audio/wav' });
+    const clip = () => new File([new TextEncoder().encode('RIFF\0\0\0\0WAVEfmt ')], 'turn.wav', { type: 'audio/wav' });
     const speech = { model: 'ke2e-speech-model', input: 'Hello.', voice: 'ke2e-voice' };
 
     await ctx.step('ANON cannot transcribe, speak or list voices, on the gateway and through the API bridge', async () => {
@@ -352,6 +353,11 @@ flow(
         .filter(([r, message]) => r.statusCode !== 400 || r.json<{ code: string; message: string }>().message !== message)
         .map(([r, message]) => `${message} → ${r.statusCode} ${r.text().slice(0, 160)}`);
       if (wrong.length) throw new Error(wrong.join('\n'));
+    });
+
+    await ctx.step('a file that is no recording by its bytes is 415, whatever its name says', async () => {
+      const page = new File(['<!doctype html><p>Not audio</p>'], 'turn.wav', { type: 'audio/wav' });
+      (await as.post('/v1/audio/transcriptions', upload({ model: 'ke2e-stt-model', file: page }))).status(415).body().has('$.code', 'upload_type_not_allowed');
     });
 
     await ctx.step('a malformed speech request is a 400 that names the field', async () => {
@@ -621,6 +627,135 @@ flow(
   },
 );
 
+flow('GW-AGENT-1', {
+  domain: 'llm-gateway',
+  requires: ['database'],
+  routes: [
+    'GET /v1/workspaces/:projectId/gateway/routing-policy',
+    'PUT /v1/workspaces/:projectId/gateway/routing-policy',
+    'DELETE /v1/workspaces/:projectId/gateway/routing-policy',
+    'PUT /v1/workspaces/:projectId/gateway/routing-policy/agents/:agentName',
+    'DELETE /v1/workspaces/:projectId/gateway/routing-policy/agents/:agentName',
+    'PUT /v1/workspaces/:projectId/model-access',
+    'POST /v1/llm/chat/completions',
+  ],
+}, async (ctx) => {
+  const { createServer } = await import('node:http');
+  // Every model the stub is asked for, in order. `main` always fails; m1 and m2 answer.
+  const received: string[] = [];
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const { model = '' } = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { model?: string };
+      received.push(model);
+      res.writeHead(model === 'main' ? 500 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(model === 'main' ? { error: { message: 'stub is down' } } : {
+        id: 'chatcmpl-stub', object: 'chat.completion', created: 0, model,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: model } }],
+        usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+      }));
+    });
+  });
+  const port = await new Promise<number>((resolve) =>
+    upstream.listen(0, '127.0.0.1', () => resolve((upstream.address() as { port: number }).port)));
+  const { team, project, world } = await openWorld(ctx);
+  const member = await team.addMember('member');
+  await team.grantProjectRole(project.id, member.userId!, 'user');
+  const params = { projectId: project.id };
+  const owner = ctx.client.as(ctx.P.OWNER);
+  const policyPath = '/v1/workspaces/:projectId/gateway/routing-policy';
+  const agentPath = `${policyPath}/agents/:agentName`;
+  const agent = (agentName: string) => ({ params: { ...params, agentName } });
+  const provider = `stub-${Date.now().toString(36)}`;
+  const model = (id: string) => `${provider}/${id}`;
+  const chainOf = (...ids: string[]) => ({ models: ids.map(model), fallbackOn: 'any-error' });
+  const workspacePolicy = { defaultModel: null, visionModel: null, defaultFallback: chainOf('m1'), rules: [] };
+  /** One request of the session for the failing model: what answered, and what the stub was asked for. */
+  const ask = async (secret: string) => {
+    received.length = 0;
+    const response = await new Client(ctx.env.gatewayUrl).withBearer(secret, 'AGENT_SESSION')
+      .post('/v1/llm/chat/completions', { model: model('main'), messages: [{ role: 'user', content: 'Reply OK' }], max_tokens: 8 });
+    return { response, asked: [...new Set(received)] };
+  };
+  const servedBy = async (secret: string, id: string) => {
+    const { response, asked } = await ask(secret);
+    response.status(200).headerEquals('x-kortix-requested-model', model('main')).headerEquals('x-kortix-model', model(id));
+    return asked;
+  };
+
+  try {
+    await ctx.step('a workspace with agents writer and reviewer, a stub provider and the workspace chain main → m1', async () => {
+      await world.writeManifest('project:\n  name: ke2e-agent-routing\ndefault_agent: writer\nagents:\n  writer:\n    tools: "*"\n  reviewer:\n    tools: "*"\n');
+      (await owner.put('/v1/workspaces/:projectId/custom-providers/:providerId', {
+        name: 'Stub LLM', base_url: `http://127.0.0.1:${port}/v1/`, models: ['main', 'm1', 'm2'].map((id) => ({ id, name: id })),
+      }, { params: { ...params, providerId: provider } })).status(200);
+      (await owner.post('/v1/workspaces/:projectId/secrets', {
+        name: `CUSTOM_${provider.toUpperCase().replace(/-/g, '_')}_API_KEY`, value: 'sk-stub-key', strategy: 'broker', consumer: 'llm_gateway',
+      }, { params })).status(200);
+      (await owner.put(policyPath, workspacePolicy, { params })).status(200).body().has('$.agents', {});
+    });
+    const writer = await world.mintAgentSession({ agent: 'writer', launcher: ctx.P.OWNER, visibility: 'project' });
+    const reviewer = await world.mintAgentSession({ agent: 'reviewer', launcher: ctx.P.OWNER, visibility: 'project' });
+
+    await ctx.step('only a model writer changes a declared agent; a bad chain is refused and nothing is stored', async () => {
+      (await ctx.client.as(ctx.P.ANON).put(agentPath, chainOf('m2'), agent('reviewer'))).status(401);
+      (await ctx.client.as(ctx.P.NONMEMBER).put(agentPath, chainOf('m2'), agent('reviewer'))).status([403, 404]);
+      for (const refused of [await ctx.client.as(member).put(agentPath, chainOf('m2'), agent('reviewer')), await ctx.client.as(member).del(agentPath, agent('reviewer'))]) {
+        refused.status(403);
+      }
+      (await owner.put(agentPath, chainOf('m2'), agent('ghost'))).status(409).body().has('$.code', 'agent_not_found');
+      for (const bad of [chainOf('m2', 'm2'), { models: ['auto'], fallbackOn: 'any-error' }, { models: [model('m2')] }]) {
+        (await owner.put(agentPath, bad, agent('reviewer'))).status(400).body().has('$.code', 'invalid_routing_policy');
+      }
+      (await owner.get(policyPath, { params })).status(200).body().has('$.agents', {});
+    });
+
+    await ctx.step('reviewer gets its own chain m2 → m1: its session is served by m2, writer inherits m1', async () => {
+      (await owner.put(agentPath, chainOf('m2', 'm1'), agent('reviewer'))).status(200).body()
+        .has('$.agents', { reviewer: chainOf('m2', 'm1') }).has('$.project.defaultFallback', chainOf('m1'));
+      const asked = await servedBy(reviewer.secret, 'm2');
+      if (asked.join() !== 'main,m2') throw new Error(`reviewer asked ${asked.join()}: the primary model must come first, then its own chain`);
+      await servedBy(writer.secret, 'm1');
+    });
+
+    await ctx.step('saving and resetting the workspace routing leaves the agent chain alone', async () => {
+      (await owner.put(policyPath, workspacePolicy, { params })).status(200).body().has('$.agents', { reviewer: chainOf('m2', 'm1') });
+      (await owner.del(policyPath, { params })).status(200).body()
+        .has('$.project.defaultFallback', null).has('$.project.rules', []).has('$.agents', { reviewer: chainOf('m2', 'm1') });
+      (await owner.put(policyPath, workspacePolicy, { params })).status(200);
+    });
+
+    await ctx.step('a reset puts reviewer back on the workspace chain; a second reset changes nothing', async () => {
+      for (let time = 0; time < 2; time += 1) {
+        (await owner.del(agentPath, agent('reviewer'))).status(200).body().has('$.agents', {});
+      }
+      await servedBy(reviewer.secret, 'm1');
+    });
+
+    await ctx.step('a model the workspace turned off is skipped in the agent chain, and never reaches the provider', async () => {
+      (await owner.put(agentPath, chainOf('m2', 'm1'), agent('reviewer'))).status(200);
+      (await owner.put('/v1/workspaces/:projectId/model-access', { target: 'model', id: model('m2'), enabled: false }, { params })).status(200);
+      // A fresh session: the gateway remembers which fallback answered a session's last request.
+      const fresh = await world.mintAgentSession({ agent: 'reviewer', launcher: ctx.P.OWNER, visibility: 'project' });
+      const asked = await servedBy(fresh.secret, 'm1');
+      if (asked.includes('m2')) throw new Error(`the disabled model was asked: ${asked.join()}`);
+    });
+
+    await ctx.step('a chain of only the disabled model, and an empty chain, both end in the main model\'s error', async () => {
+      for (const chain of [chainOf('m2'), chainOf()]) {
+        (await owner.put(agentPath, chain, agent('reviewer'))).status(200).body().has('$.agents.reviewer', chain);
+        const { response, asked } = await ask(reviewer.secret);
+        if (response.statusCode < 500 || asked.join() !== 'main') throw new Error(`got ${response.statusCode} after ${asked.join()}`);
+      }
+      await servedBy(writer.secret, 'm1');
+    });
+  } finally {
+    upstream.close();
+    await world.close();
+  }
+});
+
 flow('GW-ACCESS-1', {
   domain: 'llm-gateway',
   routes: [
@@ -883,12 +1018,15 @@ flow('GW-MANAGED-1', {
   });
 
   let managed: string[] = [];
+  let vision = new Set<string>();
   await ctx.step('the picker offers DeepSeek V4.1 Flash and GLM 5.3 Flash as image-capable managed models, not the retired Kimi K3, and no OpenAI or Anthropic model', async () => {
     const picker = await owner.get('/v1/workspaces/:projectId/model-picker', { params });
     picker.status(200);
     const models = picker.json<{ models: Record<string, { name?: string; attachment?: boolean; enabled?: boolean }> }>()
       .models;
     managed = Object.keys(models).filter((id) => !id.includes('/'));
+    // A text-only managed model (Ergo 1.0: Platinum lists input ["text"]) has attachment false.
+    vision = new Set(managed.filter((id) => models[id]?.attachment === true));
     for (const [id, name] of [
       ['deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
       ['glm-5.3-flash', 'GLM 5.3 Flash'],
@@ -910,9 +1048,10 @@ flow('GW-MANAGED-1', {
   // glm-5.3-flash answered 429 "temporarily rate-limited upstream" from its
   // shared pool while the other managed models answered. A throttled
   // model is retried, then logged; every other outcome fails.
-  await ctx.step('every managed model the picker offers answers a text-and-image request, or is throttled or unavailable upstream', async () => {
+  await ctx.step('every managed model the picker offers answers: an image-capable one a text-and-image request, a text-only one a text request; or it is throttled or unavailable upstream', async () => {
     const gateway = new Client(ctx.env.gatewayUrl).withBearer(key, 'PROJECT_GATEWAY_KEY');
     const ask = async (model: string) => {
+      const image = vision.has(model);
       let status = 0;
       let detail = '';
       for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -921,10 +1060,12 @@ flow('GW-MANAGED-1', {
           max_tokens: 400,
           messages: [{
             role: 'user',
-            content: [
-              { type: 'text', text: 'What color is this square? Reply with one lowercase word.' },
-              { type: 'image_url', image_url: { url: RED_SQUARE_PNG } },
-            ],
+            content: image
+              ? [
+                  { type: 'text', text: 'What color is this square? Reply with one lowercase word.' },
+                  { type: 'image_url', image_url: { url: RED_SQUARE_PNG } },
+                ]
+              : 'What color is a ripe strawberry? Reply with one lowercase word.',
           }],
         });
         status = res.statusCode;

@@ -30,7 +30,7 @@ import {
   seedPatternDraft,
   signPatternRules,
 } from '../tools/pattern-rule-draft';
-import { POLICY_CHOICE_LABEL } from '../tools/tool-policy-labels';
+import { POLICY_CHOICE_LABEL } from '../../shared/allow-ask-block-labels';
 
 const PATTERN_ACTIONS: ConnectorPolicyAction[] = ['block', 'require_approval', 'always_run'];
 let patternRowSequence = 0;
@@ -112,7 +112,7 @@ export function ConnectorAdvancedTools({
           onOpenChange={setAdvancedOpen}
         >
           <DisclosureTrigger variant="outline">
-            <Button variant="popover">
+            <Button variant="ghost">
               {tI18nComplete.raw('text9f088dbebd6c')}
               {advancedRules.length > 0 ? (
                 <Badge variant="secondary" size="sm">
@@ -163,7 +163,6 @@ export function ConnectorAdvancedTools({
                       value={row.match}
                       placeholder={tI18nComplete.raw('text74ad536dca05')}
                       variant="popover"
-                      size="xs"
                       className="flex-1 font-mono"
                       aria-label={tI18nComplete.raw('text5c9c672f4cd3')}
                       disabled={frozen}
@@ -196,13 +195,13 @@ export function ConnectorAdvancedTools({
                         )
                       }
                     >
-                      <SelectTrigger className="h-8 w-[104px] shrink-0 text-xs">
+                      <SelectTrigger className="w-[104px] shrink-0 text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       {/* Three, not four: a stored rule always names an action.
                         "Default" for a pattern means deleting it, which is
                         what the trash button beside this does. */}
-                      <SelectContent className="rounded-lg">
+                      <SelectContent className="rounded-xl">
                         {PATTERN_ACTIONS.map((action) => (
                           <SelectItem key={action} value={action} className="text-xs">
                             {POLICY_CHOICE_LABEL[action]}
@@ -213,7 +212,7 @@ export function ConnectorAdvancedTools({
                     <Button
                       size="icon"
                       variant="ghost"
-                      className="hover:text-destructive size-8 shrink-0"
+                      className="hover:text-destructive shrink-0"
                       aria-label={tI18nComplete('texte2cbd4618228', {
                         value0: row.match || '(empty)',
                       })}
@@ -228,9 +227,8 @@ export function ConnectorAdvancedTools({
                 ))}
                 <div className="flex items-center gap-2">
                   <Button
-                    size="sm"
                     variant="outline"
-                    className="h-8 gap-1.5 text-xs"
+                    className="gap-1.5 text-xs"
                     disabled={frozen}
                     onClick={() =>
                       setDraft((rows) => [
@@ -245,17 +243,15 @@ export function ConnectorAdvancedTools({
                   {advancedDirty ? (
                     <div className="ml-auto flex items-center gap-2">
                       <Button
-                        size="sm"
-                        variant="outline-ghost"
-                        className="h-8 text-xs"
+                        variant="outline"
+                        className="text-xs"
                         disabled={busy}
                         onClick={() => setDraft(seedPatternDraft(advancedRules, nextPatternRowId))}
                       >
                         {tI18nComplete.raw('texteb1a70e39274')}
                       </Button>
                       <Button
-                        size="sm"
-                        className="h-8 gap-1.5 text-xs"
+                        className="gap-1.5 text-xs"
                         disabled={frozen || busy}
                         onClick={savePatternRules}
                       >

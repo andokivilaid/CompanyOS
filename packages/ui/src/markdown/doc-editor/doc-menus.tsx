@@ -1,21 +1,25 @@
 'use client';
 
 /**
- * The document editor's two menus: one over selected text (marks, headings,
- * quote, table rows) and a `+` menu on an empty line (blocks). Markdown
- * shortcuts (`# `, `- `, `1. `, `[ ] `, `> `, ``` ```) work without them.
- * `blockMenu={false}` drops the `+` menu, for an editor with a `/` block menu.
+ * The document editor's menus: one over selected text (marks, headings,
+ * quote, table rows), one on a link the caret is in (open, edit, remove) and
+ * a `+` menu on an empty line (blocks). Markdown shortcuts (`# `, `- `,
+ * `1. `, `[ ] `, `> `, ``` ```) work without them. `blockMenu={false}` drops
+ * the `+` menu, for an editor with a `/` block menu.
  */
 
 import {
+  ArrowSquareOutIcon,
   CheckSquareIcon,
   CodeBlockIcon,
   CodeIcon,
   type Icon,
+  LinkBreakIcon,
   LinkSimpleIcon,
   ListBulletsIcon,
   ListNumbersIcon,
   MinusIcon,
+  PencilSimpleIcon,
   PlusIcon,
   QuotesIcon,
   TableIcon,
@@ -34,6 +38,7 @@ import { BubbleMenu, FloatingMenu } from '@tiptap/react/menus';
 import { useTranslations } from '../../i18n';
 import { Button } from '../../primitives/button';
 import Hint from '../../primitives/hint';
+import { openInNewTab, type OpenLink } from './doc-links';
 
 /** Selected text to format: a non-blank text range, not an image or a video. */
 function textSelected(editor: Editor, state: EditorState): boolean {
@@ -64,7 +69,7 @@ function MenuButton({
     <Hint label={label} side="top" sideOffset={6}>
       <Button
         type="button"
-        size="icon-sm"
+        size="icon"
         variant="ghost"
         aria-label={label}
         aria-pressed={active}
@@ -81,16 +86,19 @@ function MenuButton({
   );
 }
 
-const MENU = 'bg-popover text-popover-foreground flex items-center gap-0.5 rounded-lg border p-1 shadow-md';
+const MENU = 'bg-popover text-popover-foreground flex items-center gap-0.5 rounded-xl border p-1 shadow-md';
 
 export function DocMenus({
   editor,
   blockMenu = true,
   editable = true,
+  openLink = openInNewTab,
 }: {
   editor: Editor;
   blockMenu?: boolean;
   editable?: boolean;
+  /** The link menu's Open: the editor's own `openLink` (`docExtensions`). */
+  openLink?: OpenLink;
 }) {
   const t = useTranslations('artifacts');
   const state = useEditorState({
@@ -101,6 +109,7 @@ export function DocMenus({
       strike: e.isActive('strike'),
       code: e.isActive('code'),
       link: e.isActive('link'),
+      href: e.isActive('link') ? (e.getAttributes('link').href as string | undefined) : undefined,
       h1: e.isActive('heading', { level: 1 }),
       h2: e.isActive('heading', { level: 2 }),
       h3: e.isActive('heading', { level: 3 }),
@@ -148,6 +157,19 @@ export function DocMenus({
               ) : null}
             </>
           ) : null}
+        </div>
+      </BubbleMenu>
+      <BubbleMenu
+        editor={editor}
+        pluginKey="docLinkMenu"
+        options={{ placement: 'bottom-start', offset: 6 }}
+        shouldShow={({ editor: e, state: s }) => editable && e.isEditable && s.selection.empty && e.isActive('link')}
+      >
+        <div className={MENU}>
+          <span className="text-muted-foreground max-w-60 truncate px-2 text-xs">{state.href}</span>
+          <MenuButton icon={ArrowSquareOutIcon} label={t('openLink')} onClick={() => state.href && openLink(state.href)} />
+          <MenuButton icon={PencilSimpleIcon} label={t('editLink')} onClick={setLink} />
+          <MenuButton icon={LinkBreakIcon} label={t('removeLink')} onClick={() => chain().extendMarkRange('link').unsetLink().run()} />
         </div>
       </BubbleMenu>
       {editable && blockMenu ? (

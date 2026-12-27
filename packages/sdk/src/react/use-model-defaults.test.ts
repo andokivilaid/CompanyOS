@@ -50,7 +50,7 @@ describe('resolveModelDefault', () => {
 // The session-open snapshot (`GET .../snapshot`) answers `/model-defaults` in
 // its `models` leg. `useModelDefaults` reads it and issues no request of its
 // own. The gateway is the only model path, so nothing waits on `/detail`.
-describe('model defaults from the session-open snapshot', () => {
+describe('the model defaults read', () => {
   const originalFetch = globalThis.fetch;
   let root: ReactTestRenderer | undefined;
   let client: QueryClient;
@@ -155,5 +155,36 @@ describe('model defaults from the session-open snapshot', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(client.getQueryData(KEY)).toBeUndefined();
     expect(requests).toHaveLength(0);
+  });
+
+  test('a default being saved is visible to every reader of the project until the new value is read back', async () => {
+    configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'token' });
+    const read = Promise.withResolvers<Response>();
+    let saved = false;
+    globalThis.fetch = mock(async (_url: unknown, options: RequestInit = {}) => {
+      if (options.method === 'PUT') saved = true;
+      return saved && options.method !== 'PUT' ? read.promise : Response.json({});
+    }) as unknown as typeof fetch;
+    const saving = () => client.isMutating({ mutationKey: KEY });
+    let defaults: ReturnType<typeof useModelDefaults> | undefined;
+    function Probe() {
+      defaults = useModelDefaults('p1');
+      return null;
+    }
+    await act(async () => {
+      root = create(React.createElement(QueryClientProvider, { client }, React.createElement(Probe)));
+    });
+    let done: Promise<void> | undefined;
+    await act(async () => {
+      done = defaults?.setAgentDefault('reviewer', { providerID: 'kortix', modelID: 'acme/new' });
+    });
+    await settle();
+    expect(saved).toBe(true);
+    expect(saving()).toBe(1);
+    await act(async () => {
+      read.resolve(Response.json({}));
+      await done;
+    });
+    expect(saving()).toBe(0);
   });
 });

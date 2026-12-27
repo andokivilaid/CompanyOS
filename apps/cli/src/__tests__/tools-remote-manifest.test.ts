@@ -1,14 +1,14 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // `kortix tools ls` in a session sandbox with no checkout: no ./kortix.yaml,
 // so it reads kortix.yaml and its imports from the workspace repository
 // through `GET /workspaces/:id/files/content`, the route `kortix files cat`
 // uses. A checkout still wins; --workspace / --ref name the repository copy.
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT = 'proj_session';
 const HEAD = 'default_agent: kortix\nagents:\n  kortix:\n    mode: primary\n    tools: all\n';
 
@@ -47,7 +47,7 @@ function startServer(): string {
 
 async function runCli(args: string[], env: Record<string, string>) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env: {
       PATH: process.env.PATH ?? '',

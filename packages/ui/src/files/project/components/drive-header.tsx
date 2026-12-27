@@ -1,5 +1,6 @@
 'use client';
 
+import type { ReactNode } from 'react';
 import { CountBadge } from '../../../primitives/count-badge';
 import { Button } from '../../../primitives/button';
 import Hint from '../../../primitives/hint';
@@ -19,6 +20,7 @@ import { DrivePathBar, DriveViewMenu } from './drive-toolbar';
 import { VersionSelector } from './version-selector';
 
 interface DriveHeaderProps {
+  start?: ReactNode;
   /** The project the header belongs to. Without it, the Drive label and the sidebar offset stay off. */
   projectId?: string;
   historyToggle: { open: boolean; onToggle: () => void };
@@ -79,6 +81,7 @@ export function driveHeaderClass(offsetForSidebarToggle: boolean) {
  * two review panels, then everything rare behind `⋯`.
  */
 export function DriveHeader({
+  start,
   historyToggle,
   reviewsToggle,
   onRefresh,
@@ -108,7 +111,7 @@ export function DriveHeader({
           aria-label={tI18nComplete.raw('texta6df11e706c5')}
           aria-pressed={historyToggle.open}
           variant={historyToggle.open ? 'secondary' : 'ghost'}
-          size="icon-sm"
+          size="icon"
           onClick={historyToggle.onToggle}
           className={cn(
             'active:scale-[0.96]',
@@ -123,7 +126,6 @@ export function DriveHeader({
         type="button"
         aria-pressed={reviewsToggle.open}
         variant={reviewsToggle.open ? 'secondary' : 'ghost'}
-        size="sm"
         onClick={reviewsToggle.onToggle}
         title={
           reviewCount > 0
@@ -166,7 +168,7 @@ export function DriveHeader({
       filesNavLabel(volumes.enabled) === 'drive' ? tSidebar('repo') : tI18nComplete.raw('textabc7e9892806');
     return (
       <>
-        <ProjectPageHeader title={title}>
+        <ProjectPageHeader title={title} breadcrumb={start}>
           {actions}
         </ProjectPageHeader>
         <DrivePathBar rootLabel={title} as="row" />
@@ -181,7 +183,7 @@ export function DriveHeader({
       // the sidebar is collapsed, since an expanded sidebar covers the lights.
       data-sidebar-collapsed={sidebarCollapsed || undefined}
     >
-      {offsetForSidebarToggle ? <SidebarToggle /> : null}
+      {offsetForSidebarToggle ? <SidebarToggle className="ml-1.5" /> : null}
 
       <DrivePathBar rootLabel={tI18nComplete.raw('textabc7e9892806')} />
 

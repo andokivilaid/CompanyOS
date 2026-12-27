@@ -61,6 +61,7 @@ async function enricherContextFor(
   const action = await deps.loadAction(row.connectorId, actionPath, row.providerType);
   if (!action) return null;
   const connector = toGatewayConnector(row, connection);
+  if (!connector) return null;
   const summary = isPlainRecord(call.resultSummary) ? call.resultSummary : {};
   const args = isPlainRecord(summary.args_preview) ? summary.args_preview : {};
   return {

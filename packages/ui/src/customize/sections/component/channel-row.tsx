@@ -31,6 +31,8 @@ import { XIcon } from '@phosphor-icons/react';
 import { ConnectorLogo } from '../../../internal/connector-logo/connector-logo';
 import type { NativeConnectorApp } from '../../../internal/connector-logo/connector-logo-source';
 import { useState } from 'react';
+import type { ChannelDeliveryOutcome } from '@kortix/sdk';
+import { ChannelDeliveryFailure } from './channel-delivery-failure';
 import { ChannelHeroFrame, ChannelHeroStatus, useChannelHeroLayout } from './channel-hero-frame';
 
 /** Local, not exported — `ChannelRow` is the only sanctioned way to draw it. */
@@ -57,6 +59,7 @@ export function ChannelRow({
   badge,
   actions,
   hero,
+  failure,
 }: {
   /** Which Kortix channel: its logo is the one every surface shows. */
   app: NativeConnectorApp;
@@ -69,9 +72,13 @@ export function ChannelRow({
   /** The channel's own page draws it as a hero (`ChannelHeroLayoutProvider`):
    *  its pitch when not connected, a connected line when it is. */
   hero?: { title: string; connectedTitle: string; lede?: string; preview: React.ReactNode };
+  /** The channel's delivery outcome (`useChannelFailure`): an open failure
+   *  streak shows under the connected line. Nothing while delivery works. */
+  failure?: ChannelDeliveryOutcome | null;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const heroLayout = useChannelHeroLayout();
+  const failing = connected && failure?.failing_since ? failure : null;
   if (heroLayout && hero) {
     return (
       <ChannelHeroFrame
@@ -81,6 +88,7 @@ export function ChannelRow({
         status={
           connected ? <ChannelHeroStatus label={tI18nComplete.raw('text22965568d22a')} detail={detail} /> : undefined
         }
+        failure={failing ? <ChannelDeliveryFailure outcome={failing} unit="message" layout="hero" /> : undefined}
         actions={
           badge || actions ? (
             <>
@@ -94,7 +102,7 @@ export function ChannelRow({
     );
   }
   return (
-    <li className="bg-popover flex items-center gap-3 rounded-md border px-4 py-2.5">
+    <li className="bg-popover flex items-center gap-3 rounded-lg border px-4 py-2.5">
       <ConnectorLogo source={{ nativeApp: app }} size="lg" />
 
       <div className="min-w-0 flex-1">
@@ -113,6 +121,11 @@ export function ChannelRow({
             <span className="truncate">{pitch}</span>
           )}
         </div>
+        {failing ? (
+          <div className="text-muted-foreground flex min-w-0 text-xs">
+            <ChannelDeliveryFailure outcome={failing} unit="message" />
+          </div>
+        ) : null}
       </div>
 
       {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
@@ -140,7 +153,7 @@ export function ChannelDisconnectButton({
 
   if (!confirming) {
     return (
-      <Button variant="ghost" size="sm" className="gap-1.5" onClick={() => setConfirming(true)}>
+      <Button variant="ghost" className="gap-1.5" onClick={() => setConfirming(true)}>
         <XIcon className="size-3.5 shrink-0" />
         {tI18nComplete.raw('textacfc5be785a9')}
       </Button>
@@ -149,12 +162,11 @@ export function ChannelDisconnectButton({
 
   return (
     <>
-      <Button variant="ghost" size="sm" onClick={() => setConfirming(false)}>
+      <Button variant="ghost" onClick={() => setConfirming(false)}>
         {tI18nComplete.raw('text19766ed6ccb2')}
       </Button>
       <Button
         variant="destructive"
-        size="sm"
         className="gap-1.5"
         disabled={pending}
         onClick={() => onConfirm(() => setConfirming(false))}

@@ -114,7 +114,7 @@ export function CodePanel({
   const gutter = focus !== undefined;
 
   return (
-    <div className={cn('border-border bg-background flex h-full flex-col rounded-sm border', className)}>
+    <div className={cn('border-border bg-background flex h-full flex-col rounded-md border', className)}>
       <div className="border-border flex items-center gap-3 border-b px-4 py-3">
         <span aria-hidden className="flex items-center gap-1.5">
           <span className="bg-primary/80 size-2.5" />

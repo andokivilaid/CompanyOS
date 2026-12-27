@@ -9,10 +9,12 @@ import {
   listProjectMounts,
   getDriveFileUrl,
   listDriveFiles,
+  listDriveFileVersions,
   listDriveVersions,
   listSessionDrives,
   makeDriveFolder,
   moveDriveFile,
+  readDriveFile,
   restoreDriveVersion,
   unshareFolder,
   uploadDriveFile,
@@ -106,6 +108,24 @@ test('getDriveFileUrl builds the content URL, with download when asked', () => {
   expect(getDriveFileUrl(D, '/r.pdf', { download: true })).toBe(
     `http://test.local/drives/${D}/files/content?path=%2Fr.pdf&download=1`,
   );
+});
+
+test('a file\'s versions, one page on from another, and one of them read back', async () => {
+  const id = `${'0'.repeat(15)}a0000`;
+  respond(200, { versions: [{ id, deleted: false, size: 3, mtime: 1 }], complete: false });
+  const page = await listDriveFileVersions(D, '/Project/a b.md');
+  expect(last().url).toBe(`http://test.local/drives/${D}/files/history?path=%2FProject%2Fa+b.md`);
+  expect(page).toEqual({ versions: [{ id, deleted: false, size: 3, mtime: 1 }], complete: false });
+  await listDriveFileVersions(D, '/x.md', { before: id, limit: 5 });
+  expect(last().url).toBe(`http://test.local/drives/${D}/files/history?path=%2Fx.md&before=${id}&limit=5`);
+
+  next = { status: 200, body: 'old', type: 'application/octet-stream' };
+  expect(await (await readDriveFile(D, '/x.md', undefined, { at: id })).blob.text()).toBe('old');
+  expect(last().url).toBe(`http://test.local/drives/${D}/files/content?path=%2Fx.md&at=${id}`);
+  expect(getDriveFileUrl(D, '/x.md', { at: id, download: true })).toBe(`http://test.local/drives/${D}/files/content?path=%2Fx.md&at=${id}&download=1`);
+
+  respond(403, { error: true, message: 'no', code: 'file_history_needs_manage' });
+  expect(await listDriveFileVersions(D, '/x.md').catch((e) => e.code)).toBe('file_history_needs_manage');
 });
 
 test('versions, restore and session drives', async () => {

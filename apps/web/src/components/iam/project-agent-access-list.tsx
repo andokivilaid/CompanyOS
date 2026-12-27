@@ -173,6 +173,7 @@ export function ProjectAgentAccessList({
               type: 'agent',
               id: editRow.assignment.principal_id,
               label: editRow.agentName,
+              agentName: editRow.agentName,
             },
             current: {
               role: editRow.assignment.role_is_system

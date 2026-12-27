@@ -1,6 +1,7 @@
 import { useId, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { genuiA11yText, type GenuiNode } from '../index';
+import { osmLink } from '../urls';
 import type { GenuiComponentMap, GenuiComponentProps } from './genui-block';
 
 /**
@@ -77,7 +78,7 @@ const Stat = ({ props }: GenuiComponentProps) => (
       {props.value}
       {props.unit ? <span style={muted}> {props.unit}</span> : null}
     </div>
-    {props.delta ? <div style={{ color: TONE[props.trend === 'down' ? 'bad' : props.trend === 'up' ? 'good' : 'neutral'] }}>{props.delta}</div> : null}
+    {props.delta ? <div style={{ color: TONE[(props.tone ?? (props.trend === 'down' ? 'bad' : props.trend === 'up' ? 'good' : 'neutral')) as keyof typeof TONE] }}>{props.delta}</div> : null}
   </div>
 );
 
@@ -157,11 +158,24 @@ const Checklist = ({ props }: GenuiComponentProps) => (
   </div>
 );
 
+// Names only: signing in needs the Kortix host, so a third-party host passes its own component for a button.
+const ConnectApps = ({ props }: GenuiComponentProps) => (
+  <ul style={{ ...box, listStyle: 'none', margin: 0, display: 'grid', gap: 8 }}>
+    {kids(props.apps).map((app) => (
+      <li key={app.id}>
+        <strong>{String(app.props.name ?? '')}</strong>
+        {app.props.note ? <div style={muted}>{String(app.props.note)}</div> : null}
+      </li>
+    ))}
+  </ul>
+);
+
 const SeriesChart = ({ node, props }: GenuiComponentProps) => {
   const labels: string[] = props.categories ?? props.x ?? [];
   const series = kids(props.series);
   return (
     <figure style={{ ...box, margin: 0 }} aria-label={genuiA11yText(node) ?? undefined}>
+      {props.title ? <div style={{ fontWeight: 600 }}>{props.title}</div> : null}
       <DataTable head={['', ...series.map((s) => String(s.props.name))]} rows={seriesRows(labels, series)} caption={`Source: ${props.source}`} />
     </figure>
   );
@@ -169,6 +183,7 @@ const SeriesChart = ({ node, props }: GenuiComponentProps) => {
 
 const PieChart = ({ node, props }: GenuiComponentProps) => (
   <figure style={{ ...box, margin: 0 }} aria-label={genuiA11yText(node) ?? undefined}>
+    {props.title ? <div style={{ fontWeight: 600 }}>{props.title}</div> : null}
     <DataTable head={['', props.unit ?? '']} rows={kids(props.slices).map((s) => [s.props.label, s.props.value])} caption={`Source: ${props.source}`} />
   </figure>
 );
@@ -178,7 +193,7 @@ const Map = ({ node, props }: GenuiComponentProps) => (
     <ul style={{ margin: 0, paddingLeft: 18 }}>
       {kids(props.markers).map((m) => (
         <li key={m.id}>
-          <a href={`https://www.openstreetmap.org/?mlat=${m.props.lat}&mlon=${m.props.lng}#map=15/${m.props.lat}/${m.props.lng}`} target="_blank" rel="noopener noreferrer">
+          <a href={osmLink(m.props.lat, m.props.lng)} target="_blank" rel="noopener noreferrer">
             {String(m.props.label)}
           </a>
           {m.props.description ? ` — ${String(m.props.description)}` : ''}
@@ -277,6 +292,7 @@ export const defaultGenuiComponents: GenuiComponentMap = {
   Map,
   Steps,
   Checklist,
+  ConnectApps,
   Tabs,
   Accordion,
   Badge,

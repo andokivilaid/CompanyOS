@@ -12,7 +12,7 @@ import { useTranslations } from '@/i18n/use-translations';
  * page hero. Cards carry a border and no shadow, like the logo tiles.
  */
 
-const CARD = 'bg-background border-border rounded-lg border';
+const CARD = 'bg-background border-border rounded-xl border';
 const GMAIL = 'https://ssl.gstatic.com/images/branding/product/2x/gmail_2020q4_48dp.png';
 
 /** Names the scenes show verbatim in every locale: an app, a channel, an agent and a tool. */
@@ -39,7 +39,7 @@ export function SceneCanvas({ children }: { children: ReactNode }) {
 /** The Kortix agent mark, drawn on its ink tile. */
 function AgentMark({ className }: { className?: string }) {
   return (
-    <span className={cn('bg-foreground flex shrink-0 items-center justify-center rounded-sm', className)}>
+    <span className={cn('bg-foreground flex shrink-0 items-center justify-center rounded-md', className)}>
       <svg viewBox="0 0 12 12" className="text-background size-1/2">
         <rect x="1" y="1" width="3" height="3" fill="currentColor" />
         <rect x="5" y="5" width="3" height="3" fill="currentColor" />
@@ -73,13 +73,13 @@ export function SlackApprovalScene() {
       <p className="text-foreground text-sm">
         {t.rich('slackDraftFor', { b: (chunks) => <b>{chunks}</b> })}
       </p>
-      <div className="border-kortix-purple bg-muted/60 text-foreground rounded-sm border-l-[3px] px-3 py-2.5 text-xs leading-5">
+      <div className="border-kortix-purple bg-muted/60 text-foreground rounded-md border-l-[3px] px-3 py-2.5 text-xs leading-5">
         {t('slackPost')}
       </div>
       <div className="flex gap-2 text-xs font-semibold">
-        <span className="bg-kortix-green rounded-md px-3.5 py-1.5 text-background">{t('approve')}</span>
-        <span className="border-border text-foreground rounded-md border px-3.5 py-1.5">{t('edit')}</span>
-        <span className="border-border text-foreground rounded-md border px-3.5 py-1.5">{t('skip')}</span>
+        <span className="bg-kortix-green rounded-lg px-3.5 py-1.5 text-background">{t('approve')}</span>
+        <span className="border-border text-foreground rounded-lg border px-3.5 py-1.5">{t('edit')}</span>
+        <span className="border-border text-foreground rounded-lg border px-3.5 py-1.5">{t('skip')}</span>
       </div>
     </div>
   );
@@ -228,8 +228,8 @@ export function ApprovalCardScene() {
       <div className="flex items-center justify-between px-5 pt-3.5 pb-4">
         <span className="text-muted-foreground text-xs">{t('approvalPolicy')}</span>
         <span className="flex gap-2 text-xs font-medium">
-          <span className="border-border text-foreground rounded-md border px-3.5 py-1.5">{t('deny')}</span>
-          <span className="bg-foreground text-background rounded-md px-3.5 py-1.5">{t('approve')}</span>
+          <span className="border-border text-foreground rounded-lg border px-3.5 py-1.5">{t('deny')}</span>
+          <span className="bg-foreground text-background rounded-lg px-3.5 py-1.5">{t('approve')}</span>
         </span>
       </div>
     </div>

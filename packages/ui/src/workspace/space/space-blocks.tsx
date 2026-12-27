@@ -77,7 +77,7 @@ const TYPE_FALLBACK_LABEL = {
 } as const;
 
 // In flow on the page: the page surface and a hairline (color.md, in-flow section).
-const PANEL = 'bg-background flex min-w-0 flex-col overflow-hidden rounded-md border';
+const PANEL = 'bg-background flex min-w-0 flex-col overflow-hidden rounded-lg border';
 
 function SpaceBlockCard({ projectId, block }: { projectId: string; block: SpaceBlock }) {
   const openPreview = useFilePreviewStore((state) => state.openPreview);

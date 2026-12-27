@@ -2,6 +2,7 @@ import { expect, mock, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { repoCachePath } from './mirror';
+import { RepositoryDisconnectedError } from '../../shared/repository-health';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +17,10 @@ test('GC uses the resolved upstream rather than the stale project URL', async ()
   const commit = git('--git-dir', remote, '-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'seed');
   git('--git-dir', remote, 'update-ref', 'refs/heads/expired', commit);
   let resolutions = 0;
+  // Spread the real module: other modules this import graph loads read its other exports.
+  const realGit = await import('../lib/git');
   mock.module('../lib/git', () => ({
+    ...realGit,
     resolveProjectGitAccessById: async () => {
       resolutions++;
       return { repoUrl: remote, token: 'synthetic', headers: {} };
@@ -32,5 +36,21 @@ test('GC uses the resolved upstream rather than the stale project URL', async ()
   } finally {
     mock.restore();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test('GC preserves a known disconnect instead of attempting anonymous git', async () => {
+  const realGit = await import('../lib/git');
+  const disconnected = new RepositoryDisconnectedError({ reason: 'app_uninstalled', repository: 'synthetic/repository', installationId: null });
+  mock.module('../lib/git', () => ({
+    ...realGit,
+    resolveProjectGitAccessById: async () => { throw disconnected; },
+  }));
+  try {
+    const { deleteRemoteSessionBranch } = await import('./branches');
+    await expect(deleteRemoteSessionBranch({ projectId: crypto.randomUUID(), repoUrl: '/nonexistent-synthetic-repository', defaultBranch: 'main', manifestPath: 'kortix.yaml' }, 'expired')).rejects.toBe(disconnected);
+  } finally {
+    mock.restore();
   }
 });

@@ -56,6 +56,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import pkg from '../../package.json'
+import { processIo, runLocalCommand } from '@/services/computer-link/local-command'
 
 /** What the caller of {@link dispatchCli} must do next. */
 export type CliOutcome =
@@ -75,6 +76,7 @@ const MANAGEMENT_VERBS = new Set([
   '--help',
   '-h',
   '--health-check',
+  'local',
 ])
 
 export function isManagementSubcommand(sub: string | undefined): boolean {
@@ -928,6 +930,10 @@ USAGE
                                   supervisor contract (restore prev / baked floor,
                                   pin). Standalone: restore <name>.prev.
   kortixd --health-check          Smoke-test: boot a health server and exit 0.
+  kortixd local <command>         Reach the computer of the person this session
+                                  belongs to: status, open, copy, paste, notify,
+                                  and the xclip/wl-paste/… shims. Exit 69: no
+                                  computer linked. Run: kortixd local help
   kortixd --help                  Show this help.
 
 UPDATE FLAGS
@@ -989,6 +995,8 @@ export async function dispatchCli(argv: string[]): Promise<CliOutcome> {
       return { action: 'exit', code: await cmdUpdate(binPath, rest) }
     case 'rollback':
       return { action: 'exit', code: cmdRollback(binPath, rest) }
+    case 'local':
+      return { action: 'exit', code: await runLocalCommand(rest, processIo) }
     case 'help':
     case '--help':
     case '-h':

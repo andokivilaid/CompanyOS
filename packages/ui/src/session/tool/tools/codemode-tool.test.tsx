@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { defaultUiMessages as en } from '../../../i18n';
-import { CodemodeTool, scriptCalls, scriptCards, scriptResult } from './codemode-tool';
+import { CodemodeTool, scriptCalls, scriptCards, scriptResult, scriptSummary } from './codemode-tool';
 
 /** The text of rendered markup: tags removed until none remain (one pass can leave a tag behind). */
 function textOf(html: string): string {
@@ -112,7 +112,7 @@ describe('CodemodeTool', () => {
     expect(html.match(/The project policy denies this bash call\./g)).toHaveLength(2);
   });
 
-  test('a closed row summarises the calls by count and name', () => {
+  test('a closed row names the distinct tools it called, with no count', () => {
     const html = render(
       <CodemodeTool
         call={toolCallBlock(
@@ -124,7 +124,15 @@ describe('CodemodeTool', () => {
         )}
       />,
     );
-    expect(html).toContain('3 tool calls · bash · read');
+    expect(html).toContain('>bash, read<');
+    expect(html).not.toContain('tool calls');
+  });
+
+  test('a summary of more than three tools keeps three names and counts the rest', () => {
+    const calls = ['bash', 'read', 'bash', 'grep', 'write', 'glob'].map((name, i) => ({ id: String(i), name, arg: '', status: 'ok' as const }));
+    expect(scriptSummary(calls)).toBe('bash, read, grep +2');
+    expect(scriptSummary(calls.slice(0, 2))).toBe('bash, read');
+    expect(scriptSummary([])).toBe('');
   });
 
   test('a nested image_gen call reads as its first prompt, not as JSON; the image stays its own card', () => {
@@ -147,8 +155,8 @@ describe('CodemodeTool', () => {
     const text = textOf(html);
     expect(text).toContain('A fox in a shuttle (+2)');
     expect(text).not.toContain('"prompts"');
-    // The closed row counts the image call as one call.
-    expect(render(<CodemodeTool call={block} />)).toContain('2 tool calls · image_gen · bash');
+    // The closed row names the image call once.
+    expect(render(<CodemodeTool call={block} />)).toContain('>image_gen, bash<');
     // The script card lists the call; it draws no image frame.
     expect(html).not.toContain('aria-busy');
     expect(html).not.toContain('<img');

@@ -1,10 +1,12 @@
-/** Easy-connect plumbing for the DB-backed deps: Composio connection metadata, the requesting session, Pipedream/Composio connector loads, and connect-link eligibility. */
+/** Easy-connect plumbing for the DB-backed deps: Composio connection metadata, Composio connector loads, and connect-link eligibility. */
+import { kortixAgentServiceForUrl } from './kortix-agent/host';
 import { connectorConnections, connectors } from '@kortix/db';
 import { and, eq, sql } from 'drizzle-orm';
 import { config } from '../config';
 import { db } from '../shared/db';
 import { rowMetadata, CONNECTED_AS_KEY, relabelToIdentity, resolveConnectedAs } from './connection-identity';
 import { completeConnection } from './connection-status';
+import { readRequestingSessionId } from './connect-request';
 import { mcpAppForUrl } from './mcp-apps';
 import { discoverProtectedResourceOAuth2, mcpSignInCheck } from './oauth2-resource-discovery';
 
@@ -40,74 +42,21 @@ export function composioConnectionMetadata(input: {
   };
 }
 
-/**
- * The Kortix session whose agent asked for this connector, as stored on the
- * connection row. Provider-neutral on purpose: Composio writes it inside
- * `composioConnectionMetadata`, Pipedream through `mergeRequestingSession`,
- * and finalize reads both through this one accessor.
- */
-export function readRequestingSessionId(metadata: unknown): string | null {
-  const value = (metadata as Record<string, unknown> | null)?.requesting_session_id;
-  return typeof value === 'string' && value ? value : null;
-}
-
-/** Stamp the requesting session onto a connection row without disturbing the
- *  rest of its metadata (Pipedream keeps provider state there). */
-export async function mergeRequestingSession(
-  connectionId: string,
-  requestingSessionId: string | null | undefined,
-): Promise<void> {
-  if (!requestingSessionId) return;
-  const [row] = await db
-    .select({ metadata: connectorConnections.metadata })
-    .from(connectorConnections)
-    .where(eq(connectorConnections.connectionId, connectionId))
-    .limit(1);
-  await db
-    .update(connectorConnections)
-    .set({
-      metadata: {
-        ...((row?.metadata ?? {}) as Record<string, unknown>),
-        requesting_session_id: requestingSessionId,
-      },
-      updatedAt: sql`now()`,
-    })
-    .where(eq(connectorConnections.connectionId, connectionId));
-}
-
-/**
- * Clear the session waiting on this connection and return it, in one
- * statement: only the caller that clears it notifies, so the finalize poll,
- * the completion watch and the OAuth callback tell the agent once between them.
- */
-export async function takeRequestingSession(connectionId: string): Promise<string | null> {
-  const rows = (await db.execute(sql`
-    update kortix.connector_connections c
-       set metadata = c.metadata - 'requesting_session_id'
-      from (select connection_id, metadata->>'requesting_session_id' as waiting
-              from kortix.connector_connections
-             where connection_id = ${connectionId}
-               for update) old
-     where c.connection_id = old.connection_id and old.waiting is not null
-    returning old.waiting as waiting`)) as unknown as Array<{ waiting: string }>;
-  return rows[0]?.waiting ?? null;
-}
-
-/** Load a pipedream connector's app slug + id (verifies provider). */
-export async function loadPipedreamConnector(projectId: string, slug: string) {
-  const [row] = await db
-    .select({
-      connectorId: connectors.connectorId,
-      providerType: connectors.providerType,
-      config: connectors.config,
-    })
-    .from(connectors)
-    .where(and(eq(connectors.projectId, projectId), eq(connectors.slug, slug)))
-    .limit(1);
-  if (!row || row.providerType !== 'pipedream') return null;
-  const app = (row.config as any)?.app;
-  if (typeof app !== 'string' || !app) return null;
-  return { connectorId: row.connectorId, app };
+/** Keep transcript references from the live row when provider IO used an older snapshot. */
+export function composioMetadataWrite(metadata: Record<string, unknown>, completed = false, preserveRequestingSession = false) {
+  const waiting = readRequestingSessionId(metadata);
+  return sql`(${JSON.stringify(metadata)}::jsonb
+    || jsonb_build_object('requesting_session_id', ${preserveRequestingSession
+      ? sql`coalesce(${connectorConnections.metadata}->'requesting_session_id', 'null'::jsonb)`
+      : sql`coalesce(to_jsonb(${waiting}::text), ${connectorConnections.metadata}->'requesting_session_id', 'null'::jsonb)`}))
+    || jsonb_build_object('connect_session_ids', (
+      select coalesce(jsonb_agg(distinct value), '[]'::jsonb)
+      from jsonb_array_elements(
+        coalesce(${connectorConnections.metadata}->'connect_session_ids', '[]'::jsonb)
+        || ${JSON.stringify(metadata.connect_session_ids ?? [])}::jsonb
+        || ${JSON.stringify(completed && waiting ? [waiting] : [])}::jsonb
+      ) entries(value)
+    ))`;
 }
 
 /** Load an MCP connector's id and server URL (verifies provider). */
@@ -125,20 +74,42 @@ export async function loadMcpConnector(projectId: string, slug: string) {
   const config = row?.config as { url?: unknown; auth?: { type?: unknown } } | null;
   const url = config?.url;
   if (!row || row.providerType !== 'mcp' || typeof url !== 'string' || !url) return null;
+  const authType = typeof config?.auth?.type === 'string' ? config.auth.type : 'none';
   // A server declared with `auth: none` (a public one) has nothing to sign in to.
-  const needsSignIn = config?.auth?.type !== undefined && config.auth.type !== 'none';
-  return { connectorId: row.connectorId, accountId: row.accountId, url, needsSignIn };
+  const needsSignIn = authType !== 'none';
+  return {
+    connectorId: row.connectorId,
+    accountId: row.accountId,
+    url,
+    needsSignIn,
+    authType,
+    signInFits: mcpAuthTakesSignIn(authType),
+  };
+}
+
+/**
+ * Whether an OAuth sign-in can authorize an MCP connector with this `auth.type`.
+ * The sign-in stores an access token, and the gateway sends the credential as
+ * the connector's auth says (`applyAuth` in call.ts). Only `bearer` sends it as
+ * `Authorization: Bearer <token>`. An `api_key` connector sends it in its own
+ * header (`X-Api-Key: <token>`), where an access token is not a key: it takes
+ * the key the person saves. Its server may still publish OAuth metadata, so
+ * discovery alone cannot decide (2026-11-25: a connector declared `api_key`
+ * minted an authorize URL the server then refused).
+ */
+export function mcpAuthTakesSignIn(authType: string): boolean {
+  return authType === 'bearer';
 }
 
 /**
  * Whether a hosted connect link for this provider type needs a managed
- * provider (Composio or Pipedream) configured on the deployment. An `mcp`
+ * provider (Composio) configured on the deployment. An `mcp`
  * connector's hosted page is Kortix's own OAuth sign-in (`startConnectionSignIn`):
  * it needs neither (KRTX-4640). The `/connect-requests` route applies the same
  * exception; the gateway's denial link must not refuse a custom MCP connector
  * on a deployment with no managed provider.
  */
-export function connectLinkNeedsManagedProvider(providerType: 'pipedream' | 'composio' | 'mcp'): boolean {
+export function connectLinkNeedsManagedProvider(providerType: 'composio' | 'mcp'): boolean {
   return providerType !== 'mcp';
 }
 
@@ -281,7 +252,7 @@ export async function recordFinishedComposioAuthorization(input: {
     previous: metadata,
     connectedAs,
   });
-  if (!(await completeConnection(input.connectionId, null, { metadata: next }))) return null;
+  if (!(await completeConnection(input.connectionId, null, { metadata: composioMetadataWrite(next, true, true) }))) return null;
   if (connectedAs) await relabelToIdentity({ connectionId: input.connectionId, identity: connectedAs });
   return next;
 }
@@ -292,8 +263,10 @@ export type ConnectLinkEligibility =
       connectorId: string;
       app: string;
       /** Which provider mints the hosted page behind the link. `mcp`: Kortix's own OAuth sign-in. */
-      providerType: 'pipedream' | 'composio' | 'mcp';
+      providerType: 'composio' | 'mcp';
     }
+  /** A Kortix agent-identity connector (kortix-agent/host.ts): Kortix mints every account, so there is nothing to sign in to. */
+  | { ok: false; reason: 'kortix_minted' }
   /** No connector with this slug on the project. The manifest really is missing it. */
   | { ok: false; reason: 'no_such_connector' }
   /** It exists, but no hosted-authorization provider backs it (channel, computer, custom). */
@@ -302,14 +275,9 @@ export type ConnectLinkEligibility =
   | { ok: false; reason: 'no_app' };
 
 /**
- * Why a connect link can or cannot be minted for this slug.
- *
- * `loadPipedreamConnector` answers all three failures with `null`, so the mint
- * route told everyone to "add it to kortix.yaml first" — including the people
- * whose connector is already in kortix.yaml and simply is not Pipedream-backed.
- * That sends someone to edit a file that already has the entry they are being
- * asked to add, and the connector they actually need is reachable by a route
- * this one cannot offer.
+ * Why a connect link can or cannot be minted for this slug. Each failure has
+ * its own reason, so the mint route never tells someone to add a connector
+ * that kortix.yaml already declares.
  */
 export async function connectLinkEligibility(
   projectId: string,
@@ -326,21 +294,24 @@ export async function connectLinkEligibility(
     .limit(1);
   if (!row) return { ok: false, reason: 'no_such_connector' };
   // Composio counts. A setup link is "a hosted page that authorizes this
-  // connector", and both providers offer one — the Pipedream-only check here is
-  // what forced a Composio connector down the fallback path where the agent
-  // pastes a raw provider URL into the transcript. The web renderer only turns
+  // connector". Without it a Composio connector falls back to a raw provider
+  // URL the agent pastes into the transcript. The web renderer only turns
   // OUR `/connect/<token>` link into a button, so that fallback lost the button,
   // the modal, and the resume, and left three renderings of one action on screen.
   // An MCP server signs in through Kortix's own OAuth flow (oauth2-store
   // `startConnectionSignIn`): a link works when that sign-in is one click.
   if (row.providerType === 'mcp') {
-    const url = (row.config as { url?: unknown } | null)?.url;
-    if (typeof url !== 'string' || !(await mcpOneClickSignIn(url))) {
+    const mcpConfig = row.config as { url?: unknown; auth?: { type?: unknown } } | null;
+    const url = mcpConfig?.url;
+    if (typeof url === 'string' && kortixAgentServiceForUrl(url)) return { ok: false, reason: 'kortix_minted' };
+    const authType = typeof mcpConfig?.auth?.type === 'string' ? mcpConfig.auth.type : 'none';
+    // A key-based connector has no sign-in page to link to (`mcpAuthTakesSignIn`).
+    if (typeof url !== 'string' || !mcpAuthTakesSignIn(authType) || !(await mcpOneClickSignIn(url))) {
       return { ok: false, reason: 'unsupported_provider', providerType: row.providerType };
     }
     return { ok: true, connectorId: row.connectorId, app: mcpAppForUrl(url)?.slug ?? slug, providerType: 'mcp' };
   }
-  if (row.providerType !== 'pipedream' && row.providerType !== 'composio') {
+  if (row.providerType !== 'composio') {
     return {
       ok: false,
       reason: 'unsupported_provider',

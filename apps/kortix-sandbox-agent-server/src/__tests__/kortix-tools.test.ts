@@ -16,9 +16,10 @@ import { asTool, type ToolContext } from '@/services/tools/tool'
 
 /**
  * The Kortix tools every harness runs (services/tools). The web tools are
- * driven against a router fake on a real port: the request each one sends
- * (path, credential, body) is the contract with the API's billed proxy, and
- * the output JSON is the contract with the skills and the client's tool views.
+ * driven against an API fake on a real port: the request each one sends
+ * (path, credential, body) is the contract with the connector gateway's
+ * Kortix Toolbox call, and the output JSON is the contract with the skills and
+ * the client's tool views.
  */
 const ENV_KEYS = ['KORTIX_API_URL', 'KORTIX_LLM_BASE_URL', 'KORTIX_TOKEN', 'TAVILY_API_KEY', 'SERPER_API_KEY', 'FIRECRAWL_API_KEY'] as const
 type Call = { path: string; headers: Record<string, string>; body: any }
@@ -51,6 +52,9 @@ function router(handle: (call: Call) => unknown | Response): void {
   process.env.KORTIX_TOKEN = 'kortix_sb_test'
 }
 
+/** The connector gateway's answer to a Kortix Toolbox call: the action's JSON in an MCP text block. */
+const toolboxOk = (value: unknown) => ({ ok: true, data: { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: JSON.stringify(value) }] } } })
+
 beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]))
   for (const key of ENV_KEYS) delete process.env[key]
@@ -69,44 +73,58 @@ afterEach(() => {
 })
 
 describe('web_search', () => {
-  test('one query goes to the router proxy with the sandbox token and returns the template tool shape', async () => {
-    router(() => ({
-      answer: 'Bun is a runtime.',
-      results: [{ title: 'Bun', url: 'https://bun.sh', content: 'A fast runtime', score: 0.9, published_date: '2026-01-01' }],
-      images: ['https://img/1.png', { url: 'https://img/2.png', description: 'logo' }],
-      response_time: 1.2,
-    }))
+  test('one query is a Kortix Toolbox search through the connector gateway, with the session token, in the template tool shape', async () => {
+    router(() =>
+      toolboxOk({
+        query: 'bun runtime',
+        answer: 'Bun is a runtime.',
+        results: [{ title: 'Bun', url: 'https://bun.sh', snippet: 'A fast runtime', score: 0.9, published_date: '2026-01-01' }],
+        images: [{ url: 'https://img/1.png', description: '' }],
+      }),
+    )
     const result = JSON.parse(out(await webSearch.execute({ query: ' bun runtime ', num_results: 50, topic: 'news' }, ctx())))
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.path).toBe('/v1/router/tavily/search')
+    expect(calls[0]!.path).toBe('/v1/connectors/call')
     expect(calls[0]!.headers.authorization).toBe('Bearer kortix_sb_test')
     expect(calls[0]!.body).toEqual({
-      query: 'bun runtime',
-      search_depth: 'basic',
-      topic: 'news',
-      max_results: 20,
-      include_answer: true,
-      include_images: true,
-      include_image_descriptions: true,
+      connector: 'kortix_toolbox',
+      action: 'web_search',
+      args: { query: 'bun runtime', num_results: 20, topic: 'news', search_depth: 'basic' },
     })
     expect(result).toEqual({
       query: 'bun runtime',
       success: true,
       answer: 'Bun is a runtime.',
       results: [{ title: 'Bun', url: 'https://bun.sh', snippet: 'A fast runtime', score: 0.9, published_date: '2026-01-01' }],
-      images: [{ url: 'https://img/1.png', description: '' }, { url: 'https://img/2.png', description: 'logo' }],
-      response_time_ms: 1.2,
+      images: [{ url: 'https://img/1.png', description: '' }],
     })
   })
 
-  test('a ||| batch runs one request per query and reports a failed query beside the good one', async () => {
-    router((call) => (call.body.query === 'bad' ? new Response('quota', { status: 402 }) : { results: [{ title: 'ok', url: 'https://ok' }] }))
+  test('a ||| batch runs one call per query and reports a failed query beside the good one', async () => {
+    router((call) =>
+      call.body.args.query === 'bad'
+        ? Response.json({ ok: false, status: 'denied', reason: 'insufficient_credits', message: 'not enough credits' }, { status: 402 })
+        : toolboxOk({ query: 'good', answer: '', results: [{ title: 'ok', url: 'https://ok', snippet: '', score: 0, published_date: '' }], images: [] }),
+    )
     const result = JSON.parse(out(await webSearch.execute({ query: 'good ||| bad' }, ctx())))
-    expect(calls.map((call) => call.body.query).sort()).toEqual(['bad', 'good'])
+    expect(calls.map((call) => call.body.args.query).sort()).toEqual(['bad', 'good'])
     expect(result.batch_mode).toBe(true)
     expect(result.total_queries).toBe(2)
     expect(result.results[0]).toMatchObject({ query: 'good', success: true })
-    expect(result.results[1]).toEqual({ query: 'bad', success: false, error: 'Error: 402 Error: quota' })
+    expect(result.results[1]).toEqual({ query: 'bad', success: false, error: 'Error: not enough credits' })
+  })
+
+  test('a search a workspace rule holds tells the agent the approval card decides, with no link', async () => {
+    router(() => Response.json({ ok: false, status: 'pending_approval', execution_id: 'e1', approval_url: null }, { status: 202 }))
+    const result = JSON.parse(out(await webSearch.execute({ query: 'x' }, ctx())))
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('approval card in this session')
+  })
+
+  test('a search a workspace rule blocks says so and names where to change it', async () => {
+    router(() => Response.json({ ok: false, status: 'denied', reason: 'policy_block' }, { status: 403 }))
+    const result = JSON.parse(out(await webSearch.execute({ query: 'x' }, ctx())))
+    expect(result).toEqual({ query: 'x', success: false, error: "Error: A workspace rule blocks Kortix Toolbox web_search. A person can change it in the Kortix Toolbox connector's rules." })
   })
 
   test('a box with a control plane and no token refuses before any request', async () => {
@@ -127,19 +145,20 @@ describe('web_search', () => {
 })
 
 describe('image_search', () => {
-  test('one query posts to the serper proxy with the token as X-API-KEY', async () => {
-    router(() => ({ images: [{ imageUrl: 'https://img/cat.png', title: 'Cat', link: 'https://cats', imageWidth: 10, imageHeight: 20 }] }))
+  test('one query is a Kortix Toolbox image_search through the connector gateway', async () => {
+    const found = { query: 'cats', total: 1, images: [{ url: 'https://img/cat.png', title: 'Cat', source: 'https://cats', width: 10, height: 20 }] }
+    router(() => toolboxOk(found))
     const result = JSON.parse(out(await imageSearch.execute({ query: 'cats', num_results: 500 }, ctx())))
-    expect(calls[0]!.path).toBe('/v1/router/serper/images')
-    expect(calls[0]!.headers['x-api-key']).toBe('kortix_sb_test')
-    expect(calls[0]!.body).toEqual({ q: 'cats', num: 100 })
-    expect(result).toEqual({ query: 'cats', total: 1, images: [{ url: 'https://img/cat.png', title: 'Cat', source: 'https://cats', width: 10, height: 20 }] })
+    expect(calls[0]!.path).toBe('/v1/connectors/call')
+    expect(calls[0]!.headers.authorization).toBe('Bearer kortix_sb_test')
+    expect(calls[0]!.body).toEqual({ connector: 'kortix_toolbox', action: 'image_search', args: { query: 'cats', num_results: 100 } })
+    expect(result).toEqual(found)
   })
 
-  test('a batch posts one array and pairs each answer with its query', async () => {
-    router(() => [{ images: [{ imageUrl: 'a' }] }, { images: [] }])
+  test('a batch runs one call per query and pairs each answer with its query', async () => {
+    router((call) => toolboxOk(call.body.args.query === 'cats' ? { query: 'cats', total: 1, images: [{ url: 'a', title: '', source: '', width: 0, height: 0 }] } : { query: 'dogs', total: 0, images: [] }))
     const result = JSON.parse(out(await imageSearch.execute({ query: 'cats ||| dogs' }, ctx())))
-    expect(calls[0]!.body).toEqual([{ q: 'cats', num: 12 }, { q: 'dogs', num: 12 }])
+    expect(calls.map((call) => call.body.args)).toEqual([{ query: 'cats', num_results: 12 }, { query: 'dogs', num_results: 12 }])
     expect(result).toEqual({
       batch_mode: true,
       results: [
@@ -149,10 +168,14 @@ describe('image_search', () => {
     })
   })
 
-  test('no image and an upstream error are different answers', async () => {
-    router((call) => (call.body.q === 'none' ? { images: [] } : new Response('down', { status: 503 })))
+  test('no image and a failed call are different answers', async () => {
+    router((call) =>
+      call.body.args.query === 'none'
+        ? toolboxOk({ query: 'none', total: 0, images: [] })
+        : Response.json({ ok: false, status: 'error', message: 'serper answered 503: down' }, { status: 502 }),
+    )
     expect(out(await imageSearch.execute({ query: 'none' }, ctx()))).toBe("No images found for: 'none'")
-    await expect(imageSearch.execute({ query: 'boom' }, ctx())).rejects.toThrow('Serper API returned 503: down')
+    await expect(imageSearch.execute({ query: 'boom' }, ctx())).rejects.toThrow('serper answered 503: down')
   })
 })
 
@@ -602,51 +625,37 @@ describe('image_gen', () => {
 })
 
 describe('scrape_webpage', () => {
-  const page = (url: string) => ({ success: true, data: { markdown: `# ${url}`, html: '<h1>x</h1>', metadata: { title: 'T' } } })
+  const page = (url: string, html = false) => ({ url, success: true, title: 'T', content: `# ${url}`, content_length: `# ${url}`.length, ...(html ? { html: '<h1>x</h1>' } : {}), metadata: { title: 'T' } })
 
-  test('one URL posts to the firecrawl proxy and returns markdown without HTML by default', async () => {
-    router((call) => page(call.body.url))
+  test('one URL is a Kortix Toolbox scrape through the connector gateway and returns markdown without HTML by default', async () => {
+    router((call) => toolboxOk({ pages: call.body.args.urls.map((u: string) => page(u)) }))
     const result = JSON.parse(out(await scrapeWebpage.execute({ urls: 'https://a.test' }, ctx())))
-    expect(calls[0]!.path).toBe('/v1/router/firecrawl/v2/scrape')
+    expect(calls[0]!.path).toBe('/v1/connectors/call')
     expect(calls[0]!.headers.authorization).toBe('Bearer kortix_sb_test')
-    expect(calls[0]!.body).toEqual({ url: 'https://a.test', formats: ['markdown'], timeout: 30000 })
+    expect(calls[0]!.body).toEqual({ connector: 'kortix_toolbox', action: 'scrape_webpage', args: { urls: ['https://a.test'], include_html: false } })
     expect(result).toEqual({ url: 'https://a.test', success: true, title: 'T', content: '# https://a.test', content_length: 16, metadata: { title: 'T' } })
   })
 
   test('several URLs report the failed one beside the scraped ones', async () => {
-    router((call) => (call.body.url.includes('bad') ? Response.json({ success: false, error: 'blocked' }, { status: 403 }) : page(call.body.url)))
+    router(() => toolboxOk({ pages: [page('https://a.test', true), { url: 'https://bad.test', success: false, error: 'blocked' }] }))
     const result = JSON.parse(out(await scrapeWebpage.execute({ urls: 'https://a.test, https://bad.test', include_html: true }, ctx())))
-    expect(calls[0]!.body.formats).toEqual(['markdown', 'html'])
+    expect(calls[0]!.body.args).toEqual({ urls: ['https://a.test', 'https://bad.test'], include_html: true })
     expect(result).toMatchObject({ total: 2, successful: 1, failed: 1 })
     expect(result.results[0].html).toBe('<h1>x</h1>')
     expect(result.results[1]).toEqual({ url: 'https://bad.test', success: false, error: 'blocked' })
   })
 
-  test('a call where every URL fails is an error', async () => {
-    router(() => Response.json({ success: false, error: 'blocked' }, { status: 403 }))
-    await expect(scrapeWebpage.execute({ urls: 'https://bad.test' }, ctx())).rejects.toThrow('Failed to scrape all 1 URLs. https://bad.test: blocked')
+  test('more than ten URLs go in calls of at most ten, Kortix Toolbox\'s limit', async () => {
+    router((call) => toolboxOk({ pages: call.body.args.urls.map((u: string) => page(u)) }))
+    const urls = Array.from({ length: 12 }, (_, i) => `https://p${i}.test`)
+    const result = JSON.parse(out(await scrapeWebpage.execute({ urls: urls.join(',') }, ctx())))
+    expect(calls.map((call) => call.body.args.urls.length).sort()).toEqual([10, 2])
+    expect(result).toMatchObject({ total: 12, successful: 12, failed: 0 })
   })
 
-  test('a scrape the provider answers late still reaches the tool: the cap covers the provider envelope', async () => {
-    // Firecrawl documents its own `timeout` up to 60000ms and answers past it
-    // when engines cascade. A tool cap below that envelope turns a
-    // slow-but-successful scrape into a tool timeout. Scale the tool's cap
-    // 50x down so this runs in ~2s: the router answers at 1000ms, a 35s cap
-    // aborts at 700ms, the shipped cap (1.8s) waits and the call is made once.
-    const native = AbortSignal.timeout
-    const patched = AbortSignal as unknown as { timeout: (ms: number) => AbortSignal }
-    patched.timeout = (ms) => native(Math.round(ms / 50))
-    try {
-      router(async (call) => {
-        await new Promise((resolve) => setTimeout(resolve, 1000))
-        return page(call.body.url)
-      })
-      const result = JSON.parse(out(await scrapeWebpage.execute({ urls: 'https://slow.example.test/page' }, ctx())))
-      expect(result).toMatchObject({ url: 'https://slow.example.test/page', success: true, title: 'T' })
-      expect(calls).toHaveLength(1)
-    } finally {
-      patched.timeout = native
-    }
+  test('a call where every URL fails is an error', async () => {
+    router(() => toolboxOk({ pages: [{ url: 'https://bad.test', success: false, error: 'blocked' }] }))
+    await expect(scrapeWebpage.execute({ urls: 'https://bad.test' }, ctx())).rejects.toThrow('Failed to scrape all 1 URLs. https://bad.test: blocked')
   })
 })
 
@@ -887,11 +896,11 @@ describe('each Kortix tool is one self-contained module (what `kortix tools ejec
   })
 
   test('a web tool reads the Kortix API and token from context.env, not process.env', async () => {
-    router(() => ({ results: [{ title: 'ok', url: 'https://ok' }] }))
+    router(() => toolboxOk({ query: 'x', answer: '', results: [{ title: 'ok', url: 'https://ok' }], images: [] }))
     const env = { KORTIX_API_URL: `${process.env.KORTIX_API_URL}/v1/`, KORTIX_TOKEN: 'kortix_sb_from_context' }
     process.env.KORTIX_TOKEN = 'kortix_sb_process'
     await webSearch.execute({ query: 'x' }, { ...ctx(), env })
-    expect(calls.map((call) => [call.path, call.headers.authorization])).toEqual([['/v1/router/tavily/search', 'Bearer kortix_sb_from_context']])
+    expect(calls.map((call) => [call.path, call.headers.authorization])).toEqual([['/v1/connectors/call', 'Bearer kortix_sb_from_context']])
   })
 
   test('a copy in the project checkout loads as a project tool and gives the same output', async () => {

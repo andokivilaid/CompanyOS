@@ -26,7 +26,7 @@ function Ladder({ title, rungs }: { title: string; rungs: readonly string[] }) {
       <ol className="flex flex-wrap items-center gap-1.5">
         {rungs.map((rung, i) => (
           <li key={rung} className="flex items-center gap-1.5">
-            <span className="bg-background text-foreground rounded-md border px-3 py-1.5 text-base">
+            <span className="bg-background text-foreground rounded-lg border px-3 py-1.5 text-base">
               {rung}
             </span>
             {i < rungs.length - 1 ? (
@@ -51,7 +51,7 @@ function IdentityPanel() {
         <span className={caption}>{tMarketing('text5bbbe53187ad')}</span>
         <ul className="flex flex-wrap gap-1.5">
           {roles.signIn.map((item) => (
-            <li key={item} className="bg-muted text-foreground rounded-md px-2.5 py-1 text-sm">
+            <li key={item} className="bg-muted text-foreground rounded-lg px-2.5 py-1 text-sm">
               {item}
             </li>
           ))}
@@ -86,7 +86,7 @@ function ComputerPanel() {
     </ul>
   );
   return (
-    <div className="bg-background flex flex-col gap-5 rounded-lg border border-dashed p-5">
+    <div className="bg-background flex flex-col gap-5 rounded-xl border border-dashed p-5">
       <span className="text-foreground text-base font-medium">
         {tMarketing('text33fdae079088')}
       </span>
@@ -108,7 +108,7 @@ function ConnectorsPanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="bg-background flex flex-col gap-4 rounded-lg border p-5">
+      <div className="bg-background flex flex-col gap-4 rounded-xl border p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <code className="text-foreground font-mono text-sm">{approval.call}</code>
           <Verdict kind="ask" label={tMarketing('textdb0e960b68b5')} />
@@ -123,10 +123,10 @@ function ConnectorsPanel() {
         </dl>
         <div className="flex flex-wrap items-center gap-2 border-t pt-4">
           {/* A picture of the card, not a control: the labels are not buttons. */}
-          <span className="bg-foreground text-background rounded-md px-3 py-1.5 text-sm font-medium">
+          <span className="bg-foreground text-background rounded-lg px-3 py-1.5 text-sm font-medium">
             {tMarketing('text6007acbe30b2')}
           </span>
-          <span className="text-foreground rounded-md border px-3 py-1.5 text-sm font-medium">
+          <span className="text-foreground rounded-lg border px-3 py-1.5 text-sm font-medium">
             {tMarketing('text05a2d7332eb9')}
           </span>
           <span className="text-muted-foreground ms-auto text-xs">{approval.expires}</span>
@@ -152,7 +152,7 @@ function SecretsPanel() {
   const { secretModes } = localizeModel(tMarketing);
 
   return (
-    <ul className="bg-background flex flex-col divide-y rounded-lg border">
+    <ul className="bg-background flex flex-col divide-y rounded-xl border">
       {secretModes.map((mode) => (
         <li key={mode.k} className="flex flex-col gap-1 p-4">
           <div className="flex items-center gap-2">
@@ -175,7 +175,7 @@ function Path({ steps }: { steps: readonly { k: string; v: ReactNode }[] }) {
         <li key={step.k} className="flex flex-col">
           <div
             className={cn(
-              'bg-background flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3',
+              'bg-background flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3',
               i === 1 && 'border-foreground',
             )}
           >

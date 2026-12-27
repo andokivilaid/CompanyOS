@@ -5,7 +5,9 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { join } from 'node:path';
 
-import { PRICING_FEATURE_COUNTS, PRICING_PLANS } from './pricing-plans';
+import { PLAN_BONUS_STEPS } from '@kortix/ui/internal/billing/compute-pricing';
+
+import { FREE_PLAN, PRICING_FEATURE_COUNTS, PRICING_PLANS, SIGNUP_TRIAL_TERMS } from './pricing-plans';
 
 const root = join(import.meta.dir, '../../..');
 const locales = ['en', 'de', 'it', 'zh', 'ja', 'pt', 'fr', 'es', 'sr'] as const;
@@ -33,8 +35,8 @@ const pageSource = readFileSync(
 );
 
 describe('pricing copy', () => {
-  test('PRICING_PLANS (server-rendered SEO copy) equals the English catalog', () => {
-    for (const plan of PRICING_PLANS) {
+  test('PRICING_PLANS (server-rendered SEO copy) and the modal Free card equal the English catalog', () => {
+    for (const plan of [...PRICING_PLANS, FREE_PLAN]) {
       const entry = english.billing.pricing.plans[plan.id];
       expect(entry.name).toBe(plan.name);
       expect(entry.note).toBe(plan.note);
@@ -47,8 +49,19 @@ describe('pricing copy', () => {
     }
   });
 
-  test('there are three plans: free, credits, enterprise', () => {
-    expect(PRICING_PLANS.map((plan) => plan.id)).toEqual(['free', 'credits', 'enterprise']);
+  test('/pricing has three plans: the signup trial, credits, enterprise', () => {
+    expect(PRICING_PLANS.map((plan) => plan.id)).toEqual(['trial', 'credits', 'enterprise']);
+  });
+
+  // apps/api billing/services/tiers.ts SIGNUP_TRIAL: 7 days, $5 = 500 credits, then the $50 plan.
+  test('the trial card states the signup trial terms: its days, its credits, a card, the plan after it', () => {
+    const trial = PRICING_PLANS.find((plan) => plan.id === 'trial');
+    if (!trial) throw new Error('the trial card is missing from PRICING_PLANS');
+    const copy = [trial.note, trial.unit, ...trial.features].join(' ');
+    expect(copy).toContain(`${SIGNUP_TRIAL_TERMS.credits} credits for ${SIGNUP_TRIAL_TERMS.days} days`);
+    expect(copy).toContain('A card is required');
+    expect(copy).toContain(`$${SIGNUP_TRIAL_TERMS.monthlyUsd} a month on Credits`);
+    expect(copy).not.toMatch(/no card/i);
   });
 
   test('every FAQ id the page renders exists in every locale', () => {
@@ -70,17 +83,16 @@ describe('pricing copy', () => {
     }
   });
 
-  test('the Free answer states the first-workspace rule from the facts: no workspace cap, no managed models on Free', () => {
-    // Free has no workspace cap: only a person's first workspace gets the
-    // monthly credits (review finding 33). Free has no managed models
-    // (plan-catalog.ts: managedModels false on Free).
+  test('the trial answer states the trial from the facts: its days, its credits, a card, the plan after it', () => {
+    // KRTX-5516: a new workspace starts a card-backed trial; a workspace
+    // already on Free keeps its monthly credits.
     for (const locale of locales) {
-      expect(catalog(locale).billing.pricing.faq.free.answer).toContain('{freeCredits}');
+      const answer = catalog(locale).billing.pricing.faq.free.answer;
+      for (const token of ['{trialDays}', '{trialCredits}', '{minUsd}', '{freeCredits}']) expect(answer).toContain(token);
     }
     const answer = english.billing.pricing.faq.free.answer;
-    expect(answer).toContain('on your first workspace');
-    expect(answer).not.toMatch(/\b(1|one) workspace\b/i);
-    expect(answer.replace('Kortix-managed models need Credits', '')).not.toMatch(/managed models/i);
+    expect(answer).toContain('A card is required');
+    expect(answer).not.toMatch(/no card/i);
   });
 
   test('the credit rate is stated as 1 credit = $0.01', () => {
@@ -88,12 +100,21 @@ describe('pricing copy', () => {
     expect(english.billing.pricing.faq.credit.answer).toContain('1 credit is $0.01');
   });
 
-  test('the FAQ states the tier range and the one rate, and names no tier most popular', () => {
+  test('the FAQ states the tier range and the volume bonus from compute-pricing, and names no tier most popular', () => {
+    for (const locale of locales) {
+      const answer = catalog(locale).billing.pricing.faq.amounts.answer;
+      for (const token of ['{minUsd}', '{minCredits}', '{maxUsd}', '{maxCredits}', '{firstBonus}', '{firstBonusUsd}', '{topBonus}', '{topBonusUsd}']) {
+        expect(answer).toContain(token);
+      }
+    }
     const answer = english.billing.pricing.faq.amounts.answer;
-    expect(answer).toContain('$50 a month (5,000 credits)');
-    expect(answer).toContain('$50,000 a month (5,000,000 credits)');
     expect(answer).not.toContain('most popular');
-    expect(answer).toContain('100 credits per dollar');
+    expect(answer).toContain('more credits per dollar');
+  });
+
+  test('the Credits card names the top plan bonus that compute-pricing grants', () => {
+    const top = Math.max(...PLAN_BONUS_STEPS.map((step) => step.percent));
+    expect(PRICING_PLANS.find((plan) => plan.id === 'credits')!.features).toContain(`Up to ${top}% bonus credits on bigger tiers`);
   });
 
   test('the FAQ answers what happened to existing plans and to members', () => {
@@ -102,50 +123,46 @@ describe('pricing copy', () => {
     expect(english.billing.pricing.faq.rollover.answer).toContain('roll over for one month');
   });
 
-  test('models are separate: three sources; Kortix models carry the fee, own keys 5% past $1,000 a month, ChatGPT nothing', () => {
+  // billing/services/byok-fee.ts: BYOK_FEE_FREE_MONTHLY_USD = 1000, BYOK_FEE_PERCENT = 5 (KRTX-5216).
+  test('models are separate from computer hours: BYOK fee allowance, ChatGPT and Kortix models', () => {
     const models = english.billing.pricing.models;
-    expect(Object.keys(models).filter((key) => typeof models[key] === 'object')).toEqual([
-      'keys',
-      'chatgpt',
-      'kortix',
-    ]);
-    // billing/services/byok-fee.ts: BYOK_FEE_FREE_MONTHLY_USD = 1000, BYOK_FEE_PERCENT = 5.
-    expect(models.keys.tag).toBe('Free to $1,000/mo');
-    expect(models.keys.body).toContain('The first $1,000 a month is free, then Kortix adds 5%');
-    expect(models.chatgpt.tag).toBe('No credits');
+    expect(models.keys.body).toContain('first $1,000 of list-price usage per UTC calendar month, then charges 5% per request');
+    expect(models.chatgpt.body).toContain('Running computer and storage charges still apply');
     expect(models.kortix.body).toContain('{fee}% platform fee');
-    expect(models.summary).toContain('5% of model usage past $1,000 a month');
-    expect(english.billing.pricing.faq.models.answer).toContain('{fee}% platform fee');
+    const answer = english.billing.pricing.faq.models.answer;
+    expect(answer).toContain('{fee}% platform fee');
+    expect(answer.match(/storage charges still apply/g)).toHaveLength(1);
   });
 
   // resolve-billing.ts `paysForManagedModels`: the free family never gets managed
   // models, so the Free card must say what sending needs (KRTX-4494).
   test('the Free plan states models run on your own key, and managed models are paid', () => {
-    const free = PRICING_PLANS.find((plan) => plan.id === 'free');
-    if (!free) throw new Error('the Free plan card is missing from PRICING_PLANS');
-    const features = free.features.join(' ');
+    const features = FREE_PLAN.features.join(' ');
     expect(features).toContain('Models run on your own API key or ChatGPT subscription');
     expect(features).toContain('Managed models are on the Credits plan only');
     expect(features).not.toContain('premium model');
-    expect(english.billing.pricing.faq.free.answer).toContain('Kortix-managed models need Credits');
+    expect(english.billing.pricing.faq.free.answer).toContain('Use your own API key or your ChatGPT subscription');
   });
 
-  test('the compare table renders managed models off for Free, and names no retired model', () => {
+  // The trial is the Credits plan: resolve-billing.ts `paysForManagedModels` is true off the free family.
+  test('the compare table renders managed models on for the trial, and names no retired model', () => {
     const html = renderToStaticMarkup(createElement(CompareTable, { plans: PRICING_PLANS, locale: 'en' }));
-    // The row's three data cells read as the screen-reader marks, in plan order: Free, Credits, Enterprise.
+    // The row's three data cells read as the screen-reader marks, in plan order: trial, Credits, Enterprise.
     const row = html
       .split('<tr')
       .find((segment) => segment.includes('Managed models: DeepSeek, GLM'));
     if (!row) throw new Error('the Managed models row is missing from the rendered compare table');
     const marks = [...row.matchAll(/>(Included|Not included)</g)].map((m) => m[1]);
-    expect(marks).toEqual(['Not included', 'Included', 'Included']);
+    expect(marks).toEqual(['Included', 'Included', 'Included']);
     expect(html).not.toContain('Kimi');
   });
 
-  test('the top-up FAQ states the bonus ladder from compute-pricing, not literals', () => {
-    const answer = english.billing.pricing.faq.topup.answer;
-    for (const token of ['{smallestBonus}', '{smallestBonusUsd}', '{largestBonus}', '{largestBonusUsd}']) {
-      expect(answer).toContain(token);
+  test('the mid-month FAQ sends people to a bigger tier: self-serve Credits sells no top-ups (plan-catalog.ts)', () => {
+    expect(english.billing.pricing.faq.topup.answer).toContain('raise your monthly tier');
+    expect(english.billing.pricing.faq.topup.answer).toContain('Enterprise');
+    for (const locale of locales) {
+      expect(catalog(locale).billing.pricing.faq.topup.answer).not.toMatch(/\{(smallest|largest)Bonus/);
     }
+    expect(JSON.stringify(PRICING_PLANS)).not.toMatch(/top up any time/i);
   });
 });

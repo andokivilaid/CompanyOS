@@ -64,6 +64,9 @@ function readRawEnv(): Partial<RuntimeEnv> {
       (process.env.KORTIX_PUBLIC_SERVICES_PAGES_ENABLED ||
         process.env.NEXT_PUBLIC_SERVICES_PAGES_ENABLED) === 'true' ||
       process.env.NODE_ENV === 'development',
+    STANDALONE_GOALS_ENABLED:
+      (process.env.KORTIX_PUBLIC_STANDALONE_GOALS_ENABLED ||
+        process.env.NEXT_PUBLIC_STANDALONE_GOALS_ENABLED) === 'true',
     LOOPMAXXING_ENABLED:
       (process.env.KORTIX_PUBLIC_LOOPMAXXING_ENABLED ||
         process.env.NEXT_PUBLIC_LOOPMAXXING_ENABLED) === 'true' ||
@@ -102,6 +105,14 @@ function logRuntimeEnv(env: RuntimeEnv) {
     appUrl: env.APP_URL,
     anonKeyLength: env.SUPABASE_ANON_KEY.length,
   });
+}
+
+/**
+ * Stripe's publishable key: the one in the build (prod), else the deployment's
+ * runtime config (dev, whose image is built without it). Empty when neither has it.
+ */
+export function stripePublishableKey(): string {
+  return process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || readRawEnv().STRIPE_PUBLISHABLE_KEY || '';
 }
 
 export function getEnv(): RuntimeEnv {

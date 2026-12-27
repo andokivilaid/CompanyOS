@@ -39,6 +39,8 @@ export function AutomationsPauseCard({ accountId }: { accountId: string }) {
       queryClient.invalidateQueries({ queryKey: accountAutomationsQueryKey(accountId) });
       // Every project's trigger listing (`qk.project.triggers`) carries the account switch.
       queryClient.invalidateQueries({ predicate: (query) => query.queryKey.at(-1) === 'triggers' });
+      // And every project's scheduling state (`useSchedulingState`), which the paused notice reads.
+      queryClient.invalidateQueries({ predicate: (query) => query.queryKey.at(-1) === 'scheduling-state' });
       setConfirmOpen(false);
     },
     onError: (err: Error) => errorToast(err.message || t('failedToast')),
@@ -48,7 +50,9 @@ export function AutomationsPauseCard({ accountId }: { accountId: string }) {
   const canChange = statusQuery.data?.can_change ?? false;
   const pausedAt = statusQuery.data?.paused_at ? new Date(statusQuery.data.paused_at) : null;
   const description = [
-    canChange ? t('description') : t('readOnlyDescription'),
+    // While the status loads, the help line of the person who can act: the
+    // read-only line would flash for an owner and then be replaced.
+    canChange || statusQuery.isLoading ? t('description') : t('readOnlyDescription'),
     pausedAt ? t('pausedSince', { date: pausedAt.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) }) : null,
   ]
     .filter(Boolean)
@@ -58,7 +62,7 @@ export function AutomationsPauseCard({ accountId }: { accountId: string }) {
     <>
       <SettingsRow label={t('label')} description={description}>
         {statusQuery.isLoading ? (
-          <Skeleton className="h-5 w-9 shrink-0 rounded-full" />
+          <Skeleton className="h-5 w-9 shrink-0 rounded-full py-0" />
         ) : (
           <>
             {flipMutation.isPending ? <Loading className="size-3.5 shrink-0" /> : null}

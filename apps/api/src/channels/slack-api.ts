@@ -1,6 +1,5 @@
+import { config } from '../config';
 import { logger } from '../lib/logger';
-
-const SLACK_API_BASE = 'https://slack.com/api';
 
 interface SlackApiResult {
   ok: boolean;
@@ -62,7 +61,7 @@ async function slackApiCall(
   let last: SlackApiResult = { ok: false, error: 'unknown' };
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const res = await fetch(`${SLACK_API_BASE}/${method}`, {
+      const res = await fetch(`${config.SLACK_API_URL}/${method}`, {
         method: 'POST',
         headers: {
           'Content-Type': form
@@ -197,7 +196,7 @@ export async function postMessage(
       persona,
     );
     if (!r.ok) {
-      console.warn('[slack-api] chat.postMessage failed', { error: r.error });
+      console.warn('[slack-api] chat.postMessage failed', { error: r.error, messages: slackErrorMessages(r) });
       return null;
     }
     return typeof r.ts === 'string' ? r.ts : null;
@@ -225,15 +224,36 @@ export async function openDmChannel(token: string, userId: string): Promise<stri
   }
 }
 
-// Posts a Block Kit message and returns its ts (needed to edit it later).
-export async function postBlocks(
+/**
+ * The outcome of a Block Kit write. `error` is Slack's own code
+ * (`invalid_blocks`, `msg_too_long`, …) or the transport's (`timeout`,
+ * `network_error`, `http_5xx`, `ratelimited`): a caller with a fallback ladder
+ * tells a definite rejection from a write that may have landed by it.
+ */
+export interface SlackWriteResult {
+  ok: boolean;
+  ts: string | null;
+  error?: string;
+}
+
+/**
+ * `response_metadata.messages` of a failed call: Slack's pointer to the block
+ * it rejected (`[ERROR] must be less than 3001 characters [json-pointer:/blocks/2/text/text]`).
+ */
+function slackErrorMessages(r: SlackApiResult): string[] | undefined {
+  const messages = (r.response_metadata as { messages?: unknown } | undefined)?.messages;
+  return Array.isArray(messages) ? messages.filter((m): m is string => typeof m === 'string') : undefined;
+}
+
+/** Post a Block Kit message. Never throws. */
+export async function postBlocksResult(
   token: string,
   channel: string,
   text: string,
   blocks: unknown[],
   threadTs?: string,
   persona?: SlackPersona | null,
-): Promise<string | null> {
+): Promise<SlackWriteResult> {
   try {
     // A write — never retried on an ambiguous 5xx/timeout into a duplicate.
     const r = await createWithPersona(
@@ -243,14 +263,27 @@ export async function postBlocks(
       persona,
     );
     if (!r.ok) {
-      console.warn('[slack-api] postBlocks failed', { error: r.error });
-      return null;
+      console.warn('[slack-api] postBlocks failed', { error: r.error, messages: slackErrorMessages(r) });
+      return { ok: false, ts: null, error: r.error ?? 'unknown' };
     }
-    return typeof r.ts === 'string' ? r.ts : null;
+    return { ok: true, ts: typeof r.ts === 'string' ? r.ts : null };
   } catch (err) {
     console.warn('[slack-api] postBlocks error', err);
-    return null;
+    return { ok: false, ts: null, error: 'network_error' };
   }
+}
+
+// Posts a Block Kit message and returns its ts (needed to edit it later).
+export async function postBlocks(
+  token: string,
+  channel: string,
+  text: string,
+  blocks: unknown[],
+  threadTs?: string,
+  persona?: SlackPersona | null,
+): Promise<string | null> {
+  const r = await postBlocksResult(token, channel, text, blocks, threadTs, persona);
+  return r.ok ? r.ts : null;
 }
 
 // Post a message visible ONLY to `user`, in-channel (and in-thread when
@@ -314,13 +347,27 @@ export async function updateBlocks(
   text: string,
   blocks: unknown[],
 ): Promise<boolean> {
+  return (await updateBlocksResult(token, channel, ts, text, blocks)).ok;
+}
+
+/** Replace a message's blocks (chat.update, idempotent). Never throws. */
+export async function updateBlocksResult(
+  token: string,
+  channel: string,
+  ts: string,
+  text: string,
+  blocks: unknown[],
+): Promise<SlackWriteResult> {
   try {
     const r = await slackApiCall(token, 'chat.update', { channel, ts, text, blocks });
-    if (!r.ok) console.warn('[slack-api] chat.update (blocks) failed', { error: r.error });
-    return r.ok;
+    if (!r.ok) {
+      console.warn('[slack-api] chat.update (blocks) failed', { error: r.error, messages: slackErrorMessages(r) });
+      return { ok: false, ts: null, error: r.error ?? 'unknown' };
+    }
+    return { ok: true, ts: typeof r.ts === 'string' ? r.ts : ts };
   } catch (err) {
     console.warn('[slack-api] chat.update (blocks) error', err);
-    return false;
+    return { ok: false, ts: null, error: 'network_error' };
   }
 }
 
@@ -384,6 +431,44 @@ export async function listBotChannels(token: string, maxPages = 10): Promise<Sla
     if (!cursor) break;
   }
   return out;
+}
+
+/** One message of a thread, as conversations.replies returns it. */
+export interface SlackThreadMessage {
+  ts: string;
+  text: string;
+  blocks: Array<Record<string, unknown>>;
+}
+
+/** conversations.replies over every page (at most `maxPages` × 200 messages), oldest first, the root included. */
+export async function threadMessages(
+  token: string,
+  channel: string,
+  threadTs: string,
+  maxPages = 5,
+): Promise<SlackThreadMessage[] | { error: string }> {
+  const out: SlackThreadMessage[] = [];
+  let cursor = '';
+  for (let page = 0; page < maxPages; page++) {
+    const r = await slackApiCall(token, 'conversations.replies', {
+      channel,
+      ts: threadTs,
+      limit: '200',
+      ...(cursor ? { cursor } : {}),
+    });
+    if (!r.ok) return { error: r.error ?? 'unknown' };
+    for (const row of (r.messages as Array<Record<string, unknown>> | undefined) ?? []) {
+      if (typeof row.ts !== 'string') continue;
+      out.push({
+        ts: row.ts,
+        text: typeof row.text === 'string' ? row.text : '',
+        blocks: Array.isArray(row.blocks) ? (row.blocks as Array<Record<string, unknown>>) : [],
+      });
+    }
+    cursor = ((r.response_metadata as { next_cursor?: string } | undefined)?.next_cursor ?? '').trim();
+    if (!cursor) break;
+  }
+  return out.sort((a, b) => Number(a.ts) - Number(b.ts));
 }
 
 /** conversations.join with Slack's own answer; `already_in_channel` counts as joined. */

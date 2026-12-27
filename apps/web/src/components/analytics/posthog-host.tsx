@@ -8,7 +8,8 @@
  */
 
 import { setReplayUser, startPostHog, syncPostHogPage } from '@/lib/analytics/posthog-client';
-import { createClient } from '@/lib/supabase/client';
+import { adConsentPersonProperty } from '@/lib/analytics/posthog-config';
+import { getBrowserSession, onBrowserAuthChange } from '@/lib/auth/browser-session';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
@@ -28,14 +29,13 @@ export function PostHogHost() {
   const [posthog, setPosthog] = useState<PostHog | null>(null);
 
   // Start after hydration and the first paint, with the user the page loaded
-  // with. getSession reads the local session; it makes no request.
+  // with. The auth provider already read the session; this reuses its answer.
   useEffect(() => {
     let cancelled = false;
     const cancelIdle = whenIdle(() => {
-      void createClient()
-        .auth.getSession()
-        .then(({ data }) => {
-          const user = data.session?.user;
+      void getBrowserSession()
+        .then((session) => {
+          const user = session?.user;
           return user ? { id: user.id, createdAt: user.created_at } : null;
         })
         .catch(() => null)
@@ -52,16 +52,15 @@ export function PostHogHost() {
 
   useEffect(() => {
     if (!posthog) return;
-    const supabase = createClient();
     // Once per user and page load; token refreshes fire this listener hourly.
     let identified: string | null = null;
-    const listener = supabase.auth.onAuthStateChange((event, session) => {
+    const handle = (event: string, session: { user?: { id: string; created_at: string } } | null) => {
       const user = session?.user;
       if (user) {
         if (identified === user.id) return;
         identified = user.id;
         // The user id only: no email or name goes to PostHog (data minimization).
-        posthog.identify(user.id, undefined, { signed_up_at: user.created_at });
+        posthog.identify(user.id, adConsentPersonProperty(document.cookie), { signed_up_at: user.created_at });
         setReplayUser(posthog, { id: user.id, createdAt: user.created_at });
       } else if (event === 'SIGNED_OUT') {
         identified = null;
@@ -69,8 +68,13 @@ export function PostHogHost() {
         setReplayUser(posthog, null);
         posthog.reset();
       }
-    });
-    return () => listener.data.subscription.unsubscribe();
+    };
+    const unsubscribe = onBrowserAuthChange(handle);
+    // The session the page loaded with (auth-js used to replay it as INITIAL_SESSION).
+    void getBrowserSession()
+      .then((session) => handle('INITIAL_SESSION', session))
+      .catch(() => {});
+    return unsubscribe;
   }, [posthog]);
 
   useEffect(() => {

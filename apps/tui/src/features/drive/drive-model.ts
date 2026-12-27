@@ -15,6 +15,7 @@
  */
 
 import type { Drive, DriveConflict, DriveEntry, FolderAccess, SessionDrive } from '@kortix/sdk';
+import { workspaceSettingsPath } from '@kortix/shared/workspace-settings';
 
 import { relativeAge } from '../../lib/relative-time.ts';
 import { formatBytes } from '../files/index.ts';
@@ -329,7 +330,7 @@ export function driveWebUrl(
 
 /** The web page where a project admin turns on Volumes. */
 export function featureFlagsWebUrl(webBaseUrl: string, projectId: string): string {
-  return `${webBaseUrl.replace(/\/+$/, '')}/workspaces/${encodeURIComponent(projectId)}/admin/feature-flags`;
+  return `${webBaseUrl.replace(/\/+$/, '')}${workspaceSettingsPath(projectId, 'feature-flags')}`;
 }
 
 /**

@@ -1,5 +1,6 @@
 'use client';
 
+import { SETTINGS_ROW_GROUP_CLASS } from '../../../primitives/settings-row';
 import { LONG_AGO, relativeTime } from '../../../internal/lib/relative-time';
 import { FactCell } from './fact-cell';
 
@@ -25,7 +26,6 @@ import {
   describeFailedBuild,
   formatSandboxProvider,
   formatSandboxProviders,
-  isLegacySandboxProvider,
 } from '../../../workspace/sidebar/footer/sandbox-alert-state';
 import { useSandboxRecovery } from '../../../workspace/sidebar/footer/sandbox-health';
 import { APP_REGISTRY_TRANSLATION_KEYS } from '../../../i18n/ui-catalog/app-registry-translation-keys.generated';
@@ -34,6 +34,7 @@ import { useLocale, useTranslations } from '../../../i18n';
 import { PROJECT_ACTIONS } from '../../../internal/lib/project-actions';
 import { useProjectCan } from '../../../internal/lib/use-project-can';
 import { cn } from '../../../internal/lib/utils';
+import { useLoadReveal } from '../../shared/capability-skeleton';
 import {
   type ProjectSnapshotBuild,
   type ProjectSnapshotStatus,
@@ -104,12 +105,10 @@ const BUILD_STATUS_TILE: Record<
 };
 
 function ProviderBadge({ provider }: { provider: string | null | undefined }) {
-  const t = useTranslations('settings.sandbox');
   if (!provider) return null;
   return (
-    <Badge variant="muted" size="sm">
+    <Badge variant="muted">
       {formatSandboxProvider(provider)}
-      {isLegacySandboxProvider(provider) ? ` · ${t('provider.legacy')}` : null}
     </Badge>
   );
 }
@@ -214,7 +213,6 @@ export function BuildDetails({
   copy?: SnapshotMessages;
 }) {
   const translatedCopy = useSnapshotMessages();
-  const tSandbox = useTranslations('settings.sandbox');
   const copy = copyOverride ?? translatedCopy;
   const duration = formatBuildDuration(build.started_at, build.finished_at, copy.duration);
   const category = build.error_category ?? 'unknown';
@@ -248,18 +246,14 @@ export function BuildDetails({
           <FactCell
             icon={HardDrivesIcon}
             label={copy.facts.runsOn}
-            value={
-              isLegacySandboxProvider(provider)
-                ? `${formatSandboxProvider(provider)} · ${tSandbox('provider.legacy')}`
-                : formatSandboxProvider(provider)
-            }
+            value={formatSandboxProvider(provider)}
           />
         ) : null}
       </dl>
 
       {/* The one string support will ask for, so it is copyable rather than
           something to transcribe out of a log by hand. */}
-      <div className="bg-muted/40 flex items-center gap-2 rounded-sm py-1 pr-1 pl-2.5">
+      <div className="bg-muted/40 flex items-center gap-2 rounded-md py-1 pr-1 pl-2.5">
         <span className="text-muted-foreground shrink-0 text-xs">{copy.facts.imageId}</span>
         <code className="text-muted-foreground min-w-0 flex-1 truncate font-mono text-xs">
           {build.snapshot_name}
@@ -271,7 +265,7 @@ export function BuildDetails({
         <div className="space-y-2">
           <p className="text-foreground text-sm font-medium">{copy.categoryLabels[category]}</p>
           <p className="text-muted-foreground text-sm text-pretty">{copy.categoryHelp[category]}</p>
-          <pre className="bg-muted/50 text-muted-foreground max-h-40 overflow-auto rounded-sm p-2.5 text-xs wrap-break-word whitespace-pre-wrap">
+          <pre className="bg-muted/50 text-muted-foreground max-h-40 overflow-auto rounded-md p-2.5 text-xs wrap-break-word whitespace-pre-wrap">
             {build.error}
           </pre>
         </div>
@@ -316,15 +310,14 @@ export function BuildRow({
           chevron meant nothing, so they stopped trying the rows that did hold
           an answer. */}
       <Disclosure
-        className="group/build bg-popover overflow-hidden"
-        variant="outline"
+        className="group/build overflow-hidden"
         transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
       >
         <DisclosureTrigger>
           <div className="focus-visible:ring-kortix-base hover:bg-foreground/[0.03] flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 transition-colors outline-none focus-visible:ring-[0.6px]">
             <span
               className={cn(
-                'flex size-9 shrink-0 items-center justify-center rounded-sm',
+                'flex size-9 shrink-0 items-center justify-center rounded-md',
                 stale ? 'border-border text-muted-foreground border' : status.tileBg,
               )}
             >
@@ -449,13 +442,12 @@ export function SupersededBuildsRow({
   return (
     <li>
       <Disclosure
-        className="group/superseded bg-popover overflow-hidden"
-        variant="outline"
+        className="group/superseded overflow-hidden"
         transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
       >
         <DisclosureTrigger>
           <div className="focus-visible:ring-kortix-base hover:bg-foreground/[0.03] flex w-full cursor-pointer items-center gap-3 px-4 py-2.5 transition-colors outline-none focus-visible:ring-[0.6px]">
-            <span className="border-border text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-sm border">
+            <span className="border-border text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-md border">
               <StackIcon className="size-5 shrink-0" />
             </span>
             <div className="text-muted-foreground flex min-w-0 flex-1 items-center gap-1.5 text-sm">
@@ -513,10 +505,10 @@ function EnvironmentSummary({
   const { Icon } = summary;
 
   return (
-    <div className="border-border bg-popover flex items-start gap-3 rounded-md border px-4 py-3">
+    <div className="border-border/60 bg-popover flex items-start gap-3 rounded-xl border px-4 py-3 sm:-mx-4">
       <span
         className={cn(
-          'flex size-9 shrink-0 items-center justify-center rounded-sm',
+          'flex size-9 shrink-0 items-center justify-center rounded-md',
           summary.tileBg,
         )}
       >
@@ -597,12 +589,12 @@ function SandboxStatusBanner({
     : null;
 
   return (
-    <div className="border-border bg-popover rounded-md border">
+    <div className="border-border bg-popover rounded-lg border">
       <div className="flex items-start gap-3 px-4 py-3">
         <span
           className={cn(
-            'inline-flex size-10 shrink-0 items-center justify-center self-start rounded-sm',
-            blocked ? 'bg-kortix-red/10 text-kortix-red' : 'bg-kortix-orange/10 text-kortix-orange',
+            'inline-flex size-10 shrink-0 items-center justify-center self-start rounded-md',
+            blocked ? 'bg-kortix-red/15 text-kortix-red' : 'bg-kortix-orange/15 text-kortix-orange',
           )}
         >
           {blocked ? (
@@ -634,7 +626,7 @@ function SandboxStatusBanner({
               ) : null}
               {failure ? (
                 <InlineMeta>
-                  <code className="bg-muted rounded-sm px-1.5 py-0.5 font-mono text-xs">
+                  <code className="bg-muted rounded-md px-1.5 py-0.5 font-mono text-xs">
                     {failure.slug}
                   </code>
                   <span className="tabular-nums">{failedAt}</span>
@@ -643,13 +635,12 @@ function SandboxStatusBanner({
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               {failure?.error_category ? (
-                <Badge size="sm" variant={blocked ? 'destructive' : 'warning'}>
+                <Badge variant={blocked ? 'destructive' : 'warning'}>
                   {copy.categoryLabels[failure.error_category] ?? failure.error_category}
                 </Badge>
               ) : null}
               {showFixAction ? (
                 <Button
-                  size="sm"
                   className="gap-1.5 transition-transform active:scale-[0.96]"
                   disabled={isFixPending}
                   onClick={onFix}
@@ -664,7 +655,6 @@ function SandboxStatusBanner({
               ) : null}
               {canManage ? (
                 <Button
-                  size="sm"
                   variant="outline"
                   className="gap-1.5 transition-transform active:scale-[0.96]"
                   disabled={isRetryPending}
@@ -681,7 +671,7 @@ function SandboxStatusBanner({
             </div>
           </div>
           {failure?.error ? (
-            <pre className="bg-muted/50 text-muted-foreground max-h-36 overflow-auto rounded-sm p-2.5 text-xs wrap-break-word whitespace-pre-wrap">
+            <pre className="bg-muted/50 text-muted-foreground max-h-36 overflow-auto rounded-md p-2.5 text-xs wrap-break-word whitespace-pre-wrap">
               {failure.error}
             </pre>
           ) : null}
@@ -704,12 +694,11 @@ function HowItWorks({ copy }: { copy: SnapshotMessages }) {
   return (
     <section className="space-y-4">
       <SettingsSubsectionHeader title={copy.faq.title} />
-      <ul className="space-y-2">
+      <ul className={SETTINGS_ROW_GROUP_CLASS}>
         {copy.faq.items.map(({ question, answer }) => (
           <li key={question}>
             <Disclosure
-              className="group/faq bg-popover overflow-hidden"
-              variant="outline"
+              className="group/faq overflow-hidden"
               transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
             >
               <DisclosureTrigger>
@@ -784,6 +773,7 @@ export function SnapshotsTabView({
   // since brought up — belongs in the log below, not in a banner. Same
   // condition as `sandbox-view.tsx`'s own `showStatusBanner`.
   const showStatusBanner = status?.state === 'blocked' || status?.state === 'degraded';
+  const reveal = useLoadReveal(isLoading);
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-8">
@@ -793,13 +783,13 @@ export function SnapshotsTabView({
             sandbox template, not a separate pane — and `SandboxTabView`,
             mounted directly above this one on `/workspaces/[id]/config`, already
             renders the shared pane heading (title, description, and its own
-            `docsHref` to the same `/docs/developers#sandbox-templates` page). A second
+            `docsHref` to the same `/docs/developers#environments` page). A second
             top-level heading here would be a duplicate, not a fix for the
             'snapshots' id no longer existing in either heading registry. */}
         {isLoading ? (
-          <div className="space-y-2">
+          <div className="space-y-2" aria-busy aria-hidden>
             {['snapshot-skeleton-1', 'snapshot-skeleton-2', 'snapshot-skeleton-3'].map((row) => (
-              <Skeleton key={row} className="h-16 rounded-md" />
+              <Skeleton key={row} className="h-16 rounded-lg" />
             ))}
           </div>
         ) : isError ? (
@@ -808,13 +798,13 @@ export function SnapshotsTabView({
             title={copy.view.loadFailed}
             description={errorMessage}
             action={
-              <Button variant="outline" size="sm" onClick={onRetry}>
+              <Button variant="outline" onClick={onRetry}>
                 {copy.view.retry}
               </Button>
             }
           />
         ) : (
-          <>
+          <div className={cn('space-y-8', reveal)}>
             {showStatusBanner && status ? (
               <SandboxStatusBanner
                 status={status}
@@ -834,11 +824,11 @@ export function SnapshotsTabView({
                 description={copy.view.logDescription}
               />
               {templateBuilds.length === 0 ? (
-                <div className="border-border rounded-md border">
+                <div className={SETTINGS_ROW_GROUP_CLASS}>
                   <InlinePanelEmpty message={copy.view.empty} />
                 </div>
               ) : (
-                <ul className="space-y-2">
+                <ul className={SETTINGS_ROW_GROUP_CLASS}>
                   {groupBuildLog(templateBuilds, status).map((entry) =>
                     entry.kind === 'superseded' ? (
                       <SupersededBuildsRow
@@ -862,7 +852,7 @@ export function SnapshotsTabView({
             </section>
 
             <HowItWorks copy={copy} />
-          </>
+          </div>
         )}
       </div>
     </div>
@@ -872,7 +862,7 @@ export function SnapshotsTabView({
 /** Container: owns every hook (project + snapshots queries, sandbox
  *  recovery mutations) and renders `SnapshotsTabView` with real data. Only
  *  ever mounted while this tab is active (`SettingsTabPane` in
- *  `settings-panel.tsx` returns `null` otherwise), so nothing here fetches
+ *  `settings-tab-pane.tsx` returns `null` otherwise), so nothing here fetches
  *  on panel open. */
 export function SnapshotsTab({ projectId }: { projectId: string }) {
   const t = useTranslations('settings.snapshots');

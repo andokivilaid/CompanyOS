@@ -23,6 +23,9 @@
  * runtime.ts `followThroughExtension` for a top-level session with Loops on.
  */
 import type { InlineExtension } from '@earendil-works/pi-coding-agent'
+import { CHAT_POST_NOTE_TYPE } from './chat-post'
+import { REPLY_NOTE_TYPE } from './reply-guard'
+import { UNSAVED_NOTE_TYPE } from './unsaved-changes'
 
 export const FOLLOW_THROUGH_NOTE_TYPE = 'kortix-follow-through'
 /** The project flag behind session loops and wake-ups (`reminders`, named Loops). */
@@ -61,6 +64,12 @@ const READ = /^(?:[a-z0-9]+[_.-])?(?:get|list|fetch|search|find|read|count)(?:[_
 const WAKE_ACTIONS = new Set(['follow_up', 'wake_on', 'create', 'automate'])
 /** The tools whose work reports back by itself: a promise to report it needs no wake-up. */
 const DELEGATING = new Set(['agent', 'task', 'workflow', 'send_message'])
+/**
+ * Connector calls whose answer Kortix delivers by itself: a browser handoff and a Browser account
+ * sign-in link wake the session when the person presses Done, or when the request times out. They
+ * need no wake-up, and a note asking for one made the agent explain to the person why it set none.
+ */
+const REPORTS_BACK = new Set(['kortix-browser.request_human', 'kortix-browser.create_account'])
 const WAKE_COMMAND = /\bkortix\s+(?:loops?\s+(?!ls\b|list\b|rm\b|delete\b|pause\b)|triggers\s+add\b|goals\s+new\b)/
 
 function blocks(message: Message): Block[] {
@@ -93,24 +102,36 @@ export function setWakeUp(run: readonly Message[]): boolean {
     blocks(message).some((block) => {
       if (block.type !== 'toolCall' || (block.id && failed.has(block.id))) return false
       if (block.name === 'kortix_schedules') return WAKE_ACTIONS.has(String(block.arguments?.action ?? ''))
+      // A Bot task's own reminder (`task-plan.ts`).
+      if (block.name === 'schedule') return true
       return WAKE_COMMAND.test(callText(block))
     }),
   )
 }
 
-/** The run handed work to a colleague, a workflow or another session. */
+/** Each connector call of the run, as `[slug, action]`, in order. */
+function connectorCalls(run: readonly Message[]): [string, string][] {
+  return run.flatMap((message) =>
+    blocks(message)
+      .filter((block) => block.type === 'toolCall')
+      .flatMap((block) => [...callText(block).matchAll(CONNECTOR_CALL)].map(([, slug, action]): [string, string] => [slug!, action!])),
+  )
+}
+
+/** The run handed work to a colleague, a workflow, another session or the person (a browser handoff). */
 function delegated(run: readonly Message[]): boolean {
-  return run.some((message) => blocks(message).some((block) => block.type === 'toolCall' && DELEGATING.has(block.name ?? '')))
+  return (
+    run.some((message) => blocks(message).some((block) => block.type === 'toolCall' && DELEGATING.has(block.name ?? ''))) ||
+    connectorCalls(run).some(([slug, action]) => REPORTS_BACK.has(`${slug}.${action}`))
+  )
 }
 
 /** `gmail.reply_to_thread`: each outward connector call of the run, in order, once. */
 export function outwardActions(run: readonly Message[]): string[] {
   const found = new Set<string>()
-  for (const message of run) {
-    for (const block of blocks(message)) {
-      if (block.type !== 'toolCall') continue
-      for (const [, slug, action] of callText(block).matchAll(CONNECTOR_CALL)) if (!READ.test(action!) && OUTWARD.test(action!)) found.add(`${slug}.${action}`)
-    }
+  for (const [slug, action] of connectorCalls(run)) {
+    const call = `${slug}.${action}`
+    if (!REPORTS_BACK.has(call) && !READ.test(action) && OUTWARD.test(action)) found.add(call)
   }
   return [...found]
 }
@@ -151,24 +172,24 @@ export async function openWait(messages: readonly Message[], hasWakeUp: () => Pr
   return wait
 }
 
-/** The hidden note the model reads before it may end the turn. */
-export function followThroughNote(wait: OpenWait): string {
+/** The hidden note the model reads before it may end the turn. `chat`: the person sees only what the agent posts (`chat-post.ts`). */
+export function followThroughNote(wait: OpenWait, chat = false): string {
   const why =
     wait.kind === 'offer'
       ? `Your reply offers a later check instead of setting it: "${wait.offer}"`
       : wait.kind === 'promise'
-        ? `Your reply promises a later check, and no loop or wake-up is set to run it: "${wait.promise}"`
-        : `This turn acted on the outside world (${wait.actions.join(', ')}) and no loop or wake-up is set for what comes back.`
+        ? `Your reply promises a later check, and no trigger or wake-up is set to run it: "${wait.promise}"`
+        : `This turn acted on the outside world (${wait.actions.join(', ')}) and no trigger or wake-up is set for what comes back.`
   return [
     `[follow-through] ${why}`,
     'Never ask the person whether to follow up. Own the wait: set it now with `kortix_schedules` (`wake_on` when an event can wake you, else `follow_up`), with a `text` for the turn that wakes up: what is pending, what to check, what to do for each outcome, when to stop.',
-    'Then tell the person in one line what you set: "⏳ I\'ll check the thread for her reply at 21:30 and tell you." Do not repeat the rest of your reply.',
+    `Then tell the person in one line what you set${chat ? ', with `kortix board post`' : ''}: "⏳ I'll check the thread for her reply at 21:30 and tell you." Do not repeat the rest of your reply.`,
     'Set nothing and reply with nothing when nothing really comes back: the work is complete and verified, or a running hand-off, workflow or team reports back by itself.',
   ].join('\n')
 }
 
-/** The hidden notes the runtime adds before a run may settle: this one and goal mode's (`goal-mode.ts`). */
-const HIDDEN_NOTE_TYPES = new Set([FOLLOW_THROUGH_NOTE_TYPE, 'kortix-goal'])
+/** The hidden notes the runtime adds before a run may settle: this one, goal mode's (`goal-mode.ts`), the reply guard's (`reply-guard.ts`), the chat post guard's (`chat-post.ts`) and the unsaved changes' (`unsaved-changes.ts`). */
+const HIDDEN_NOTE_TYPES = new Set([FOLLOW_THROUGH_NOTE_TYPE, 'kortix-goal', REPLY_NOTE_TYPE, CHAT_POST_NOTE_TYPE, UNSAVED_NOTE_TYPE])
 
 /** A session entry that is a hidden settle note: the session log writes no message for it. */
 export function isHiddenNote(entry: { type?: string; customType?: string }): boolean {
@@ -180,6 +201,8 @@ export interface FollowThroughOptions {
   hasWakeUp: () => Promise<boolean>
   /** False for a turn the guard leaves alone (a peer message, a trigger-started session). */
   applies: () => boolean
+  /** The session is a person's chat: the note says to post the line. */
+  chat?: boolean
   /** Called with each note sent, for the log. */
   onNudge?: (wait: OpenWait) => void
 }
@@ -202,7 +225,7 @@ export function followThrough(options: FollowThroughOptions): InlineExtension {
         options.onNudge?.(wait)
         // The model reads the note; the session log leaves it out (`isHiddenNote`), so the person never sees it.
         // pi replaces the entries with each hook's result: keep what an earlier hook (goal mode) added.
-        return { entries: [...event.entries, { type: 'custom_message' as const, customType: FOLLOW_THROUGH_NOTE_TYPE, content: followThroughNote(wait), display: false }], continue: true }
+        return { entries: [...event.entries, { type: 'custom_message' as const, customType: FOLLOW_THROUGH_NOTE_TYPE, content: followThroughNote(wait, options.chat), display: false }], continue: true }
       })
     },
   }

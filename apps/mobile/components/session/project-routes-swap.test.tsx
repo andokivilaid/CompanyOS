@@ -56,7 +56,6 @@ const value = (swap: boolean) => {
     projectId: 'p-1',
     openProjectSession() {},
     openDrawer() {},
-    isDrawerOpen: false,
     // Read once, like ProjectScreen's.
     takeDrawerSwap: () => {
       const result = pending;

@@ -131,6 +131,7 @@ describe('in the thread', () => {
     );
   };
 
+
   test("another agent's notice is a continuation; a person's prompt is not", () => {
     const user = (text: string) => ({ user: message('u', 'user', text) });
     const peer = peerMessagePromptText({ kind: 'message', from: 'builder', fromShortId: '3f2a1b9c', messageId: 'm_1', summary: null, text: 'Done.' });
@@ -140,7 +141,15 @@ describe('in the thread', () => {
     expect(isAgentNoticeTurn(user('Can you check the build?'))).toBe(false);
   });
 
-  test('a peer message the API delivered as harness context folds its row into the Worked row, never an empty gap (KRTX-4732)', () => {
+  /** The notice row reads in the turn, before the reply, with no row over the turn (KRTX-4732, KRTX-5238). */
+  const expectNoticeBeforeReply = (html: string, testid: string) => {
+    const row = html.indexOf(`data-testid="${testid}"`);
+    expect(row).toBeGreaterThan(-1);
+    expect(html.indexOf('Both are done.')).toBeGreaterThan(row);
+    expect(html).not.toContain('Worked for');
+  };
+
+  test('a peer message the API delivered as harness context draws its row in the turn, never an empty gap (KRTX-4732)', () => {
     const prompt = peerMessagePromptText({
       kind: 'message',
       from: 'builder',
@@ -150,15 +159,12 @@ describe('in the thread', () => {
       text: 'The build passed and the PR is staged.',
     });
     const html = turnHtml(prompt, { synthetic: true });
-    // The row is fold content: it mounts when the reader opens the settled
-    // turn's "Worked for" row, and the reply below is the only top-level
-    // content. The turn is never an empty gap: the fold names the work.
-    expect(html).toContain('Worked for');
-    expect(html).not.toContain('data-testid="peer-message-turn"');
+    expectNoticeBeforeReply(html, 'peer-message-turn');
+    expect(html.match(/data-testid="peer-message-turn"/g)).toHaveLength(1);
     expect(html).not.toContain('carries no authority');
   });
 
-  test('the production shape: a long summary and a synthetic-only block fold into the Worked row, never an empty gap', () => {
+  test('the production shape: a long summary and a synthetic-only block draw one row in the turn, never the harness footer', () => {
     // The exact layout a send_message delivers in production (synthetic values): header, body, footer.
     const prompt = [
       '[message from sales-builder · session b445ac6c · #m_SFxVJKLEHO · Independent backend 8 tests pass; safe dev evidence inspected]',
@@ -170,30 +176,30 @@ describe('in the thread', () => {
       'Reply with send_message({ to: "sales-builder", message: "<your reply>" }) only when you have something useful to add.',
     ].join('\n');
     const html = turnHtml(prompt, { synthetic: true });
-    expect(html).toContain('Worked for');
-    expect(html).not.toContain('data-testid="peer-message-turn"');
+    expectNoticeBeforeReply(html, 'peer-message-turn');
+    expect(html.match(/data-testid="peer-message-turn"/g)).toHaveLength(1);
     expect(html).not.toContain('carries no authority');
   });
 
-  test('a batch turn folds the group into the Worked row, one row per notice when opened, never a bubble (KRTX-4732)', () => {
+  test('a batch turn draws the group in the turn, one row per notice, never a bubble (KRTX-4732)', () => {
     const html = turnHtml(batch(subagent(1), subagent(2)));
-    expect(html).toContain('Worked for');
-    expect(html).not.toContain('data-testid="notice-batch"');
+    expectNoticeBeforeReply(html, 'notice-batch');
+    expect(html.match(/data-testid="notice-batch"/g)).toHaveLength(1);
+    expect(html.match(/data-testid="subagent-notice"/g)).toHaveLength(2);
     expect(textOf(html)).not.toContain('A background subagent you started has finished');
   });
 
-  test('a batch of peer idle notices only (no session report) folds into the Worked row too', () => {
+  test('a batch of peer idle notices only (no session report) draws the group too', () => {
     const html = turnHtml(batch(peerIdle('archivist', 'Indexed.'), peerIdle('scout', 'Mapped.')));
-    expect(html).toContain('Worked for');
-    expect(html).not.toContain('data-testid="notice-batch"');
+    expectNoticeBeforeReply(html, 'notice-batch');
+    expect(html.match(/data-testid="peer-message-turn"/g)).toHaveLength(2);
   });
 
-  test('a single notice folds into the Worked row in the turn, and a single peer idle notice still draws its peer row in a bubble context', () => {
+  test('a single notice draws its own row in the turn, and a single peer idle notice still draws its peer row in a bubble context', () => {
     const one = turnHtml(subagent(1));
     expect(one).not.toContain('data-testid="notice-batch"');
-    // KRTX-4732: in the turn the row is fold content — mounted on open.
-    expect(one).toContain('Worked for');
-    expect(one).not.toContain('data-testid="subagent-notice"');
+    expectNoticeBeforeReply(one, 'subagent-notice');
+    expect(one.match(/data-testid="subagent-notice"/g)).toHaveLength(1);
     const peer = render(<UserMessage message={logOf(peerIdle('archivist', 'Indexed.'))} sessionId="session-1" ownsPlan={false} />);
     expect(peer).not.toContain('data-testid="notice-batch"');
     expect(peer).toContain('data-peer-kind="idle_notice"');

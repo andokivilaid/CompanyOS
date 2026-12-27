@@ -10,10 +10,12 @@ import { captureProductEvent, type ProductEventInput } from '../shared/product-a
 
 export function captureAccountProductEvent(
   input: Omit<ProductEventInput, 'userId'> & { accountId: string },
-): void {
+): Promise<void> {
   // Inside a .then, so even a synchronous throw while building the query lands
   // in the .catch: an analytics lookup never fails the caller (a Stripe webhook).
-  void Promise.resolve()
+  // It never rejects. Most callers do not wait; a caller about to delete the
+  // account awaits it, so the owner is read while the membership exists.
+  return Promise.resolve()
     .then(() => accountOwnersByJoinDate([input.accountId]))
     .then((owners) => owners[0]?.userId ?? input.accountId)
     .catch(() => input.accountId)

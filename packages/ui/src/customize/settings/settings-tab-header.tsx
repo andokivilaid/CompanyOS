@@ -40,9 +40,15 @@ export function SettingsTabHeader({
   tab,
   action,
   hideDescription = false,
+  actionInTabs = false,
+  description,
 }: {
   tab: string;
   action?: React.ReactNode;
+  /** The pane's own description, in place of its rail row's (Sandbox names its manifest key). */
+  description?: React.ReactNode;
+  /** On the settings page: the actions sit on the tab strip's row. */
+  actionInTabs?: boolean;
   /** Title only: a pane whose list explains itself (Personal access keys). */
   hideDescription?: boolean;
 }) {
@@ -57,7 +63,7 @@ export function SettingsTabHeader({
   if (!item && !pageTitle) return null;
 
   const docs = item?.docsHref ? (
-    <Button asChild variant="secondary" size="sm" className="gap-1.5">
+    <Button asChild variant="secondary" className="gap-1.5">
       {/* New tab: a settings pane opens over live work, and following a link
           in place would discard whatever the person was doing behind it. */}
       <Link href={item.docsHref} target="_blank" rel="noreferrer">
@@ -79,8 +85,9 @@ export function SettingsTabHeader({
     return (
       <SettingsPageHeader
         title={pageTitle}
-        description={hideDescription ? undefined : item?.description}
+        description={hideDescription ? undefined : (description ?? item?.description)}
         action={actions}
+        actionInTabs={actionInTabs}
       />
     );
   }
@@ -89,7 +96,7 @@ export function SettingsTabHeader({
   return (
     <SettingsSectionHeader
       title={item.label}
-      description={hideDescription ? undefined : item.description}
+      description={hideDescription ? undefined : (description ?? item.description)}
       action={actions}
       className="pb-1"
     />

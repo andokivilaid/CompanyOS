@@ -86,6 +86,13 @@ describe('shouldSubmitPrefill', () => {
 });
 
 describe('shouldApplyPrefill', () => {
+  test('a prefill that was sent never lands again; the next one does', () => {
+    const sent = { prefillId: 1, prefillText: 'do this job', editorReady: true, submittedPrefillId: 1 };
+    expect(shouldApplyPrefill(sent)).toBe(false);
+    expect(shouldApplyPrefill({ ...sent, prefillId: 2 })).toBe(true);
+    expect(shouldApplyPrefill({ ...sent, submittedPrefillId: null })).toBe(true);
+  });
+
   // Fix round 1, Critical: this is where the "prefill delivered before the
   // lazy chunk resolves is silently discarded" bug lived. `editorReady`
   // must gate everything else.
@@ -657,6 +664,13 @@ describe('classifyPaste', () => {
     const held = [{ id: 'aaaaaaaa', text: 'y'.repeat(60_000) }];
     expect(classifyPaste('x'.repeat(50_000), '', held)).toBe('file');
   });
+
+  test('a host with a shorter message limit sends a paste as a file earlier', () => {
+    expect(classifyPaste('x'.repeat(14_000), '', [], 15_000)).toBe('tile');
+    expect(classifyPaste('x'.repeat(15_001), '', [], 15_000)).toBe('file');
+    // What is typed already counts too.
+    expect(classifyPaste('x'.repeat(14_000), 'y'.repeat(2_000), [], 15_000)).toBe('file');
+  });
 });
 
 describe('nextPastedTextFileName', () => {
@@ -1047,4 +1061,10 @@ describe('appendTextToDocument (keys typed while the home loaded)', () => {
       content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hi' }] }],
     });
   });
+});
+
+test('a question lock shows the host question placeholder when one is set', () => {
+  const base = { lockForApproval: false, lockForQuestion: true, questionButtonLabel: null, placeholder: 'Ask anything…' };
+  expect(resolveEditorPlaceholder({ ...base, questionPlaceholder: 'Ask about this question' })).toBe('Ask about this question');
+  expect(resolveEditorPlaceholder({ ...base, questionPlaceholder: null })).toBe('Type your answer…');
 });

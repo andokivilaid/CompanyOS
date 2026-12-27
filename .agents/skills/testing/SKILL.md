@@ -150,23 +150,28 @@ An API performance change reports a measured before/after from
 `apps/api/scripts/prompt-latency-bench.ts`. The runbook and the baseline are
 in `references/api-latency-baseline.md`.
 
+For changes to session `/workspace` storage, see the [Workspace Volume cutover
+check](references/workspace-volume-cutover.md). Its opt-in provider check needs
+an explicitly designated synthetic org, region and template.
+
 ## Where tests run: one tree, one run
 
 The philosophy is in `AGENTS.md` ("Testing philosophy"). A pull request into
-`dev` runs **no** GitHub Actions job by itself, and a push to `dev` runs no
-`Tests` lane. Before the merge you run T0 and the tests that cover your change,
+`dev` automatically runs only the isolated authorization HTTP fixture; a push
+to `dev` runs no `Tests` lane. Before the merge run T0 and the tests that cover your change,
 and you use the change for real. The contract lanes run nightly on `dev` (no
 browser); a red night comments the failing lanes and suspect commits once per
 new set of failing lanes. `CI` and `CodeQL` run weekly on `dev`. The pull
 request into `staging` runs nothing. The release PR into `prod` runs the
-release suite once — contract lanes, deployed smoke, browser journeys against
-staging, CI, CodeQL, scanners — and it is the only gate. In the rare case
-you want CI before a `dev` merge, add a label: `test` runs the lanes once
+release suite once — contract lanes, CI, CodeQL, scanners — and it is the
+only gate. The staging-credential jobs (deployed smoke, browser journeys
+against staging) run only on the trusted `workflow_dispatch` path. In the
+rare case you want CI before a `dev` merge, add a label: `test` runs the lanes once
 (~20 min), `preview` deploys once (~7 min) with no tests. A push re-runs
 neither. Never add them by default. `tests/unit/sandbox-workflow.test.ts` fails
-when a workflow other than the label-gated `tests.yml` and `deploy-preview.yml`
-triggers on a pull request into `dev`: put a new check on `push: dev` or on the
-release pull requests.
+when a workflow other than `tests.yml` and `deploy-preview.yml` triggers on a
+pull request into `dev`. The full suite and preview remain label-gated: put
+additional checks on `push: dev` or on the release pull requests.
 
 Before a `dev` merge, run the narrowest relevant command first. Add the local
 equivalent of every CI job your change touches:
@@ -174,7 +179,7 @@ equivalent of every CI job your change touches:
 | Change touches | CI job (post-merge / release) | Run locally before the merge |
 | --- | --- | --- |
 | shared code, the API, the SDK, a migration, the runtime | `Tests` lanes nightly on `dev` and in the release suite | the package's test file, `pnpm test -- --id <ID>` |
-| browser-visible behavior | release-suite browser journeys against staging | drive the page with agent-browser |
+| browser-visible behavior | release-suite browser journeys against staging (trusted `workflow_dispatch` path) | drive the page with agent-browser |
 | `apps/api` | `Tests` `packages-api` lane → API typecheck and lint | `pnpm --filter kortix-api typecheck` and `pnpm --filter kortix-api lint` (after fixing a violation: `lint:prune`) |
 | `apps/web` | `CI` → Frontend build | `pnpm --filter ./apps/web build` |
 | `apps/kortix-sandbox-agent-server` | `CI` → Sandbox agent build | `bun run typecheck && bun run lint && bun run test:architecture` in that directory |
@@ -249,11 +254,11 @@ the rare explicit request.
 - Build the API, gateway, and frontend without credentials in separate jobs.
 - Run the trusted preview controller from the default branch (`dev`).
 - Run on Platinum only: the preview host and every session inside it. A
-  Platinum failure fails the preview. Never fall back to Daytona.
+  Platinum failure fails the preview. Never fall back to another provider.
 - Live-sandbox flows declare `requires: ['sandbox']` (`KE2E_CAP_SANDBOX`). The
-  capability means a real Platinum sandbox, the reference provider; a preview
-  enables it from `PLATINUM_API_KEY`. Daytona is a legacy fallback and E2B
-  support is discontinued: never make either a test default.
+  capability means a real Platinum sandbox, the only provider; a preview
+  enables it from `PLATINUM_API_KEY`. Daytona was removed on 2026-12-06 and
+  E2B support is discontinued.
 - Generate the regular `kortix self-host` Compose distribution in the sandbox.
 - Give each preview a fresh PostgreSQL and Supabase data plane.
 - On a dispatch, run `pnpm test -- --target-full` against the sandbox HTTPS origin.
@@ -268,7 +273,7 @@ the rare explicit request.
   that idled over 6 hours (`tests/src/core/preview-session-reaper.ts`). A suite
   stops the session boxes it created when it ends, on a branch environment too.
 - Reconcile stale previews each hour. It stops hosts of closed pull requests
-  and hosts idle over 1 hour. Previews hold no Daytona credential.
+  and hosts idle over 1 hour.
 
 The preview warm image can contain dependencies and Docker layers. It must not
 contain a database or runtime secret. Keep the runtime secret allowlist in

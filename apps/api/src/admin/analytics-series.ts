@@ -74,7 +74,7 @@ export interface ActivityDay {
 }
 
 /** One `GROUP BY day` row from kortix.project_sessions. */
-export interface SessionDayRow {
+interface SessionDayRow {
   date: string;
   sessionsCreated: number;
   activeAccounts: number;
@@ -83,7 +83,7 @@ export interface SessionDayRow {
 }
 
 /** One `GROUP BY day` row from kortix.accounts. */
-export interface AccountDayRow {
+interface AccountDayRow {
   date: string;
   newAccounts: number;
 }
@@ -127,7 +127,7 @@ export interface LedgerDayRow {
 }
 
 /** One `GROUP BY day` row of distinct accounts that spent that day. */
-export interface PayingAccountsDayRow {
+interface PayingAccountsDayRow {
   date: string;
   payingAccounts: number;
 }

@@ -191,17 +191,23 @@ describe('startSandboxPortProxy token source', () => {
 });
 
 describe('startSandboxPortProxy WebSocket', () => {
-  test('mirrors messages, appends the token, and names the CLI upstream', async () => {
-    const seen: { token: string | null; userAgent: string | null } = { token: null, userAgent: null };
+  // CASA ADA 2.1.1: the token rides the Authorization header, never the URL.
+  test('mirrors messages, sends the token as a header and never in the URL, and names the CLI upstream', async () => {
+    const seen: { query: string | null; authorization: string | null; userAgent: string | null } = {
+      query: null,
+      authorization: null,
+      userAgent: null,
+    };
     const upstream = Bun.serve<{ token: string | null }>({
       hostname: '127.0.0.1',
       port: 0,
       fetch: (req, server) => {
         const url = new URL(req.url);
-        seen.token = url.searchParams.get('token');
+        seen.query = url.search;
+        seen.authorization = req.headers.get('authorization');
         // Cloudflare refuses an upgrade without a User-Agent, and Bun sends none by default.
         seen.userAgent = req.headers.get('user-agent');
-        if (server.upgrade(req, { data: { token: seen.token } })) return undefined;
+        if (server.upgrade(req, { data: { token: null } })) return undefined;
         return new Response('no upgrade', { status: 400 });
       },
       websocket: {
@@ -216,7 +222,8 @@ describe('startSandboxPortProxy WebSocket', () => {
       startSandboxPortProxy({ runtimeUrl: `http://127.0.0.1:${upstream.port}`, token: 'tok-123' }),
     );
 
-    const ws = new WebSocket(`${proxy.url.replace('http:', 'ws:')}/pty/main`);
+    // A local client that puts a token in its own URL does not get it forwarded either.
+    const ws = new WebSocket(`${proxy.url.replace('http:', 'ws:')}/pty/main?cols=80&token=local-client-token`);
     const echoed = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('ws echo timeout')), 5000);
       ws.onmessage = (event) => {
@@ -232,7 +239,8 @@ describe('startSandboxPortProxy WebSocket', () => {
     ws.close();
 
     expect(echoed).toBe('echo:ping');
-    expect(seen.token).toBe('tok-123');
+    expect(seen.authorization).toBe('Bearer tok-123');
+    expect(seen.query).toBe('?cols=80');
     expect(seen.userAgent).toStartWith('kortix-cli/');
   });
 });

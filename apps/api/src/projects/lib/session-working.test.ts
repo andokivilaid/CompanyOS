@@ -31,6 +31,24 @@ describe('deriveSessionWorking', () => {
     });
   });
 
+  test('a turn still being delivered is pending: no model runs until the runtime accepts it', () => {
+    // A box takes a fresh session's first prompt at boot: its turn is `delivering` for the rest of the boot.
+    const delivering = { ...turn('t1', '2026-10-06T10:00:00.000Z'), state: 'delivering' as const };
+    expect(deriveSessionWorking({ turns: [delivering] }, [], new Map())).toEqual({
+      state: 'working',
+      since: '2026-10-06T10:00:00.000Z',
+      turn_token: 't1',
+      pending_delivery: true,
+    });
+  });
+
+  test('a message delivered into a running turn leaves the session running', () => {
+    const steer = { ...turn('t2', '2026-10-06T10:00:05.000Z'), state: 'delivering' as const };
+    expect(
+      deriveSessionWorking({ turns: [steer, turn('t1', '2026-10-06T10:00:00.000Z')] }, [], new Map()),
+    ).toMatchObject({ state: 'working', turn_token: 't2', pending_delivery: false });
+  });
+
   test('a turn the runtime reported ended after it started is no longer working', () => {
     // The ledger closes ~1.7 s after the runtime idles (relay POST). The
     // daemon's `kortix.turn` frame on the stream ends it at once.

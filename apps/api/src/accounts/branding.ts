@@ -36,13 +36,18 @@ import { config } from '../config';
 import { db } from '../shared/db';
 import { rewriteStorageOrigin } from '../shared/storage-url';
 import { getSupabase } from '../shared/supabase';
+import { bucketStorage, s3PublicBucketPrefix, storageBackend } from '../object-store/bucket-storage';
+import { withStorageWrite } from '../object-store/storage-drain';
 import { AccountIdParam, accountsRouter, getMembership } from './core/app';
 import { readJsonObject } from '../shared/http-body';
 import { auditIam, requireEntitlement } from './iam/http-helpers';
 import { accountIdParam } from '../shared/route-params';
 import { accountsView, updateAccountRowsReturning } from '../workspaces/rows';
+import { assertUploadType, UPLOAD_SNIFF_BYTES } from '../shared/upload-type-policy';
 
 export const BRANDING_BUCKET = 'branding';
+/** The public `branding` bucket, on whichever store `KORTIX_STORAGE_BACKEND` selects. */
+const brandingBucket = () => bucketStorage(BRANDING_BUCKET, () => getSupabase().storage.from(BRANDING_BUCKET));
 /** Same ceiling the bucket enforces (`storage.buckets.file_size_limit`). */
 export const MAX_BRANDING_ASSET_BYTES = 1024 * 1024;
 export const MAX_APP_NAME_LENGTH = 60;
@@ -286,6 +291,13 @@ export async function brandingObjectPath(
 /** Recover the bucket-relative object path from one of our own public URLs. */
 export function brandingObjectPathFromUrl(url: string | null | undefined): string | null {
   if (!url) return null;
+  if (storageBackend() === 's3') {
+    const prefix = s3PublicBucketPrefix(BRANDING_BUCKET);
+    if (url.startsWith(prefix)) {
+      const rest = url.slice(prefix.length).split('?')[0] ?? '';
+      return rest.length > 0 ? decodeURIComponent(rest) : null;
+    }
+  }
   const marker = `/storage/v1/object/public/${BRANDING_BUCKET}/`;
   const i = url.indexOf(marker);
   if (i === -1) return null;
@@ -300,8 +312,7 @@ async function removeObjects(paths: Array<string | null>): Promise<void> {
   if (real.length === 0) return;
   // Best-effort: a dangling object costs a few KB; a failed remove must never
   // fail the user's request after the row already changed.
-  await getSupabase()
-    .storage.from(BRANDING_BUCKET)
+  await brandingBucket()
     .remove(real)
     .catch(() => {});
 }
@@ -356,6 +367,9 @@ export function registerBrandingRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/branding',
+      operationId: 'branding.get',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['accounts'],
       summary: 'Get organization branding',
       ...auth,
@@ -386,6 +400,9 @@ export function registerBrandingRoutes(): void {
     createRoute({
       method: 'put',
       path: '/{workspaceId}/branding',
+      operationId: 'branding.set',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['accounts'],
       summary: 'Update organization branding (product name)',
       ...auth,
@@ -444,6 +461,9 @@ export function registerBrandingRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/branding/assets/{kind}',
+      operationId: 'branding.assets.upload',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['accounts'],
       summary: 'Upload a branding asset (logo, icon, or favicon)',
       ...auth,
@@ -461,7 +481,7 @@ export function registerBrandingRoutes(): void {
       },
       responses: {
         200: json(AccountBrandingStateSchema, 'Updated branding'),
-        ...errors(400, 401, 402, 403, 404, 413),
+        ...errors(400, 401, 402, 403, 404, 413, 415),
       },
     }),
     async (c: any) => {
@@ -484,6 +504,9 @@ export function registerBrandingRoutes(): void {
         );
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
+      // The upload type policy: PNG, JPEG, WebP, ICO or SVG by its bytes (415).
+      // The sniffer then refuses an SVG that carries active content (400).
+      assertUploadType({ surface: 'branding_image', filename: file.name, mime: file.type, head: bytes.subarray(0, UPLOAD_SNIFF_BYTES) });
       const sniffed = sniffBrandingImage(bytes);
       if (!sniffed) {
         return c.json({ error: 'file must be a PNG, JPEG, WebP, SVG, or ICO image' }, 400);
@@ -494,30 +517,35 @@ export function registerBrandingRoutes(): void {
       const before = normalizeBranding(row.branding);
 
       const path = await brandingObjectPath(accountId, kind, bytes, sniffed.ext);
-      const storage = getSupabase().storage.from(BRANDING_BUCKET);
-      const { error: uploadError } = await storage.upload(path, bytes, {
-        contentType: sniffed.contentType,
-        // Content-addressed: the URL changes whenever the bytes do.
-        cacheControl: '31536000',
-        upsert: true,
-      });
-      if (uploadError) {
-        console.error('[branding] upload failed', { accountId, kind, error: uploadError.message });
-        return c.json({ error: 'Failed to store the image' }, 500);
-      }
-      // Same rewrite as `toPublicStorageUrl`, via the pure helper: on a
-      // split internal/public self-host the public origin must be what lands
-      // in the row, because that URL goes straight into <img src>.
-      const url = rewriteStorageOrigin(
-        storage.getPublicUrl(path).data.publicUrl,
-        config.SUPABASE_URL,
-        config.SUPABASE_PUBLIC_URL,
-      );
-
       const key = ASSET_URL_KEY[kind];
-      const after = await writeBranding(accountId, { ...before, [key]: url });
-      const previous = brandingObjectPathFromUrl(before[key]);
-      if (previous && previous !== path) await removeObjects([previous]);
+      const saved = await withStorageWrite(async () => {
+        const storage = brandingBucket();
+        const { error: uploadError } = await storage.upload(path, bytes, {
+          contentType: sniffed.contentType,
+          // Content-addressed: the URL changes whenever the bytes do.
+          cacheControl: '31536000',
+          upsert: true,
+        });
+        if (uploadError) {
+          console.error('[branding] upload failed', { accountId, kind, error: uploadError.message });
+          return null;
+        }
+        // Same rewrite as `toPublicStorageUrl`, via the pure helper: on a
+        // split internal/public self-host the public origin must be what lands
+        // in the row, because that URL goes straight into <img src>.
+        const url = rewriteStorageOrigin(
+          storage.getPublicUrl(path).data.publicUrl,
+          config.SUPABASE_URL,
+          config.SUPABASE_PUBLIC_URL,
+        );
+
+        const after = await writeBranding(accountId, { ...before, [key]: url });
+        const previous = brandingObjectPathFromUrl(before[key]);
+        if (previous && previous !== path) await removeObjects([previous]);
+        return { after, url };
+      });
+      if (!saved) return c.json({ error: 'Failed to store the image' }, 500);
+      const { after, url } = saved;
 
       await auditIam(c, {
         accountId,
@@ -537,6 +565,9 @@ export function registerBrandingRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/branding/assets/{kind}',
+      operationId: 'branding.assets.delete',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['accounts'],
       summary: 'Remove a branding asset',
       ...auth,
@@ -557,8 +588,11 @@ export function registerBrandingRoutes(): void {
       if (!row) return c.json({ error: 'Not found' }, 404);
       const before = normalizeBranding(row.branding);
       const key = ASSET_URL_KEY[kind];
-      const after = await writeBranding(accountId, { ...before, [key]: null });
-      await removeObjects([brandingObjectPathFromUrl(before[key])]);
+      const after = await withStorageWrite(async () => {
+        const updated = await writeBranding(accountId, { ...before, [key]: null });
+        await removeObjects([brandingObjectPathFromUrl(before[key])]);
+        return updated;
+      });
 
       if (before[key]) {
         await auditIam(c, {
@@ -579,6 +613,9 @@ export function registerBrandingRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/branding',
+      operationId: 'branding.reset',
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['accounts'],
       summary: 'Reset organization branding to defaults',
       ...auth,
@@ -597,10 +634,13 @@ export function registerBrandingRoutes(): void {
       const row = await loadBrandingRow(accountId);
       if (!row) return c.json({ error: 'Not found' }, 404);
       const before = normalizeBranding(row.branding);
-      const after = await writeBranding(accountId, {});
-      await removeObjects(
-        BRANDING_ASSET_KINDS.map((k) => brandingObjectPathFromUrl(before[ASSET_URL_KEY[k]])),
-      );
+      const after = await withStorageWrite(async () => {
+        const updated = await writeBranding(accountId, {});
+        await removeObjects(
+          BRANDING_ASSET_KINDS.map((k) => brandingObjectPathFromUrl(before[ASSET_URL_KEY[k]])),
+        );
+        return updated;
+      });
 
       if (!isBrandingEmpty(before)) {
         await auditIam(c, {

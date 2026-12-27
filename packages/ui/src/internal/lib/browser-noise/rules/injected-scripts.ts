@@ -498,4 +498,17 @@ export const INJECTED_SCRIPT_RULES: readonly NoiseRule[] = [
       frames[0]?.lineno === 2 &&
       frames[0]?.colno === 1320381,
   },
+  {
+    // KRTX-6183: an injected `dist/inject_content.js` (the app ships no such
+    // file) replaces `document.createEvent` and calls the native method without
+    // its `document`, so any caller on the page throws. Require the exact
+    // message and that script as the throw site; a frame from our bundles or
+    // source reports.
+    id: 'injected-unbound-native-call',
+    appliesTo: 'sentry',
+    match: ({ message, frames }) =>
+      normalizeString(message) === 'Illegal invocation' &&
+      frames[frames.length - 1]?.filename === 'app:///dist/inject_content.js' &&
+      !frames.some((frame) => isBrowserBundleSource(frame.filename) || isFirstPartyResolvedSource(frame.filename)),
+  },
 ];

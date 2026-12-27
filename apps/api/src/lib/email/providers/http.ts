@@ -71,6 +71,7 @@ export async function sendViaMailpit(
     body: JSON.stringify({
       From: { Email: msg.from.email, Name: msg.from.name },
       To: msg.to.map((email) => ({ Email: email })),
+      ...(msg.replyTo ? { ReplyTo: [{ Email: msg.replyTo }] } : {}),
       Subject: msg.subject,
       HTML: msg.html,
       Text: msg.text,

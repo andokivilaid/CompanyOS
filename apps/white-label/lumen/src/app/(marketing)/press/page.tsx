@@ -18,7 +18,7 @@ export default function PressPage() {
     <>
       <section className="pattern-laid">
         <Container className="grid gap-10 py-20 text-white md:grid-cols-2 md:py-28">
-          <div className="grid aspect-square place-items-center rounded-[4px] border border-white/15">
+          <div className="grid aspect-square place-items-center rounded-sm border border-white/15">
             <BrandMark className="text-[clamp(2.5rem,6vw,5rem)] text-white" />
           </div>
           <div className="flex flex-col justify-center">
@@ -46,7 +46,7 @@ export default function PressPage() {
             </Lead>
           </div>
           <div
-            className="relative grid aspect-[16/9] place-items-center rounded-[4px] bg-paper lg:col-span-8"
+            className="relative grid aspect-[16/9] place-items-center rounded-sm bg-paper lg:col-span-8"
             style={{ backgroundImage: 'linear-gradient(var(--hairline) 1px, transparent 1px), linear-gradient(90deg, var(--hairline) 1px, transparent 1px)', backgroundSize: '32px 32px' }}
           >
             <Wordmark className="text-[clamp(3rem,9vw,8rem)]" />
@@ -64,7 +64,7 @@ export default function PressPage() {
             </Lead>
           </div>
           <div className="grid gap-3 sm:grid-cols-3 lg:col-span-8">
-            <div className="grid aspect-square place-items-center rounded-[4px] bg-paper">
+            <div className="grid aspect-square place-items-center rounded-sm bg-paper">
               <svg viewBox="0 0 24 24" className="size-3/5" aria-label="Glyph construction">
                 {Array.from({ length: 25 }, (_, i) => (
                   <g key={i}>
@@ -75,10 +75,10 @@ export default function PressPage() {
                 <BrandGlyphPaths />
               </svg>
             </div>
-            <div className="grid aspect-square place-items-center rounded-[4px] bg-navy">
+            <div className="grid aspect-square place-items-center rounded-sm bg-navy">
               <BrandGlyph className="size-2/5 text-[#F5F3EF]" />
             </div>
-            <div className="grid aspect-square place-items-center rounded-[4px] border border-border bg-white">
+            <div className="grid aspect-square place-items-center rounded-sm border border-border bg-white">
               <BrandGlyph className="size-2/5 text-[#141414]" lit={false} />
             </div>
           </div>
@@ -93,7 +93,7 @@ export default function PressPage() {
           </p>
           <div className="mt-12 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {COLOURS.map(([n, hex, use, cls]) => (
-              <div key={n} className={`flex aspect-[4/3] flex-col justify-between rounded-[4px] p-6 ${cls}`}>
+              <div key={n} className={`flex aspect-[4/3] flex-col justify-between rounded-sm p-6 ${cls}`}>
                 <p className="display-xs">{n}</p>
                 <div className="text-[13px] opacity-80">
                   <p className="font-mono">{hex}</p>
@@ -130,7 +130,7 @@ export default function PressPage() {
               Laid paper: fine laid lines and wider chain lines, tone on tone. It frames product imagery on the brand surface. It never sits behind
               body copy.
             </p>
-            <div className="pattern-laid mt-10 aspect-[4/3] rounded-[4px]" />
+            <div className="pattern-laid mt-10 aspect-[4/3] rounded-sm" />
           </div>
         </Container>
       </Section>

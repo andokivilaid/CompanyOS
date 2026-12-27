@@ -17,7 +17,7 @@ mock.module('../config', () => ({
   ...realConfig,
   SANDBOX_VERSION: 'test',
   config: { FRONTEND_URL: 'https://dev.kortix.com', TEAMS_REQUIRE_USER_IDENTITY: true },
-  KNOWN_PROVIDERS: ['platinum', 'daytona'],
+  KNOWN_PROVIDERS: ['platinum'],
 }));
 
 let dbResults: unknown[][] = [];
@@ -30,6 +30,7 @@ function chain(): any {
   return c;
 }
 mock.module('../shared/db', () => ({
+  afterDbCommit: () => false,
   db: {
     select: () => chain(),
     delete: () => ({
@@ -138,6 +139,10 @@ mock.module('../channels/core/sessions', () => ({
     return recentSessions;
   },
 }));
+
+// The agent change asks whether the person may run the agent (core/settings.ts); here they may.
+const realScopedAgents = await import('../channels/scoped-agents');
+mock.module('../channels/scoped-agents', () => ({ ...realScopedAgents, userMayLaunchProjectAgent: async () => true }));
 
 const posted: string[] = [];
 mock.module('../channels/teams-api', () => ({

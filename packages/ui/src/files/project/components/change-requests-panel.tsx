@@ -1,19 +1,22 @@
 'use client';
 
-import { useTranslations } from '../../../i18n';
+import { useLocale, useTranslations } from '../../../i18n';
 import { useMemo, useState } from 'react';
 
 import { Button } from '../../../primitives/button';
 import Hint from '../../../primitives/hint';
 import { Tabs, TabsList, TabsTrigger } from '../../../primitives/tabs';
 import { cn } from '../../../lib/utils';
-import { formatRelative } from '@kortix/shared';
+import { proposedChangeTimeline } from '../../../changes';
+import { timeAgo } from '../../../internal/lib/relative-time';
 import { CheckCircleIcon, GitDiffIcon, PlusIcon, XCircleIcon } from '@phosphor-icons/react';
 
 import type { ChangeRequest, ChangeRequestStatus } from '../api/change-requests';
 import { useProjectContext } from '../context';
 import { useChangeRequestPages, usePrefetchChangeRequest } from '../hooks/use-change-requests';
 import { ChangeRequestDetailDialog } from './change-request-detail-dialog';
+import { RiskBadge } from './risk-badge';
+import { changeRequestRisk } from '../risk-copy';
 import { OpenChangeRequestDialog } from './open-change-request-dialog';
 import {
   groupByDate,
@@ -41,16 +44,6 @@ function tsFromCr(cr: ChangeRequest): number {
   if (cr.status === 'merged' && cr.merged_at) return new Date(cr.merged_at).getTime();
   if (cr.status === 'closed' && cr.closed_at) return new Date(cr.closed_at).getTime();
   return new Date(cr.created_at).getTime();
-}
-
-function crTimeLabel(cr: ChangeRequest): string {
-  if (cr.status === 'merged' && cr.merged_at) {
-    return `applied ${formatRelative(cr.merged_at, { extended: 'full' }) ?? ''}`;
-  }
-  if (cr.status === 'closed' && cr.closed_at) {
-    return `dismissed ${formatRelative(cr.closed_at, { extended: 'full' }) ?? ''}`;
-  }
-  return `proposed ${formatRelative(cr.created_at, { extended: 'full' }) ?? ''}`;
 }
 
 /**
@@ -88,6 +81,8 @@ interface ChangeRequestsPanelProps {
 export function ChangeRequestsPanel({ open = false, onClose }: ChangeRequestsPanelProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tSidebar = useTranslations('sidebar');
+  const tSection = useTranslations('sidebar.filter.section');
+  const locale = useLocale();
   const ctx = useProjectContext();
   const activeRef = ctx?.ref ?? '';
   const defaultBranch = ctx?.defaultBranch ?? '';
@@ -110,7 +105,10 @@ export function ChangeRequestsPanel({ open = false, onClose }: ChangeRequestsPan
   const prefetch = usePrefetchChangeRequest();
 
   const crs = useMemo(() => data?.pages.flatMap((page) => page.change_requests) ?? [], [data]);
-  const groups = useMemo(() => groupByDate(crs, tsFromCr), [crs]);
+  const groups = useMemo(
+    () => groupByDate(crs, tsFromCr, locale, tSection),
+    [crs, locale, tSection],
+  );
   const total = crs.length;
 
   const initialHeadForDialog =
@@ -129,7 +127,7 @@ export function ChangeRequestsPanel({ open = false, onClose }: ChangeRequestsPan
           <Hint label={tI18nComplete.raw('texte16e6a752599')} side="bottom">
             <Button
               variant="ghost"
-              size="icon-sm"
+              size="icon"
               aria-label={tI18nComplete.raw('texte16e6a752599')}
               onClick={() => setOpenDialogShown(true)}
               className="text-muted-foreground hover:text-foreground active:scale-[0.96]"
@@ -181,7 +179,6 @@ export function ChangeRequestsPanel({ open = false, onClose }: ChangeRequestsPan
             action={
               status === 'open' ? (
                 <Button
-                  size="sm"
                   variant="outline"
                   className="gap-1.5"
                   onClick={() => setOpenDialogShown(true)}
@@ -227,7 +224,13 @@ export function ChangeRequestsPanel({ open = false, onClose }: ChangeRequestsPan
                         className="text-muted-foreground mt-0.5 flex items-center gap-1.5 text-xs"
                         title={fullTimestampFormat.format(tsFromCr(cr))}
                       >
-                        <span className="truncate">{crTimeLabel(cr)}</span>
+                        {cr.status === 'open' && changeRequestRisk(cr) ? (
+                          <>
+                            <RiskBadge risk={changeRequestRisk(cr)?.level} className="shrink-0" />
+                            <span aria-hidden>·</span>
+                          </>
+                        ) : null}
+                        <span className="truncate">{proposedChangeTimeline(cr, (iso) => timeAgo(iso, locale), tI18nComplete)}</span>
                         <span className="text-muted-foreground" aria-hidden>
                           ·
                         </span>
@@ -244,7 +247,6 @@ export function ChangeRequestsPanel({ open = false, onClose }: ChangeRequestsPan
               <div className="flex justify-center pt-2">
                 <Button
                   variant="outline"
-                  size="sm"
                   disabled={isFetchingNextPage}
                   onClick={() => void fetchNextPage()}
                 >

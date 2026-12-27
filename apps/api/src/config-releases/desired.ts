@@ -13,6 +13,8 @@
  * make sessions unbootable nor read as up to date.
  */
 
+import { failureText } from '../shared/error-cause';
+import { createHash } from 'node:crypto';
 import { COMPILED_AGENT_CONFIG_ENV, COMPILED_AGENT_CONFIG_GZ_CAPABILITY, fitsInEnvString } from '@kortix/api-contract/compiled-agent-config-env';
 import { readMirrorCommitSha, resolveCommitSha } from '../projects/git/commits';
 import type { GitBackedProject } from '../projects/git/types';
@@ -25,8 +27,11 @@ import {
   type ConfigReleaseVariant,
 } from './builder';
 import { loadAgentRosterAtCommit } from './agent-roster';
-import { releaseVariantFor, resolveSessionReleaseAgent, type DeclaredAgentRoster } from './session-agent';
+import { releaseVariantFor, resolveSessionReleaseAgent, viewSessionAgent, viewVariantFor, type DeclaredAgentRoster } from './session-agent';
+import { isViewVariant } from './release-tree';
+import { loadConfigView, viewModeOn, type ConfigView } from './view';
 import { dbConfigReleaseLedger, PROJECT_QUARANTINE_SESSIONS, type ConfigReleaseLedger } from './quarantine';
+import { ConfigVolumeUnavailableError, servedConfigVolumeHead, VOLUME_VERSION_ID } from '../projects/surface';
 
 
 export class BaseRefUnresolvedError extends Error {
@@ -37,11 +42,18 @@ export class BaseRefUnresolvedError extends Error {
 }
 
 export interface DesiredReleaseInput {
-  project: GitBackedProject;
+  /** With `metadata` (the project's), the `config_volume` flag costs no query. */
+  project: GitBackedProject & { metadata?: unknown };
   baseRef: string;
   /** `project_sessions.agent_name` — the agent the session IS. */
   sessionAgent: string | null;
-  /** The descriptor carries an archive only with repository access. */
+  /**
+   * `project_sessions.created_by`: in view mode, the principal of the view
+   * of a session in a workspace that declares no agents (`view:*`).
+   * Omitted: that view reads nothing.
+   */
+  sessionOwner?: string | null;
+  /** The descriptor carries an archive only with repository access. In view mode, the session's view carries its files either way. */
   repositoryAccess: boolean;
   /** Record the assignment. Only the daemon's own request records it. */
   recordAssignment?: boolean;
@@ -57,9 +69,9 @@ export interface DesiredReleaseInput {
   /**
    * The base tip the session was created on (`KORTIX_BASE_SHA`), as a booting
    * box reports it. Session create resolved it from the remote seconds ago, so
-   * when the mirror already holds it as the base tip the forced fetch would
-   * only prove it again: it is skipped. It never chooses the release: any
-   * other value, or none, refreshes as before.
+   * when the mirror and a current shared proof both hold it as the base tip,
+   * the forced fetch would only prove it again: it is skipped. It never chooses
+   * the release: any other value, or none, refreshes as before.
    */
   bootTip?: string | null;
   /**
@@ -97,6 +109,8 @@ export interface DesiredRelease {
   fallbackReason: string | null;
   /** The variant the release was built for, after the agent resolution. */
   variant: ConfigReleaseVariant;
+  /** The session's view (`view.ts`) in view mode when the variant is a view; null otherwise. */
+  view: ConfigView | null;
 }
 
 export interface DesiredReleaseDeps {
@@ -109,17 +123,31 @@ export interface DesiredReleaseDeps {
   checkBase: (project: GitBackedProject, ref: string) => Promise<string>;
   /** What the manifest declares at the release's own commit. */
   loadRoster: (project: GitBackedProject, commit: string) => Promise<DeclaredAgentRoster>;
+  /** The config volume head the workspace is served from, or null (`servedConfigVolumeHead`). Absent: none. */
+  volumeHead?: (project: GitBackedProject & { metadata?: unknown }) => Promise<string | null>;
+  /** The view of a `view:` variant in view mode (`loadConfigView`). Absent: no view, the variant is chosen as with the flag off. */
+  loadView?: (project: GitBackedProject & { metadata?: unknown }, variant: ConfigReleaseVariant, owner: string | null) => Promise<ConfigView | null>;
 }
 
 const defaultDeps: DesiredReleaseDeps = {
   ledger: dbConfigReleaseLedger,
   build: (project, commit, variant, options) => buildConfigRelease(project, commit, variant, options),
   resolveBase: resolveCommitSha,
-  readBase: readMirrorCommitSha,
+  readBase: async (project, ref) => {
+    // A boot SHA is only a hint. The mirror can still hold an explicitly
+    // invalidated tip, so it must match a current shared proof as well.
+    const { storedBaseTipProof } = await import('./base-tip');
+    const proof = await storedBaseTipProof(project.projectId, ref);
+    if (!proof || Date.now() - proof.provenAt >= (await import('../projects/surface')).refreshIntervalMs()) return null;
+    const tip = await readMirrorCommitSha(project, ref);
+    return tip === proof.tip ? tip : null;
+  },
   // Loaded on first use: base-tip reaches projects/surface, whose session code imports the
   // sandbox proxy root, which reaches back here through turn-start (an import cycle).
   checkBase: async (project, ref) => (await import('./base-tip')).sharedBaseTip(project, ref),
   loadRoster: loadAgentRosterAtCommit,
+  volumeHead: servedConfigVolumeHead,
+  loadView: loadConfigView,
 };
 
 /**
@@ -143,7 +171,44 @@ export function governanceForDaemon<T extends { compiled_governance: string | nu
   return { ...descriptor, compiled_governance: null, compiled_governance_etag: null };
 }
 
-export function ledgerVariant(variant: ConfigReleaseVariant, repositoryAccess: boolean): string {
+/**
+ * Declared in the descriptor request by a daemon that reads the descriptor's
+ * `view` and cuts the releases kept on its disk to it (kortixd
+ * services/config-provider/descriptor.ts `CONFIG_VIEW_CAPABILITY`, PR7b).
+ */
+export const CONFIG_VIEW_CAPABILITY = 'config.view.v1';
+
+/**
+ * Who answers the view of a view-mode descriptor (Drive-style Access Plan
+ * A5.2): `descriptor` (the daemon declared {@link CONFIG_VIEW_CAPABILITY}: the
+ * answer carries `view: { key }`, a new object, the cached descriptor
+ * untouched), `restart` (an older daemon keeps every release it ran on its
+ * disk: the caller queues a new box, trap T31), or `none` (not view mode: the
+ * answer is the descriptor as before).
+ */
+export function viewForDaemon<T extends object>(
+  descriptor: T,
+  view: Pick<ConfigView, 'key'> | null,
+  capabilities: readonly string[],
+): { answer: T & { view?: { key: string } }; viewBy: 'descriptor' | 'restart' | 'none' } {
+  if (!view) return { answer: descriptor, viewBy: 'none' };
+  if (capabilities.includes(CONFIG_VIEW_CAPABILITY)) return { answer: { ...descriptor, view: { key: view.key } }, viewBy: 'descriptor' };
+  return { answer: descriptor, viewBy: 'restart' };
+}
+
+/** `kortix.config_releases.variant` is `varchar(255)`. */
+export const LEDGER_VARIANT_MAX_LENGTH = 255;
+
+export function ledgerVariant(variant: ConfigReleaseVariant, repositoryAccess: boolean, view?: Pick<ConfigView, 'key'> | null): string {
+  // A view's release depends on its key, never on repository access: the fallback serves only a release of the same view (T24).
+  if (view) {
+    const key = `${variant}#${view.key}`;
+    // A manifest agent name has at most 128 characters (`SLUG_RE`): `view:<name>#<64 hex>` is at most 198. A session
+    // keeps its stored `agent_name` (unbounded text) when the manifest cannot be read, so a longer name ships its
+    // sha256 instead. `:` is in no agent name, so the hashed form names no agent.
+    if (key.length <= LEDGER_VARIANT_MAX_LENGTH) return key;
+    return `view:sha256:${createHash('sha256').update(variant.slice('view:'.length)).digest('hex')}#${view.key}`;
+  }
   return repositoryAccess ? variant : `${variant}#governance-only`;
 }
 
@@ -158,12 +223,19 @@ export async function resolveDesiredRelease(
   input: DesiredReleaseInput,
   deps: DesiredReleaseDeps = defaultDeps,
 ): Promise<DesiredRelease> {
+  // A workspace served from its config volume (Config Volume Plan P3.6):
+  // the volume head is the tip, whatever the base ref names, and no git
+  // runs. `baseSha` is then that version id. Read outside the try below: a
+  // database or provider failure here is that failure, not a bad base ref.
+  const head = deps.volumeHead ? await deps.volumeHead(input.project) : null;
   let baseSha: string;
   try {
     // A boot whose tip the mirror already holds: the fetch would prove only
     // what session create proved (p50 ~1 s on prod, 2026-10-13, on every boot).
-    const known = input.bootTip ? await deps.readBase(input.project, input.baseRef).catch(() => null) : null;
-    if (known && known === input.bootTip) {
+    const known = !head && input.bootTip ? await deps.readBase(input.project, input.baseRef).catch(() => null) : null;
+    if (head) {
+      baseSha = head;
+    } else if (known && known === input.bootTip) {
       baseSha = known;
     } else if (input.refreshProjectMirror === false) {
       baseSha = await deps.resolveBase(input.project, input.baseRef);
@@ -184,6 +256,8 @@ export async function resolveDesiredRelease(
   // with `release_id: null` and no config at all.
   const roster = await deps.loadRoster(input.project, baseSha);
   const decision = resolveSessionReleaseAgent(input.sessionAgent, roster);
+  // View mode: `path_access` on, the workspace seeded, its config volume serving it (Drive-style Access Plan A5.1).
+  const viewMode = Boolean(head && deps.loadView && viewModeOn(input.project));
   let agent: string | null;
   let agentRepoint: ConfigReleaseAgentRepoint | null = null;
   if (decision.kind === 'declared') {
@@ -200,31 +274,50 @@ export async function resolveDesiredRelease(
         'access. Declare the agent again, or set a default agent for the project.',
     };
   } else {
-    const allowed = input.ownerMayUseAgent ? await input.ownerMayUseAgent(decision.agent) : false;
+    // In view mode a session keeps its agent (AD32, `AGENT_SWITCH_NEEDS_NEW_SESSION`): no re-point.
+    const allowed = !viewMode && input.ownerMayUseAgent ? await input.ownerMayUseAgent(decision.agent) : false;
     if (allowed) await input.persistRepoint?.(decision.dropped, decision.agent);
     agent = allowed ? decision.agent : null;
     agentRepoint = {
       from: decision.dropped,
-      to: decision.agent,
+      // In view mode the session's view may not read the default agent's file: the re-point names no target.
+      to: viewMode ? null : decision.agent,
       applied: allowed,
       reason: allowed
         ? `This project's configuration no longer declares the agent "${decision.dropped}" this session was created with. ` +
           `The session now runs the project's default agent, "${decision.agent}".`
-        : `This project's configuration no longer declares the agent "${decision.dropped}" this session was created with, ` +
-          `and this session's owner may not run the project's default agent, "${decision.agent}". The session runs without ` +
-          'an agent and holds no agent access. Ask a project manager for access to that agent.',
+        : viewMode
+          ? `This project's configuration no longer declares the agent "${decision.dropped}" this session was created with. ` +
+            'The session runs without an agent and holds no agent access, because a session keeps its agent. ' +
+            "Start a new session to run the project's default agent."
+          : `This project's configuration no longer declares the agent "${decision.dropped}" this session was created with, ` +
+            `and this session's owner may not run the project's default agent, "${decision.agent}". The session runs without ` +
+            'an agent and holds no agent access. Ask a project manager for access to that agent.',
     };
   }
-  const variant = releaseVariantFor(agent, input.repositoryAccess);
+  let variant = releaseVariantFor(agent, input.repositoryAccess);
+  // View mode (Drive-style Access Plan A5.1): the session gets its view, whatever its repository
+  // access. Not view mode: no read, today's variant.
+  let view: ConfigView | null = null;
+  if (viewMode && deps.loadView) {
+    // The stored agent decides (`viewSessionAgent`): a `default` binding never follows the project default.
+    const own = viewVariantFor(viewSessionAgent(input.sessionAgent, roster), roster);
+    view = isViewVariant(own) ? await deps.loadView(input.project, own, input.sessionOwner ?? null) : null;
+    // A view variant whose view did not load ships nothing rather than a whole tree.
+    variant = isViewVariant(own) && !view ? 'none' : own;
+  }
+  const buildOptions = view ? [{ view }] as const : ([] as const);
 
-  const base = await deps.build(input.project, baseSha, variant);
+  const base = await deps.build(input.project, baseSha, variant, ...buildOptions);
   const shape = { repositoryAccess: input.repositoryAccess, agentRepoint, format: input.format };
   let descriptor = toDescriptor(base, shape);
   let quarantinedReleaseId: string | null = null;
   let fallbackReason: string | null = null;
-  const variantKey = ledgerVariant(variant, input.repositoryAccess);
+  const variantKey = ledgerVariant(variant, input.repositoryAccess, view);
   const projectId = input.project.projectId;
-  const tip = `The base branch's latest agent config (commit ${baseSha.slice(0, 12)})`;
+  const tip = VOLUME_VERSION_ID.test(baseSha)
+    ? `The latest config version (${baseSha})`
+    : `The base branch's latest agent config (commit ${baseSha.slice(0, 12)})`;
 
   try {
     // Why the tip's release cannot be assigned, or null when it can. A tip the
@@ -244,13 +337,31 @@ export async function resolveDesiredRelease(
     if (unusable) {
       const fallback = await deps.ledger.lastProven(projectId, variantKey, PROJECT_QUARANTINE_SESSIONS);
       if (fallback && fallback.releaseId !== descriptor.release_id) {
-        const rebuilt = await deps.build(input.project, fallback.sourceCommit, variant);
-        const candidate = toDescriptor(rebuilt, shape);
-        // Assign the fallback only when the rebuild reproduces the proven ID.
-        if (candidate.release_id === fallback.releaseId) {
+        const from = VOLUME_VERSION_ID.test(fallback.sourceCommit) ? `version ${fallback.sourceCommit}` : `commit ${fallback.sourceCommit.slice(0, 12)}`;
+        // A rebuild assigns the fallback only when it reproduces the proven ID.
+        // Otherwise nothing changes, and the answer says why the tip is not used
+        // and why the last config that loaded is not used either: a config volume
+        // outage, a deferred build (the builder is busy), a build reason, or a
+        // different release. Any other error propagates to the warn log below and
+        // never reaches `fallback_reason`, which a user reads.
+        let rebuilt: Awaited<ReturnType<typeof buildConfigRelease>> | null = null;
+        let notRebuilt: string | null = null;
+        try {
+          rebuilt = await deps.build(input.project, fallback.sourceCommit, variant, ...buildOptions);
+        } catch (error) {
+          if (!(error instanceof ConfigVolumeUnavailableError)) throw error;
+          notRebuilt = error.message;
+        }
+        const candidate = rebuilt ? toDescriptor(rebuilt, shape) : null;
+        if (candidate && candidate.release_id === fallback.releaseId) {
           quarantinedReleaseId = descriptor.release_id;
           descriptor = candidate;
-          fallbackReason = `${unusable}. Sessions run the last config that loaded (commit ${fallback.sourceCommit.slice(0, 12)}).`;
+          fallbackReason = `${unusable}. Sessions run the last config that loaded (${from}).`;
+        } else {
+          if (rebuilt?.deferred) notRebuilt = `its build is deferred (${(candidate?.reason ?? 'the config builder is busy').replace(/\.$/, '')})`;
+          else if (candidate && !candidate.release_id) notRebuilt = candidate.reason ?? 'no reason given';
+          else if (candidate) notRebuilt = `it built release ${candidate.release_id}, not ${fallback.releaseId}`;
+          fallbackReason = `${unusable}. The last config that loaded (${from}) could not be rebuilt now: ${(notRebuilt ?? 'no reason given').replace(/\.$/, '')}.`;
         }
       }
       // No proven release to fall back to: an unbuildable tip stays
@@ -261,20 +372,22 @@ export async function resolveDesiredRelease(
     }
   } catch (error) {
     // The ledger is bookkeeping. Without it the base release is assigned.
-    console.warn(`[config-releases] quarantine lookup failed for ${projectId}: ${(error as Error).message}`);
+    console.warn(`[config-releases] quarantine lookup failed for ${projectId}: ${failureText(error)}`);
   }
 
-  if (input.recordAssignment && descriptor.release_id && descriptor.source_commit) {
+  // A volume release records its version id: the ledger's fallback rebuilds from it (`deps.build`).
+  const source = descriptor.source_version ?? descriptor.source_commit;
+  if (input.recordAssignment && descriptor.release_id && source) {
     await deps.ledger
       .recordAssigned({
         projectId,
         releaseId: descriptor.release_id,
         variant: variantKey,
-        sourceCommit: descriptor.source_commit,
+        sourceCommit: source,
       })
       .catch((error: Error) =>
-        console.warn(`[config-releases] recording assignment failed for ${projectId}: ${error.message}`),
+        console.warn(`[config-releases] recording assignment failed for ${projectId}: ${failureText(error)}`),
       );
   }
-  return { baseSha, descriptor, quarantinedReleaseId, fallbackReason, variant };
+  return { baseSha, descriptor, quarantinedReleaseId, fallbackReason, variant, view };
 }

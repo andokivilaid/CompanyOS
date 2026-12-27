@@ -65,9 +65,25 @@ export function peekSessionListPollEtag(key: string, ifNoneMatch: string): PollE
   return entry.etag === ifNoneMatch ? entry : null;
 }
 
+// An overlapping poll can join the same read, never a completed one. A write
+// detaches the old promise immediately, even if its query is still running.
+interface SessionListPage { serialized: string; etag: string; nextCursor: string | null }
+// replica-local: only simultaneous callers on this process can share a promise.
+const pending = new Map<string, Promise<SessionListPage | null>>();
+export function joinSessionListRead(key: string, load: () => Promise<SessionListPage | null>): Promise<SessionListPage | null> {
+  const active = pending.get(key);
+  if (active) return active;
+  const read = load().finally(() => {
+    if (pending.get(key) === read) pending.delete(key);
+  });
+  pending.set(key, read);
+  return read;
+}
+
 function forgetLocally(projectId: string): void {
   // The key carries the project id as one `|`-separated segment (project-sessions.ts).
   const segment = `|${projectId}|`;
+  for (const key of pending.keys()) if (key.includes(segment)) pending.delete(key);
   for (const key of entries.keys()) {
     if (key.includes(segment)) entries.delete(key);
   }

@@ -22,7 +22,8 @@
  * (`config.agents`: the same list `kortix agents ls` and the web Agents page
  * read) at the start of each turn, cached for `FRONT_AGENTS_TTL_MS`. A failed
  * read keeps the last list; with no list, any name passes and the API
- * authorizes it when it creates the session.
+ * authorizes it when it creates the session. My Kortix reads the same roster
+ * for its own turns (`dispatchAgentsSection`).
  *
  * The API marks a front session with `kortix.front` in its runtime_context
  * (`FRONT_CONTEXT_KEY`) from server-side state only; a person cannot set a
@@ -31,7 +32,9 @@
  * worker's system prompt.
  */
 
+import type { AgentMessage } from '@earendil-works/pi-agent-core'
 import { withWorkspaceRouteFallback } from '@/lib/kortix-api/workspace-routes'
+import { promptOrigin } from './prompt-origin'
 
 /** `runtime_context` key: this session is a router (a front). */
 export const FRONT_CONTEXT_KEY = 'kortix.front'
@@ -48,9 +51,12 @@ export const FRONT_DEFAULT_AGENT = 'mykortix'
 export const FRONT_AGENTS_TTL_MS = 60_000
 /** The roster read's wall-clock limit: a slow read never holds a turn longer. */
 export const FRONT_AGENTS_TIMEOUT_MS = 4_000
-/** At most this many agents in the prompt, and this many characters of each description. */
+/** A router's prompt lists at most this many agents. My Kortix's lists all: the ones after these with a shorter description. */
 const ROSTER_MAX = 40
 const DESCRIPTION_MAX = 240
+/** My Kortix picks who does the work from the description alone: at 240, an agent with several jobs lost the one that fit. */
+const DISPATCH_DESCRIPTION_MAX = 600
+const DESCRIPTION_MAX_PAST_ROSTER = 80
 
 /** In the worker's system prompt: its answer reaches the thread once, as its run's report; its full result stays in the thread's results/ folder. */
 export const FRONT_WORKER_NOTE =
@@ -64,6 +70,7 @@ export const FRONT_PROMPT = [
   '- No technical dumps, tool names, step lists, logs or explanations of how you work, unless the person asks.',
   '- Never invent a result. Never say an agent did what you did, or that you did what an agent did.',
   '- You may name who is on it in plain words ("I\'ll have research look into it"). Never mention sessions, tools, task ids or handles.',
+  '- Pages you read yourself show under your answer: do not end with a Sources section or a list of links for them, and link a page inline only where one claim needs it. The pages an agent read do not show there: keep the sources its report gives. When the person asks for sources or links, give them.',
   '',
   '## Do it yourself when it is quick',
   '- Do it yourself: an answer from what you know, reading or searching this conversation, the thread folder and the space folder, a short piece of writing (a message, a summary, a poem, a translation), or one quick lookup. Reply with the result at once.',
@@ -231,7 +238,7 @@ export function frontCall(input: FrontCallInput, router: FrontRouter): FrontCall
 
 /**
  * The project agents a front may route to, from a `/detail` response: every
- * enabled agent a picker offers, except platform agents (My Kortix is the
+ * enabled agent, except platform agents (My Kortix is the
  * default and always listed first). Null when the response has no agent list.
  */
 export function frontAgentsFromDetail(detail: unknown): FrontAgent[] | null {
@@ -240,7 +247,7 @@ export function frontAgentsFromDetail(detail: unknown): FrontAgent[] | null {
   const agents: FrontAgent[] = []
   for (const entry of config.agents as Array<Record<string, unknown>>) {
     if (!entry || typeof entry.name !== 'string' || !entry.name.trim()) continue
-    if (entry.enabled === false || entry.hidden === true || entry.platform === true) continue
+    if (entry.enabled === false || entry.platform === true) continue
     if (entry.name.toLowerCase() === FRONT_DEFAULT_AGENT) continue
     const description = typeof entry.description === 'string' ? entry.description.replace(/\s+/g, ' ').trim() : ''
     agents.push({ name: entry.name, ...(description ? { description } : {}), ...(entry.name === config.default_agent ? { isDefault: true } : {}) })
@@ -253,12 +260,59 @@ export function frontAgentsSection(agents: readonly FrontAgent[] | null): string
   const lines = ['## Agents you can hand work to', `- ${FRONT_DEFAULT_AGENT} (the default): My Kortix, a general assistant with every tool and connector. Use it when no agent below fits.`]
   if (agents === null) return [...lines, 'The list of this project\'s other agents did not load. Hand work to ' + FRONT_DEFAULT_AGENT + ', unless the person names an agent.'].join('\n')
   if (agents.length === 0) return [...lines, 'This project has no other agents: hand everything to ' + FRONT_DEFAULT_AGENT + '.'].join('\n')
-  for (const agent of agents.slice(0, ROSTER_MAX)) {
-    const description = agent.description && agent.description.length > DESCRIPTION_MAX ? `${agent.description.slice(0, DESCRIPTION_MAX - 1)}…` : agent.description
-    lines.push(`- ${agent.name}${description ? `: ${description}` : ''}`)
-  }
+  lines.push(...rosterLines(agents.slice(0, ROSTER_MAX)))
   if (agents.length > ROSTER_MAX) lines.push(`(${agents.length - ROSTER_MAX} more agents are not listed.)`)
   return lines.join('\n')
+}
+
+/**
+ * The roster section of My Kortix's turn prompt: the workspace's other agents, which its own prompt routes work to first.
+ * Null when there are none. It lists every agent, but a failed read keeps an old list, so it never proves that an agent
+ * does not exist: `kortix agents ls --json` does.
+ */
+export function dispatchAgentsSection(agents: readonly FrontAgent[] | null): string | null {
+  if (agents === null) return '## Agents you can hand work to\nThe list did not load. Read it with `kortix agents ls --json` before you start work that an agent here may be made for.'
+  if (agents.length === 0) return null
+  return [
+    '## Agents you can hand work to',
+    ...rosterLines(agents, DISPATCH_DESCRIPTION_MAX),
+    'Pick who does it from this list before any other tool call: when one of these is made for what the person asked you to do, your first tool call is `agent` with its name, also for a small task and when it mostly does other work. It takes the task from you directly, on its own computer: do not look for, open or clone the code or files first, not even to brief it.',
+    'This list can miss an agent. When the person names one that is not listed, look it up with `kortix agents ls --json`. Only when that does not have it either, or shows it with `enabled: false`, say first that it is not available here.',
+  ].join('\n')
+}
+
+/**
+ * Beside the person's words in the model request that first reads them ({@link withDispatchNote}), never stored or shown.
+ * In a chat where My Kortix had done such work itself, the same rule in the system prompt changed nothing.
+ */
+export const DISPATCH_TURN_NOTE =
+  '[Kortix, not the person: settle who does this first. Work that an agent under "Agents you can hand work to" is made for goes to that agent, with `agent` as your first tool call, also when you did the last change in this chat yourself. A general-purpose agent (worker) is made for no kind of work: when only that is left, do it yourself. Answer a question, or a request for advice, yourself.]'
+
+/**
+ * The request with {@link DISPATCH_TURN_NOTE} beside the newest words of the person that the model has not answered, or
+ * null when there are none. Each message is judged by itself: a report can arrive in the person's turn, and their request
+ * in a report's. `platformTexts`: this turn's prompts that apps/api wrote (`PromptInput.synthetic`), such as a notice, or
+ * "run that call again". An answer the person gave on a card is one too: it continues work that already has its owner.
+ */
+export function withDispatchNote(messages: readonly AgentMessage[], platformTexts: ReadonlySet<string>): AgentMessage[] | null {
+  for (let at = messages.length - 1; at >= 0; at--) {
+    const message = messages[at]
+    if (message?.role !== 'user') return null
+    const content = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content
+    const words = content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+    if (promptOrigin(words) !== 'human' || platformTexts.has(words)) continue
+    return messages.with(at, { ...message, content: [...content, { type: 'text' as const, text: DISPATCH_TURN_NOTE }] })
+  }
+  return null
+}
+
+/** One line per agent: its name and what it is for. */
+function rosterLines(agents: readonly FrontAgent[], longest = DESCRIPTION_MAX): string[] {
+  return agents.map((agent, index) => {
+    const max = index < ROSTER_MAX ? longest : DESCRIPTION_MAX_PAST_ROSTER
+    const description = agent.description && agent.description.length > max ? `${agent.description.slice(0, max - 1)}…` : agent.description
+    return `- ${agent.name}${description ? `: ${description}` : ''}`
+  })
 }
 
 /** Read the roster from `GET /v1/projects/:id/detail`. Null on any failure; never throws. */

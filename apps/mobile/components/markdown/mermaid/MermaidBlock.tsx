@@ -3,10 +3,13 @@
  *
  * - While the fence is still streaming, and until the diagram has rendered,
  *   the block is the regular code block, so nothing jumps while text arrives.
- * - Once rendered, the SVG shows in a static WebView (no script, no scrolling,
- *   no touches) inside web's card: `bg-background`, 1px border, `rounded-lg`,
- *   200px minimum height. The WebView height comes from the SVG viewBox, so
- *   the row has its final height before the page loads.
+ * - Once rendered, pure SVG diagrams (without HTML `<foreignObject>` labels)
+ *   draw natively with `SvgXml` inside web's card (`bg-background`, 1px border,
+ *   `rounded-lg`, 200px minimum height), avoiding a full native WebView per
+ *   inline diagram. Diagrams with `<foreignObject>` (or an `SvgXml` parse error)
+ *   fall back to a static WebView (no script, no scrolling, no touches). The
+ *   row height comes from the SVG viewBox, so it has its final height before
+ *   the diagram paints.
  * - Tap opens the diagram full screen with pinch zoom. Long press, or the copy
  *   button, copies the source.
  * - A diagram Mermaid rejects (syntax error, unknown type, timeout) stays a
@@ -15,6 +18,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { memo, useCallback, useEffect, useState } from 'react';
 import { Pressable, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { SvgXml } from 'react-native-svg';
 import { WebView } from 'react-native-webview';
 
 import { Button } from '@/components/ui/button';
@@ -29,7 +33,12 @@ import { THEME, withAlpha } from '@/lib/utils/theme';
 import { CodeBlock } from '../code-block';
 import { CopyButton } from '../copy-button';
 import { markdownPalette } from '../markdown-theme';
-import { allowInlineDocumentLoad, displayHtml, mermaidDisplayHeight } from './mermaid-html';
+import {
+  allowInlineDocumentLoad,
+  displayHtml,
+  mermaidDisplayHeight,
+  type MermaidViewBox,
+} from './mermaid-html';
 import {
   mermaidRenderQueue,
   type MermaidDiagram,
@@ -40,6 +49,15 @@ import { MermaidRendererPortal } from './MermaidRendererHost';
 /** Web: `style={{ minHeight: '200px' }}` on the diagram card. */
 const CARD_MIN_HEIGHT = 200;
 const ORIGIN_WHITELIST = ['*'];
+const FOREIGN_OBJECT_TAG = /<foreignObject\b/i;
+
+/**
+ * Pure SVG diagrams (no HTML `<foreignObject>` labels) with valid viewBox
+ * dimensions render natively via `SvgXml` instead of mounting a full WebView.
+ */
+export function canRenderMermaidInlineSvg(svg: string, viewBox: MermaidViewBox): boolean {
+  return viewBox.width > 0 && viewBox.height > 0 && !FOREIGN_OBJECT_TAG.test(svg);
+}
 
 interface MermaidBlockProps {
   chart: string;
@@ -116,6 +134,11 @@ function MermaidDiagramCard({
   const background = (isDark ? THEME.dark : THEME.light).background;
   const [width, setWidth] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
+  const [svgError, setSvgError] = useState(false);
+
+  useEffect(() => {
+    setSvgError(false);
+  }, [diagram.svg]);
 
   const onLayout = useCallback((event: LayoutChangeEvent) => {
     setWidth(Math.round(event.nativeEvent.layout.width));
@@ -125,8 +148,12 @@ function MermaidDiagramCard({
     setFullscreen(true);
   }, []);
   const copy = useCallback(() => void copySource(chart), [chart]);
+  const onSvgError = useCallback(() => {
+    setSvgError(true);
+  }, []);
 
   const height = width > 0 ? mermaidDisplayHeight(diagram.viewBox, width) : 0;
+  const useInlineSvg = !svgError && canRenderMermaidInlineSvg(diagram.svg, diagram.viewBox);
 
   return (
     <>
@@ -149,25 +176,29 @@ function MermaidDiagramCard({
           overflow: 'hidden',
         }}>
         <View onLayout={onLayout} pointerEvents="none" style={{ height }}>
-          {width > 0 ? (
-            <WebView
-              source={{ html: displayHtml(diagram.svg) }}
-              originWhitelist={ORIGIN_WHITELIST}
-              onShouldStartLoadWithRequest={allowInlineDocumentLoad}
-              javaScriptEnabled={false}
-              scrollEnabled={false}
-              bounces={false}
-              overScrollMode="never"
-              showsVerticalScrollIndicator={false}
-              showsHorizontalScrollIndicator={false}
-              automaticallyAdjustContentInsets={false}
-              contentInsetAdjustmentBehavior="never"
-              // Android scales page text with the system font size; the height
-              // above assumes the SVG's own metrics.
-              textZoom={100}
-              cacheEnabled={false}
-              style={{ backgroundColor: 'transparent' }}
-            />
+          {width > 0 && height > 0 ? (
+            useInlineSvg ? (
+              <SvgXml xml={diagram.svg} width="100%" height={height} onError={onSvgError} />
+            ) : (
+              <WebView
+                source={{ html: displayHtml(diagram.svg) }}
+                originWhitelist={ORIGIN_WHITELIST}
+                onShouldStartLoadWithRequest={allowInlineDocumentLoad}
+                javaScriptEnabled={false}
+                scrollEnabled={false}
+                bounces={false}
+                overScrollMode="never"
+                showsVerticalScrollIndicator={false}
+                showsHorizontalScrollIndicator={false}
+                automaticallyAdjustContentInsets={false}
+                contentInsetAdjustmentBehavior="never"
+                // Android scales page text with the system font size; the height
+                // above assumes the SVG's own metrics.
+                textZoom={100}
+                cacheEnabled={false}
+                style={{ backgroundColor: 'transparent' }}
+              />
+            )
           ) : null}
         </View>
         <View

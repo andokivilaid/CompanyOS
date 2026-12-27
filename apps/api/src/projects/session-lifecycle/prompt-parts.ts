@@ -13,6 +13,7 @@
 
 import { isModelNativeAttachmentMime, parseSessionAttachmentRef, MAX_PROMPT_ATTACHMENT_FILES, PROMPT_PARTS_MAX_BYTES as SERIALIZED_PROMPT_PARTS_MAX_BYTES } from '@kortix/shared';
 import { parseStagedPromptDataUrl } from './prompt-attachment-materializer';
+import { checkUploadType, UPLOAD_SNIFF_BYTES, type UploadRejectionCode } from '../../shared/upload-type-policy';
 import type { PromptPartWire } from './store';
 import { isUuid } from '../../shared/validate';
 import { jsonbSafeValue } from '../../shared/jsonb-safe';
@@ -27,7 +28,8 @@ export const PROMPT_TEXT_PREVIEW_CHARS = 2000;
  */
 export const PROMPT_PARTS_MAX_BYTES = SERIALIZED_PROMPT_PARTS_MAX_BYTES;
 
-export type SanitizedPromptParts = { parts: PromptPartWire[] } | { error: string };
+/** `code` is set when the shared upload type policy refused a staged file (HTTP 415). */
+export type SanitizedPromptParts = { parts: PromptPartWire[] } | { error: string; code?: UploadRejectionCode };
 
 /** Repair-and-cap. Returns `{error}` instead of throwing so both HTTP callers
  *  can map it straight onto a 400. */
@@ -65,7 +67,8 @@ export function sanitizeInboxPromptParts(rawParts: unknown[]): SanitizedPromptPa
   }
   for (const part of parts as PromptPartWire[]) {
     const error = validateFilePart(part);
-    if (error) return { error };
+    if (typeof error === 'string') return { error };
+    if (error) return error;
   }
   let bytes = 0;
   for (const part of parts) {
@@ -79,7 +82,7 @@ export function sanitizeInboxPromptParts(rawParts: unknown[]): SanitizedPromptPa
   return { parts: parts as PromptPartWire[] };
 }
 
-function validateFilePart(part: PromptPartWire): string | null {
+function validateFilePart(part: PromptPartWire): string | { error: string; code: UploadRejectionCode } | null {
   if (part.type !== 'file') return null;
   if (part.attachment_id !== undefined) {
     if (!isUuid(part.attachment_id)) {
@@ -105,12 +108,15 @@ function validateFilePart(part: PromptPartWire): string | null {
   if (!staged) {
     return `file "${filename}" must be uploaded before it can be sent`;
   }
+  let bytes: Uint8Array;
   try {
-    parseStagedPromptDataUrl({ filename, mime, url });
+    bytes = parseStagedPromptDataUrl({ filename, mime, url }).bytes;
   } catch (error) {
     return error instanceof Error ? error.message : `file "${filename}" has malformed staged data`;
   }
-  return null;
+  // Staged bytes are an upload too: the shared upload type policy decides.
+  const typed = checkUploadType({ surface: 'chat_attachment', filename, mime, head: bytes.subarray(0, UPLOAD_SNIFF_BYTES) });
+  return typed.ok ? null : { error: typed.message, code: typed.code };
 }
 
 /** Flatten a prompt body to the plain text every pre-inbox reader still wants

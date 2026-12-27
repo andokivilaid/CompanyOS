@@ -1,0 +1,538 @@
+// The workspace's project folder in its Files (`PROJECT_FOLDER_DIR`, `/Project`;
+// Config Volume Plan P6.1): the files of its repository that are not config,
+// copied in by the project folder import
+// (projects/config-volume/project-folder-import.ts). Kortix owns its access,
+// and nobody gains access through it: a session or a person reads it only
+// when they may read those files today, and writes it only when they may land
+// the same change on the default branch without a person today.
+//
+// - A session mounts it (one mount slot, right after its person's own folder)
+//   while the flag `config_volume` resolves on and the import made the folder
+//   (project metadata `project_folder`), at `sessionProjectFolderLevel`: the
+//   lowest level of the session's live credentials (each provisioning mints one):
+//     write: its token's actor holds `project.file.write` (the folder holds
+//       the workspace's files, which every file route gates on it), it may push
+//       its own branch, and its change lands on the default
+//       branch without a person: it opens and merges its own change request
+//       (its base is the default branch, and its actor and its agent grant
+//       hold `project.gitops.push` and `project.gitops.merge`: the change
+//       request create and merge routes), or the ref policy takes its push of
+//       the default branch (git-proxy/ref-policy.ts);
+//     read: the file routes serve its repository reads: it has repository
+//       access, an active unrevoked unexpired token, a launcher still in the
+//       account, and its token's actor holds `project.file.read`;
+//     otherwise: no mount.
+//   A session-bound credential reaches it through the Drive API at that same
+//   level, never by its person's rights or the admin rule.
+// - A person sees it through a grant computed per request, never stored:
+//   `read` with `project.file.read`, `write` with `project.file.write` and
+//   `project.gitops.push` (what `PUT /workspaces/:id/files/content` asks).
+//   The admin rule (folders.ts) stops at the live folder.
+// - While Kortix owns it (`projectFolderOwned`: made, or the flag on), no
+//   grant names it: `PUT /drives/:id/access` refuses it and every path in it,
+//   `GET` answers `grantable: false`, a move carries no stored grant into it,
+//   and `/Project`, `/Project/Memory` and `/Project/Apps` are never deleted,
+//   moved or renamed (their content follows the rules above).
+// - Once the import made it, a grant anyone made on a path in it (any
+//   `source` but `system`) counts for nothing in every reader, whoever it
+//   names: an agent, a person or a team (folders.ts `grantCounts`). The
+//   readers: the mount plan, the Drive routes, search, artifacts and memory.
+//   The row stays stored, and `GET /drives/:id/access` still lists it.
+//
+// It does not need `shared_drives`: the folder mounts by path, not by grant.
+// With the flag off, the mount plan reads the project row once, as it did for
+// `shared_drives` alone, and a Drive route reads it only for a path in the folder.
+//
+// With `path_access` on (Drive-style Access Plan decision AD98), the rules
+// above are replaced: `/Project` is a Files folder like any other, with a
+// base level Kortix computes per request.
+// - Stored grants count there (folders.ts `grantCounts`): a share with a
+//   person, a team or an agent at read, write or manage, and the "Can list"
+//   general row; the highest level wins. `PUT /drives/:id/access` takes a
+//   path in it from a caller with manage there, never from a session (AD57).
+// - The admin rule of Files (`project.write`: owners and admins) reaches it:
+//   they manage it, so they share it.
+// - A person's base is the computed grant above (unchanged); a share raises it.
+// - A session's base needs no repository access (M1 gives no session the
+//   repository) and follows the kind of each live credential
+//   (`sessionProjectFolderLevels`, the lowest credential decides):
+//     an agent (`configPrincipalKind` `agent`): `read` with `project.file.read`,
+//       else none. Workspace memory (`/Project/Memory`, where sessions write it
+//       through the mount) is `write` when its actor also holds
+//       `project.file.write` and `project.gitops.push`, the rule a person has.
+//       Every other write comes from a share with the agent: it mounts as its
+//       own read-write folder inside the read-only `/Project` mount.
+//     a session that acts as its person (`borrowed`: My Kortix, a session of a
+//       workspace with no agents): the person rule over its actor's rights.
+//
+// With `config_one_tree` on (One Tree Plan P3 and P7) there is no project
+// folder. The repository's files are on the config volume, and workspace
+// memory is the Files folder `/Memory` ({@link workspaceFolderOf}).
+// - `/Memory` takes the place of `/Project/Memory`, with the same rule: the
+//   computed base above (a person's, a session's `memory` level) plus stored
+//   grants and the admin rule.
+// - `/Project` reaches nobody (`FolderSubject.oneTree`): not listed, not
+//   mounted, 404 for every path in it, whatever grant is stored there. What
+//   the switch copied from it stays in storage as a backup.
+
+import { type AgentGrant, accountTokens, projectSessions, readStoredAgentGrant } from '@kortix/db';
+import { PROJECT_FOLDER_APPS_DIR, PROJECT_FOLDER_DIR, PROJECT_FOLDER_MEMORY_DIR, WORKSPACE_MEMORY_FOLDER_DIR } from '@kortix/shared';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import { resolveFeatureFlag } from '../feature-flags/registry';
+import { PROJECT_ACTIONS } from '../iam/actions';
+import { type Actor, actorForToken } from '../iam/actor';
+import { agentListAllows } from '../iam/agent-scope';
+import { authorize } from '../iam/authorize';
+import { accountMemberRow } from '../iam/membership-read';
+import { configPrincipalKind, projectFolderLevelOf, sessionProjectFolderLevelsOf } from '../iam/path-access';
+import { db } from '../shared/db';
+import { metadataMerge, projectsView, updateProjectRows } from '../workspaces/rows';
+import { type FolderGrant, type FolderLevel, pathWithinFolder } from './folders';
+
+export { PROJECT_FOLDER_DIR };
+
+/** The project metadata key the import writes before its first file: Kortix made `/Project` and owns it. */
+export const PROJECT_FOLDER_METADATA_KEY = 'project_folder';
+
+/**
+ * Record that the import made the project folder, before its first write:
+ * `{ made_at, git_sha }` under {@link PROJECT_FOLDER_METADATA_KEY}, in one
+ * statement that keeps every other key. A later import keeps the first record.
+ */
+export async function markProjectFolderMade(projectId: string, gitSha: string): Promise<void> {
+  await updateProjectRows(and(eq(projectsView.projectId, projectId), sql`${projectsView.metadata} -> ${PROJECT_FOLDER_METADATA_KEY} is null`), {
+    metadata: metadataMerge({ [PROJECT_FOLDER_METADATA_KEY]: { made_at: new Date().toISOString(), git_sha: gitSha } }),
+  });
+}
+
+/**
+ * How far the copy of the repository into the project folder got.
+ * `copied`: the commit the folder was last equal to, or the first one its copy started from.
+ * `copying`: the commits a copy started from and did not finish; empty: the folder is complete.
+ */
+export interface ProjectFolderCopy {
+  copied: string;
+  copying: string[];
+}
+
+/** {@link ProjectFolderCopy} of a project's metadata; null while Kortix never made the folder. */
+export function projectFolderCopyOf(metadata: unknown): ProjectFolderCopy | null {
+  if (!projectFolderMade(metadata)) return null;
+  const made = (metadata as Record<string, Record<string, unknown>>)[PROJECT_FOLDER_METADATA_KEY]!;
+  const copying = Array.isArray(made.copying) ? made.copying.filter((sha): sha is string => typeof sha === 'string') : [];
+  return { copied: typeof made.git_sha === 'string' ? made.git_sha : '', copying };
+}
+
+/**
+ * A copy of the repository at `gitSha` into the project folder starts: written
+ * before its first file, so a copy that stops half way is never taken for a
+ * whole one. The commits of earlier unfinished copies stay named: their files
+ * are git's, not a person's.
+ */
+export async function startProjectFolderCopy(projectId: string, gitSha: string): Promise<void> {
+  const key = sql`${PROJECT_FOLDER_METADATA_KEY}::text`;
+  const made = sql`coalesce(${projectsView.metadata} -> ${key}, ${JSON.stringify({ made_at: new Date().toISOString(), git_sha: gitSha })}::jsonb)`;
+  await updateProjectRows(eq(projectsView.projectId, projectId), {
+    metadata: sql`coalesce(${projectsView.metadata}, '{}'::jsonb) || jsonb_build_object(${key}, ${made} || jsonb_build_object('copying', (coalesce(${made} -> 'copying', '[]'::jsonb) - ${gitSha}::text) || to_jsonb(${gitSha}::text)))`,
+  });
+}
+
+/** The copy is whole. `gitSha`: the commit the folder now equals; null: a copy that left other bytes in place, so the record of the commit stays. */
+export async function finishProjectFolderCopy(projectId: string, gitSha: string | null): Promise<void> {
+  const key = sql`${PROJECT_FOLDER_METADATA_KEY}::text`;
+  const done = sql`(${projectsView.metadata} -> ${key}) - 'copying'`;
+  await updateProjectRows(and(eq(projectsView.projectId, projectId), sql`${projectsView.metadata} -> ${key} is not null`), {
+    metadata: sql`${projectsView.metadata} || jsonb_build_object(${key}, ${gitSha === null ? done : sql`${done} || jsonb_build_object('git_sha', ${gitSha}::text)`})`,
+  });
+}
+
+/**
+ * Where the project folder sorts in a session's mount plan: after the
+ * person's own folder (always first), before the folders granted to the
+ * agent and the thread's folder (0) and the person's own grants (2).
+ */
+export const PROJECT_FOLDER_MOUNT_PRIORITY = -1;
+
+/** The folders that hold the project folder together: never deleted, moved or renamed while Kortix owns it. */
+export const PROJECT_FOLDER_STRUCTURE: readonly string[] = [
+  PROJECT_FOLDER_DIR,
+  `${PROJECT_FOLDER_DIR}/${PROJECT_FOLDER_MEMORY_DIR}`,
+  `${PROJECT_FOLDER_DIR}/${PROJECT_FOLDER_APPS_DIR}`,
+];
+
+/** The Files folder the project folder rule is about: `/Project`, or with one tree `/Memory`. */
+export interface WorkspaceFolder {
+  /** The folder a session mounts by the rule. */
+  dir: string;
+  /** Workspace memory: `dir` itself with one tree. */
+  memory: string;
+  /** Never deleted, moved or renamed. */
+  structure: readonly string[];
+}
+
+const PROJECT_FOLDER: WorkspaceFolder = { dir: PROJECT_FOLDER_DIR, memory: `${PROJECT_FOLDER_DIR}/${PROJECT_FOLDER_MEMORY_DIR}`, structure: PROJECT_FOLDER_STRUCTURE };
+const MEMORY_FOLDER: WorkspaceFolder = { dir: WORKSPACE_MEMORY_FOLDER_DIR, memory: WORKSPACE_MEMORY_FOLDER_DIR, structure: [WORKSPACE_MEMORY_FOLDER_DIR] };
+
+/** {@link WorkspaceFolder} of a project: the one place that names `/Memory` for `config_one_tree`. */
+export const workspaceFolderOf = (state: { oneTree?: boolean }): WorkspaceFolder => (state.oneTree ? MEMORY_FOLDER : PROJECT_FOLDER);
+
+/** The import made the folder: the metadata names when. */
+export function projectFolderMade(metadata: unknown): boolean {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
+  const value = (metadata as Record<string, unknown>)[PROJECT_FOLDER_METADATA_KEY];
+  return !!value && typeof value === 'object' && typeof (value as Record<string, unknown>).made_at === 'string';
+}
+
+/** What a project's Files depend on in its row: the two flags, and whether Kortix made the project folder. */
+export interface ProjectDriveState {
+  /** `shared_drives` resolves on: folders mount through grants to the session's agent. */
+  sharedDrives: boolean;
+  /** `config_volume` resolves on. */
+  configVolume: boolean;
+  /** The import made `/Project` (it may be empty). */
+  projectFolderMade: boolean;
+  /** `kortix_v2_ux` resolves on: primary agents have their own folder (`/Agents/<agent>`, drives/agent-folder.ts). */
+  kortixBot: boolean;
+  /**
+   * `path_access` resolves on (it needs `config_volume`): a share with a
+   * person or a team made on or after 2026-11-03 counts for them, never for
+   * their sessions (drives/service.ts `listFolderGrants`, Drive-style Access
+   * Plan A2.6), and a grant made in `/Project` counts (A2.7).
+   */
+  pathAccess: boolean;
+  /**
+   * `config_one_tree` resolves on (it needs `path_access`): `/Project` reaches
+   * nobody, and workspace memory is `/Memory` ({@link workspaceFolderOf}).
+   */
+  oneTree: boolean;
+}
+
+/** {@link workspaceFolderOf} is live: the flag resolves on and the import made it. With one tree `/Memory` needs no import. */
+export const projectFolderLive = (state: ProjectDriveState): boolean => state.configVolume && (state.projectFolderMade || state.oneTree);
+
+/** Kortix owns the project folder's access: the import made it, or the flag is on (an import may make it any time). */
+export const projectFolderOwned = (state: ProjectDriveState): boolean => state.projectFolderMade || state.configVolume;
+
+/**
+ * The project row's drive facts, in ONE statement: the same one
+ * `projectFeatureFlagEnabled` runs for one flag, so a mount plan with the
+ * flag off runs exactly the SQL it ran before the project folder existed.
+ * Unknown project: everything off.
+ */
+export async function projectDriveState(projectId: string): Promise<ProjectDriveState> {
+  const [row] = await db.select({ metadata: projectsView.metadata }).from(projectsView).where(eq(projectsView.projectId, projectId)).limit(1);
+  if (!row) return { sharedDrives: false, configVolume: false, projectFolderMade: false, kortixBot: false, pathAccess: false, oneTree: false };
+  return driveStateOf(row.metadata);
+}
+
+/** The drive facts of a project row's metadata, read already ({@link projectDriveState}). */
+export function driveStateOf(metadata: unknown): ProjectDriveState {
+  return {
+    sharedDrives: resolveFeatureFlag(metadata, 'shared_drives'),
+    configVolume: resolveFeatureFlag(metadata, 'config_volume'),
+    projectFolderMade: projectFolderMade(metadata),
+    kortixBot: resolveFeatureFlag(metadata, 'kortix_v2_ux'),
+    pathAccess: resolveFeatureFlag(metadata, 'path_access'),
+    oneTree: resolveFeatureFlag(metadata, 'config_one_tree'),
+  };
+}
+
+/**
+ * What a session that does not mount the live project folder is told, in
+ * /drives/README.md and in each turn's memory list: without it, an agent takes
+ * the stale repository `memory/` for workspace memory (kortix-memory `<where>`).
+ */
+export const PROJECT_FOLDER_UNMOUNTED_NOTE = `This workspace’s memory is in its project folder (${PROJECT_FOLDER_DIR}/${PROJECT_FOLDER_MEMORY_DIR}), which this session does not mount. Do not use the repository memory/ for workspace memory: nobody reads it any more.`;
+
+/** {@link PROJECT_FOLDER_UNMOUNTED_NOTE} with one tree: workspace memory is `/Memory`. */
+const MEMORY_FOLDER_UNMOUNTED_NOTE = `This workspace’s memory is in its Files folder ${WORKSPACE_MEMORY_FOLDER_DIR}, which this session does not mount. Do not use the repository memory/ for workspace memory: nobody reads it any more.`;
+
+/** What a session that does not mount the live {@link workspaceFolderOf} is told. */
+export const unmountedNoteOf = (state: { oneTree?: boolean }): string => (state.oneTree ? MEMORY_FOLDER_UNMOUNTED_NOTE : PROJECT_FOLDER_UNMOUNTED_NOTE);
+
+/**
+ * `path` is in the project folder and Kortix owns it now. A path outside the
+ * folder answers without a query; one in it reads the project row once.
+ */
+export async function projectFolderOwnsPath(projectId: string, path: string): Promise<boolean> {
+  return pathWithinFolder(path, PROJECT_FOLDER_DIR) && projectFolderOwned(await projectDriveState(projectId));
+}
+
+/** The session row facts the level reads: who started it and how, and its stored repository access. */
+export interface SessionFolderFacts {
+  createdBy: string | null;
+  origin: string;
+  metadata: unknown;
+}
+
+/** One live token of the session: active and unrevoked, as the Git proxy reads a sandbox token's row, and unexpired. */
+interface SessionToken {
+  userId: string;
+  tokenId: string;
+  /** `readStoredAgentGrant` of the row: null is an ungoverned agent. */
+  agentGrant: AgentGrant | null;
+}
+
+/**
+ * Every credential that acts as the session today: each provisioning mints a
+ * token and the older ones stay live until the session is deleted
+ * (`revokeSessionConnectorTokens`), and the Git proxy authorizes a sandbox
+ * key by whichever row it reads first. One token per credential: tokens with
+ * the same person, service account and grant authorize alike. An expired
+ * token counts for nothing (`validateAccountToken` refuses it), so it fails
+ * closed although session tokens are minted without an expiry.
+ */
+async function activeSessionTokens(accountId: string, sessionId: string): Promise<SessionToken[]> {
+  const rows = await db
+    .select({ userId: accountTokens.userId, tokenId: accountTokens.tokenId, agentGrant: accountTokens.agentGrant, serviceAccountId: accountTokens.serviceAccountId })
+    .from(accountTokens)
+    .where(and(eq(accountTokens.sessionId, sessionId), or(isNull(accountTokens.expiresAt), gt(accountTokens.expiresAt, sql`now()`)), eq(accountTokens.accountId, accountId), eq(accountTokens.status, 'active'), isNull(accountTokens.revokedAt)));
+  const credentials = new Map<string, SessionToken>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.userId, row.serviceAccountId, row.agentGrant]);
+    if (!credentials.has(key)) credentials.set(key, { userId: row.userId, tokenId: row.tokenId, agentGrant: readStoredAgentGrant(row.agentGrant) });
+  }
+  return [...credentials.values()];
+}
+
+/** A session a person started (`origin` `user`) keeps nothing once that person left the account. */
+async function launcherStillInAccount(accountId: string, session: SessionFolderFacts): Promise<boolean> {
+  if (session.origin !== 'user' || !session.createdBy) return true;
+  return (await accountMemberRow(accountId, session.createdBy)).length > 0;
+}
+
+const allowed = async (actor: Actor, action: string, projectId: string) => (await authorize(actor, action, { type: 'project', id: projectId })).allowed;
+
+/** Any commit id: the ref policy reads a push by its ref and whether it creates or deletes, never by its commits. */
+const SOME_COMMIT = '1'.repeat(40);
+
+type SessionRef = { accountId: string; projectId: string; sessionId: string };
+/** A governed session's token: rule 1 needs a grant that is not null. */
+type GrantedToken = SessionToken & { agentGrant: AgentGrant };
+/** `baseRef`: the branch the session started from, which its change request targets. */
+type SessionBranches = { branch: string; defaultBranch: string; baseRef: string };
+
+/** The session's branch and base and the project's default branch, in one statement; null without a branch or a default branch. */
+async function sessionBranches(input: SessionRef): Promise<SessionBranches | null> {
+  const [row] = await db
+    .select({ branch: projectSessions.branchName, baseRef: projectSessions.baseRef, defaultBranch: projectsView.defaultBranch })
+    .from(projectSessions)
+    .innerJoin(projectsView, eq(projectsView.projectId, projectSessions.projectId))
+    .where(and(eq(projectSessions.sessionId, input.sessionId), eq(projectSessions.projectId, input.projectId), eq(projectSessions.accountId, input.accountId)))
+    .limit(1);
+  return row?.branch && row.defaultBranch ? { branch: row.branch, defaultBranch: row.defaultBranch, baseRef: row.baseRef } : null;
+}
+
+/**
+ * Would the Git proxy take this session's push to its own branch today? Its
+ * checks for a session token (`authorizeGitProxy`, projects/lib/git.ts): the
+ * stored repository access and an active unrevoked token (the caller checked
+ * both), a branch, and the token's actor holding `project.gitops.read`. The
+ * ref policy takes a push to the session's own branch from any session.
+ */
+async function sessionMayPushOwnBranch(branches: { branch: string } | null, actor: Actor, projectId: string): Promise<boolean> {
+  return !!branches?.branch && (await allowed(actor, PROJECT_ACTIONS.PROJECT_GITOPS_READ, projectId));
+}
+
+/**
+ * The self-merge path: the session opens its change request, then merges it.
+ * - Open (`POST /workspaces/:id/change-requests`): the request targets the
+ *   session's base, which a session cannot retarget (`resolveChangeRequestBase`,
+ *   `CR_BASE_NOT_SESSION_BASE`), so it lands on the default branch only from a
+ *   session started there. The agent rule gate decides the request first
+ *   (iam/kortix-rules.ts: the agent's list or rule set, the project's
+ *   `kortix.` rules, the session's trust); then the route asks the token's
+ *   actor for `project.gitops.push`: `authorize` gives a token that acts as a
+ *   super-admin launcher every action, whatever its grant names.
+ * - Merge (`POST …/change-requests/:crId/merge`): the gate decides it the
+ *   same way; the route loads the project for `project.read`, asks the actor
+ *   for `project.gitops.merge`, and refuses a session's own request unless
+ *   its agent grant names that action (`refusesSelfMerge`,
+ *   `CR_SELF_MERGE_REFUSED`).
+ * A request the gate would hold for a person (Ask) or refuse (Block) does
+ * not land without a person, so either one keeps the folder read-only.
+ */
+async function selfMergeLands(input: SessionRef, token: GrantedToken, actor: Actor, branches: SessionBranches): Promise<boolean> {
+  // Loaded here: the projects surface must not load with the drive service.
+  const { refusesSelfMerge, resolveChangeRequestBase } = await import('../projects/surface');
+  const base = resolveChangeRequestBase({ requested: null, sessionBase: branches.baseRef, projectDefault: branches.defaultBranch, actorIsSession: true });
+  if (!base.ok || base.baseRef !== branches.defaultBranch) return false;
+  if (!(await allowed(actor, PROJECT_ACTIONS.PROJECT_GITOPS_PUSH, input.projectId))) return false;
+  const hasExplicitMergeGrant = agentListAllows(token.agentGrant, PROJECT_ACTIONS.PROJECT_GITOPS_MERGE);
+  if (refusesSelfMerge({ actingSessionId: input.sessionId, originSessionId: input.sessionId, hasExplicitMergeGrant })) return false;
+  if (!(await allowed(actor, PROJECT_ACTIONS.PROJECT_READ, input.projectId)) || !(await allowed(actor, PROJECT_ACTIONS.PROJECT_GITOPS_MERGE, input.projectId))) return false;
+  // Last: the rules read the project's rules and the session's trust from the database.
+  const { CHANGE_REQUEST_MERGE, CHANGE_REQUEST_OPEN, agentOperationRunsAhead } = await import('../iam/agent-rules-ahead');
+  for (const operation of [CHANGE_REQUEST_OPEN, CHANGE_REQUEST_MERGE]) {
+    if (!(await agentOperationRunsAhead({ projectId: input.projectId, sessionId: input.sessionId, grant: token.agentGrant, operation }))) return false;
+  }
+  return true;
+}
+
+/**
+ * The direct path: the Git proxy takes the session's push of the default
+ * branch. Every scope the ref policy names for it (`project.gitops.ref.any`
+ * and each `MANIFEST_WRITE_ACTIONS`) is held (`denialsAfterScopes`), and a
+ * governed agent holds every grant it could write (`sessionMayBypassGrantReview`).
+ */
+async function defaultBranchPushLands(input: SessionRef, branches: { branch: string; defaultBranch: string }, token: GrantedToken): Promise<boolean> {
+  // Loaded here: the Git proxy does not load with the drive service.
+  const [{ evaluateRefUpdates }, { denialsAfterScopes, sessionMayBypassGrantReview }] = await Promise.all([import('../git-proxy/ref-policy'), import('../git-proxy/ref-scopes')]);
+  const principal = { kind: 'session' as const, sessionId: input.sessionId, branch: branches.branch, userId: token.userId, tokenId: token.tokenId };
+  const caller = { agentGrant: token.agentGrant, ctx: {} };
+  const project = { projectId: input.projectId, accountId: input.accountId };
+  const push = { ref: `refs/heads/${branches.defaultBranch}`, oldSha: SOME_COMMIT, newSha: SOME_COMMIT };
+  const standing = await denialsAfterScopes(caller, principal, project, evaluateRefUpdates(principal, { defaultBranch: branches.defaultBranch }, [push]));
+  return standing.length === 0 && (await sessionMayBypassGrantReview(caller, principal, project));
+}
+
+/**
+ * Rule 1: the session may push its own branch today, and its change lands on
+ * the default branch without a person today: by a self-merge or by a push of
+ * the default branch. Asked only for a grant that is not null: both paths
+ * refuse a null grant (`refusesSelfMerge`, `principalHoldsRefScope`). No code
+ * reads `change_request_automerge` on this base, so the auto-merge of a
+ * change request is no path yet.
+ */
+async function sessionWritesDefaultBranch(input: SessionRef, token: GrantedToken, actor: Actor, branches: SessionBranches | null): Promise<boolean> {
+  if (!branches || !(await sessionMayPushOwnBranch(branches, actor, input.projectId))) return false;
+  return (await selfMergeLands(input, token, actor, branches)) || (await defaultBranchPushLands(input, branches, token));
+}
+
+/** Rules 1 and 2 for one credential of the session; null is rule 3. */
+async function credentialLevel(input: SessionRef, token: SessionToken, branches: () => Promise<SessionBranches | null>): Promise<'write' | 'read' | null> {
+  const actor = await actorForToken(token.userId, input.accountId, token.tokenId);
+  const { agentGrant } = token;
+  // Rule 1: write. The folder holds the workspace's files: writing it needs the file write right, as every file route asks.
+  if (agentGrant && (await allowed(actor, PROJECT_ACTIONS.PROJECT_FILE_WRITE, input.projectId)) && (await sessionWritesDefaultBranch(input, { ...token, agentGrant }, actor, await branches()))) return 'write';
+  // Rule 2: read, by the file routes' live check.
+  return (await allowed(actor, PROJECT_ACTIONS.PROJECT_FILE_READ, input.projectId)) ? 'read' : null;
+}
+
+/**
+ * The level a session mounts the project folder at, or null: not mounted
+ * (the module comment holds the rule). Every credential that acts as the
+ * session must reach it, so the lowest one decides: a colleague's token never
+ * lifts another's, and the Git proxy takes the push whichever token it reads.
+ * The caller checked {@link projectFolderLive}. `session.metadata` holds the
+ * stored repository access, decided by the rule of
+ * projects/lib/session-repository-access.ts and decided again at that rule's
+ * points (a refusing gate, a config-release request, a new box), each of which
+ * re-plans the box (`followRepositoryAccess`). Rule 1 reads each token's
+ * stored agent grant: every rewrite of it re-plans the box the same way, and
+ * the prompt or gateway call that rewrote it waits
+ * (projects/lib/session-token-grant.ts `remintSessionAgentGrant`). So does a
+ * turn that hands the tokens to another person (projects/lib/on-behalf-of.ts
+ * `bindSessionTurnIdentity`). A change that can only lower the level (an IAM
+ * record, a token that joins the session, the workspace's shape) re-plans the
+ * boxes it reaches with `followAccessChange`. A move of the project's default
+ * branch queues the boxes that hold the folder writable for the drive worker
+ * (drives/service.ts `queueProjectFolderRecheck`). One pass at a time changes
+ * a box (the box's mount lease, drives/service.ts).
+ */
+async function sessionProjectFolderLevel(input: {
+  accountId: string;
+  projectId: string;
+  sessionId: string;
+  session: SessionFolderFacts;
+}): Promise<FolderLevel | null> {
+  // Loaded here: the projects surface must not load with the drive service.
+  const { repositoryAccessFromSessionMetadata } = await import('../projects/surface');
+  if (!repositoryAccessFromSessionMetadata(input.session.metadata)) return null;
+  const [tokens, launcherIn] = await Promise.all([activeSessionTokens(input.accountId, input.sessionId), launcherStillInAccount(input.accountId, input.session)]);
+  if (!tokens.length || !launcherIn) return null;
+  let branches: Promise<SessionBranches | null> | undefined;
+  const branchesOnce = () => (branches ??= sessionBranches(input));
+  const levels = await Promise.all(tokens.map((token) => credentialLevel(input, token, branchesOnce)));
+  if (levels.includes(null)) return null;
+  return levels.includes('read') ? 'read' : 'write';
+}
+
+/** Workspace memory in the project folder (`/Project/Memory`, memory/layers.ts). */
+export const PROJECT_FOLDER_MEMORY_PATH = PROJECT_FOLDER.memory;
+
+/** What the project folder rule gives one session: a level on `/Project`, and one on `/Project/Memory`. */
+export interface ProjectFolderLevels {
+  /** `/Project` and everything in it. */
+  base: FolderLevel;
+  /** `/Project/Memory` and everything in it: never below `base`. */
+  memory: FolderLevel;
+}
+
+/**
+ * The levels a session mounts the project folder at, or null: not mounted.
+ * The caller checked {@link projectFolderLive}. With `path_access` off it is
+ * {@link sessionProjectFolderLevel} on the whole folder. With it on (AD98),
+ * every live credential of the session must reach the folder and the lowest
+ * decides, as there, but no repository access is asked (M1 gives no session
+ * the repository) and the level follows the credential's kind
+ * ({@link credentialLevels}). A grant stored in the folder is not read here:
+ * the mount plan adds the shares that reach the session's agent.
+ */
+export async function sessionProjectFolderLevels(input: {
+  accountId: string;
+  projectId: string;
+  sessionId: string;
+  session: SessionFolderFacts;
+  /** `path_access` resolves on for the project. */
+  pathAccess: boolean;
+}): Promise<ProjectFolderLevels | null> {
+  if (!input.pathAccess) {
+    const level = await sessionProjectFolderLevel(input);
+    return level ? { base: level, memory: level } : null;
+  }
+  const [tokens, launcherIn] = await Promise.all([activeSessionTokens(input.accountId, input.sessionId), launcherStillInAccount(input.accountId, input.session)]);
+  if (!tokens.length || !launcherIn) return null;
+  const levels = await Promise.all(tokens.map((token) => credentialLevels(input, token)));
+  const reached = levels.filter((l): l is ProjectFolderLevels => l !== null);
+  if (reached.length < levels.length) return null;
+  const lowest = (pick: (l: ProjectFolderLevels) => FolderLevel): FolderLevel => (reached.some((l) => pick(l) === 'read') ? 'read' : 'write');
+  return { base: lowest((l) => l.base), memory: lowest((l) => l.memory) };
+}
+
+/**
+ * One credential's levels with `path_access` on (AD98), from its kind and the
+ * project actions its actor holds now, decided by
+ * `sessionProjectFolderLevelsOf` (iam/path-access.ts): a credential that acts
+ * as its person (`borrowed`) gets its person's level; an agent reads with
+ * `project.file.read` and writes workspace memory by the person rule.
+ */
+async function credentialLevels(input: SessionRef, token: SessionToken): Promise<ProjectFolderLevels | null> {
+  const actor = await actorForToken(token.userId, input.accountId, token.tokenId);
+  const kind = configPrincipalKind(actor.credential, { sessionId: input.sessionId, agentGrant: token.agentGrant });
+  return sessionProjectFolderLevelsOf(kind, await projectFolderRightsHeld((action) => allowed(actor, action, input.projectId)));
+}
+
+/** The project actions a person's project folder grant follows (`PUT files/content` asks the last two). */
+export type ProjectFolderRight = typeof PROJECT_ACTIONS.PROJECT_FILE_READ | typeof PROJECT_ACTIONS.PROJECT_FILE_WRITE | typeof PROJECT_ACTIONS.PROJECT_GITOPS_PUSH;
+
+/** The three rights the project folder follows, asked at once. iam/path-access.ts decides the level from them. */
+async function projectFolderRightsHeld(may: (action: ProjectFolderRight) => Promise<boolean>): Promise<{ read: boolean; write: boolean; push: boolean }> {
+  const [read, write, push] = await Promise.all([
+    may(PROJECT_ACTIONS.PROJECT_FILE_READ),
+    may(PROJECT_ACTIONS.PROJECT_FILE_WRITE),
+    may(PROJECT_ACTIONS.PROJECT_GITOPS_PUSH),
+  ]);
+  return { read, write, push };
+}
+
+/** A person's level on the project folder, decided by `projectFolderLevelOf` (iam/path-access.ts). */
+export async function personProjectFolderLevel(may: (action: ProjectFolderRight) => Promise<boolean>): Promise<FolderLevel | null> {
+  return projectFolderLevelOf(await projectFolderRightsHeld(may));
+}
+
+/** The grant Kortix computes for one request and never stores (the Spaces pattern of `driveSubjectFor`): on `/Project`, or on a folder in it. */
+export function projectFolderGrant(userId: string, level: FolderLevel, path: string = PROJECT_FOLDER_DIR): FolderGrant {
+  return { path, level, principalType: 'user', principalId: userId, source: 'system' };
+}
+
+/**
+ * The grants Kortix computes for a session-bound credential at `levels`:
+ * `/Project`, and `/Project/Memory` where its level is higher. With one tree,
+ * `/Memory` at the memory level.
+ */
+export function projectFolderGrants(userId: string, levels: ProjectFolderLevels, folder: WorkspaceFolder = PROJECT_FOLDER): FolderGrant[] {
+  if (folder.dir === folder.memory) return [projectFolderGrant(userId, levels.memory, folder.dir)];
+  const base = projectFolderGrant(userId, levels.base, folder.dir);
+  return levels.memory === levels.base ? [base] : [base, projectFolderGrant(userId, levels.memory, folder.memory)];
+}

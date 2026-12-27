@@ -191,7 +191,6 @@ describe('scoped selector and toggle matrix', () => {
   test('every list inherits, toggles from inherited state, and preserves its stored reference', () => {
     const facets = [
       [selectStatusFilters, 'toggleStatusFilter', 'failed'],
-      [selectSourceFilters, 'toggleSourceFilter', 'slack'],
       [selectOwnerFilters, 'toggleOwnerFilter', 'owner-1'],
       [selectAccessFilters, 'toggleAccessFilter', 'private'],
       [selectLabelFilters, 'toggleLabelFilter', 'bug'],
@@ -205,6 +204,39 @@ describe('scoped selector and toggle matrix', () => {
       expect(read(selector(P, 'page'))).toBe(read(selector(P, 'page')));
       expect(read(selector(P, 'page'))).toEqual([]);
       expect(read(selector(P, 'sidebar'))).toEqual([value]);
+    }
+  });
+});
+
+
+describe('sidebar source choices stay out of All sessions', () => {
+  test('page and space never inherit source filters, and each toggle starts from its own state', () => {
+    const state = useSessionFilterStore.getState();
+    state.toggleSourceFilter(P, 'slack');
+    expect(read(selectSourceFilters(P))).toEqual(['slack']);
+    expect(read(selectSourceFilters(P, 'page'))).toEqual([]);
+    expect(read(selectSourceFilters(P, 'space'))).toEqual([]);
+    state.toggleSourceFilter(P, 'email', 'page');
+    expect(read(selectSourceFilters(P, 'page'))).toEqual(['email']);
+    state.resetFilters(P);
+    expect(read(selectSourceFilters(P))).toEqual([]);
+    expect(read(selectSourceFilters(P, 'page'))).toEqual(['email']);
+  });
+
+  test('persisted sidebar opt-in survives rehydration and Reset returns to hidden', async () => {
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { localStorage } });
+    try {
+      useSessionFilterStore.getState().toggleSourceFilter(P, 'slack');
+      const serialized = localStorage.getItem('kortix.project-session-view');
+      expect(serialized).toContain('slack');
+      await useSessionFilterStore.persist.rehydrate();
+      expect(read(selectSourceFilters(P))).toEqual(['slack']);
+      useSessionFilterStore.getState().resetFilters(P);
+      expect(read(selectSourceFilters(P))).toEqual([]);
+    } finally {
+      if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+      else Reflect.deleteProperty(globalThis, 'window');
     }
   });
 });

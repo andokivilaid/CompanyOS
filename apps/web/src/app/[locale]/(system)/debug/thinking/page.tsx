@@ -8,8 +8,8 @@ import { SessionBusyIndicator } from '@kortix/ui/session';
 /**
  * /debug/thinking
  *
- * Visual harness for `SessionBusyIndicator` — default "Thinking", ambient
- * rotation, locked statusText, retry, and elapsed. One component, every mode.
+ * Visual harness for `SessionBusyIndicator` — default "Thinking", statusText,
+ * retry, and elapsed. One component, every mode.
  *
  * Not linked from anywhere — just hit /debug/thinking.
  */
@@ -44,7 +44,6 @@ export default function DebugThinkingPage() {
         <h1 className="text-foreground text-xl font-medium">
           {tI18nComplete.raw('textb3c2db8d96e6')}
         </h1>
-        <p className="text-muted-foreground text-sm">{tI18nComplete.raw('text5782690044e2')}</p>
       </header>
 
       <section className="space-y-5">
@@ -59,33 +58,16 @@ export default function DebugThinkingPage() {
           <SessionBusyIndicator />
         </Row>
 
-        <Row
-          label={tI18nComplete.raw('text31d18c0defdc')}
-          hint={tI18nComplete.raw('text070fdf5c95ab')}
-        >
-          <SessionBusyIndicator ambient />
-        </Row>
-
-        <Row
-          label={tI18nComplete.raw('text3a75b0a948e2')}
-          hint={tI18nComplete.raw('textc24df1950343')}
-        >
+        <Row label={tI18nComplete.raw('text3a75b0a948e2')}>
           <div className="space-y-3">
             <input
               type="text"
               value={statusText}
               onChange={(e) => setStatusText(e.target.value)}
-              className="border-border bg-background text-foreground w-full rounded-lg border px-3 py-2 text-sm"
+              className="border-border bg-background text-foreground w-full rounded-xl border px-3 py-2 text-sm"
             />
-            <SessionBusyIndicator ambient statusText={statusText} />
+            <SessionBusyIndicator statusText={statusText} />
           </div>
-        </Row>
-
-        <Row
-          label={tI18nComplete.raw('textd05e451f4d44')}
-          hint={tI18nComplete.raw('text37fa6abce246')}
-        >
-          <SessionBusyIndicator ambient statusText="   " />
         </Row>
 
         <Row label={tI18nComplete.raw('texta757b331fa9a')}>

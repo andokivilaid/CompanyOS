@@ -18,7 +18,7 @@ export function TaskDoneTool({ call, defaultOpen, forceOpen }: ToolProps) {
         // surfaces size their leading slot at 16px — the inline row's wrapper
         // span and the panel row's icon box. A 20px chip overflowed both
         // (the `[&>svg]:size-4` normalizer only reaches an svg, never a span).
-        <span className="bg-kortix-green/15 flex size-4 shrink-0 items-center justify-center rounded-sm">
+        <span className="bg-kortix-green/15 flex size-4 shrink-0 items-center justify-center rounded-md">
           <Check className="text-kortix-green size-3 shrink-0" />
         </span>
       }

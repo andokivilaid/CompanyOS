@@ -1,17 +1,10 @@
 'use client';
 
-import { Drawer, DrawerContent } from '../primitives/drawer';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../primitives/resizable';
-import { BrowserPanel } from '../browser/browser-panel';
-import { SessionDetailPanel } from '../session/panel/session-detail-panel';
 import { SessionOutcomesBridge } from '../session/outcomes/session-outcomes-bridge';
 import { SessionPanelProvider } from '../session/panel/session-panel-provider';
-import { MobileToolDrawer } from '../session/panel/mobile-tool-drawer';
 import { ProviderPoolDraftBoundary } from '../session/overrides/provider-pool-draft-context';
-import { SessionAuditPanel } from '../session/panel/session-audit-panel';
-import { SessionFilesExplorer } from '../session/panel/session-files-explorer';
 import { PanelHeaderSwitcher } from '../session/panel/session-panel-header';
-import { SessionTerminalPanel } from '../terminal/session-terminal-panel';
 import { SessionWallpaperLayerContext } from '../session/panel/session-wallpaper-layer';
 import { useSessionPanelLayout } from '../session/panel/use-session-panel-layout';
 import {
@@ -20,6 +13,7 @@ import {
 } from '../session/panel/use-session-panel-state';
 import { useIsMobile } from '../internal/hooks';
 import { cn } from '../lib/utils';
+import { useTranslations } from '../i18n';
 import { useKortixComputerStore } from '../internal/stores/kortix-computer-store';
 import {
   SessionPanelView,
@@ -29,9 +23,39 @@ import {
 import type { SessionStartStage } from '@kortix/sdk';
 import type { UseSessionResult } from '@kortix/sdk/react';
 import { ProjectScope } from '../internal/project-scope';
-import { SessionThread } from '../session/thread/session-thread';
+import { useOpenedOnce } from '../internal/hooks/use-opened-once';
 import type React from 'react';
-import { memo, useCallback, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useState } from 'react';
+
+// Everything in this list is mounted only when its surface is shown: the
+// transcript, the side-panel bodies and the mobile sheets. Keeping them as
+// static imports put the chat, markdown, file viewers and panel tools in the
+// session route's initial JS even while the panel was closed; lazy splits them
+// into chunks fetched when their surface first opens.
+const SessionThread = lazy(() =>
+  import('../session/thread/session-thread').then((m) => ({ default: m.SessionThread })),
+);
+const SessionMobileModal = lazy(() =>
+  import('../session/panel/session-mobile-modal').then((m) => ({ default: m.SessionMobileModal })),
+);
+const BrowserPanel = lazy(() =>
+  import('../browser/browser-panel').then((m) => ({ default: m.BrowserPanel })),
+);
+const SessionDetailPanel = lazy(() =>
+  import('../session/panel/session-detail-panel').then((m) => ({ default: m.SessionDetailPanel })),
+);
+const MobileToolDrawer = lazy(() =>
+  import('../session/panel/mobile-tool-drawer').then((m) => ({ default: m.MobileToolDrawer })),
+);
+const SessionAuditPanel = lazy(() =>
+  import('../session/panel/session-audit-panel').then((m) => ({ default: m.SessionAuditPanel })),
+);
+const SessionFilesExplorer = lazy(() =>
+  import('../session/panel/session-files-explorer').then((m) => ({ default: m.SessionFilesExplorer })),
+);
+const SessionTerminalPanel = lazy(() =>
+  import('../terminal/session-terminal-panel').then((m) => ({ default: m.SessionTerminalPanel })),
+);
 
 export interface SessionLayoutProps {
   sessionId: string;
@@ -75,6 +99,11 @@ export const SessionLayout = memo(function SessionLayout({
   const { isSessionBusy, isEasy, effectiveView, auditPendingCount, togglePanelMode } =
     useSessionPanelView({ sessionId, projectId, projectSessionId, transient, booting });
   useSessionPanelSessionSync({ sessionId, projectSessionId, transient });
+  const isActionPanelOpen = useKortixComputerStore((s) => s.isActionPanelOpen);
+  // A closed panel keeps its body unmounted (and its lazy chunks unfetched)
+  // until the panel is first opened; after that it stays mounted so close
+  // animations and detail state behave as before.
+  const panelActive = useOpenedOnce(shouldShowPanel || isActionPanelOpen);
   const panels = useSessionPanelLayout({
     sessionId,
     isMobile,
@@ -92,6 +121,7 @@ export const SessionLayout = memo(function SessionLayout({
     // whatever the mode: Advanced's tabs mount the PTY, browser and explorer.
     isEasy: isEasy || booting,
     effectiveView,
+    active: panelActive,
   });
   const surfaces = useSessionPanelSurfaces({
     sessionId,
@@ -220,12 +250,14 @@ function useSessionPanelBody({
   projectSessionId,
   isEasy,
   effectiveView,
+  active,
 }: {
   sessionId: string;
   projectId?: string;
   projectSessionId?: string;
   isEasy: boolean;
   effectiveView: SessionPanelView;
+  active: boolean;
 }) {
   const showBrowser = !isEasy && effectiveView === 'browser';
   const showExplorer = !isEasy && effectiveView === 'explorer';
@@ -253,31 +285,35 @@ function useSessionPanelBody({
   ) : (
     <SessionDetailPanel />
   );
+  if (!active) return null;
+
   const panelBody = (
-    <div className="relative h-full w-full">
-      {terminalActivated && (
-        <div className={cn('absolute inset-0', !showTerminal && 'hidden')}>
-          <SessionTerminalPanel
-            sessionId={sessionId}
-            projectId={projectId}
-            projectSessionId={projectSessionId ?? undefined}
-            hidden={!showTerminal}
-          />
+    <Suspense fallback={null}>
+      <div className="relative h-full w-full">
+        {terminalActivated && (
+          <div className={cn('absolute inset-0', !showTerminal && 'hidden')}>
+            <SessionTerminalPanel
+              sessionId={sessionId}
+              projectId={projectId}
+              projectSessionId={projectSessionId ?? undefined}
+              hidden={!showTerminal}
+            />
+          </div>
+        )}
+        {browserActivated && (
+          <div className={cn('absolute inset-0', !showBrowser && 'hidden')}>
+            <BrowserPanel
+              tabId={sessionPreviewTabId(sessionId)}
+              projectId={projectId}
+              projectSessionId={projectSessionId}
+            />
+          </div>
+        )}
+        <div className={cn('absolute inset-0', (showTerminal || showBrowser) && 'hidden')}>
+          {swappableBody}
         </div>
-      )}
-      {browserActivated && (
-        <div className={cn('absolute inset-0', !showBrowser && 'hidden')}>
-          <BrowserPanel
-            tabId={sessionPreviewTabId(sessionId)}
-            projectId={projectId}
-            projectSessionId={projectSessionId}
-          />
-        </div>
-      )}
-      <div className={cn('absolute inset-0', (showTerminal || showBrowser) && 'hidden')}>
-        {swappableBody}
       </div>
-    </div>
+    </Suspense>
   );
 
   return panelBody;
@@ -321,16 +357,19 @@ function MobileSessionLayout({ panel, children }: SessionSurfaceProps) {
   const isExpanded = useKortixComputerStore((s) => s.isExpanded);
   const toggleExpanded = useKortixComputerStore((s) => s.toggleExpanded);
 
-  // Mobile hosts BOTH surfaces in one drawer — there is no room beside the chat
-  // for a column, so the cards are the drawer's home view and a detail stacks
-  // as its own drawer on top (see `SessionDetailPanel`'s mobile branch). The
-  // two states stay independent everywhere else; here they simply share a
-  // container, so the drawer is up whenever either one is, and dismissing it
-  // has to put both down or the next open would replay a surface the user just
-  // swiped away.
+  // Mobile hosts BOTH surfaces in one modal: there is no room beside the chat
+  // for a column, so the cards are the modal's home view and a detail stacks
+  // as its own modal on top (see `SessionDetailPanel`'s mobile branch). The
+  // two states stay independent everywhere else; here they share a
+  // container, so the modal is up whenever either one is, and closing it has
+  // to put both down or the next open would replay a surface the user just
+  // closed.
+  const tPanel = useTranslations('sessionUi.panel');
   const isActionPanelOpen = useKortixComputerStore((s) => s.isActionPanelOpen);
   const setIsActionPanelOpen = useKortixComputerStore((s) => s.setIsActionPanelOpen);
   const shouldShowMobilePanel = isSidePanelOpen || isActionPanelOpen;
+  // Easy mode's cards alone (no header, no tool layer up).
+  const cardsOnly = !effectivePanelHeader && !isSidePanelOpen;
   const handleSidePanelClose = useCallback(() => {
     if (isExpanded) toggleExpanded();
     setIsSidePanelOpen(false);
@@ -343,32 +382,32 @@ function MobileSessionLayout({ panel, children }: SessionSurfaceProps) {
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
-      <Drawer
-        open={shouldShowMobilePanel}
-        onOpenChange={(open) => {
-          if (!open) handleMobilePanelClose();
-        }}
-      >
-        {/* Easy mode's tool surfaces (Terminal, Browser, Files) render as
-            layers INSIDE this one sheet rather than as their own stacked
-            drawers, so it has to be tall enough to hold them, and a grabber
-            would sit above their own headers. Advanced keeps the shorter,
-            grabbed sheet — there the tools are tabs in the panel body. */}
-        <DrawerContent
-          bar={false}
-          className={cn('flex flex-col overflow-hidden p-0', 'h-[95dvh] max-h-[95dvh]')}
+      {/* A modal, not a drawer. Easy mode's cards alone get the Modal's own
+          header and close. With a tool layer up (Terminal, Browser, Files
+          render as layers inside it) or Advanced's own header, the body draws
+          its own header and close. */}
+      <Suspense fallback={null}>
+        <SessionMobileModal
+          open={shouldShowMobilePanel}
+          onClose={handleMobilePanelClose}
+          title={tPanel('panelTitle')}
+          hideHeader={!cardsOnly}
         >
           {effectivePanelHeader}
-          <div className="min-h-0 flex-1 overflow-hidden">{effectivePanelBody}</div>
-        </DrawerContent>
-      </Drawer>
+          <div className={cn('min-h-0 flex-1', cardsOnly ? 'overflow-y-auto overscroll-contain' : 'overflow-hidden')}>
+            {effectivePanelBody}
+          </div>
+        </SessionMobileModal>
+      </Suspense>
       {/* Dev tools (header / palette) open here — a peer of the panel
           sheet, never inside it. Closing lands back on chat. */}
-      <MobileToolDrawer
-        sessionId={sessionId}
-        projectId={projectId}
-        projectSessionId={projectSessionId}
-      />
+      <Suspense fallback={null}>
+        <MobileToolDrawer
+          sessionId={sessionId}
+          projectId={projectId}
+          projectSessionId={projectSessionId}
+        />
+      </Suspense>
     </div>
   );
 }
@@ -561,7 +600,9 @@ export function SessionWorkspace({
 }: SessionWorkspaceProps) {
   const { projectId, sessionId, runtimeSessionId } = session;
   const thread = children ?? (
-    <SessionThread session={session} hideHeader={hideHeader} readOnly={readOnly} />
+    <Suspense fallback={null}>
+      <SessionThread session={session} hideHeader={hideHeader} readOnly={readOnly} />
+    </Suspense>
   );
   return (
     <ProjectScope projectId={projectId} sessionId={sessionId}>

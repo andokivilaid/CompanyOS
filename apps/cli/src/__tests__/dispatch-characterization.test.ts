@@ -1,5 +1,6 @@
+import { cliCommand } from './support/cli-command.ts';
 import { describe, expect, test } from 'bun:test';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 /**
  * Characterization of the root dispatch in `src/index.ts`, captured BEFORE
@@ -19,7 +20,6 @@ import { join, resolve } from 'node:path';
  * After the refactor every assertion must still pass.
  */
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 
 interface RunResult {
   code: number;
@@ -32,7 +32,7 @@ function runCli(args: string[]): Promise<RunResult> {
   // (session id, supervised flag, sandbox host) leak into the host-notice
   // line and would make the output machine-dependent.
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: CLI_ROOT,
     env: {
       PATH: process.env.PATH ?? '',
@@ -78,11 +78,20 @@ describe('root dispatch characterization (KRTX-1341)', () => {
     });
   }
 
-  test('`remind --help` routes through the reminders adapter with the add-verb default', async () => {
-    const result = await runCli(['remind', '--help']);
+  test('root help presents Triggers as the only scheduling command group', async () => {
+    const result = await runCli(['--help']);
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain('Usage: kortix loops');
-    expect(result.stdout).toContain('kortix loop "<prompt>"');
+    expect(result.stdout).toMatch(/^\s+triggers <subcommand>/m);
+    expect(result.stdout).not.toMatch(/^\s+loops <subcommand>/m);
+  });
+
+  test('legacy scheduling commands still resolve and point to Triggers', async () => {
+    for (const command of ['loops', 'loop', 'reminders', 'remind']) {
+      const result = await runCli([command, '--help']);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain('kortix triggers add');
+      expect(result.stdout).not.toMatch(/Uses? Loops|Loops are a/i);
+    }
   });
 
   test('`skills` hands the invoked name down so its own help text matches how it was called', async () => {

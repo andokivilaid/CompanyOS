@@ -9,7 +9,10 @@
  *   1. with an `idempotency_key`, the account a replay of the same create
  *      already holds: the one its project carries the key in, or the virgin
  *      account a concurrent attempt just created (`replayedAccount`);
- *   2. else ALWAYS a new account (`createOwnedAccount`: owner membership +
+ *   2. else, with the signup trial on, the account of a first workspace the
+ *      person never got: it holds their one trial and nobody has used it
+ *      (`unusedTrialAccount`);
+ *   3. else ALWAYS a new account (`createOwnedAccount`: owner membership +
  *      owner role, free tier, Mailtrap), named after the project, unless
  *      `KORTIX_RESTRICT_ACCOUNT_CREATION` forbids it for this caller (403
  *      `account_creation_restricted`, the same answer as POST /v1/accounts).
@@ -28,6 +31,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { createOwnedAccount } from '../accounts/core/create-account';
+import { freeCreditClaimAccount } from '../billing/services/free-credit-claims';
 import { config } from '../config';
 import { accountRolesForUser } from '../iam/read-models';
 import { db } from '../shared/db';
@@ -35,6 +39,7 @@ import { impersonatedAccountFor } from '../shared/impersonation';
 import { isPlatformAdmin } from '../shared/platform-roles';
 import type { ProvisionResult } from './provision-core';
 import { projectsView } from '../workspaces/rows';
+import { accountIsPaying } from '../workspaces/store';
 
 /** Who is asking: only a person creates a workspace. */
 export interface NewWorkspaceCaller {
@@ -146,10 +151,26 @@ export async function newWorkspaceRestriction(userId: string): Promise<Provision
   return {
     status: 403,
     body: {
-      error: 'Creating new workspaces is restricted to the server admin on this deployment. Ask an admin to invite you.',
+      error: 'Only admins create workspaces on this server. Ask an admin to invite you, or to make you an admin.',
       code: 'account_creation_restricted',
     },
   };
+}
+
+/**
+ * The caller's account that holds their signup trial but never got a
+ * workspace: a trial Checkout left while the repository still came after the
+ * card (before 2026-12-14), or a first create that failed. The trial belongs to
+ * that one account for good (`free_credit_claims`), so a create that made
+ * another one would leave the person without a trial. Never an account that
+ * pays (its own workspace, `setup_required`) or that anybody has used.
+ */
+async function unusedTrialAccount(userId: string): Promise<string | null> {
+  if (!config.KORTIX_SIGNUP_TRIAL_ENABLED) return null;
+  const claimed = await freeCreditClaimAccount(userId);
+  if (!claimed || (await accountRolesForUser(userId)).get(claimed) !== 'owner') return null;
+  if (await accountIsPaying(claimed)) return null;
+  return virginAccountOf(userId, [claimed], new Date(0));
 }
 
 async function chooseOrCreate(
@@ -157,7 +178,7 @@ async function chooseOrCreate(
   name: string,
   idempotencyKey: string | null,
 ): Promise<NewWorkspaceAccount> {
-  const reused = await replayedAccount(caller.userId, idempotencyKey);
+  const reused = (await replayedAccount(caller.userId, idempotencyKey)) ?? (await unusedTrialAccount(caller.userId));
   if (reused) return { ok: true, accountId: reused, created: false };
 
   const restricted = await newWorkspaceRestriction(caller.userId);

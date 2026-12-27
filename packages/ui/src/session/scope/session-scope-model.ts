@@ -41,11 +41,23 @@ export interface SessionScopeRawCatalogs {
   connectors: SessionScopeCatalogState<AdminConnector>;
   connections: SessionScopeCatalogState<Connection>;
   grants?: SessionScopeCatalogGrants;
+  /**
+   * Offer the viewer's own secrets outside the agent's grant (decision AD97):
+   * only in their own private session, with `path_access` on.
+   */
+  ownSecrets?: boolean;
 }
 
 export interface SessionScopeSecretOption {
   identifier: string;
   name: string;
+  /**
+   * Outside the agent's grant, and the viewer's own (AD97): their active
+   * personal value, or a shared value narrowed to an audience that holds
+   * them. The default (`null`) never includes it; ticking it adds it on top
+   * of the agent's grant.
+   */
+  own?: boolean;
 }
 
 export interface SessionScopeConnectionOption {
@@ -111,6 +123,23 @@ function secretGrantIncludes(grant: SessionScopeGrant, identifier: string): bool
   if (grant === 'all' || grant == null) return true;
   const target = identifier.toUpperCase();
   return grant.some((entry) => entry.toUpperCase() === target);
+}
+
+/**
+ * A secret value the viewer holds as a person (AD97, the API's
+ * `ownSecretIdentifiers`): their active personal value, or a shared value
+ * narrowed to an audience that holds them (`usable`). A value shared with
+ * the whole workspace is the workspace's, not theirs.
+ */
+function secretIsViewersOwn(secret: ProjectSecret): boolean {
+  if (secret.mine?.active === true) return true;
+  const audience = secret.shared_with ?? [];
+  return (
+    secret.configured &&
+    secret.usable !== false &&
+    audience.length > 0 &&
+    !audience.some((grant) => grant.principal_type === 'project')
+  );
 }
 
 export function createSessionScopeDraft(
@@ -296,21 +325,35 @@ export function buildSessionScopeReplacement(
 export function buildSessionScopeSelectionCatalog(
   input: SessionScopeRawCatalogs,
 ): SessionScopeSelectionCatalog {
+  const grant = input.grants?.secrets;
   const secrets: SessionScopeSelectionCatalog['secrets'] =
     input.secrets.status === 'unavailable'
       ? { status: 'unavailable' }
       : {
           status: 'ready',
-          items: input.secrets.items
-            .filter(
-              (secret) =>
-                secret.effective_source !== 'none' &&
-                secretGrantIncludes(input.grants?.secrets, secret.identifier),
-            )
-            .map((secret) => ({
-              identifier: secret.identifier,
-              name: secret.name,
-            })),
+          items: [
+            ...input.secrets.items
+              .filter(
+                (secret) =>
+                  secret.effective_source !== 'none' && secretGrantIncludes(grant, secret.identifier),
+              )
+              .map((secret) => ({
+                identifier: secret.identifier,
+                name: secret.name,
+              })),
+            // AD97: the viewer's own secrets outside a list grant, after the
+            // agent's. The API decides again on Save (`NOT_IN_AGENT_GRANT`).
+            ...(input.ownSecrets && Array.isArray(grant)
+              ? input.secrets.items
+                  .filter(
+                    (secret) =>
+                      secret.effective_source !== 'none' &&
+                      !secretGrantIncludes(grant, secret.identifier) &&
+                      secretIsViewersOwn(secret),
+                  )
+                  .map((secret) => ({ identifier: secret.identifier, name: secret.name, own: true }))
+              : []),
+          ],
         };
 
   if (input.connectors.status === 'unavailable' || input.connections.status === 'unavailable') {

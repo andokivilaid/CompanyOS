@@ -16,7 +16,7 @@ export {
   updatePage,
 } from './files';
 export { pageHistory } from './history';
-export { assertFilesOn, assertWrites, authorName, MemoryError, notFound, type Project, resolveLayer, threadLabelOf, type Viewer } from './layers';
+export { assertFilesOn, assertWrites, authorName, MemoryError, notFound, type Project, resolveLayer, threadLabelOf, type Viewer, WORKSPACE_MEMORY_LAYER_KEY } from './layers';
 export {
   assertMemoryName,
   assertMyKortixAgent,

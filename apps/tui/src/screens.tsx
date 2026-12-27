@@ -51,7 +51,7 @@ export const SCREEN_TITLE: Record<ScreenRoute, string> = {
   goals: 'Goals',
   memory: 'Company memory',
   spaces: 'Channels and DMs',
-  loops: 'Loops',
+  triggers: 'Triggers',
   audit: 'Session audit',
 };
 
@@ -101,7 +101,7 @@ const SCREENS = {
   goals: GoalsScreen,
   memory: MemoryScreen,
   spaces: SpacesScreen,
-  loops: LoopsScreen,
+  triggers: LoopsScreen,
   audit: AuditScreen,
 } satisfies Record<ScreenRoute, ComponentType<Omit<ScreenProps, 'route'>>>;
 

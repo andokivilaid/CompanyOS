@@ -22,13 +22,44 @@ function publicApiOrigin(value: string | undefined): string | null {
   }
 }
 
+/**
+ * Kortix's OAuth Client ID Metadata Document (CIMD,
+ * draft-ietf-oauth-client-id-metadata-document), beside the callback. An
+ * authorization server that reads CIMD takes this URL as the client_id: no
+ * registration (Vercel registers through RFC 7591 only clients it reviewed).
+ */
+export const NATIVE_OAUTH2_CLIENT_METADATA_PATH = '/v1/connectors/oauth2/client-metadata.json';
+
+function nativeOAuth2Url(path: string, requestUrl: string, publicApiUrl: string | undefined): string {
+  const base = publicApiOrigin(publicApiUrl);
+  if (base) return `${base}${path}`;
+  return new URL(path, requestUrl).href;
+}
+
 export function nativeOAuth2CallbackUrl(
   requestUrl: string,
   publicApiUrl: string | undefined,
 ): string {
-  const base = publicApiOrigin(publicApiUrl);
-  if (base) return `${base}${NATIVE_OAUTH2_CALLBACK_PATH}`;
-  return new URL(NATIVE_OAUTH2_CALLBACK_PATH, requestUrl).href;
+  return nativeOAuth2Url(NATIVE_OAUTH2_CALLBACK_PATH, requestUrl, publicApiUrl);
+}
+
+/** The URLs an authorization server knows Kortix by. One call, so the CIMD
+ *  document always lists the callback Kortix registers and signs in with. */
+export interface NativeOAuth2ClientUrls {
+  /** The one redirect URI Kortix owns. */
+  callbackUrl: string;
+  /** Kortix's Client ID Metadata Document (the CIMD client_id). */
+  clientMetadataUrl: string;
+}
+
+export function nativeOAuth2ClientUrls(
+  requestUrl: string,
+  publicApiUrl: string | undefined,
+): NativeOAuth2ClientUrls {
+  return {
+    callbackUrl: nativeOAuth2CallbackUrl(requestUrl, publicApiUrl),
+    clientMetadataUrl: nativeOAuth2Url(NATIVE_OAUTH2_CLIENT_METADATA_PATH, requestUrl, publicApiUrl),
+  };
 }
 
 /** The connector a sign-in was for, as the return page shows it. */

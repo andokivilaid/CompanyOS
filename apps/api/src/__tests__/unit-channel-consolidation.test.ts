@@ -40,7 +40,7 @@ describe('reserved kortix_slack slug', () => {
     const { specs, errors } = parse(`
 connectors:
   - slug: kortix_slack
-    provider: pipedream
+    provider: composio
     app: slack
 `);
     expect(specs.find((s) => s.slug === 'kortix_slack')).toBeUndefined();
@@ -84,18 +84,18 @@ connectors:
     const { specs, errors } = parse(`
 connectors:
   - slug: slack
-    provider: pipedream
+    provider: composio
     app: slack
 `);
     expect(errors).toEqual([]);
-    expect(specs[0]).toMatchObject({ slug: 'slack', provider: 'pipedream' });
+    expect(specs[0]).toMatchObject({ slug: 'slack', provider: 'composio' });
   });
 
   test('the `computer` slug is reserved the same way (the Agent Computer Tunnel)', () => {
     expect(RESERVED_CONNECTOR_SLUGS.has('computer')).toBe(true);
 
     // A user app cannot claim `computer` — without the reserve this would parse
-    // as a normal Pipedream/MCP connector named "computer" and SHADOW the tunnel
+    // as a normal Composio/MCP connector named "computer" and SHADOW the tunnel
     // connector (the exact bug class that hit Slack before #3670).
     const shadow = parse(`
 connectors:
@@ -123,16 +123,16 @@ connectors:
 
 describe('hideSupersededSlack', () => {
   const channel = { slug: 'kortix_slack', providerType: 'channel' };
-  const pdSlack = { slug: 'slack', providerType: 'pipedream' };
-  const gmail = { slug: 'gmail', providerType: 'pipedream' };
+  const userSlack = { slug: 'slack', providerType: 'composio' };
+  const gmail = { slug: 'gmail', providerType: 'composio' };
 
   test('hides a user `slack` once the channel connector is present', () => {
-    const out = hideSupersededSlack([channel, pdSlack, gmail]);
+    const out = hideSupersededSlack([channel, userSlack, gmail]);
     expect(out.map((c) => c.slug).sort()).toEqual(['gmail', 'kortix_slack']);
   });
 
   test('keeps the user `slack` when there is no channel connector yet', () => {
-    const out = hideSupersededSlack([pdSlack, gmail]);
+    const out = hideSupersededSlack([userSlack, gmail]);
     expect(out.map((c) => c.slug).sort()).toEqual(['gmail', 'slack']);
   });
 
@@ -141,7 +141,7 @@ describe('hideSupersededSlack', () => {
     expect(out).toHaveLength(2);
   });
 
-  // KRTX-2353: the managed add flow (Composio / Pipedream) creates its Slack
+  // KRTX-2353: the managed add flow (Composio) creates its Slack
   // connector under a GENERATED slug (`slack-<random>`), so the legacy
   // literal-slug check never matched it and a project with the Slack channel
   // installed showed two "Slack" connectors. Match managed profiles by app
@@ -155,16 +155,6 @@ describe('hideSupersededSlack', () => {
     };
     const out = hideSupersededSlack([channel, composioSlack, gmail]);
     expect(out.map((c) => c.slug).sort()).toEqual(['gmail', 'kortix_slack']);
-  });
-
-  test('hides a pipedream slack_v2 profile too — same app, different toolkit slug', () => {
-    const pipedreamSlackV2 = {
-      slug: 'slack_v2-a1b2c3',
-      providerType: 'pipedream',
-      config: { app: 'slack_v2', account: 'default' },
-    };
-    const out = hideSupersededSlack([channel, pipedreamSlackV2]);
-    expect(out.map((c) => c.slug)).toEqual(['kortix_slack']);
   });
 
   test('keeps a managed Slack profile when there is no channel connector yet', () => {
@@ -235,12 +225,12 @@ describe('withChannelDeclaration', () => {
     ]);
   });
 
-  test('leaves a user-defined Pipedream `slack` untouched and adds the channel alongside it', () => {
-    const mixed = [{ slug: 'slack', provider: 'pipedream', app: 'slack' }];
+  test('leaves a user-defined Composio `slack` untouched and adds the channel alongside it', () => {
+    const mixed = [{ slug: 'slack', provider: 'composio', app: 'slack' }];
     const { connectors, changed } = withChannelDeclaration(mixed, 'slack', SLACK_RESERVED_SLUG);
     expect(changed).toBe(true);
     expect(connectors).toEqual([
-      { slug: 'slack', provider: 'pipedream', app: 'slack' },
+      { slug: 'slack', provider: 'composio', app: 'slack' },
       { slug: 'kortix_slack', provider: 'channel', platform: 'slack' },
     ]);
   });
@@ -271,17 +261,17 @@ describe('withChannelDeclaration', () => {
 describe('withoutChannelDeclaration', () => {
   test('removes the channel entry (reserved slug or legacy slug) and keeps the rest', () => {
     const list = [
-      { slug: 'gmail', provider: 'pipedream' },
+      { slug: 'gmail', provider: 'composio' },
       { slug: 'kortix_slack', provider: 'channel', platform: 'slack' },
     ];
     const { connectors, changed } = withoutChannelDeclaration(list, 'slack', SLACK_RESERVED_SLUG);
     expect(changed).toBe(true);
-    expect(connectors).toEqual([{ slug: 'gmail', provider: 'pipedream' }]);
+    expect(connectors).toEqual([{ slug: 'gmail', provider: 'composio' }]);
   });
 
   test('no-op when nothing is declared', () => {
     const { changed } = withoutChannelDeclaration(
-      [{ slug: 'gmail', provider: 'pipedream' }],
+      [{ slug: 'gmail', provider: 'composio' }],
       'slack',
       SLACK_RESERVED_SLUG,
     );
@@ -290,12 +280,12 @@ describe('withoutChannelDeclaration', () => {
 
   test('removes the email channel declaration and keeps unrelated connectors', () => {
     const list = [
-      { slug: 'gmail', provider: 'pipedream' },
+      { slug: 'gmail', provider: 'composio' },
       { slug: 'kortix_email', provider: 'channel', platform: 'email' },
     ];
     const { connectors, changed } = withoutChannelDeclaration(list, 'email', EMAIL_RESERVED_SLUG);
     expect(changed).toBe(true);
-    expect(connectors).toEqual([{ slug: 'gmail', provider: 'pipedream' }]);
+    expect(connectors).toEqual([{ slug: 'gmail', provider: 'composio' }]);
   });
 
   test('removes only the reserved email channel declaration and keeps named inbox connectors', () => {

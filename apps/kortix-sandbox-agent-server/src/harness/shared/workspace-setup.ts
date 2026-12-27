@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { closeSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { logger } from '@/lib/log/logger'
@@ -85,6 +86,12 @@ export interface WorkspaceSetupOptions {
 }
 
 let current: WorkspaceSetupStatus | null = null
+let settlement = new EventTarget()
+
+/** Join this process's existing setup run. Aborting a waiter never stops shared setup. */
+export async function waitForWorkspaceSetup(signal?: AbortSignal): Promise<void> {
+  if (current?.state === 'running') await once(settlement, 'settled', { signal })
+}
 
 /** This box's setup, for `/kortix/health`. Null when the agent declares none. */
 export function workspaceSetupStatus(): WorkspaceSetupStatus | null {
@@ -189,6 +196,16 @@ function writeAtomic(path: string, body: string): void {
  * step). Callers start it detached: `void runWorkspaceSetup(…)`.
  */
 export async function runWorkspaceSetup(spec: WorkspaceSetupSpec, options: WorkspaceSetupOptions): Promise<WorkspaceSetupStatus> {
+  const settled = new EventTarget()
+  settlement = settled
+  try {
+    return await prepareWorkspace(spec, options)
+  } finally {
+    settled.dispatchEvent(new Event('settled'))
+  }
+}
+
+async function prepareWorkspace(spec: WorkspaceSetupSpec, options: WorkspaceSetupOptions): Promise<WorkspaceSetupStatus> {
   const statusPath = options.statusPath ?? WORKSPACE_SETUP_STATUS_PATH
   const logPath = options.logPath ?? WORKSPACE_SETUP_LOG_PATH
   const notePath = options.notePath ?? WORKSPACE_SETUP_NOTE_PATH

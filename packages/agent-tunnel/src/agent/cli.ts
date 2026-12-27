@@ -1,9 +1,10 @@
 import '../node-ws-polyfill';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'fs';
 import { hostname } from 'os';
 import { join } from 'path';
 
-import { PAIR_AGAIN_COMMAND, TunnelAgent } from './agent';
+import { TunnelAgent, pairAgainCommand } from './agent';
+import { agentCommand } from './invocation';
 import {
   accessAfterPairing,
   accessFilePath,
@@ -47,6 +48,7 @@ import {
 } from './service-control';
 import { watchForRestart } from './self-restart';
 import { readAgentState, writeAgentState } from './state-file';
+import { ComputerLinks, readComputerLinks } from './computer-link/links';
 import { blankLine, c, clearScreen, field, glyph, stripAnsi } from './terminal';
 import { agentTunnelVersion } from './version';
 
@@ -112,13 +114,18 @@ function startAgent(config: TunnelConfig, options: { service?: boolean } = {}): 
   const restart = options.service
     ? watchForRestart((reason) => {
         process.stdout.write(`[agent-tunnel] restarting: ${reason}\n`);
+        computerLinks.closeAll('agent restarting');
         agent?.disconnect();
         process.exit(0);
       })
     : null;
-  const registry = createEnabledCapabilityRegistry(config, undefined, {
-    onPermissionMissing: restart?.permissionMissing,
-  });
+  const computerLinks = new ComputerLinks({ config });
+  const registry = createEnabledCapabilityRegistry(
+    config,
+    undefined,
+    { onPermissionMissing: restart?.permissionMissing },
+    computerLinks,
+  );
   const desktopReason = registry.unavailable.get('desktop');
   if (desktopReason) console.error(`[agent-tunnel] Computer Use is approved but unavailable: ${desktopReason}`);
 
@@ -141,7 +148,14 @@ function startAgent(config: TunnelConfig, options: { service?: boolean } = {}): 
     registry,
     // The agent passes the credential it uses NOW: a re-pair picked up by a
     // `rejected` service has a new tunnelId, and state.json must name it.
-    { onStatus: (status, current) => writeAgentState(status, current) },
+    {
+      onStatus: (status, current) => {
+        writeAgentState(status, current);
+        computerLinks.useConfig(current);
+      },
+      onWake: () => computerLinks.wake(),
+      onPermissionsChanged: (granted, fileGrants) => computerLinks.revalidate(granted, fileGrants),
+    },
     {
       persistent: options.service === true,
       reloadConfig: () => loadConfig({ apiUrl: config.apiUrl }),
@@ -151,6 +165,7 @@ function startAgent(config: TunnelConfig, options: { service?: boolean } = {}): 
   // before a handler exists kills the process with the state left `connecting`.
   const shutdown = () => {
     if (!options.service) console.log(`\n${c.dim}  Shutting down…${c.reset}`);
+    computerLinks.closeAll();
     agent?.disconnect();
     process.exit(0);
   };
@@ -174,7 +189,7 @@ function chooseBackgroundMode(flags: Flags): boolean {
 }
 
 function printServiceControls(): void {
-  const npx = 'npx @kortix/agent-tunnel@latest';
+  const npx = agentCommand();
   console.log(`  ${c.dim}Runs in the background: starts at login, restarts after failures, keeps running after this terminal closes.${c.reset}`);
   if (installedAppRunner()) {
     console.log(`  ${c.dim}It runs on the Kortix app on this Mac: same connection, same macOS permissions. Control it from Your computer in the app.${c.reset}`);
@@ -408,16 +423,37 @@ function commandRun(flags: Flags): void {
   startAgent(config, { service: asService });
 }
 
+const LAST_ACTIVITY_TAIL_BYTES = 8 * 1024;
+
 /** Last agent line in the service log, so status reports evidence not a guess. */
 function lastServiceActivity(): string | null {
+  let fd: number | null = null;
   try {
-    const lines = readFileSync(join(getServicePaths().logDir, 'agent-tunnel.out.log'), 'utf8')
-      .split(/\r?\n/)
-      .map((line) => stripAnsi(line).trim())
-      .filter((line) => line.length > 0);
-    return lines.at(-1) ?? null;
+    fd = openSync(join(getServicePaths().logDir, 'agent-tunnel.out.log'), 'r');
+    const size = fstatSync(fd).size;
+    if (size <= 0) return null;
+    const length = Math.min(size, LAST_ACTIVITY_TAIL_BYTES);
+    const start = size - length;
+    const buf = Buffer.allocUnsafe(length);
+    const bytesRead = readSync(fd, buf, 0, length, start);
+    const rawLines = buf.subarray(0, bytesRead).toString('utf8').split(/\r?\n/);
+    // Drop a potentially mid-line prefix when reading only the tail of a larger log.
+    if (start > 0 && rawLines.length > 1) rawLines.shift();
+    for (let i = rawLines.length - 1; i >= 0; i--) {
+      const cleaned = stripAnsi(rawLines[i]).trim();
+      if (cleaned.length > 0) return cleaned;
+    }
+    return null;
   } catch {
     return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 
@@ -441,6 +477,8 @@ function commandStatus(flags: Flags): void {
       service,
       state: readAgentState(),
       access: accessView(),
+      // The sessions linked to this computer's files now (the running agent writes them).
+      links: readComputerLinks(),
       lastActivity: lastServiceActivity(),
     }, null, 2));
     return;
@@ -473,7 +511,7 @@ function commandStatus(flags: Flags): void {
 
   if (approved.size === 0) {
     console.log(`  ${glyph.warn} ${c.dim}No capabilities approved — this tunnel cannot act.${c.reset}`);
-    console.log(`  ${c.dim}Pair again with${c.reset} ${c.white}${PAIR_AGAIN_COMMAND}${c.reset}`);
+    console.log(`  ${c.dim}Pair again with${c.reset} ${c.white}${pairAgainCommand()}${c.reset}`);
     blankLine();
   }
   console.log(`  ${c.dim}Recent logs:${c.reset} ${c.white}agent-tunnel logs${c.reset}`);
@@ -530,7 +568,7 @@ async function commandLogout(flags: Flags): Promise<void> {
     ? `  ${glyph.warn} ${c.dim}Background service kept — it cannot authenticate until you connect again${c.reset}`
     : `  ${c.dim}Background service removed${c.reset}`);
   blankLine();
-  console.log(`  ${c.dim}Pair again with:${c.reset} ${c.white}agent-tunnel connect --api-url <url>${c.reset}`);
+  console.log(`  ${c.dim}Pair again with:${c.reset} ${c.white}${agentCommand()} connect${c.reset}`);
   blankLine();
 }
 
@@ -616,7 +654,7 @@ function printAccess(view: AccessView, flags: Flags): void {
     console.log(JSON.stringify(view, null, 2));
     return;
   }
-  const npx = 'npx @kortix/agent-tunnel@latest';
+  const npx = agentCommand();
   blankLine();
   field('access', describeAccess(view));
   field('keep awake', view.keepAwakeSupported ? (view.keepAwake ? `${c.white}on${c.reset}` : `${c.white}off${c.reset}`) : `${c.dim}not available on this system${c.reset}`);
@@ -731,7 +769,7 @@ function showHelp(): void {
   blankLine();
   console.log(`  ${c.dim}Secure bridge between AI agents & local machines${c.reset}`);
   blankLine();
-  console.log(`  ${c.bold}Usage${c.reset}   ${c.dim}npx --yes @kortix/agent-tunnel@latest <command> [options]${c.reset}`);
+  console.log(`  ${c.bold}Usage${c.reset}   ${c.dim}${agentCommand()} <command> [options]${c.reset}`);
   blankLine();
 
   console.log(`${c.gray}  ── Commands ────────────────────────────────────────${c.reset}`);

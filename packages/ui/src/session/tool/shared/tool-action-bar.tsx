@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '../../../primitives/dropdown-menu';
 import Hint from '../../../primitives/hint';
+import Loading from '../../../primitives/loading';
 import { cn } from '../../../lib/utils';
 import { ArrowClockwiseIcon, DotsThreeIcon, type Icon } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
@@ -54,7 +55,7 @@ export function ToolActionBar({
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
-              size="icon-sm"
+              size="icon"
               type="button"
               aria-label={menuLabel}
               className="active:scale-[0.96]"
@@ -64,7 +65,7 @@ export function ToolActionBar({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-40">
             <DropdownMenuItem onSelect={onRefresh}>
-              <ArrowClockwiseIcon className={cn(loading && 'animate-spinner-spin')} />
+              {loading ? <Loading /> : <ArrowClockwiseIcon />}
               {refreshLabel}
             </DropdownMenuItem>
             <DropdownMenuItem disabled={secondaryDisabled} onSelect={onSecondary}>
@@ -80,19 +81,19 @@ export function ToolActionBar({
           <Hint label={refreshLabel} side="top">
             <Button
               variant="secondary"
-              size="icon-sm"
+              size="icon"
               type="button"
               onClick={onRefresh}
               aria-label={refreshLabel}
               className={refreshButtonClassName}
             >
-              <ArrowClockwiseIcon className={cn('size-4', loading && 'animate-spinner-spin')} />
+              {loading ? <Loading /> : <ArrowClockwiseIcon className="size-4" />}
             </Button>
           </Hint>
           <Hint label={secondaryLabel} side="top">
             <Button
               variant="secondary"
-              size="icon-sm"
+              size="icon"
               type="button"
               onClick={onSecondary}
               disabled={secondaryDisabled}

@@ -128,7 +128,7 @@ function SessionActions({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon" className="size-8" aria-label="Thread actions">
+          <Button variant="ghost" size="icon" aria-label="Thread actions">
             <DotsThreeVerticalIcon className="size-4" />
           </Button>
         </DropdownMenuTrigger>

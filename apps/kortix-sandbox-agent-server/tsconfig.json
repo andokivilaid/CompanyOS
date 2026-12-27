@@ -44,6 +44,10 @@
       // The prompt envelope a cross-session message arrives in: pi reads a turn's
       // origin from it (the workflow origin gate). The file imports nothing.
       "@kortix/shared/peer-message-prompt": ["../../packages/shared/src/peer-message-prompt.ts"],
+      // The session tree (services/workspace-tree): the `kortix` CLI runs the same sync.
+      "@kortix/shared/workspace-tree": ["../../packages/shared/src/workspace-tree.ts"],
+      "@kortix/shared/workspace-tree-client": ["../../packages/shared/src/workspace-tree-client.ts"],
+      "@kortix/shared/workspace-tree-fs": ["../../packages/shared/src/workspace-tree-fs.ts"],
       "@kortix/api-contract/*": ["../../packages/api-contract/src/*"],
       "@kortix/voice/*": ["../../packages/voice/src/*"],
       // pi mints message ids with the platform codec. The file imports nothing;

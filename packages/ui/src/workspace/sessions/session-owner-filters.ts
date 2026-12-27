@@ -13,7 +13,7 @@ import type { ProjectSession } from '@kortix/sdk';
 /** Stable key for a session with no recorded owner (legacy rows, deleted users). */
 export const UNKNOWN_OWNER_KEY = '__unknown__';
 
-/** Who can open a session, from its stored `visibility`. */
+/** Who can open a session, from its stored `visibility` and the readers its trigger adds. */
 export type SessionAccessFilter = 'private' | 'restricted' | 'project';
 
 /** Declared order: narrowest access first. */
@@ -28,7 +28,10 @@ export function sessionOwnerKey(session: Pick<ProjectSession, 'created_by'>): st
 }
 
 /** An absent visibility is the platform default: private (owner only). */
-export function sessionAccessKind(session: Pick<ProjectSession, 'visibility'>): SessionAccessFilter {
+export function sessionAccessKind(
+  session: Pick<ProjectSession, 'visibility' | 'trigger_readers'>,
+): SessionAccessFilter {
+  if (session.trigger_readers?.humans === 'members') return 'project';
   return session.visibility === 'project' || session.visibility === 'restricted'
     ? session.visibility
     : 'private';
@@ -42,7 +45,7 @@ export function matchesOwnerFilters(
 }
 
 export function matchesAccessFilters(
-  session: Pick<ProjectSession, 'visibility'>,
+  session: Pick<ProjectSession, 'visibility' | 'trigger_readers'>,
   access: readonly SessionAccessFilter[],
 ): boolean {
   return access.length === 0 || access.includes(sessionAccessKind(session));

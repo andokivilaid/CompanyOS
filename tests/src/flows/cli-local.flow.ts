@@ -464,7 +464,7 @@ flow('LOGIN-2', { domain: 'cli', routes: ['GET /v1/me'] }, async (ctx) => {
           'printed an authorize URL with state + callback',
           /cli\/authorize\?callback=/.test(r.stdout),
           true,
-          r.stdout.includes('cli/authorize'),
+          r.stdout.slice(0, 500),
         );
         check('callback accepts matching state and token', r.callback?.status === 200, 200, {
           ...r.callback,

@@ -61,7 +61,7 @@ export function useToolIndent(): string {
 /** The hairline card every payload draws around itself on the INLINE surface.
  *  Module-private: {@link useToolCardFrame} is the only sanctioned reader, so a
  *  card cannot take the frame without also taking the surface gate. */
-const TOOL_CARD_FRAME = 'border-border bg-popover rounded-md border';
+const TOOL_CARD_FRAME = 'border-border bg-popover rounded-lg border';
 
 /** The inset a payload card puts between its frame and its content.
  *  Module-private for the same reason as {@link TOOL_CARD_FRAME} — read it
@@ -73,8 +73,8 @@ const TOOL_CARD_PAD = 'p-3';
  * card IS the frame.
  *
  * An opened panel row used to draw three frames around one payload: the row
- * card's `bg-popover rounded-md border`, the disclosure body's `border-t px-3
- * py-3`, and then the payload's own `bg-popover rounded-md border`. Three
+ * card's `bg-popover rounded-lg border`, the disclosure body's `border-t px-3
+ * py-3`, and then the payload's own `bg-popover rounded-lg border`. Three
  * edges and two insets to say one thing. Inline the payload needs its own
  * frame — it hangs under a trigger row on the page background with nothing
  * else to bound it — but on the panel it is the only thing inside a card that

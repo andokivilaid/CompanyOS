@@ -212,6 +212,88 @@ describe('what is kept', () => {
     expect(dataOf(after, ['kx', 'project', 'old', 'detail'])).toBeUndefined();
   });
 
+  test('reserves envelope header and closing overhead so serialized payload never exceeds maxBytes', async () => {
+    const storage = memoryStorage();
+    const client = new QueryClient();
+    const entry1Data = { payload: 'a'.repeat(120) };
+    const entry2Data = { payload: 'b'.repeat(120) };
+    client.setQueryData(['kx', 'project', 'p1', 'detail'], entry1Data, { updatedAt: T0 - 1_000 });
+    client.setQueryData(['kx', 'project', 'p2', 'detail'], entry2Data, { updatedAt: T0 });
+    // Exact entry lengths are ~186 each (373 total), envelope is ~57 bytes (430 total).
+    // With maxBytes = 400, both entries fit without overhead (373 <= 400) but exceed 400 with envelope!
+    const maxBytes = 400;
+    const cache = createPersistedQueryCache({
+      storage,
+      userId: USER,
+      shouldPersist: isPersistableQueryKey,
+      maxBytes,
+      throttleMs: 0,
+      now: () => T0,
+    });
+    cache.persist(client);
+    await cache.flush();
+
+    const raw = storage.data.get(cache.storageKey);
+    expect(raw).toBeDefined();
+    expect(raw!.length).toBeLessThanOrEqual(maxBytes);
+  });
+
+  test('removing a restored query before the first write persists its removal', async () => {
+    const storage = memoryStorage();
+    const before = new QueryClient();
+    before.setQueryData(PROJECT_KEY, { name: 'restored-then-removed' }, { updatedAt: T0 });
+    const { cache: writer } = persistNow(storage, before);
+    await writer.flush();
+
+    const after = new QueryClient();
+    const reader = createPersistedQueryCache({
+      storage,
+      userId: USER,
+      shouldPersist: isPersistableQueryKey,
+      throttleMs: 10,
+      now: () => T0,
+    });
+    expect(reader.restore(after)).toBe(1);
+    const stop = reader.persist(after);
+    // Remove BEFORE any flush/timer write has occurred.
+    after.removeQueries({ queryKey: PROJECT_KEY });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    stop();
+
+    const check = new QueryClient();
+    createPersistedQueryCache({ storage, userId: USER, shouldPersist: isPersistableQueryKey, now: () => T0 }).restore(check);
+    expect(dataOf(check, PROJECT_KEY)).toBeUndefined();
+  });
+
+  test('stopping persist() clears lastPersisted state so re-attaching writes cleanly', async () => {
+    const storage = memoryStorage();
+    const client1 = new QueryClient();
+    const sharedData = { name: 'same-ref' };
+    client1.setQueryData(PROJECT_KEY, sharedData, { updatedAt: T0 });
+    const cache = createPersistedQueryCache({
+      storage,
+      userId: USER,
+      shouldPersist: isPersistableQueryKey,
+      throttleMs: 10,
+      now: () => T0,
+    });
+    const stop1 = cache.persist(client1);
+    await cache.flush();
+    expect(storage.writes).toBe(1);
+    stop1();
+
+    // Clear storage externally, re-attach a new client, and set the same (updatedAt, data).
+    storage.data.clear();
+    const client2 = new QueryClient();
+    const stop2 = cache.persist(client2);
+    // Simulate a flush of empty client2? No, simply setQueryData on client2 and wait for throttle.
+    client2.setQueryData(PROJECT_KEY, sharedData, { updatedAt: T0 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    stop2();
+    expect(storage.writes).toBe(2);
+    expect(storage.data.has(cache.storageKey)).toBe(true);
+  });
+
   test('a full storage does not throw; it retries with a smaller payload', async () => {
     const inner = memoryStorage();
     let refusals = 0;

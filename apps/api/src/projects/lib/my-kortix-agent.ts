@@ -20,14 +20,13 @@ import {
 } from '@kortix/shared';
 import type { AgentGrant } from '@kortix/db';
 // Pure constants, no side effects: safe in the `bun --eval` chain above.
-import { KORTIX_PLATFORM_TOOL_NAMES } from '@kortix/api-contract/kortix-tool-card';
 import { KORTIX_TOOL_NAMES } from '@kortix/manifest-schema';
 import { MY_KORTIX_PROMPT } from './my-kortix-prompt';
 import type { ProjectConfigSummary } from '../git/types';
 
 /** My Kortix's one-line description, the same in the agent list and the compiled config. */
 export const MY_KORTIX_DESCRIPTION =
-  'The one agent you talk to. It routes each task to the agent made for it and runs it, with your permissions.';
+  'The one agent you talk to. It hands each task to the agent made for it and does the rest itself, with your permissions.';
 
 /**
  * The `builtin_agents` values a manifest sets explicitly. Only booleans count;
@@ -120,6 +119,7 @@ export function addMyKortixAgent(config: ProjectConfigSummary): ProjectConfigSum
         // Built in: no file in the project. Its instructions are MY_KORTIX_PROMPT, served in the compiled config.
         path: '',
         description: MY_KORTIX_DESCRIPTION,
+        primary: true,
         mode: 'primary',
         // Turned on by `builtin_agents.my_kortix` in kortix.yaml.
         source: 'kortix.yaml',
@@ -143,12 +143,11 @@ export function addMyKortixAgent(config: ProjectConfigSummary): ProjectConfigSum
 export { MY_KORTIX_PROMPT } from './my-kortix-prompt';
 
 /**
- * The tools My Kortix loads beyond the harness built-ins: every Kortix tool
- * plus the platform tools (`apps/kortix-sandbox-agent-server/src/services/tools/platform/`),
- * which load only when a compiled config names them here.
+ * My Kortix's compiled config: an agent like any other, whose definition the platform supplies.
+ * It runs on the same harness with the same tools; the platform is the `kortix` CLI through bash.
+ * `kortix_tools` names the Kortix tools every agent gets. Its memory of the person is the CLI too
+ * (`kortix memory.me.agent.*`); the index reaches each turn (apps/api memory/my-memory.ts).
  */
-export const MY_KORTIX_TOOLS: readonly string[] = [...KORTIX_TOOL_NAMES, ...KORTIX_PLATFORM_TOOL_NAMES];
-
 export function buildMyKortixConfig(): string {
   return JSON.stringify({
     agent: {
@@ -158,10 +157,9 @@ export function buildMyKortixConfig(): string {
         prompt: MY_KORTIX_PROMPT,
       },
     },
-    kortix_tools: MY_KORTIX_TOOLS,
+    kortix_tools: [...KORTIX_TOOL_NAMES],
   });
 }
-
 /**
  * My Kortix acts for its person with exactly their rights (AGENT = HUMAN,
  * 2026-11-10): every permission, every connector and every secret, each capped

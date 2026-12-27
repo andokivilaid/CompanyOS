@@ -31,6 +31,19 @@ const srTranslator = createTranslator({
 
 const localeCatalogs = { en, de, it, zh, ja, pt, fr, es, sr } as const;
 
+test('publishes the same short SOC 2 label across localized marketing surfaces', () => {
+  for (const [locale, catalog] of Object.entries(localeCatalogs)) {
+    const label = catalog.trustBadges.soc2TypeII;
+    const { appHomeEnterprisePage, appHomePage } = catalog.hardcodedUi;
+    expect(label.length, locale).toBeLessThan(32);
+    expect(appHomeEnterprisePage.trustSoc2Description, locale).toBe(label);
+    expect(appHomePage.enterpriseAccordionSoc2Title, locale).toBe(label);
+    expect(appHomePage.enterpriseStageSocBadge, locale).toBe(label);
+    expect(catalog.workspaceLegalDocuments.compliance.description, locale).toContain(label);
+    expect(catalog.trustBadges, locale).not.toHaveProperty('scope');
+  }
+});
+
 // Argument names and select keys from the real ICU parse. A one-word select
 // branch body such as `model_busy {busy}` is copy, not an argument, and a
 // regex cannot tell the two apart.

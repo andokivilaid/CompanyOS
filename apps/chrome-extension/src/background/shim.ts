@@ -38,8 +38,10 @@ export interface ShimHost {
    * out of the way. The page gets the event only after that.
    */
   pointer(tabId: number, params: { type?: string; x?: number; y?: number }): Promise<void>;
-  /** Called after the debugger attaches a tab, so the overlay can appear. */
+  /** Records debugger ownership without marking a tab as the interaction target. */
   touched(tabId: number): void;
+  /** The tab receiving an agent action, not merely a debugger attachment. */
+  interaction(tabId: number | undefined): void | Promise<void>;
 }
 
 export type Emit = (clientId: string, message: Record<string, unknown>) => void;
@@ -56,6 +58,11 @@ export class CdpError extends Error {
   }
 }
 const PAUSED_MSG = 'The user took over this tab. Wait for them, then retry.';
+/** chrome.debugger.attach errors that mean Chrome refuses this one tab, not that the browser is unusable. */
+const REFUSED = /^Cannot (access|attach)/;
+/** What the client reads for a refused tab. Never Chrome's raw text: it can name the page URL. */
+const refusal = (chromeMessage: string) =>
+  `Chrome does not let Kortix control this tab${/chrome-extension:/.test(chromeMessage) ? ': it shows content from another extension' : ''}. Use another tab.`;
 const CHROME_CONTEXT = 'kortix';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -67,7 +74,17 @@ export class Shim {
   private children = new Map<string, number>(); // child sessionId -> tabId
   private tabUse = new Map<number, number>(); // tabId -> number of client sessions
   private ids = new Map<number, string>(); // tabId -> targetId, kept for targetDestroyed
+  private pending = new Set<string>(); // sessionIds minted for a tab Chrome refused; no debugger held
+  private refused = new Map<number, string>(); // tabId -> the URL Chrome refused to debug
+  private attaching = new Map<number, Promise<void>>(); // tabId -> the host.attach in flight
   private seq = 0;
+  private activeTab: number | undefined;
+
+  private async interact(tabId: number | undefined) {
+    if (tabId === this.activeTab) return;
+    this.activeTab = tabId;
+    await this.host.interaction(tabId);
+  }
 
   constructor(private host: ShimHost, private emit: Emit) {}
 
@@ -79,7 +96,9 @@ export class Shim {
     const cl = this.clients.get(c);
     if (!cl) return;
     this.clients.delete(c);
-    for (const tabId of cl.sessions.values()) this.unuse(tabId);
+    for (const [sid, tabId] of cl.sessions) if (!this.pending.delete(sid)) this.unuse(tabId);
+    cl.sessions.clear(); // a command still awaiting must see its session gone
+    if (!this.clients.size) void this.interact(undefined);
   }
 
   /** Drop every client and release every tab (Stop, bridge close). */
@@ -147,7 +166,7 @@ export class Shim {
         if (tabId === undefined) throw new CdpError(-32602, 'Session with given id not found.');
         cl.sessions.delete(p.sessionId);
         this.emit(c, { method: 'Target.detachedFromTarget', params: { sessionId: p.sessionId, targetId: await this.idOf(tabId) } });
-        this.unuse(tabId);
+        if (!this.pending.delete(p.sessionId)) this.unuse(tabId);
         return {};
       }
       case 'Target.closeTarget': {
@@ -155,7 +174,9 @@ export class Shim {
         return { success: true };
       }
       case 'Target.activateTarget': {
-        await this.host.activateTab(await this.tabFor(cl, p.targetId));
+        const tabId = await this.tabFor(cl, p.targetId);
+        await this.interact(tabId);
+        await this.host.activateTab(tabId);
         return {};
       }
       case 'Target.getTargetInfo': {
@@ -181,7 +202,16 @@ export class Shim {
       child = sessionId;
     }
     if (tabId === undefined) throw new CdpError(-32001, 'Session with given id not found.');
+    if (this.pending.has(sessionId)) {
+      const reason = await this.use(tabId); // the page may have changed since Chrome refused it
+      if (reason) throw new CdpError(-32000, reason);
+      if (!this.pending.delete(sessionId)) {
+        this.unuse(tabId); // a concurrent command, a detach or Stop got there first
+        if (cl.sessions.get(sessionId) !== tabId) throw new CdpError(-32001, 'Session with given id not found.');
+      }
+    }
     if (method.startsWith('Input.') && this.host.paused()) throw new CdpError(-32000, PAUSED_MSG);
+    if (method.startsWith('Input.') || INTERACTION.has(method)) await this.interact(tabId);
     // Awaited: the user sees the cursor arrive before the click or the text lands,
     // and the control bar must not take an agent click.
     if (method === 'Input.dispatchMouseEvent') await this.host.pointer(tabId, params ?? {});
@@ -202,9 +232,11 @@ export class Shim {
    * The tabs a client may see, the session's own first. A CDP client attaches
    * to the first page it is given and `open` navigates it, so with "All tabs"
    * the agent must start in a tab of its own, never in one the user is reading.
+   * A page Chrome refused to debug is left out until it changes: a client that
+   * remembers that tab (agent-browser) must fall back to one it can control.
    */
   private async scopedTabs(): Promise<TabInfo[]> {
-    const tabs = (await this.host.listTabs()).filter((t) => this.host.inScope(t));
+    const tabs = (await this.host.listTabs()).filter((t) => this.host.inScope(t) && this.refused.get(t.id) !== t.url);
     const own = tabs.filter((t) => this.host.owns(t));
     if (!own.length) own.push(await this.host.createTab('about:blank'));
     return [...own, ...tabs.filter((t) => !own.some((o) => o.id === t.id))];
@@ -254,22 +286,49 @@ export class Shim {
     return tab.id;
   }
 
+  /**
+   * A client attaches to every tab it lists and gives up on the first error
+   * (agent-browser), so a tab Chrome refuses still gets a session: its commands
+   * answer with the reason, and attach again once Chrome allows the tab.
+   */
   private async attachTab(c: string, cl: ClientState, tabId: number): Promise<string> {
-    if (!this.tabUse.get(tabId)) await this.host.attach(tabId);
-    this.host.touched(tabId);
-    this.tabUse.set(tabId, (this.tabUse.get(tabId) ?? 0) + 1);
+    const refused = await this.use(tabId);
     const sessionId = `K${++this.seq}${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     cl.sessions.set(sessionId, tabId);
+    if (refused) this.pending.add(sessionId);
     const tab = await this.host.getTab(tabId);
     const [info] = tab ? await this.infos(cl, [tab], true) : [];
     this.emit(c, { method: 'Target.attachedToTarget', params: { sessionId, targetInfo: info, waitingForDebugger: false } });
     return sessionId;
   }
 
+  /** Hold the tab's debugger for one more session. Returns the reason when Chrome refuses the tab. */
+  private async use(tabId: number): Promise<string | undefined> {
+    if (!this.tabUse.get(tabId)) {
+      // One attach per tab: racing commands of a refused session share it, so the debugger is held once.
+      const attach = this.attaching.get(tabId) ?? this.host.attach(tabId);
+      this.attaching.set(tabId, attach);
+      try {
+        await attach;
+      } catch (e) {
+        this.attaching.delete(tabId);
+        const message = e instanceof Error ? e.message : String(e);
+        if (!REFUSED.test(message)) throw e;
+        this.refused.set(tabId, (await this.host.getTab(tabId))?.url ?? '');
+        return refusal(message);
+      }
+    }
+    this.attaching.delete(tabId);
+    this.refused.delete(tabId);
+    this.host.touched(tabId);
+    this.tabUse.set(tabId, (this.tabUse.get(tabId) ?? 0) + 1);
+  }
+
   private unuse(tabId: number) {
     const n = (this.tabUse.get(tabId) ?? 1) - 1;
     if (n > 0) return this.tabUse.set(tabId, n);
     this.tabUse.delete(tabId);
+    if (this.activeTab === tabId) void this.interact(undefined);
     for (const [id, t] of this.children) if (t === tabId) this.children.delete(id);
     void this.host.detach(tabId).catch(() => {});
   }
@@ -380,13 +439,18 @@ export class Shim {
       for (const [sid, t] of [...cl.sessions]) {
         if (t !== tabId) continue;
         cl.sessions.delete(sid);
+        this.pending.delete(sid);
         this.emit(c, { method: 'Target.detachedFromTarget', params: { sessionId: sid } });
       }
       if (destroyed && cl.announced.has(tabId)) this.destroyed(c, cl, tabId);
     }
     this.tabUse.delete(tabId);
+    if (this.activeTab === tabId) void this.interact(undefined);
     for (const [id, t] of this.children) if (t === tabId) this.children.delete(id);
-    if (destroyed) this.ids.delete(tabId);
+    if (destroyed) {
+      this.ids.delete(tabId);
+      this.refused.delete(tabId);
+    }
   }
 
   private destroyed(c: string, cl: ClientState, tabId: number) {
@@ -402,3 +466,5 @@ const LOCAL = new Set([
   'Target.setDiscoverTargets', 'Target.getTargets', 'Target.createTarget', 'Target.attachToTarget', 'Target.detachFromTarget',
   'Target.closeTarget', 'Target.activateTarget', 'Target.getTargetInfo',
 ]);
+
+const INTERACTION = new Set(['Page.navigate', 'Page.reload', 'Page.captureScreenshot', 'Runtime.evaluate', 'Runtime.callFunctionOn', 'Kortix.setFileInputFiles']);

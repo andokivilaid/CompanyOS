@@ -3,7 +3,8 @@
 # Every insight is a PostHog query node (InsightVizNode -> TrendsQuery /
 # FunnelsQuery / RetentionQuery / StickinessQuery / LifecycleQuery). Event and
 # property names are the server-side contract in
-# apps/api/src/shared/product-analytics.ts, plus PostHog's own $pageview.
+# apps/api/src/shared/product-analytics.ts, the mobile app's closed list in
+# apps/mobile/lib/analytics/config.ts, plus PostHog's own $pageview and $screen.
 # Change an event there, change the insight here, in the same PR.
 #
 # Every query sets filterTestAccounts: the project's test-account filter keeps
@@ -15,6 +16,10 @@ locals {
   last_7d  = { date_from = "-7d" }
   last_30d = { date_from = "-30d" }
   last_90d = { date_from = "-90d" }
+  # Distinct workspaces: a usage summary is one event per workspace and day.
+  workspaces = "count(distinct properties.project_id)"
+  # Who made a trigger: the manifest sync has no actor.
+  actor_or_manifest = "if(properties.via = 'manifest', 'kortix.yaml', properties.actor)"
   # A completed turn that worked. Failed turns (no model, plan refusal) also fire turn_completed.
   turn_ok = {
     kind       = "EventsNode"
@@ -24,7 +29,59 @@ locals {
   }
   # screen_ready measured from the browser's navigation start (a full page load).
   screen_load = [{ key = "navigation", value = ["load"], operator = "exact", type = "event" }]
-  tags        = ["kortix", "terraform"]
+  # The signup trial's card on Checkout ("card connected") is a subscription_activated
+  # with signup_trial = true: no money yet. trial_converted is its first charge.
+  card_trial     = [{ key = "signup_trial", value = ["true"], operator = "exact", type = "event" }]
+  not_card_trial = [{ key = "signup_trial", value = ["true"], operator = "is_not", type = "event" }]
+  # Funnel steps carry no math; the trend series add math = "total".
+  card_connected_step = {
+    kind        = "EventsNode"
+    event       = "subscription_activated"
+    name        = "subscription_activated"
+    custom_name = "Card connected"
+    properties  = local.card_trial
+  }
+  trial_converted_step = { kind = "EventsNode", event = "trial_converted", name = "trial_converted", custom_name = "First charge after the trial" }
+  card_connected       = merge(local.card_connected_step, { math = "total" })
+  trial_converted      = merge(local.trial_converted_step, { math = "total" })
+  trial_lost = {
+    kind        = "EventsNode"
+    event       = "subscription_cancelled"
+    name        = "subscription_cancelled"
+    custom_name = "Trial ended unpaid"
+    math        = "total"
+    properties = [
+      { key = "signup_trial", value = ["true"], operator = "exact", type = "event" },
+      { key = "paid", value = ["false"], operator = "exact", type = "event" },
+    ]
+  }
+  # A trial's first charge that failed (the bank declined, or Stripe blocked the card). attempt = 1 counts each trial once; Stripe retries up to 3 more times.
+  trial_charge_declined = {
+    kind        = "EventsNode"
+    event       = "payment_failed"
+    name        = "payment_failed"
+    custom_name = "First charge declined"
+    math        = "total"
+    properties = [
+      { key = "trial_charge", value = ["true"], operator = "exact", type = "event" },
+      { key = "attempt", value = ["1"], operator = "exact", type = "event" },
+    ]
+  }
+  tags = ["kortix", "terraform"]
+  # The steps of reply_started and session_started, in the order they happen (apps/api/src/projects/speed/session-timings.ts).
+  prompt_steps = ["client_send_ms", "queue_ms", "sandbox_wait_ms", "handoff_ms", "box_queue_ms", "box_prep_ms", "gateway_prep_ms", "model_first_byte_ms", "box_model_wait_ms", "first_output_ms", "network_and_render_ms"]
+  boot_steps   = ["row_ms", "image_ms", "volume_open_ms", "platinum_ms", "platinum_vm_ms", "rows_ms", "box_until_daemon_ms", "box_daemon_start_ms", "box_config_ms", "box_runtime_start_ms", "box_ready_ms", "ready_seen_ms"]
+  # A scroll story page, /stories/<slug>, with or without a locale prefix. Not the /stories index.
+  story_page = [{ key = "$pathname", value = "^/([a-z]{2}/)?stories/[a-z0-9-]+/?$", operator = "regex", type = "event" }]
+  # A button on a story or on the index: source story-<slug>-bar|end or stories-bar.
+  story_button = [{ key = "source", value = "^stor(y|ies)-", operator = "regex", type = "event" }]
+  story_progress = { for p in [25, 50, 75, 100] : p => {
+    kind        = "EventsNode"
+    event       = "story_progress"
+    name        = "story_progress"
+    custom_name = p == 100 ? "Last frame (100%)" : "${p}%"
+    properties  = [{ key = "percent", value = [tostring(p)], operator = "exact", type = "event" }]
+  } }
 
   dashboards = {
     activation = {
@@ -147,6 +204,49 @@ locals {
           }
         },
         {
+          key         = "signups_by_app"
+          name        = "Signups per day by app"
+          description = "user_signed_up by source: the app the new person first called the API from (web, desktop, mobile, cli). Set since 2026-11-30; earlier signups show as none."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series             = [{ kind = "EventsNode", event = "user_signed_up", name = "user_signed_up", math = "total" }]
+              breakdownFilter    = { breakdown = "source", breakdown_type = "event" }
+              trendsFilter       = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "mobile_sign_ins"
+          name        = "Mobile sign-ins: let in vs turned away"
+          description = "auth_completed on iOS and Android, and auth_rejected: a new person who signed in with Apple or Google on the phone and was signed out, because mobile is login-only. By method."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [
+                {
+                  kind       = "EventsNode"
+                  event      = "auth_completed"
+                  name       = "auth_completed"
+                  math       = "total"
+                  properties = [{ key = "platform", value = ["ios", "android"], operator = "exact", type = "event" }]
+                },
+                { kind = "EventsNode", event = "auth_rejected", name = "auth_rejected", math = "total" },
+              ]
+              breakdownFilter = { breakdown = "method", breakdown_type = "event" }
+              trendsFilter    = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
           key         = "signups_30d"
           name        = "Signups (30 days)"
           description = "Total user_signed_up in the last 30 days."
@@ -206,7 +306,7 @@ locals {
     setup = {
       name        = "Kortix · Setup"
       description = "Does the setup prompt (/setup.md) end in working loops, how fast, and where does it stop?"
-      intro       = "## Setup prompt\nA person copies the prompt (`setup_prompt_copied`, Loopmaxxing), their coding agent follows /setup.md, and the CLI reports each step: `kortix plan` (setup_started), `templates add` (setup_template_added), each `kortix onboard` (setup_onboard_run) and the first green doctor (setup_ready). One setup run = one `setup_id`; `agent` is the coding agent that ran it. The first real run is the first `trigger_fired`. Copies and setups are two separate numbers: a copy on loopmaxxing.sh is an anonymous visitor, and the setup reports as the signed-in person, so PostHog cannot join them."
+      intro       = "## Setup prompt\nA person copies the prompt (`setup_prompt_copied`, Loopmaxxing), their coding agent follows /setup.md, and the CLI reports each step: `kortix plan` (setup_started), `templates add` (setup_template_added), each `kortix onboard` (setup_onboard_run) and the first green doctor (setup_ready). One setup run = one `setup_id`; `agent` is the coding agent that ran it. The first real run is the first `trigger_fired`. Copies and setups are two separate numbers: a copy on loopmaxxing.sh is an anonymous visitor, and the setup reports as the signed-in person, so PostHog cannot join them.\nThe general-purpose prompt on kortix.com has its own two events: `agent_setup_cta_clicked` (the homepage's \"Set up with your coding agent\" opened) and `agent_setup_prompt_copied` (the prompt reached the clipboard), each with `source` (homepage, docs), `page_path` and `prompt_version`."
       insights = [
         {
           key         = "copies_7d"
@@ -339,6 +439,38 @@ locals {
               series             = [{ kind = "EventsNode", event = "setup_prompt_copied", name = "setup_prompt_copied", math = "total" }]
               breakdownFilter    = { breakdown = "template", breakdown_type = "event" }
               trendsFilter       = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "agent_setup_by_source"
+          name        = "Coding-agent setup: clicks and copies by source (30 days)"
+          description = "agent_setup_cta_clicked and agent_setup_prompt_copied on kortix.com (homepage, docs), production only: events and unique visitors. A visitor is a distinct id; without cookie consent it lasts one page view, so visitors is an upper bound. HogQL ignores the test-account filter: staff are counted."
+          query = {
+            kind = "DataTableNode"
+            source = {
+              kind  = "HogQLQuery"
+              query = "SELECT event, properties.source AS source, count() AS events, count(DISTINCT distinct_id) AS visitors FROM events WHERE event IN ('agent_setup_cta_clicked', 'agent_setup_prompt_copied') AND properties.environment = 'production' AND timestamp >= now() - INTERVAL 30 DAY GROUP BY event, source ORDER BY event, source"
+            }
+          }
+        },
+        {
+          key         = "agent_setup_per_day"
+          name        = "Coding-agent setup per day, by source"
+          description = "agent_setup_cta_clicked (homepage dialog opened) and agent_setup_prompt_copied (clipboard write succeeded) per day, by source."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [
+                { kind = "EventsNode", event = "agent_setup_cta_clicked", name = "agent_setup_cta_clicked", math = "total" },
+                { kind = "EventsNode", event = "agent_setup_prompt_copied", name = "agent_setup_prompt_copied", math = "total" },
+              ]
+              breakdownFilter = { breakdown = "source", breakdown_type = "event" }
+              trendsFilter    = { display = "ActionsBar" }
             }
           }
         },
@@ -519,7 +651,7 @@ locals {
         {
           key         = "surface_mix"
           name        = "Prompts by surface"
-          description = "prompt_sent broken down by source (web, cli, slack, teams, telegram, trigger, api)."
+          description = "prompt_sent broken down by source (web, desktop, mobile, cli, agent, api_key, …). Desktop counts apart since 2026-11-30."
           query = {
             kind = "InsightVizNode"
             source = {
@@ -529,6 +661,29 @@ locals {
               series             = [{ kind = "EventsNode", event = "prompt_sent", name = "prompt_sent", math = "total" }]
               breakdownFilter    = { breakdown = "source", breakdown_type = "event" }
               trendsFilter       = { display = "ActionsPie" }
+            }
+          }
+        },
+        {
+          key         = "active_by_app"
+          name        = "Weekly active people by app"
+          description = "Unique people per week with an event from the web, desktop or mobile app, by platform (web, desktop, ios, android). API events carry no platform and are left out."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              interval           = "week"
+              series = [{
+                kind       = "EventsNode"
+                event      = null
+                name       = "All events"
+                math       = "dau"
+                properties = [{ key = "platform", value = "is_set", operator = "is_set", type = "event" }]
+              }]
+              breakdownFilter = { breakdown = "platform", breakdown_type = "event" }
+              trendsFilter    = { display = "ActionsLineGraph" }
             }
           }
         },
@@ -813,24 +968,477 @@ locals {
       ]
     }
 
-    adoption = {
-      name        = "Kortix · Setup & adoption"
-      description = "Which capabilities accounts actually wire up, and where billing gates bite."
-      intro       = "## Setup & adoption\nConnectors, secrets, triggers, apps, feature flags, and the billing funnel. One row per capability."
+    session_speed = {
+      name        = "Kortix · Session speed"
+      description = "Where the wait goes: each prompt from Send to the reply's first output, and each boot, step by step."
+      intro       = "## Session speed\nEvery prompt and every boot has a speed record in Postgres (`kortix.session_timings`); PostHog gets one event per record, once it is complete. `reply_started` (one per prompt to a person's session): queue_ms → sandbox_wait_ms → handoff_ms → box_queue_ms → box_prep_ms → box_model_wait_ms (gateway_prep_ms + model_first_byte_ms at the gateway) → first_output_ms; server_first_output_ms is their sum. The web and desktop apps add client_send_ms, client_post_ms and client_visible_ms (Send → first content on screen); network_and_render_ms is what the other steps do not explain. `session_started` (one per boot a person opened): row_ms, image_ms, volume_open_ms, platinum_ms (platinum_vm_ms inside), rows_ms, box_until_daemon_ms, box_daemon_start_ms, box_config_ms, box_runtime_start_ms, box_ready_ms, ready_seen_ms. p75 is the number to move."
       insights = [
         {
-          key         = "connectors"
-          name        = "Connectors connected"
-          description = "connector_connected per week by provider (composio, mcp, …). The connector slug is a customer-chosen name and is never sent."
+          key         = "visible"
+          name        = "Send → first content on screen, p75 / p90 (ms, web and desktop)"
+          description = "reply_started.client_visible_ms percentiles per day: the wait a person sees, measured in their browser."
           query = {
             kind = "InsightVizNode"
             source = {
               kind               = "TrendsQuery"
               filterTestAccounts = true
               dateRange          = local.last_30d
-              series             = [{ kind = "EventsNode", event = "connector_connected", name = "connector_connected", math = "total" }]
-              breakdownFilter    = { breakdown = "provider", breakdown_type = "event" }
+              interval           = "day"
+              series = [for pct in ["p75", "p90"] : {
+                kind = "EventsNode", event = "reply_started", name = "reply_started", custom_name = pct, math = pct, math_property = "client_visible_ms"
+              }]
+              trendsFilter = { display = "ActionsLineGraph" }
+            }
+          }
+        },
+        {
+          key         = "server"
+          name        = "Prompt arrived → first output, p75 / p90 by path (ms, every app)"
+          description = "reply_started.server_first_output_ms per day, by path: new (the prompt came with the session create, so it waits for the boot) or running."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [for pct in ["p75", "p90"] : {
+                kind = "EventsNode", event = "reply_started", name = "reply_started", custom_name = pct, math = pct, math_property = "server_first_output_ms"
+              }]
+              breakdownFilter = { breakdown = "path", breakdown_type = "event" }
+              trendsFilter    = { display = "ActionsLineGraph" }
+            }
+          }
+        },
+        {
+          key         = "prompt_steps_median"
+          name        = "Where a reply's wait goes, median per step (ms, 7 days)"
+          description = "Median of each reply_started step over 7 days. The gateway steps sit inside box_model_wait_ms."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_7d
+              interval           = "day"
+              series = [for step in local.prompt_steps : {
+                kind = "EventsNode", event = "reply_started", name = "reply_started", custom_name = step, math = "median", math_property = step
+              }]
+              trendsFilter = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "prompt_steps_p90"
+          name        = "Where a slow reply's wait goes, p90 per step (ms, 7 days)"
+          description = "p90 of each reply_started step over 7 days."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_7d
+              interval           = "day"
+              series = [for step in local.prompt_steps : {
+                kind = "EventsNode", event = "reply_started", name = "reply_started", custom_name = step, math = "p90", math_property = step
+              }]
+              trendsFilter = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "model_first_byte"
+          name        = "Model first byte, p75 by model (ms, 30 days)"
+          description = "reply_started.model_first_byte_ms: the gateway's request to the model provider until its response started, top 15 models."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series             = [{ kind = "EventsNode", event = "reply_started", name = "reply_started", math = "p75", math_property = "model_first_byte_ms" }]
+              breakdownFilter    = { breakdown = "model", breakdown_type = "event", breakdown_limit = 15 }
+              trendsFilter       = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "prompts_by_client"
+          name        = "Timed prompts by app"
+          description = "reply_started per day by client (web, desktop, cli, mobile, sdk)."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series             = [{ kind = "EventsNode", event = "reply_started", name = "reply_started", math = "total" }]
+              breakdownFilter    = { breakdown = "client", breakdown_type = "event" }
               trendsFilter       = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "boot_steps_median"
+          name        = "Where a boot's time goes, median per step (ms, 7 days)"
+          description = "Median of each session_started step over 7 days. platinum_vm_ms sits inside platinum_ms."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_7d
+              interval           = "day"
+              series = [for step in local.boot_steps : {
+                kind = "EventsNode", event = "session_started", name = "session_started", custom_name = step, math = "median", math_property = step
+              }]
+              trendsFilter = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "boot_steps_p90"
+          name        = "Where a slow boot's time goes, p90 per step (ms, 7 days)"
+          description = "p90 of each session_started step over 7 days."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_7d
+              interval           = "day"
+              series = [for step in local.boot_steps : {
+                kind = "EventsNode", event = "session_started", name = "session_started", custom_name = step, math = "p90", math_property = step
+              }]
+              trendsFilter = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "boot_by_path"
+          name        = "Boot time p75 by path (ms)"
+          description = "session_started.boot_ms p75 per day by path: new (a new box), wake (a stopped box restored), restart."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series             = [{ kind = "EventsNode", event = "session_started", name = "session_started", math = "p75", math_property = "boot_ms" }]
+              breakdownFilter    = { breakdown = "path", breakdown_type = "event" }
+              trendsFilter       = { display = "ActionsLineGraph" }
+            }
+          }
+        },
+        {
+          key         = "provider_create"
+          name        = "Sandbox create and volume open, p75 / p90 (ms)"
+          description = "session_started.platinum_ms (the provider's create call), platinum_vm_ms (its VM step) and volume_open_ms, per day."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = flatten([for step in ["platinum_ms", "platinum_vm_ms", "volume_open_ms"] : [for pct in ["p75", "p90"] : {
+                kind = "EventsNode", event = "session_started", name = "session_started", custom_name = "${step} ${pct}", math = pct, math_property = step
+              }]])
+              trendsFilter = { display = "ActionsLineGraph" }
+            }
+          }
+        },
+      ]
+    }
+
+    adoption = {
+      name        = "Kortix · Setup & adoption"
+      description = "How workspaces use triggers, connectors, apps and artifacts, who does the work (a person, their agent, or an automation), and where billing gates bite."
+      intro       = "## Setup & adoption\nAgents do most setup work, so most tiles read the daily usage summaries (`*_usage_daily`, one per workspace and day, sent at 02:00 UTC for the day before) and count every path: the web, the CLI, an agent, a kortix.yaml edit. Event tiles say who acted: `person`, `agent` (in a session a person started, counted for that person) or `automation` (a trigger, a channel or the system). Data starts with the release after v0.16.11; the first run backfills 30 days of summaries."
+      insights = [
+        {
+          key         = "feature_use"
+          name        = "Workspaces using each feature (weekly)"
+          description = "Distinct workspaces per week with at least one trigger run, connector call, app deploy (by a person or an agent) or published artifact. From the daily usage summaries."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              interval           = "week"
+              series = [
+                { kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Ran a trigger", math = "hogql", math_hogql = local.workspaces, properties = [{ key = "runs", value = 0, operator = "gt", type = "event" }] },
+                { kind = "EventsNode", event = "connector_usage_daily", name = "connector_usage_daily", custom_name = "Called a connector", math = "hogql", math_hogql = local.workspaces, properties = [{ key = "calls", value = 0, operator = "gt", type = "event" }] },
+                { kind = "EventsNode", event = "app_usage_daily", name = "app_usage_daily", custom_name = "Deployed an app", math = "hogql", math_hogql = local.workspaces, properties = [{ key = "deploys", value = 0, operator = "gt", type = "event" }] },
+                { kind = "EventsNode", event = "artifact_usage_daily", name = "artifact_usage_daily", custom_name = "Published an artifact", math = "hogql", math_hogql = local.workspaces, properties = [{ key = "published", value = 0, operator = "gt", type = "event" }] },
+              ]
+              trendsFilter = { display = "ActionsLineGraph" }
+            }
+          }
+        },
+        {
+          key         = "feature_setup"
+          name        = "Workspaces with each feature set up (daily)"
+          description = "Distinct workspaces at the end of each day with an enabled trigger (built-in reflectors and session reminders excluded), an installed connector (the workspace computer excluded), a running app, or an artifact. State counts ride on the latest day's summary only."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [
+                { kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Enabled trigger", math = "hogql", math_hogql = local.workspaces, properties = [{ key = "enabled", value = 0, operator = "gt", type = "event" }] },
+                { kind = "EventsNode", event = "connector_usage_daily", name = "connector_usage_daily", custom_name = "Installed connector", math = "hogql", math_hogql = local.workspaces, properties = [{ key = "installed", value = 0, operator = "gt", type = "event" }] },
+                { kind = "EventsNode", event = "app_usage_daily", name = "app_usage_daily", custom_name = "Running app", math = "hogql", math_hogql = local.workspaces, properties = [{ key = "apps_running", value = 0, operator = "gt", type = "event" }] },
+                { kind = "EventsNode", event = "artifact_usage_daily", name = "artifact_usage_daily", custom_name = "Has an artifact", math = "hogql", math_hogql = local.workspaces, properties = [{ key = "artifacts", value = 0, operator = "gt", type = "event" }] },
+              ]
+              trendsFilter = { display = "ActionsLineGraph" }
+            }
+          }
+        },
+        {
+          key         = "triggers"
+          name        = "Trigger runs by outcome"
+          description = "Per day, from trigger_usage_daily: runs that succeeded, failed (the session ended in error), never started (dead-lettered, failed or refused before a session), or were skipped. Built-in reflector triggers are excluded."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [
+                { kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Succeeded", math = "sum", math_property = "succeeded" },
+                { kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Failed", math = "sum", math_property = "failed" },
+                { kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Never started", math = "sum", math_property = "not_started" },
+                { kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Skipped", math = "sum", math_property = "skipped" },
+              ]
+              trendsFilter = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "trigger_refused"
+          name        = "Trigger runs refused: no credits, no model"
+          description = "Per day, from trigger_usage_daily: runs the billing gate refused (out of credits) and runs whose model is not available to the account. Both are part of \"Never started\"."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [
+                { kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Out of credits", math = "sum", math_property = "no_credits" },
+                { kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Model not available", math = "sum", math_property = "no_model" },
+              ]
+              trendsFilter = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "trigger_kinds"
+          name        = "Trigger runs by kind"
+          description = "sum(trigger_usage_daily.runs) per week by kind: cron, webhook, event, reminder (a session's own reminder), manual, app, change_request, monitor."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              interval           = "week"
+              series             = [{ kind = "EventsNode", event = "trigger_usage_daily", name = "trigger_usage_daily", custom_name = "Runs", math = "sum", math_property = "runs" }]
+              breakdownFilter    = { breakdown = "kind", breakdown_type = "event" }
+              trendsFilter       = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "triggers_created"
+          name        = "Triggers created, by who"
+          description = "trigger_created per week. `kortix.yaml`: a trigger that appeared when the manifest synced (an agent or a person edited the file). `person` / `agent` / `automation`: the triggers API."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              interval           = "week"
+              series             = [{ kind = "EventsNode", event = "trigger_created", name = "trigger_created", math = "total" }]
+              breakdownFilter    = { breakdown = local.actor_or_manifest, breakdown_type = "hogql" }
+              trendsFilter       = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "connectors"
+          name        = "Connector calls by outcome"
+          description = "Per day, from connector_usage_daily: calls that succeeded, were denied by policy, failed, or waited for a person's approval."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [
+                { kind = "EventsNode", event = "connector_usage_daily", name = "connector_usage_daily", custom_name = "OK", math = "sum", math_property = "ok" },
+                { kind = "EventsNode", event = "connector_usage_daily", name = "connector_usage_daily", custom_name = "Denied", math = "sum", math_property = "denied" },
+                { kind = "EventsNode", event = "connector_usage_daily", name = "connector_usage_daily", custom_name = "Error", math = "sum", math_property = "error" },
+                { kind = "EventsNode", event = "connector_usage_daily", name = "connector_usage_daily", custom_name = "Needs approval", math = "sum", math_property = "approval" },
+              ]
+              trendsFilter = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "connector_apps"
+          name        = "Connector calls by app (30 days)"
+          description = "sum(connector_usage_daily.calls) by app. The app is our catalog id (gmail, linear, slack). `custom`: a server or API the customer named. `other`: an app fewer than 3 accounts use. A connector's slug, name and URL are never sent."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series             = [{ kind = "EventsNode", event = "connector_usage_daily", name = "connector_usage_daily", custom_name = "Calls", math = "sum", math_property = "calls" }]
+              breakdownFilter    = { breakdown = "app", breakdown_type = "event", breakdown_limit = 20 }
+              trendsFilter       = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "connectors_added"
+          name        = "Connectors added by app (30 days)"
+          description = "sum(connector_usage_daily.added) by app: every path, including connectors an agent writes into kortix.yaml. The workspace computer is excluded."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series             = [{ kind = "EventsNode", event = "connector_usage_daily", name = "connector_usage_daily", custom_name = "Added", math = "sum", math_property = "added" }]
+              breakdownFilter    = { breakdown = "app", breakdown_type = "event", breakdown_limit = 20 }
+              trendsFilter       = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "connector_funnel"
+          name        = "Connector added → connected (1 day)"
+          description = "People who added a connector through the API (web, CLI or their agent) and finished connecting it (OAuth or a credential) within a day. Connectors from kortix.yaml are not in this funnel."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "FunnelsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series = [
+                { kind = "EventsNode", event = "connector_added", name = "connector_added" },
+                { kind = "EventsNode", event = "connector_connected", name = "connector_connected" },
+              ]
+              funnelsFilter = {
+                funnelVizType            = "steps"
+                funnelWindowInterval     = 1
+                funnelWindowIntervalUnit = "day"
+              }
+            }
+          }
+        },
+        {
+          key         = "apps"
+          name        = "App deploys by who"
+          description = "Per week, from app_usage_daily: deploys an agent made, deploys a person made, and platform refreshes (a new runtime for an app that already runs)."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              interval           = "week"
+              series = [
+                { kind = "EventsNode", event = "app_usage_daily", name = "app_usage_daily", custom_name = "By an agent", math = "sum", math_property = "by_agent" },
+                { kind = "EventsNode", event = "app_usage_daily", name = "app_usage_daily", custom_name = "By a person", math = "sum", math_property = "by_person" },
+                { kind = "EventsNode", event = "app_usage_daily", name = "app_usage_daily", custom_name = "Platform refresh", math = "sum", math_property = "refreshes" },
+              ]
+              trendsFilter = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "app_outcomes"
+          name        = "App deploys: live vs failed"
+          description = "Per day, from app_usage_daily: deploys by a person or an agent that went live, and those that failed. Platform refreshes are not counted."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [
+                { kind = "EventsNode", event = "app_usage_daily", name = "app_usage_daily", custom_name = "Live", math = "sum", math_property = "ready" },
+                { kind = "EventsNode", event = "app_usage_daily", name = "app_usage_daily", custom_name = "Failed", math = "sum", math_property = "failed" },
+              ]
+              trendsFilter = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "artifacts"
+          name        = "Artifacts published, by who"
+          description = "artifact_published per day by actor: a person, their agent, or an automation (a trigger or channel session)."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series             = [{ kind = "EventsNode", event = "artifact_published", name = "artifact_published", math = "total" }]
+              breakdownFilter    = { breakdown = "actor", breakdown_type = "event" }
+              trendsFilter       = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "artifact_kinds"
+          name        = "Artifacts published by kind (30 days)"
+          description = "artifact_published by kind: doc, page, deck, sheet, design and the rest."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series             = [{ kind = "EventsNode", event = "artifact_published", name = "artifact_published", math = "total" }]
+              breakdownFilter    = { breakdown = "kind", breakdown_type = "event" }
+              trendsFilter       = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "artifact_reach"
+          name        = "Artifacts shared and read by others"
+          description = "Per week: artifact_shared (sharing widened or people added), artifact_viewed (a person opened someone else's artifact; once per person, artifact and day) and the distinct people who did."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              interval           = "week"
+              series = [
+                { kind = "EventsNode", event = "artifact_shared", name = "artifact_shared", custom_name = "Shared", math = "total" },
+                { kind = "EventsNode", event = "artifact_viewed", name = "artifact_viewed", custom_name = "Opened by others", math = "total" },
+                { kind = "EventsNode", event = "artifact_viewed", name = "artifact_viewed", custom_name = "Readers", math = "dau" },
+              ]
+              trendsFilter = { display = "ActionsLineGraph" }
             }
           }
         },
@@ -847,41 +1455,6 @@ locals {
               interval           = "day"
               series             = [{ kind = "EventsNode", event = "secret_created", name = "secret_created", math = "total" }]
               breakdownFilter    = { breakdown = "name_kind", breakdown_type = "event" }
-              trendsFilter       = { display = "ActionsBar" }
-            }
-          }
-        },
-        {
-          key         = "triggers"
-          name        = "Triggers created and fired"
-          description = "trigger_created and trigger_fired per day."
-          query = {
-            kind = "InsightVizNode"
-            source = {
-              kind               = "TrendsQuery"
-              filterTestAccounts = true
-              dateRange          = local.last_30d
-              interval           = "day"
-              series = [
-                { kind = "EventsNode", event = "trigger_created", name = "trigger_created", math = "total" },
-                { kind = "EventsNode", event = "trigger_fired", name = "trigger_fired", math = "total" },
-              ]
-              trendsFilter = { display = "ActionsLineGraph" }
-            }
-          }
-        },
-        {
-          key         = "apps"
-          name        = "Apps deployed by kind"
-          description = "app_deployed broken down by app_kind."
-          query = {
-            kind = "InsightVizNode"
-            source = {
-              kind               = "TrendsQuery"
-              filterTestAccounts = true
-              dateRange          = local.last_30d
-              series             = [{ kind = "EventsNode", event = "app_deployed", name = "app_deployed", math = "total" }]
-              breakdownFilter    = { breakdown = "app_kind", breakdown_type = "event" }
               trendsFilter       = { display = "ActionsBar" }
             }
           }
@@ -904,8 +1477,8 @@ locals {
         },
         {
           key         = "billing_gate"
-          name        = "Billing gate hits by reason"
-          description = "billing_gate_hit (HTTP 402) broken down by reason."
+          name        = "Billing gate hits by place"
+          description = "billing_gate_hit (HTTP 402) broken down by where (session_start, session_create, prompt, model_switch, dictation). The web app refuses most blocked sends itself: billing_modal_shown counts those."
           query = {
             kind = "InsightVizNode"
             source = {
@@ -914,7 +1487,7 @@ locals {
               dateRange          = local.last_30d
               interval           = "day"
               series             = [{ kind = "EventsNode", event = "billing_gate_hit", name = "billing_gate_hit", math = "total" }]
-              breakdownFilter    = { breakdown = "reason", breakdown_type = "event" }
+              breakdownFilter    = { breakdown = "where", breakdown_type = "event" }
               trendsFilter       = { display = "ActionsBar" }
             }
           }
@@ -1056,8 +1629,8 @@ locals {
         },
         {
           key         = "signups_first_touch"
-          name        = "Signups by first-touch UTM source"
-          description = "user_signed_up split by the person's $initial_utm_source (set from the first pageview)."
+          name        = "Signups by source"
+          description = "user_signed_up split by signup_source: the campaign's utm_source, else the site that sent them, else direct. None: not known (an app sign-up, or a visitor who rejected analytics)."
           query = {
             kind = "InsightVizNode"
             source = {
@@ -1065,15 +1638,15 @@ locals {
               filterTestAccounts = true
               dateRange          = local.last_30d
               series             = [{ kind = "EventsNode", event = "user_signed_up", name = "user_signed_up", math = "total" }]
-              breakdownFilter    = { breakdown = "$initial_utm_source", breakdown_type = "person" }
+              breakdownFilter    = { breakdown = "signup_source", breakdown_type = "event" }
               trendsFilter       = { display = "ActionsBarValue" }
             }
           }
         },
         {
           key         = "self_reported_source"
-          name        = "Self-reported source (survey)"
-          description = "Answers to the survey \"How did you hear about Kortix?\" (new users, first 7 days). Catches $direct visitors who saw a video or ad."
+          name        = "How did you hear about Kortix?"
+          description = "New people's answer to the first question after sign-up (web and the mobile app). `skipped`: they pressed Skip. Catches $direct visitors who saw a video or ad."
           query = {
             kind = "InsightVizNode"
             source = {
@@ -1082,13 +1655,115 @@ locals {
               dateRange          = local.last_90d
               series = [{
                 kind       = "EventsNode"
-                event      = "survey sent"
-                name       = "survey sent"
+                event      = "signup_question_answered"
+                name       = "signup_question_answered"
                 math       = "dau"
-                properties = [{ key = "$survey_id", value = "01a1a79a-6d15-0000-cbf7-34ef57802c22", operator = "exact", type = "event" }]
+                properties = [{ key = "question", value = "heard_from", operator = "exact", type = "event" }]
               }]
-              breakdownFilter = { breakdown = "$survey_response_709452a5-5925-4704-a85a-0618d2f78ed3", breakdown_type = "event" }
+              breakdownFilter = { breakdown = "answer", breakdown_type = "event" }
               trendsFilter    = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "signup_use_case"
+          name        = "What will you use Kortix for?"
+          description = "New people's answer to the second question after sign-up (web). `skipped`: they pressed Skip."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              series = [{
+                kind       = "EventsNode"
+                event      = "signup_question_answered"
+                name       = "signup_question_answered"
+                math       = "dau"
+                properties = [{ key = "question", value = "use_case", operator = "exact", type = "event" }]
+              }]
+              breakdownFilter = { breakdown = "answer", breakdown_type = "event" }
+              trendsFilter    = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "setup_steps"
+          name        = "New people: where the setup loses them (30 days)"
+          description = "People who signed up, and how many of them reached each step of the setup, the trial Checkout, a connected card and the first charge after the 7-day trial. Steps depend on the person (Slack or Teams only when /signup heard so, sign-in only with an app picked), so compare the counts, not each step with the one above it."
+          query = {
+            kind = "DataTableNode"
+            source = {
+              kind    = "HogQLQuery"
+              filters = { filterTestAccounts = true, dateRange = local.last_30d }
+              query   = <<-SQL
+                SELECT
+                  tupleElement(stage, 2) AS step,
+                  countIf(has(reached, tupleElement(stage, 1))) AS people,
+                  round(100 * people / count(), 1) AS pct_of_signups
+                FROM (
+                  SELECT
+                    person_id,
+                    groupUniqArray(multiIf(
+                      event = 'signup_question_answered', concat('q:', toString(properties.question)),
+                      event = 'onboarding_step_viewed', concat('s:', toString(properties.step)),
+                      event = 'subscription_activated', if(properties.signup_trial = true, 'card', 'paid_checkout'),
+                      event
+                    )) AS reached
+                  FROM events
+                  WHERE {filters}
+                    AND event IN ('user_signed_up', 'signup_question_answered', 'onboarding_step_viewed', 'checkout_started', 'subscription_activated', 'trial_converted')
+                  GROUP BY person_id
+                  HAVING has(reached, 'user_signed_up')
+                )
+                ARRAY JOIN [
+                  ('user_signed_up', '1. Signed up'),
+                  ('q:heard_from', '2. Answered: heard about Kortix'),
+                  ('q:use_case', '3. Answered: use case'),
+                  ('s:chat', '4. Saw: Slack or Teams'),
+                  ('s:apps', '5. Saw: tools'),
+                  ('s:connect', '6. Saw: sign in to tools'),
+                  ('s:invite', '7. Saw: invite team'),
+                  ('checkout_started', '8. Opened the card page'),
+                  ('card', '9. Connected a card'),
+                  ('trial_converted', '10. Paid after the trial')
+                ] AS stage
+                GROUP BY stage
+                ORDER BY toInt(splitByChar('.', step)[1])
+              SQL
+            }
+          }
+        },
+        {
+          key         = "self_reported_source_to_trial"
+          name        = "Heard from → card connected (90 days)"
+          description = "People per answer to \"How did you hear about Kortix?\", and how many of them put a card in on the signup trial. A person who changed the answer counts under the last one."
+          query = {
+            kind = "DataTableNode"
+            source = {
+              kind    = "HogQLQuery"
+              filters = { filterTestAccounts = true, dateRange = local.last_90d }
+              query   = <<-SQL
+                SELECT
+                  answer,
+                  count() AS people,
+                  countIf(card) AS connected_card,
+                  round(100 * connected_card / people, 1) AS pct
+                FROM (
+                  SELECT
+                    person_id,
+                    argMaxIf(toString(properties.answer), timestamp, event = 'signup_question_answered') AS answer,
+                    countIf(event = 'signup_question_answered') > 0 AS answered,
+                    countIf(event = 'subscription_activated') > 0 AS card
+                  FROM events
+                  WHERE {filters}
+                    AND ((event = 'subscription_activated' AND properties.signup_trial = true) OR (event = 'signup_question_answered' AND properties.question = 'heard_from'))
+                  GROUP BY person_id
+                )
+                WHERE answered
+                GROUP BY answer
+                ORDER BY people DESC
+              SQL
             }
           }
         },
@@ -1113,11 +1788,401 @@ locals {
       ]
     }
 
+    stories = {
+      name        = "Kortix · Stories"
+      description = "The scroll stories at /stories/<slug>: who comes, how far they scroll, and what they press."
+      intro       = "## Stories\nThe scroll stories (`/stories/<slug>`), one ad landing page each. `story_progress` marks 25, 50 and 75 percent of the way to the last frame, and 100 when the last frame with both buttons shows. Buttons carry `source` = `story-<slug>-bar` (top bar) or `story-<slug>-end` (last frame). Start for free is `cta_signup_clicked`, Book a call is `demo_opened`, then `demo_requested` and `demo_booked`. Production only; the web reports on kortix.com."
+      insights = [
+        {
+          key         = "at_a_glance"
+          name        = "Stories at a glance (30 days)"
+          description = "Per story: unique visitors, how many reached half and the last frame, and how many pressed each button, requested a demo and booked a call."
+          query = {
+            kind = "DataTableNode"
+            source = {
+              kind    = "HogQLQuery"
+              filters = { filterTestAccounts = true, dateRange = local.last_30d }
+              query   = <<-SQL
+                SELECT
+                  extract(properties.$pathname, '/stories/([a-z0-9-]+)') AS story,
+                  uniqIf(person_id, event = '$pageview') AS visitors,
+                  uniqIf(person_id, event = 'story_progress' AND toString(properties.percent) = '50') AS reached_half,
+                  uniqIf(person_id, event = 'story_progress' AND toString(properties.percent) = '100') AS reached_end,
+                  round(100 * reached_end / nullIf(visitors, 0), 1) AS end_pct,
+                  uniqIf(person_id, event = 'cta_signup_clicked') AS start_clicks,
+                  uniqIf(person_id, event = 'demo_opened') AS call_clicks,
+                  uniqIf(person_id, event = 'demo_requested') AS demo_requests,
+                  uniqIf(person_id, event = 'demo_booked') AS calls_booked
+                FROM events
+                WHERE {filters}
+                  AND event IN ('$pageview', 'story_progress', 'cta_signup_clicked', 'demo_opened', 'demo_requested', 'demo_booked')
+                  AND match(properties.$pathname, '^/([a-z]{2}/)?stories/[a-z0-9-]+/?$')
+                GROUP BY story
+                ORDER BY visitors DESC
+              SQL
+            }
+          }
+        },
+        {
+          key         = "visitors"
+          name        = "Story visitors per day"
+          description = "Unique visitors per day on each story page."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series             = [{ kind = "EventsNode", event = "$pageview", name = "$pageview", math = "dau", properties = local.story_page }]
+              breakdownFilter    = { breakdown = "$pathname", breakdown_type = "event" }
+            }
+          }
+        },
+        {
+          key         = "depth"
+          name        = "How far people scroll, per story"
+          description = "Story page → 25% → 50% → 75% → last frame, within one hour, split by story."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "FunnelsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series = concat(
+                [{ kind = "EventsNode", event = "$pageview", name = "$pageview", custom_name = "Story page", properties = local.story_page }],
+                [for p in [25, 50, 75, 100] : local.story_progress[p]],
+              )
+              breakdownFilter = { breakdown = "$pathname", breakdown_type = "event" }
+              funnelsFilter   = { funnelVizType = "steps", funnelWindowInterval = 1, funnelWindowIntervalUnit = "hour" }
+            }
+          }
+        },
+        {
+          key         = "depth_device"
+          name        = "How far people scroll, phone vs desktop"
+          description = "The same funnel, split by device type: a story that loses phones and keeps desktops needs a phone fix."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "FunnelsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series = concat(
+                [{ kind = "EventsNode", event = "$pageview", name = "$pageview", custom_name = "Story page", properties = local.story_page }],
+                [for p in [25, 50, 75, 100] : local.story_progress[p]],
+              )
+              breakdownFilter = { breakdown = "$device_type", breakdown_type = "event" }
+              funnelsFilter   = { funnelVizType = "steps", funnelWindowInterval = 1, funnelWindowIntervalUnit = "hour" }
+            }
+          }
+        },
+        {
+          key         = "buttons"
+          name        = "Button presses by story and spot"
+          description = "Start for free (cta_signup_clicked) and Book a call (demo_opened) per button, last 30 days. -bar is the top bar, -end the last frame."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series = [
+                { kind = "EventsNode", event = "cta_signup_clicked", name = "cta_signup_clicked", math = "total", custom_name = "Start for free", properties = local.story_button },
+                { kind = "EventsNode", event = "demo_opened", name = "demo_opened", math = "total", custom_name = "Book a call", properties = local.story_button },
+              ]
+              breakdownFilter = { breakdown = "source", breakdown_type = "event" }
+              trendsFilter    = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "demo_funnel"
+          name        = "Book a call: opened → requested → booked"
+          description = "From a story button: the demo form opened, the form was stored, a call was booked in the calendar. Within one day, split by button."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "FunnelsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              series = [
+                { kind = "EventsNode", event = "demo_opened", name = "demo_opened", properties = local.story_button },
+                { kind = "EventsNode", event = "demo_requested", name = "demo_requested", properties = local.story_button },
+                { kind = "EventsNode", event = "demo_booked", name = "demo_booked", properties = local.story_button },
+              ]
+              breakdownFilter = { breakdown = "source", breakdown_type = "event" }
+              funnelsFilter   = { funnelVizType = "steps", funnelWindowInterval = 1, funnelWindowIntervalUnit = "day" }
+            }
+          }
+        },
+        {
+          key         = "signup_funnel"
+          name        = "Story visitor → signup (7-day window)"
+          description = "Visitors of a story who created an account within 7 days, split by the story they saw. A sign-up through Google before the visitor accepted cookies can lose the link to the visit."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "FunnelsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series = [
+                { kind = "EventsNode", event = "$pageview", name = "$pageview", custom_name = "Story page", properties = local.story_page },
+                { kind = "EventsNode", event = "user_signed_up", name = "user_signed_up" },
+              ]
+              breakdownFilter = { breakdown = "$pathname", breakdown_type = "event" }
+              funnelsFilter   = { funnelVizType = "steps", funnelWindowInterval = 7, funnelWindowIntervalUnit = "day" }
+            }
+          }
+        },
+        {
+          key         = "first_touch_signups"
+          name        = "Signups whose first page was a story"
+          description = "user_signed_up per week, split by the person's first page ($initial_pathname), for people who landed on a story."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              interval           = "week"
+              series             = [{ kind = "EventsNode", event = "user_signed_up", name = "user_signed_up", math = "total" }]
+              properties         = [{ key = "$initial_pathname", value = "^/([a-z]{2}/)?stories", operator = "regex", type = "person" }]
+              breakdownFilter    = { breakdown = "$initial_pathname", breakdown_type = "person" }
+            }
+          }
+        },
+        {
+          key         = "utm_source"
+          name        = "Story visitors by UTM source"
+          description = "Unique story visitors in the last 30 days, split by utm_source (the ad platform or channel)."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series             = [{ kind = "EventsNode", event = "$pageview", name = "$pageview", math = "dau", properties = local.story_page }]
+              breakdownFilter    = { breakdown = "utm_source", breakdown_type = "event" }
+              trendsFilter       = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "utm_campaign"
+          name        = "Story visitors by UTM campaign"
+          description = "Unique story visitors in the last 30 days, split by utm_campaign (one per ad campaign)."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series             = [{ kind = "EventsNode", event = "$pageview", name = "$pageview", math = "dau", properties = local.story_page }]
+              breakdownFilter    = { breakdown = "utm_campaign", breakdown_type = "event" }
+              trendsFilter       = { display = "ActionsBarValue" }
+            }
+          }
+        },
+      ]
+    }
+
     conversion = {
       name        = "Kortix · Conversion"
-      description = "Conversion goals (signed up, activated, subscribed, topped up) and the funnels between them."
-      intro       = "## Conversion\nGoals are PostHog actions (Data → Actions, also selectable as Web analytics conversion goals): **Signed up**, **Activated** (first prompt), **Subscribed**, **Topped up**. Funnels count unique people; the window is stated per tile."
+      description = "Cards connected on the signup trial, the trial's first charge, conversion goals (signed up, activated, card connected, subscribed, topped up, paid) and the funnels between them."
+      intro       = "## Conversion\n**Card connected** is the number to move: a new person puts a card in on the signup trial's Checkout (`subscription_activated` with `signup_trial = true`, from the Stripe webhook). No money yet. Seven days later the trial's first charge is `trial_converted`; a declined charge is `payment_failed` (`trial_charge = true`, `decline_code` = the bank's reason, one event per Stripe attempt); a trial that ends unpaid is `subscription_cancelled` with `signup_trial = true, paid = false`.\nGoals are PostHog actions (Data → Actions, also selectable as Web analytics conversion goals): **Signed up**, **Activated** (first prompt), **Card connected**, **Subscribed** (a paid checkout or a trial's first charge, never the card alone), **Topped up**, **Paid** (money in: Subscribed, plan_raised or credits_topped_up). Since 2026-11-09 one-off top-ups exist only for Enterprise. Funnels count unique people unless the tile says by workspace; the window is stated per tile."
       insights = [
+        {
+          key         = "cards_7d"
+          name        = "Cards connected (7 days)"
+          description = "New people who put a card in on the signup trial's Checkout in the last 7 days, against the 7 days before. subscription_activated with signup_trial = true."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_7d
+              series             = [local.card_connected]
+              compareFilter      = { compare = true }
+              trendsFilter       = { display = "BoldNumber" }
+            }
+          }
+        },
+        {
+          key         = "cards_per_day"
+          name        = "Cards connected per day"
+          description = "Signup-trial cards per day (subscription_activated, signup_trial = true). One per subscription."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series             = [local.card_connected]
+              trendsFilter       = { display = "ActionsBar", showValuesOnSeries = true }
+            }
+          }
+        },
+        {
+          key         = "card_to_first_charge"
+          name        = "Card connected → first charge (14-day window)"
+          description = "Of the people who put a card in, how many paid the first charge when the 7-day trial ended or picked a plan before it (trial_converted). Cards from the last 7 days are still in their trial."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "FunnelsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_90d
+              series             = [local.card_connected_step, local.trial_converted_step]
+              funnelsFilter      = { funnelVizType = "steps", funnelWindowInterval = 14, funnelWindowIntervalUnit = "day" }
+            }
+          }
+        },
+        {
+          key         = "trial_outcomes"
+          name        = "Trials per day: card in, first charge, declined, ended unpaid"
+          description = "Cards connected, first charges after the trial (trial_converted), first charges that failed (payment_failed, trial_charge = true, attempt 1: the bank declined, or Stripe blocked the card; Stripe retries, a later retry can still pay) and trials that ended without a payment (subscription_cancelled, signup_trial = true, paid = false: cancelled, every retry failed, or the workspace was deleted)."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series             = [local.card_connected, local.trial_converted, local.trial_charge_declined, local.trial_lost]
+              trendsFilter       = { display = "ActionsBar" }
+            }
+          }
+        },
+        {
+          key         = "cards_by_source"
+          name        = "Cards connected by sign-up source (30 days)"
+          description = "Signup-trial cards split by the person's signup_source: the campaign's utm_source, else the site that sent them, else direct. None: not known (an app sign-up, or a visitor who rejected analytics)."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series             = [local.card_connected]
+              breakdownFilter    = { breakdown = "signup_source", breakdown_type = "person" }
+              trendsFilter       = { display = "ActionsBarValue" }
+            }
+          }
+        },
+        {
+          key         = "onboarding_chat_cost"
+          name        = "Onboarding chat: AI cost per connected card (30 days)"
+          description = "Experiment signup-chat. What Kortix paid for the chat before the card (AI and web searches, onboarding_chat_generated.cost_usd), by the day of the person's first AI answer, and how many of them connected a card. No row until the experiment runs."
+          query = {
+            kind = "DataTableNode"
+            source = {
+              kind    = "HogQLQuery"
+              filters = { filterTestAccounts = true, dateRange = local.last_30d }
+              query   = <<-SQL
+                SELECT
+                  day,
+                  count() AS people,
+                  round(sum(cost), 2) AS cost_usd,
+                  round(sum(cost) / count(), 4) AS usd_per_person,
+                  countIf(card) AS cards,
+                  if(cards = 0, NULL, round(sum(cost) / cards, 3)) AS usd_per_card
+                FROM (
+                  SELECT
+                    person_id,
+                    toDate(minIf(timestamp, event = 'onboarding_chat_generated')) AS day,
+                    sumIf(toFloat(properties.cost_usd), event = 'onboarding_chat_generated') AS cost,
+                    countIf(event = 'onboarding_chat_generated') AS answers,
+                    countIf(event = 'subscription_activated') > 0 AS card
+                  FROM events
+                  WHERE {filters}
+                    AND (event = 'onboarding_chat_generated' OR (event = 'subscription_activated' AND properties.signup_trial = true))
+                  GROUP BY person_id
+                )
+                WHERE answers > 0
+                GROUP BY day
+                ORDER BY day DESC
+              SQL
+            }
+          }
+        },
+        {
+          key         = "onboarding_chat_card_route"
+          name        = "Onboarding chat: how people reach the card, and who connects one (30 days)"
+          description = "Experiment signup-chat. document: they pressed Finish this document. questions: they answered every question. Each person counts once, by the last way they reached the card form (signup_chat_step, pay + shown). No row until the experiment runs."
+          query = {
+            kind = "DataTableNode"
+            source = {
+              kind    = "HogQLQuery"
+              filters = { filterTestAccounts = true, dateRange = local.last_30d }
+              query   = <<-SQL
+                SELECT
+                  via,
+                  count() AS saw_card,
+                  countIf(card) AS cards,
+                  round(100 * countIf(card) / count(), 1) AS percent
+                FROM (
+                  SELECT
+                    person_id,
+                    argMaxIf(properties.via, timestamp, event = 'signup_chat_step') AS via,
+                    countIf(event = 'signup_chat_step') AS shown,
+                    countIf(event = 'subscription_activated') > 0 AS card
+                  FROM events
+                  WHERE {filters}
+                    AND ((event = 'signup_chat_step' AND properties.step = 'pay' AND properties.action = 'shown')
+                      OR (event = 'subscription_activated' AND properties.signup_trial = true))
+                  GROUP BY person_id
+                )
+                WHERE shown > 0
+                GROUP BY via
+                ORDER BY saw_card DESC
+              SQL
+            }
+          }
+        },
+        {
+          key         = "card_page_reminders_funnel"
+          name        = "Card page reminder emails: sent → clicked → card (7-day window)"
+          description = "People who left the signup trial's Checkout without a card get a reminder email an hour later and a last one a day after (trial_reminder_sent, from the API). Clicked: the email's button landed (trial_reminder_clicked, web). Card: the card went in within 7 days of the email."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "FunnelsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series = [
+                { kind = "EventsNode", event = "trial_reminder_sent", name = "trial_reminder_sent", custom_name = "Reminder sent" },
+                { kind = "EventsNode", event = "trial_reminder_clicked", name = "trial_reminder_clicked", custom_name = "Reminder clicked" },
+                local.card_connected_step,
+              ]
+              funnelsFilter = { funnelVizType = "steps", funnelWindowInterval = 7, funnelWindowIntervalUnit = "day" }
+            }
+          }
+        },
+        {
+          key         = "card_page_reminders_daily"
+          name        = "Card page reminder emails per day: sent, clicked, cards after one"
+          description = "Reminder emails sent and clicked per day, and cards connected by people who got at least one reminder first (subscription_activated with reminders_sent > 0). Cards whose Checkout opened before 2026-12-17 carry no reminders_sent."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "TrendsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              interval           = "day"
+              series = [
+                { kind = "EventsNode", event = "trial_reminder_sent", name = "trial_reminder_sent", custom_name = "Reminders sent", math = "total" },
+                { kind = "EventsNode", event = "trial_reminder_clicked", name = "trial_reminder_clicked", custom_name = "Reminders clicked", math = "total" },
+                merge(local.card_connected, {
+                  custom_name = "Cards after a reminder"
+                  properties  = concat(local.card_trial, [{ key = "reminders_sent", value = 0, operator = "gt", type = "event" }])
+                }),
+              ]
+              trendsFilter = { display = "ActionsBar" }
+            }
+          }
+        },
         {
           key         = "goals_per_day"
           name        = "Conversion goals per day"
@@ -1132,6 +2197,7 @@ locals {
               series = [
                 { kind = "ActionsNode", id = posthog_action.goal["signed_up"].id, name = "Signed up", math = "dau" },
                 { kind = "ActionsNode", id = posthog_action.goal["activated"].id, name = "Activated", math = "dau" },
+                { kind = "ActionsNode", id = posthog_action.goal["card_connected"].id, name = "Card connected", math = "dau" },
                 { kind = "ActionsNode", id = posthog_action.goal["subscribed"].id, name = "Subscribed", math = "dau" },
                 { kind = "ActionsNode", id = posthog_action.goal["topped_up"].id, name = "Topped up", math = "dau" },
               ]
@@ -1216,9 +2282,9 @@ locals {
           }
         },
         {
-          key         = "gate_to_topup"
-          name        = "Billing gate hit → credits topped up (7-day window)"
-          description = "How often a 402 turns into a purchase."
+          key         = "gate_to_paid"
+          name        = "Billing gate hit → paid, by workspace (7-day window)"
+          description = "How often an API 402 turns into a payment: a subscription, a plan raise or a top-up. Counted per workspace (account_id): a member hits the gate, the owner pays."
           query = {
             kind = "InsightVizNode"
             source = {
@@ -1227,9 +2293,34 @@ locals {
               dateRange          = local.last_90d
               series = [
                 { kind = "EventsNode", event = "billing_gate_hit", name = "billing_gate_hit" },
-                { kind = "ActionsNode", id = posthog_action.goal["topped_up"].id, name = "Topped up" },
+                { kind = "ActionsNode", id = posthog_action.goal["paid"].id, name = "Paid" },
               ]
-              funnelsFilter = { funnelVizType = "steps", funnelWindowInterval = 7, funnelWindowIntervalUnit = "day" }
+              funnelsFilter = {
+                funnelVizType            = "steps"
+                funnelWindowInterval     = 7
+                funnelWindowIntervalUnit = "day"
+                funnelAggregateByHogQL   = "properties.account_id"
+              }
+            }
+          }
+        },
+        {
+          key         = "modal_to_paid"
+          name        = "Billing modal shown → clicked → paid (7-day window)"
+          description = "The billing modal's own funnel, by what opened it (trigger). The web app opens the modal without calling the API, so this counts blocks billing_gate_hit never sees."
+          query = {
+            kind = "InsightVizNode"
+            source = {
+              kind               = "FunnelsQuery"
+              filterTestAccounts = true
+              dateRange          = local.last_30d
+              series = [
+                { kind = "EventsNode", event = "billing_modal_shown", name = "billing_modal_shown" },
+                { kind = "EventsNode", event = "billing_modal_clicked", name = "billing_modal_clicked" },
+                { kind = "ActionsNode", id = posthog_action.goal["paid"].id, name = "Paid" },
+              ]
+              breakdownFilter = { breakdown = "trigger", breakdown_type = "event" }
+              funnelsFilter   = { funnelVizType = "steps", funnelWindowInterval = 7, funnelWindowIntervalUnit = "day" }
             }
           }
         },
@@ -1259,8 +2350,8 @@ locals {
         },
         {
           key         = "revenue_events"
-          name        = "Subscriptions, top-ups and cancellations per week"
-          description = "Counts of subscription_activated, credits_topped_up and subscription_cancelled."
+          name        = "Subscriptions, raises, top-ups and cancellations per week"
+          description = "Paid plans started (a paid checkout, or a trial's first charge: trial_converted), plan_raised, credits_topped_up and subscription_cancelled of plans that took a payment. Trial cards and unpaid trial ends are on the trial tiles."
           query = {
             kind = "InsightVizNode"
             source = {
@@ -1269,9 +2360,11 @@ locals {
               dateRange          = local.last_90d
               interval           = "week"
               series = [
-                { kind = "EventsNode", event = "subscription_activated", name = "subscription_activated", math = "total" },
+                { kind = "EventsNode", event = "subscription_activated", name = "subscription_activated", custom_name = "Paid checkout", math = "total", properties = local.not_card_trial },
+                local.trial_converted,
+                { kind = "EventsNode", event = "plan_raised", name = "plan_raised", math = "total" },
                 { kind = "EventsNode", event = "credits_topped_up", name = "credits_topped_up", math = "total" },
-                { kind = "EventsNode", event = "subscription_cancelled", name = "subscription_cancelled", math = "total" },
+                { kind = "EventsNode", event = "subscription_cancelled", name = "subscription_cancelled", math = "total", properties = [{ key = "paid", value = ["false"], operator = "is_not", type = "event" }] },
               ]
               trendsFilter = { display = "ActionsBar" }
             }
@@ -1403,11 +2496,24 @@ locals {
 
   # Conversion goals: PostHog actions, one event each. Reused by the Conversion
   # dashboard (ActionsNode) and selectable as Web analytics conversion goals.
+  # A goal matches any one of its steps. A card on the signup trial's Checkout
+  # is not money: Subscribed and Paid count a paid checkout or the trial's
+  # first charge (trial_converted), never the card alone.
+  paid_plan_started = [
+    { event = "subscription_activated", properties = local.not_card_trial },
+    { event = "trial_converted" },
+  ]
   goals = {
-    signed_up  = { name = "Goal · Signed up", description = "A person created their account (user_signed_up).", event = "user_signed_up" }
-    activated  = { name = "Goal · Activated", description = "A person sent their first prompt (prompt_sent).", event = "prompt_sent" }
-    subscribed = { name = "Goal · Subscribed", description = "A subscription became active (subscription_activated).", event = "subscription_activated" }
-    topped_up  = { name = "Goal · Topped up", description = "Credits were purchased (credits_topped_up).", event = "credits_topped_up" }
+    signed_up      = { name = "Goal · Signed up", description = "A person created their account (user_signed_up).", steps_json = jsonencode([{ event = "user_signed_up" }]) }
+    activated      = { name = "Goal · Activated", description = "A person sent their first prompt (prompt_sent).", steps_json = jsonencode([{ event = "prompt_sent" }]) }
+    card_connected = { name = "Goal · Card connected", description = "A new person put a card in on the signup trial's Checkout (subscription_activated, signup_trial = true). No money yet: the first charge is trial_converted.", steps_json = jsonencode([{ event = "subscription_activated", properties = local.card_trial }]) }
+    subscribed     = { name = "Goal · Subscribed", description = "A paid plan started: a paid checkout (subscription_activated, not the signup trial) or a trial's first charge (trial_converted).", steps_json = jsonencode(local.paid_plan_started) }
+    topped_up      = { name = "Goal · Topped up", description = "Credits were purchased (credits_topped_up).", steps_json = jsonencode([{ event = "credits_topped_up" }]) }
+    paid = {
+      name        = "Goal · Paid"
+      description = "Money came in: a paid plan started (a paid checkout or a trial's first charge), a plan was raised, or credits were purchased. A trial card alone is not paid."
+      steps_json  = jsonencode(concat(local.paid_plan_started, [{ event = "plan_raised" }, { event = "credits_topped_up" }]))
+    }
   }
 
   # "<dashboard>/<insight key>" => insight + its dashboard and position.
@@ -1423,7 +2529,7 @@ resource "posthog_action" "goal" {
   name        = each.value.name
   description = each.value.description
   tags        = local.tags
-  steps_json  = jsonencode([{ event = each.value.event }])
+  steps_json  = each.value.steps_json
 }
 
 resource "posthog_dashboard" "this" {

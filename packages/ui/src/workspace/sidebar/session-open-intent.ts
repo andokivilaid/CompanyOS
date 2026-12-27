@@ -72,6 +72,7 @@ export function useSessionOpenIntent(projectId: string, sessionId: string) {
   return {
     onMouseEnter: intent.pointerEnter,
     onMouseLeave: intent.pointerLeave,
+    onPointerDown: intent.immediate,
     onFocus: intent.immediate,
     onTouchStart: intent.immediate,
   };

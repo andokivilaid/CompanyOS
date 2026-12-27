@@ -318,6 +318,7 @@ function computerStatusFrom(report) {
     needsRepair,
     capabilities: Array.isArray(report?.capabilities) ? report.capabilities : [],
     access: report?.access ?? null,
+    links: Array.isArray(report?.links) ? report.links : [],
   };
 }
 
@@ -346,7 +347,7 @@ async function computerStatus(options) {
 
 /** One shape for every computer_status answer, so callers never branch on it. */
 function unavailable(error) {
-  return { available: false, paired: false, paused: false, serviceInstalled: false, serviceActive: false, needsRepair: false, capabilities: [], access: null, error };
+  return { available: false, paired: false, paused: false, serviceInstalled: false, serviceActive: false, needsRepair: false, capabilities: [], access: null, links: [], error };
 }
 
 /**
@@ -419,6 +420,18 @@ function clock(iso) {
   return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+/** One linked session: its title, then each port here. A web server opens in the browser. */
+function linkItems(link, index, actions) {
+  return [
+    ...(index > 0 ? [{ type: 'separator' }] : []),
+    { label: link.sessionTitle || 'Untitled session', enabled: false },
+    ...link.ports.map(({ port, local, web }) => {
+      const label = `localhost:${local}${local === port ? '' : ` (port ${port} in the session)`}`;
+      return web ? { label: `Open ${label}`, click: () => actions.openPort(local) } : { label, enabled: false };
+    }),
+  ];
+}
+
 /**
  * Tray menu (A5). `actions` are the click handlers; this stays a plain
  * template so the item list is tested without Electron.
@@ -428,11 +441,15 @@ function trayMenuTemplate(status, { openAtLogin, loginItemSupported, now = Date.
   const canKeepAwake = access.keepAwakeSupported === true;
   const paused = Boolean(status?.paired && status.paused);
   const granted = access.mode === 'ask' && access.grantedUntil && Date.parse(access.grantedUntil) > now;
+  const links = status?.links ?? [];
   const mode = (id, label) => ({ label, type: 'radio', checked: access.mode === id, click: () => actions.setMode(id) });
   return [
     { id: 'status', label: statusLabel(status), enabled: false },
     { type: 'separator' },
     { id: 'open', label: 'Open Kortix', click: actions.open },
+    ...(links.length > 0
+      ? [{ id: 'links', label: links.length === 1 ? '1 session linked' : `${links.length} sessions linked`, submenu: links.flatMap((link, i) => linkItems(link, i, actions)) }]
+      : []),
     { type: 'separator' },
     {
       id: 'access',

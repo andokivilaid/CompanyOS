@@ -18,7 +18,7 @@ setTestEnv('INTERNAL_KORTIX_ENV', 'dev');
 setTestEnv('PLATINUM_API_URL', 'https://platinum.test');
 setTestEnv('PLATINUM_API_KEY', 'pt_live_testkey');
 
-const { ensureMyKortixSandboxImage, myKortixSnapshotName, settleMyKortixImageBuilds } = await import('./builder');
+const { ensureMyKortixSandboxImage, forgetReadyMyKortixImages, myKortixSnapshotName, settleMyKortixImageBuilds } = await import('./builder');
 const { platinumProvider } = await import('./providers/platinum');
 
 const originalIsConfigured = platinumProvider.isConfigured;
@@ -32,6 +32,7 @@ const NO_FALLBACK = { readServed: async () => [], regionResident: async () => tr
 
 afterEach(async () => {
   await settleMyKortixImageBuilds();
+  forgetReadyMyKortixImages();
   platinumProvider.isConfigured = originalIsConfigured;
   platinumProvider.getSnapshotState = originalGetSnapshotState;
   platinumProvider.buildSnapshot = originalBuildSnapshot;
@@ -280,3 +281,47 @@ test('on the first deploy after the rename, a session start boots the served leg
   // The kortix-mykortix image builds behind it.
   expect(buildCalls).toBe(1);
 });
+
+test('a session start trusts a ready image for a minute: no provider reads, until a heal forgets it', async () => {
+  let stateCalls = 0;
+  let regionCalls = 0;
+  platinumProvider.isConfigured = () => true;
+  platinumProvider.getSnapshotState = async () => {
+    stateCalls += 1;
+    return 'active';
+  };
+  const deps = { readServed: async () => [], regionResident: async () => { regionCalls += 1; return true; } };
+  const start = () => ensureMyKortixSandboxImage({ source: 'session-start', provider: 'platinum', projectId: 'project-a' }, deps);
+
+  const first = await start();
+  expect([stateCalls, regionCalls]).toEqual([1, 1]);
+  expect(await start()).toEqual(first);
+  expect([stateCalls, regionCalls]).toEqual([1, 1]);
+  // Another project's region is its own question.
+  await ensureMyKortixSandboxImage({ source: 'session-start', provider: 'platinum', projectId: 'project-b' }, deps);
+  expect([stateCalls, regionCalls]).toEqual([2, 2]);
+
+  forgetReadyMyKortixImages(first.snapshotName);
+  await start();
+  expect([stateCalls, regionCalls]).toEqual([3, 3]);
+});
+
+test('an image that is not ready is never remembered', async () => {
+  let stateCalls = 0;
+  platinumProvider.isConfigured = () => true;
+  platinumProvider.getSnapshotState = async () => {
+    stateCalls += 1;
+    return 'active';
+  };
+  let resident = false;
+  const deps = { readServed: async () => [], regionResident: async () => resident };
+  platinumProvider.buildSnapshot = async () => ({ externalTemplateId: 'tpl_test' });
+  platinumProvider.listSnapshots = async () => [];
+  // Not resident in the region yet: the start waits as before, and nothing is remembered.
+  await ensureMyKortixSandboxImage({ source: 'session-start', provider: 'platinum', projectId: 'project-a' }, deps);
+  const before = stateCalls;
+  resident = true;
+  await ensureMyKortixSandboxImage({ source: 'session-start', provider: 'platinum', projectId: 'project-a' }, deps);
+  expect(stateCalls).toBeGreaterThan(before);
+});
+

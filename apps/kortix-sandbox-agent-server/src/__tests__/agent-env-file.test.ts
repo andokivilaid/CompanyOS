@@ -43,7 +43,7 @@ describe('writeAgentEnvFile', () => {
 
     writeAgentEnvFile(store, { sh })
 
-    // Daytona starts sandboxes with an unlimited core size; raise the soft limit
+    // A sandbox can start with an unlimited core size; raise the soft limit
     // first so the sourced guard has to clamp it back down. A hardened container
     // refuses the raise (hard limit 0, soft already pinned at 0) — ignore that
     // refusal and always run the shell: the guard must end it at 0 either way.
@@ -206,6 +206,24 @@ describe('writeAgentEnvFile', () => {
     expect(body).not.toContain('KORTIX_LLM_PROXY_URL')
     expect(body).not.toContain('KORTIX_LLM_HOTSWAP')
     expect(body).not.toContain('internal-llm-key')
+  })
+
+  test("a person's terminal gets its computer-link shims back on PATH after a login profile reset it; other shells do not", () => {
+    const store = createProjectEnvStore({} as NodeJS.ProcessEnv)
+    const sh = shPath()
+    expect(writeAgentEnvFile(store, { sh })).toBe(true)
+    const shims = join(dir, 'local-bin')
+    require('node:fs').mkdirSync(shims)
+    const run = (env: Record<string, string>) =>
+      Bun.spawnSync(['bash', '-c', `PATH=/usr/bin:/bin; . '${sh}'; . '${sh}'; echo "$PATH"`], { env: { ...env, HOME: dir } })
+        .stdout.toString()
+        .trim()
+    // /etc/profile set PATH from scratch; the env file then puts the shims first, once.
+    expect(run({ KORTIX_TERMINAL_SHIM_DIR: shims })).toBe(`${shims}:/usr/bin:/bin`)
+    // The agent's shells never carry the variable: PATH is untouched.
+    expect(run({})).toBe('/usr/bin:/bin')
+    // A folder that does not exist is never put on PATH.
+    expect(run({ KORTIX_TERMINAL_SHIM_DIR: join(dir, 'missing') })).toBe('/usr/bin:/bin')
   })
 
   test('shredAgentEnvFile removes the file', () => {

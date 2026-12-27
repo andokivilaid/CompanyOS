@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 // routing and response policy, so the read answers "no such token" without a
 // network.
 mock.module('../../shared/db', () => ({
+  afterDbCommit: () => false,
   hasDatabase: true,
   db: {
     select: () => ({
@@ -45,7 +46,9 @@ describe('public-share path form response headers', () => {
   test('adds the sandbox policy when upstream sends none', () => {
     const headers = publicResponseHeaders(new Headers(), 'https://viewer.example');
     expect(headers.get('content-security-policy')).toBe(PUBLIC_SHARE_SANDBOX_CSP);
-    expect(headers.get('access-control-allow-credentials')).toBe('false');
+    // A public share carries no credential: `*`, never the caller's own Origin.
+    expect(headers.get('access-control-allow-origin')).toBe('*');
+    expect(headers.get('access-control-allow-credentials')).toBeNull();
   });
 });
 

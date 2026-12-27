@@ -93,6 +93,22 @@ describe('openWait', () => {
     expect(await openWait(handOff, noWakeUp)).toBeNull()
   })
 
+  // Two of 2 captcha runs on dev on 2026-12-06: the note made the agent explain why it set no wake-up.
+  test('a browser handoff reports back by itself: no note, but an outward call next to it still needs a wake-up', async () => {
+    const handoff = [
+      user('solve the captcha on the demo page and submit'),
+      bash(`kortix connectors call kortix-browser status`),
+      bash(`kortix connectors call kortix-browser request_human '{"reason":"Tick the captcha box"}'`),
+      reply("Captcha solving isn't on for this workspace yet, so it's over to you: tick the box on the card and press Done, and I'll submit the form after."),
+    ]
+    expect(outwardActions(handoff)).toEqual([])
+    expect(await openWait(handoff, noWakeUp)).toBeNull()
+    const signIn = [user('sign me in to example.com'), bash(`kortix connectors call kortix-browser create_account '{"site_url":"https://example.com/login"}'`), reply("⏳ Sign in on the link and press Done; I'll check the account page once you have.")]
+    expect(await openWait(signIn, noWakeUp)).toBeNull()
+    const mailed = [...handoff.slice(0, -1), bash(`kortix connectors call mail send_email '{"to":"a@example.com"}'`), reply('✅ Sent.')]
+    expect(await openWait(mailed, noWakeUp)).toEqual({ kind: 'acted', actions: ['mail.send_email'] })
+  })
+
   test('a plain answer with no time is not a promise', async () => {
     expect(await openWait([user('hi'), reply("I'll keep it short: you have 3 sessions running.")], noWakeUp)).toBeNull()
   })

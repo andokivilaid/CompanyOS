@@ -24,6 +24,7 @@ import { AuthFrame } from '../../internal/auth/auth-card-shell';
 import { OutcomeTitle } from '../../internal/auth/auth-consent';
 import { Rise, StepHeader } from '../../internal/auth/auth-primitives';
 import { useTranslations } from '../../i18n';
+import { agentDisplayName } from '@kortix/shared';
 import { type ApprovalLinkDetails, getApprovalLink, resolveApproval } from '@kortix/sdk';
 import {
   CheckCircleIcon,
@@ -231,7 +232,7 @@ export function ApprovalDecisionView({
 
   return (
     <AuthFrame footerVariant="none" art={false}>
-      <div className="border-border overflow-hidden rounded-xl border">
+      <div className="border-border overflow-hidden rounded-2xl border">
         <ApprovalDecisionPanel
           details={details}
           outcome={outcome}
@@ -424,7 +425,7 @@ export function ApprovalDecisionPanel({
   // loaded nothing; the facts then follow the header with no second gap.
   const showsPreview = hasParameters || (hasLoaded && previewAuthorized);
   const connectorName = approvalIdentity(details).connector;
-  const agent = agentName?.trim() || null;
+  const agent = agentName?.trim() ? agentDisplayName(agentName.trim()) : null;
   const subject = approvalSubject(
     details.action,
     details.args_preview,
@@ -461,6 +462,8 @@ export function ApprovalDecisionPanel({
             })()
           : subject.kind === 'newIssue'
             ? t('wantsCreateIssue', { agent: who })
+            : readable && / search$/i.test(readable)
+              ? t('wantsCall', { agent: who, action: readable.toLowerCase() }) // "web search" is a thing to run, not a verb
             : readable
               ? t('wantsAction', { agent: who, action: readable.toLowerCase() })
               : t('wantsCall', { agent: who, action: details.action });
@@ -622,7 +625,7 @@ export function ApprovalDecisionPanel({
             reviewComplete={details.review_complete !== false}
             resolvedPreview={details.resolved_preview}
             resolvedError={details.resolved_error}
-            className="overflow-hidden rounded-lg border"
+            className="overflow-hidden rounded-xl border"
           />
         </div>
       ) : null}

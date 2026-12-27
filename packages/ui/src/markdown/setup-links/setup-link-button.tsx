@@ -106,6 +106,9 @@ export function SetupLinkButton({
    * omits the field, and that card reads "Waiting for you" again after a reload.
    */
   const [settledHere, setSettled] = useState(false);
+  // A secret link that asks for a website login titles its dialog as one.
+  const [secretScope, setSecretScope] = useState<string | null>(null);
+  const tLogin = useTranslations('hardcodedUi');
   const inline = useContext(SetupLinkInlineContext);
   const localizedCopy = useLocalizedUiCatalog(COPY);
   const titles = useLocalizedUiCatalog(CONNECTOR_TITLES);
@@ -184,14 +187,14 @@ export function SetupLinkButton({
       onClick={() => setOpen(true)}
       className={cn(
         'border-border bg-muted/50 text-foreground hover:bg-hover inline-flex max-w-full items-center gap-1.5',
-        'rounded-md border py-0.5 pr-2 pl-0.5 align-middle text-sm font-medium',
+        'rounded-lg border py-0.5 pr-2 pl-0.5 align-middle text-sm font-medium',
         'transition-colors active:scale-[0.96] disabled:pointer-events-none disabled:opacity-50',
       )}
     >
       {kind === 'connector' ? (
         <ConnectorAppMark name={appName} iconUrl={iconUrl} size="xs" />
       ) : (
-        <span className="bg-kortix-orange/15 flex size-5 shrink-0 items-center justify-center rounded-sm">
+        <span className="bg-kortix-orange/15 flex size-5 shrink-0 items-center justify-center rounded-md">
           <Icon weight="fill" className="text-kortix-orange size-3" />
         </span>
       )}
@@ -241,12 +244,23 @@ export function SetupLinkButton({
           <ModalContent className="lg:max-w-lg">
             {/* `pr-12` keeps the text clear of the absolute close button (`top-3 right-3 size-8`). */}
             <ModalHeader className="pr-12">
-              <ModalTitle>{copy.title}</ModalTitle>
-              <ModalDescription className="text-pretty">{copy.blurb}</ModalDescription>
+              <ModalTitle>
+                {secretScope === 'browser' ? tLogin.raw('secretIntakeLogin.modalTitle') : copy.title}
+              </ModalTitle>
+              <ModalDescription className="text-pretty">
+                {secretScope === 'browser'
+                  ? tLogin.raw('secretIntakeLogin.modalDescription')
+                  : copy.blurb}
+              </ModalDescription>
             </ModalHeader>
 
             <ModalBody className="max-h-[60vh] overflow-y-auto">
-              <SecretIntakeForm token={token} compact onDone={handleSettled} />
+              <SecretIntakeForm
+                token={token}
+                compact
+                onDone={handleSettled}
+                onLinkInfo={(linkInfo) => setSecretScope(linkInfo.scope ?? null)}
+              />
             </ModalBody>
           </ModalContent>
         </Modal>

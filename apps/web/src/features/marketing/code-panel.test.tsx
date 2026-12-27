@@ -69,7 +69,7 @@ describe('the marketing code panel rendering, pinned for both pages', () => {
       const html = renderToStaticMarkup(
         <Panel title="t" lines={YAML_LINES} lang="yaml" className="min-w-0" />,
       );
-      expect(html).toContain('rounded-sm border min-w-0"');
+      expect(html).toContain('rounded-md border min-w-0"');
     }
   });
 });

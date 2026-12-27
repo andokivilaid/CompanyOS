@@ -136,8 +136,11 @@ export async function triggersRuns(
   }
   // A page can be empty and still have older runs: the server drops runs the caller may not see.
   const more = resp.next_cursor ? ` — older runs: --cursor ${resp.next_cursor}` : '';
+  const hidden = resp.hidden_count
+    ? `  ${C.dim}${resp.hidden_count} run${resp.hidden_count === 1 ? '' : 's'} not shown: you cannot open ${resp.hidden_count === 1 ? 'its session' : 'their sessions'}.${C.reset}\n`
+    : '';
   if (resp.runs.length === 0) {
-    process.stdout.write(`  ${C.dim}No runs of ${slug}${f.status ? ` with status ${f.status}` : ''} on this page${more}.${C.reset}\n`);
+    process.stdout.write(`  ${C.dim}No runs of ${slug}${f.status ? ` with status ${f.status}` : ''} on this page${more}.${C.reset}\n${hidden}`);
     return 0;
   }
   const rows = resp.runs.map((r: TriggerRun) => [
@@ -167,7 +170,7 @@ export async function triggersRuns(
     }
   }
   process.stdout.write(
-    `\n  ${C.dim}${resp.runs.length} run${resp.runs.length === 1 ? '' : 's'}${more}${C.reset}\n\n`,
+    `\n  ${C.dim}${resp.runs.length} run${resp.runs.length === 1 ? '' : 's'}${more}${C.reset}\n${hidden}\n`,
   );
   return 0;
 }

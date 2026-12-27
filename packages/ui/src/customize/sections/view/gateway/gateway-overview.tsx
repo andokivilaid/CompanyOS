@@ -209,7 +209,7 @@ export function GatewayOverview({
       <div className="w-full space-y-12">
         {/* The metric picker IS the chart's header: each tab carries its
             window total, the chart below carries the shape. */}
-        <section className="border-border bg-surface overflow-hidden rounded-xl border">
+        <section className="border-border bg-surface overflow-hidden rounded-2xl border">
           <div className="border-border flex flex-col border-b sm:flex-row">
             <div
               role="tablist"

@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // Regression (KRTX-1262): `hosts --help` documented the built-in dev host as
 // http://dev-api.kortix.com while `hosts ls` registers
@@ -10,7 +11,6 @@ import { join, resolve } from 'node:path';
 // help named a URL different from the stored one. The help must name the same
 // URL the host registry reports.
 
-const CLI_ENTRY = resolve(import.meta.dir, '..', 'index.ts');
 
 async function runCli(args: string[]): Promise<{ code: number; stdout: string }> {
   const tmp = mkdtempSync(join(tmpdir(), 'kortix-hosts-help-'));
@@ -33,7 +33,7 @@ async function runCli(args: string[]): Promise<{ code: number; stdout: string }>
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdin: 'ignore',

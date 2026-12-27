@@ -34,7 +34,7 @@ mock.module('../notifications/access', () => ({
 
 const { db } = await import('../shared/db');
 const { enqueueSessionNotice, NOTICE_BATCH_MAX, setNoticeBatchHoldForTests } = await import('../projects/session-notice-batch');
-const { decideHeldMessage, firePeerIdleNotices, reachableAgents, sendPeerMessage } = await import('../projects/peer-messages/service');
+const { decideHeldMessage, firePeerIdleNotices, listPeerMessages, reachableAgents, sendPeerMessage } = await import('../projects/peer-messages/service');
 const { createTask, deleteTask, listTasks, updateTask, TeamTaskError } = await import('../projects/team-tasks/service');
 
 const ACCOUNT_ID = crypto.randomUUID();
@@ -209,6 +209,24 @@ describe('cross-session messages', () => {
     const refused = await sendPeerMessage({ sender: await session(LEAD), body: { to: 'quiet', message: 'and now?' }, caller });
     expect(refused).toMatchObject({ kind: 'result', result: { status: 'refused', note: 'Not sent: quiet refuses messages.' } });
     expect(await commandsOf(quiet)).toHaveLength(1);
+  });
+
+  test('the first list after a held message\'s window reads it expired, in every direction', async () => {
+    for (const direction of ['in', 'both', 'out'] as const) {
+      const quiet = crypto.randomUUID();
+      const handle = `quiet-${direction}`;
+      await insertSession(quiet, { metadata: { agent_handle: handle, inbound: 'hold' } });
+      const sent = await sendPeerMessage({ sender: await session(LEAD), body: { to: handle, message: 'may I?' }, caller });
+      if (sent.kind !== 'result') throw new Error('ambiguous');
+      const id = sent.result.message!.id;
+      expect((await listPeerMessages(quiet, 'in')).map((m) => [m.id, m.status, m.decided_at])).toEqual([[id, 'held', null]]);
+      await db.execute(sql`UPDATE kortix.session_peer_messages SET expires_at = now() - interval '1 second' WHERE id = ${id}`);
+      // The receiver's list settles it, also one that shows only what the receiver sent.
+      const listed = await listPeerMessages(quiet, direction);
+      if (direction === 'out') expect(listed).toEqual([]);
+      else expect(listed).toMatchObject([{ id, status: 'expired', decided_at: expect.any(String) }]);
+      expect((await listPeerMessages(LEAD, 'out')).find((m) => m.id === id)?.status).toBe('expired');
+    }
   });
 });
 

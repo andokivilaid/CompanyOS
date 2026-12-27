@@ -56,7 +56,7 @@ const STEPS = [
   },
   {
     title: 'Proves it, then stays.',
-    body: 'It loops until one real run finishes. Then it adds the Kortix MCP server to your coding agent, so the next loop is one sentence.',
+    body: 'It loops until one real run finishes. Then it adds the Kortix MCP server to your coding agent, so the next trigger is one sentence.',
     art: <ProveArt />,
   },
 ];
@@ -112,7 +112,7 @@ function TallCard({ art, title, body, action, light }: { art: ReactNode; title: 
       onPointerEnter={(event) => light && event.pointerType === 'mouse' && setHovered(true)}
       onPointerLeave={() => setHovered(false)}
       className={cn(
-        'relative isolate flex flex-col overflow-hidden rounded-xl border p-6 sm:p-8 lg:min-h-[460px]',
+        'relative isolate flex flex-col overflow-hidden rounded-2xl border p-6 sm:p-8 lg:min-h-[460px]',
         light ? 'bg-foreground text-background border-transparent' : 'border-border bg-card',
       )}
     >
@@ -148,7 +148,7 @@ const HIDDEN_FEATURES = new Set([
 
 /**
  * The plans, as kortix.com/pricing shows them: the same plan cards, copy and
- * credits ladder, so the two pages never disagree. Free leads with this page's
+ * credits ladder, so the two pages never disagree. The trial leads with this page's
  * action, the prompt. The band's last row says what credits pay for.
  */
 function PlansBand({ prompt }: { prompt: string }) {
@@ -158,7 +158,7 @@ function PlansBand({ prompt }: { prompt: string }) {
   }));
   const [monthlyUsd, setMonthlyUsd] = useState<number>(ENTRY_TIER_USD);
   return (
-    <div className="border-border mt-16 overflow-hidden rounded-xl border">
+    <div className="border-border mt-16 overflow-hidden rounded-2xl border">
       <div className="divide-border grid grid-cols-1 divide-y lg:grid-cols-3 lg:divide-x lg:divide-y-0">
         {plans.map((plan) => (
           <PricingPlanCard
@@ -167,10 +167,10 @@ function PlansBand({ prompt }: { prompt: string }) {
             priceSlot={
               plan.id === 'credits' ? (
                 <CreditLadder value={monthlyUsd} onChange={setMonthlyUsd} />
-              ) : plan.id === 'free' ? (
+              ) : plan.id === 'trial' ? (
                 <p className="flex items-baseline gap-2">
                   <span className="text-2xl tabular-nums">{plan.price}</span>
-                  <span className="text-muted-foreground text-sm">{FREE_COMPUTE_USD} of compute every month</span>
+                  <span className="text-muted-foreground text-sm">{FREE_COMPUTE_USD} of compute for 7 days</span>
                 </p>
               ) : undefined
             }
@@ -365,10 +365,10 @@ export function FactoryHome({ loops }: { loops: LoopView[] }) {
 
           <section id="how" className={cn(COLUMN, SECTION, 'scroll-mt-16')}>
             <SplitHeading
-              title="One conversation sets up the whole loop"
+              title="One conversation sets up your factory"
               lead="The prompt walks your coding agent through the setup with you, and stops when one real run has finished."
             />
-            <div className="border-border mt-16 grid grid-cols-[minmax(0,1fr)] overflow-hidden rounded-xl border md:grid-cols-2 [&>*]:border-b [&>*:last-child]:border-b-0 md:[&>*:nth-child(odd)]:border-r md:[&>*:nth-last-child(-n+2)]:border-b-0">
+            <div className="border-border mt-16 grid grid-cols-[minmax(0,1fr)] overflow-hidden rounded-2xl border md:grid-cols-2 [&>*]:border-b [&>*:last-child]:border-b-0 md:[&>*:nth-child(odd)]:border-r md:[&>*:nth-last-child(-n+2)]:border-b-0">
               {STEPS.map((step) => (
                 <ArtCell key={step.title} {...step} />
               ))}
@@ -376,7 +376,7 @@ export function FactoryHome({ loops }: { loops: LoopView[] }) {
           </section>
 
           <section id="factories" className={cn(COLUMN, SECTION, 'scroll-mt-16')}>
-            <SplitHeading title={`Start with a factory, then loop anything`} lead={first?.line ?? 'Issues, failing tests and errors in. Verified pull requests out.'}>
+            <SplitHeading title={`Start with a factory, then add your own triggers`} lead={first?.line ?? 'Issues, failing tests and errors in. Verified pull requests out.'}>
               {reference ? (
                 <a href={reference} className="text-muted-foreground hover:text-foreground hit-area-y-4 inline-flex items-center gap-1.5 text-sm transition-colors">
                   See the template
@@ -394,7 +394,7 @@ export function FactoryHome({ loops }: { loops: LoopView[] }) {
               />
               <TallCard
                 art={<ComposerArt agent="sales" text="Every new signup: research the company, score it and draft the outreach." />}
-                title="Any loop you describe"
+                title="Any trigger you describe"
                 body="Say what should happen and when. Your coding agent writes it as code in your repo."
                 action={<CopyButton variant="secondary" text={setupPromptFor(target)} />}
               />
@@ -429,8 +429,8 @@ export function FactoryHome({ loops }: { loops: LoopView[] }) {
 
           <section id="pricing" className={cn(COLUMN, SECTION, 'scroll-mt-16')}>
             <SplitHeading
-              title={`Free to add. ${FREE_COMPUTE_USD} of compute included every month.`}
-              lead="Past that you pay only for the cloud computer your agents run on. Models run on your own Claude or Codex subscription or API key."
+              title={`Free for 7 days. ${FREE_COMPUTE_USD} of compute to try it.`}
+              lead="A card starts the trial. Then the Credits plan pays for the cloud computer your agents run on. Models run on your own Claude or Codex subscription or API key."
             />
             <PlansBand prompt={prompt} />
           </section>

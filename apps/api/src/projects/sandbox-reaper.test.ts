@@ -15,8 +15,16 @@ let freshReference = async (_provider: string, _externalId: string): Promise<boo
 mock.module('./reaping/orphan-box-references', () => ({
   hasProviderBoxReference: (provider: string, externalId: string) => freshReference(provider, externalId),
 }));
-// `terminal` is a real provider answer (Daytona `error`, Platinum `failed`), so
+// `terminal` is a real provider answer (Platinum `failed`), so
 // the fixture has to be able to express it — see decideReconcile.
+let removalOutcome: 'recovered' | 'recovery-in-flight' | 'preserve-lost' = 'preserve-lost';
+let removalRecoveryCalls: string[] = [];
+mock.module('./reaping/parked-runtime-verification', () => ({
+  recoverRemovedParkedRuntime: async (row: unknown, externalId: string) => {
+    removalRecoveryCalls.push(externalId);
+    return { outcome: removalOutcome, row };
+  },
+}));
 let statusByExternal: Record<
   string,
   'running' | 'stopped' | 'removed' | 'terminal' | 'unknown'
@@ -25,7 +33,7 @@ let stopErrorByExternal: Record<string, Error> = {};
 let stops: string[] = [];
 let stopsByProvider: Array<{ provider: string; externalId: string }> = [];
 let managedBoxes: Array<{ externalId: string; createdAt: Date | null }> = [];
-let platinumManagedBoxes: Array<{ externalId: string; createdAt: Date | null }> = [];
+let managedListings = 0;
 let cacheInvalidations: string[] = [];
 let pausedCompute: string[] = [];
 let endedCompute: string[] = [];
@@ -51,6 +59,7 @@ let turnObservationByToken: Record<string, 'active' | 'terminal' | 'unknown'> = 
 let turnObservationCalls: Array<{ sandboxId: string; token: string }> = [];
 /** Did the daemon ANSWER this token's probe at all? False = nothing came back. */
 let daemonAnsweredByToken: Record<string, boolean> = {};
+let legacyRepairSchedules: Array<{ sandboxId: string; keptCheck: boolean }> = [];
 /** The daemon's own word for HOW the turn ended, when it reported one. */
 let daemonTurnEndBySandbox: Record<string, 'completed' | 'failed' | 'abandoned'> = {};
 /** The daemon's `turn_orphaned_prompt`: a user message on record with nothing
@@ -214,11 +223,16 @@ const visitStamps = () => updateCalls.filter(isVisitStamp);
 // in the same process — which is what made this whole directory unrunnable.
 // Hoisted so a test can flip `KORTIX_INSTANCE_ID` at call time (the
 // instance-scope helper reads config per call, never at import).
-const reaperConfigModule = mockConfigModule({
-  KORTIX_SANDBOX_AUTOSTOP_MINUTES: 15,
-  KORTIX_SANDBOX_TRIGGER_AUTOSTOP_MINUTES: 5,
-  ALLOWED_SANDBOX_PROVIDERS: ['platinum', 'daytona'],
-});
+// Platinum is the only known provider: a stored `daytona` / `e2b` row is a
+// removed provider (`isProviderName` reads KNOWN_PROVIDERS through this mock).
+const reaperConfigModule: Record<string, unknown> = {
+  ...mockConfigModule({
+    KORTIX_SANDBOX_AUTOSTOP_MINUTES: 15,
+    KORTIX_SANDBOX_TRIGGER_AUTOSTOP_MINUTES: 5,
+    ALLOWED_SANDBOX_PROVIDERS: ['platinum'],
+  }),
+  KNOWN_PROVIDERS: ['platinum'],
+};
 const reaperConfig = reaperConfigModule.config as Record<string, unknown>;
 mock.module('../config', () => reaperConfigModule);
 
@@ -359,7 +373,10 @@ mock.module('../platform/providers', () => ({
       const err = lifecycleRenewErrorByExternal[externalId];
       if (err) throw err;
     },
-    listManagedRunningSandboxes: async () => (name === 'platinum' ? platinumManagedBoxes : managedBoxes),
+    listManagedRunningSandboxes: async () => {
+      managedListings += 1;
+      return managedBoxes;
+    },
   }),
 }));
 
@@ -396,6 +413,7 @@ const {
   hasFailedRuntimeStart,
   reconcileOrphanComputeSessions,
   reapOrphanProviderBoxes,
+  resetOrphanPassClockForTests,
   reconcileStuckActiveSessions,
   observeSandboxTurn,
 } = sandboxReaper;
@@ -405,6 +423,10 @@ const reapAndReconcileSandboxes = (
   scope?: { sandboxIds?: readonly string[]; activeTurnsOnly?: boolean },
 ) =>
   sandboxReaper.reapAndReconcileSandboxes(now, {
+    scheduleLegacyRuntimeBootstrap: (row: { sandboxId: string; metadata: Record<string, unknown> | null }) => {
+      legacyRepairSchedules.push({ sandboxId: row.sandboxId, keptCheck: 'legacyRuntimeCheck' in (row.metadata ?? {}) });
+      return true;
+    },
     renewActiveSandboxTurn: async (sandboxId: string, token: string) => {
       activeTurnRenewalCalls.push({ sandboxId, token });
       return activeTurnRenewalBySandbox[sandboxId] ?? 'inactive';
@@ -509,6 +531,8 @@ const HOUR = 3_600_000;
 
 beforeEach(() => {
   candidates = [];
+  removalOutcome = 'preserve-lost';
+  removalRecoveryCalls = [];
   appRuntimeKeepRows = [];
   monitorKeepRows = [];
   freshReference = async () => false;
@@ -517,7 +541,6 @@ beforeEach(() => {
   stops = [];
   stopsByProvider = [];
   managedBoxes = [];
-  platinumManagedBoxes = [];
   cacheInvalidations = [];
   pausedCompute = [];
   endedCompute = [];
@@ -536,6 +559,7 @@ beforeEach(() => {
   turnObservationByToken = {};
   turnObservationCalls = [];
   daemonAnsweredByToken = {};
+  legacyRepairSchedules = [];
   daemonTurnEndBySandbox = {};
   orphanedPromptByToken = {};
   turnWaitingByRuntimeSession = {};
@@ -579,10 +603,11 @@ describe('decideReconcile', () => {
   test('running is not a reconcile concern', () => {
     expect(decideReconcile('running')).toBe('none');
   });
-  // Daytona `error` / Platinum `failed` used to arrive here as 'unknown' and so
-  // returned 'none' forever, leaving the row `active` and its compute window
-  // billing wall-clock against a box that had been dead for weeks (12 of the
-  // longest-billed open prod rows were ALL in Daytona state `error`).
+  // A dead provider state (Platinum `failed`; Daytona `error`, since removed)
+  // used to arrive here as 'unknown' and so returned 'none' forever, leaving the
+  // row `active` and its compute window billing wall-clock against a box that
+  // had been dead for weeks (12 of the longest-billed open prod rows were ALL in
+  // Daytona state `error`).
   test('REGRESSION: a terminal (dead) box reconciles and closes billing', () => {
     expect(decideReconcile('terminal')).toBe('reconcile-stopped');
   });
@@ -772,7 +797,7 @@ function candidate(over: Partial<any> = {}) {
     sandboxId: 'sb-1',
     sessionId: 'sess-1',
     accountId: 'acct-1',
-    provider: 'daytona',
+    provider: 'platinum',
     externalId: 'ext-1',
     metadata: null,
     // Healthy by default: a live deadline. Tests that want a kill set it.
@@ -923,7 +948,7 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
     expect(activeTurnRenewalCalls).toEqual([{ sandboxId: 'sb-1', token: 'turn-token' }]);
     expect(r.stopped).toBe(0);
     expect(r.lifecycleRenewed).toBe(1);
-    expect(timeoutRenewals).toEqual([{ provider: 'daytona', externalId: 'ext-1' }]);
+    expect(timeoutRenewals).toEqual([{ provider: 'platinum', externalId: 'ext-1' }]);
   });
 
   test('the fast renewal lane excludes every row without durable turn authority', async () => {
@@ -992,7 +1017,7 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
     ]);
     expect(r.stopped).toBe(0);
     expect(r.lifecycleRenewed).toBe(1);
-    expect(timeoutRenewals).toEqual([{ provider: 'daytona', externalId: 'ext-1' }]);
+    expect(timeoutRenewals).toEqual([{ provider: 'platinum', externalId: 'ext-1' }]);
   });
 
   test('never ACTS on a terminal read before the delivery grace deadline', async () => {
@@ -1103,7 +1128,7 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
       expect(clearedTurnCalls).toEqual([]);
       expect(r.stopped).toBe(0);
       // The provider's own timer still follows the Kortix deadline, which has not passed.
-      expect(timeoutRenewals).toEqual([{ provider: 'daytona', externalId: 'ext-1' }]);
+      expect(timeoutRenewals).toEqual([{ provider: 'platinum', externalId: 'ext-1' }]);
     });
 
     test("a person's session on a question keeps the box two hours", async () => {
@@ -1829,7 +1854,7 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
     expect(activeTurnRenewalCalls).toEqual([{ sandboxId: 'sb-1', token: 'long-turn' }]);
     expect(r.stopped).toBe(0);
     expect(r.lifecycleRenewed).toBe(1);
-    expect(timeoutRenewals).toEqual([{ provider: 'daytona', externalId: 'ext-1' }]);
+    expect(timeoutRenewals).toEqual([{ provider: 'platinum', externalId: 'ext-1' }]);
   });
 
   test('an expired active record clears only after exact terminal evidence', async () => {
@@ -1890,7 +1915,7 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
 
     expect(clearedTurnCalls).toEqual([{ sandboxId: 'sb-1', token: 'first-token' }]);
     expect(activeTurnRenewalCalls).toEqual([{ sandboxId: 'sb-1', token: 'second-token' }]);
-    expect(timeoutRenewals).toEqual([{ provider: 'daytona', externalId: 'ext-1' }]);
+    expect(timeoutRenewals).toEqual([{ provider: 'platinum', externalId: 'ext-1' }]);
     expect(stops).toEqual([]);
     expect(result.stopped).toBe(0);
     expect(result.lifecycleRenewed).toBe(1);
@@ -2221,6 +2246,35 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
         },
       },
     });
+
+  // Prod 2026-11-28: a box's daemon starved 13 s after a "current" check, and
+  // the repair skipped it on every pass for 4 h on that cached verdict. The
+  // pass's own turn probe already knows the daemon did not answer.
+  const checkedCurrent = (c: ReturnType<typeof unknownTurnCandidate>) => ({
+    ...c,
+    metadata: { ...(c.metadata ?? {}), legacyRuntimeCheck: { at: new Date(NOW.getTime() - 60_000).toISOString(), klass: 'current' } },
+  });
+
+  test('a running box whose turn probe gets no answer drops its cached current verdict for the repair', async () => {
+    candidates = [checkedCurrent(unknownTurnCandidate(NOW.getTime() - 10 * 60_000))];
+    statusByExternal['ext-1'] = 'running';
+    turnObservationByToken['mute-token'] = 'unknown';
+    daemonAnsweredByToken['mute-token'] = false;
+
+    await reapAndReconcileSandboxes(NOW);
+
+    expect(legacyRepairSchedules).toEqual([{ sandboxId: 'sb-1', keptCheck: false }]);
+  });
+
+  test('a daemon that answers the turn probe keeps its cached verdict, whatever it said', async () => {
+    candidates = [checkedCurrent(unknownTurnCandidate(NOW.getTime() - 10 * 60_000))];
+    statusByExternal['ext-1'] = 'running';
+    turnObservationByToken['mute-token'] = 'unknown';
+
+    await reapAndReconcileSandboxes(NOW);
+
+    expect(legacyRepairSchedules).toEqual([{ sandboxId: 'sb-1', keptCheck: true }]);
+  });
 
   test('REGRESSION: a daemon that answers without describing the turn is drip-extended', async () => {
     candidates = [unknownTurnCandidate(NOW.getTime() - 10 * 60_000)];
@@ -2706,7 +2760,9 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
     expect(r.lifecycleRenewed).toBe(1);
   });
 
-  test('every provider renews its native lifecycle while the Kortix deadline is live', async () => {
+  test('a live Platinum box renews its native lifecycle; a removed-provider row renews nothing', async () => {
+    // The DB enum still holds `daytona`: a historical row on it has no
+    // provider to renew through, so the pass closes it locally instead.
     candidates = (['platinum', 'daytona'] as const).map((provider, index) =>
       candidate({
         sandboxId: `sb-${provider}`,
@@ -2722,12 +2778,11 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
 
     const r = await reapAndReconcileSandboxes(NOW);
 
-    expect(r.skipped).toBe(2);
-    expect(r.lifecycleRenewed).toBe(2);
-    expect(timeoutRenewals).toEqual([
-      { provider: 'platinum', externalId: 'ext-platinum' },
-      { provider: 'daytona', externalId: 'ext-daytona' },
-    ]);
+    expect(r.skipped).toBe(1);
+    expect(r.lifecycleRenewed).toBe(1);
+    expect(r.reconciled).toBe(1);
+    expect(statusCalls).toEqual(['ext-platinum']);
+    expect(timeoutRenewals).toEqual([{ provider: 'platinum', externalId: 'ext-platinum' }]);
     expect(stops).toEqual([]);
   });
 
@@ -2754,33 +2809,6 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
     expect(r.stopped).toBe(0);
     expect(stops).toEqual([]);
     expect(pausedCompute).toEqual([]);
-  });
-
-  test('a Daytona org throttle during renewal is transient, never an error line', async () => {
-    candidates = [candidate({ provider: 'daytona', deadlineAt: new Date(NOW.getTime() + HOUR) })];
-    statusByExternal['ext-1'] = 'running';
-    const throttled = new Error('DaytonaRateLimitError: ThrottlerException: Too Many Requests');
-    throttled.name = 'DaytonaRateLimitError';
-    lifecycleRenewErrorByExternal['ext-1'] = throttled;
-
-    const logged: string[] = [];
-    const realError = console.error;
-    console.error = (...args: unknown[]) => {
-      logged.push(String(args[0]));
-    };
-    let r: Awaited<ReturnType<typeof reapAndReconcileSandboxes>>;
-    try {
-      r = await reapAndReconcileSandboxes(NOW);
-    } finally {
-      console.error = realError;
-    }
-
-    expect(r.transient).toBe(1);
-    expect(r.errors).toBe(0);
-    expect(r.stopped).toBe(0);
-    expect(stops).toEqual([]);
-    expect(pausedCompute).toEqual([]);
-    expect(logged.filter((line) => line.includes('[reaper] failed for sandbox'))).toEqual([]);
   });
 
   test('a Platinum org write throttle during renewal is transient, not a reaper error', async () => {
@@ -3078,13 +3106,13 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
   });
 
   // ═══ THE MID-TURN PARK THIS CLOSES ═══
-  // Incident 2026-08-17T20:40:03Z (a prod session on Daytona): one
-  // provider read of `stopped` durably parked a box that was running a turn,
-  // `stopReason: provider_reconcile`, and Daytona's own autoStopInterval was 720
-  // — the provider never stopped it. `stopping` and `pending_stop` both map to
-  // `stopped` (platform/providers/daytona-state.ts), so a box mid-transition, or
-  // one transient misread, settled its turns `runtime_gone` and kicked its
-  // client to the wake flow. While turn authority exists the park needs TWO
+  // Incident 2026-08-17T20:40:03Z (a prod session on Daytona, since removed):
+  // one provider read of `stopped` durably parked a box that was running a turn,
+  // `stopReason: provider_reconcile`, and the provider's own autoStopInterval
+  // was 720 — the provider never stopped it. Its `stopping` and `pending_stop`
+  // both mapped to `stopped`, so a box mid-transition, or one transient
+  // misread, settled its turns `runtime_gone` and kicked its client to the
+  // wake flow. While turn authority exists the park needs TWO
   // observations, one pass apart — the wake fence, mirrored to the stop side.
   const midTurnCandidate = (over: Partial<any> = {}, extraMetadata: Record<string, unknown> = {}) =>
     candidate({
@@ -3188,7 +3216,7 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
   });
 
   test('a terminal provider state parks a turn-holding box on the FIRST read', async () => {
-    // Daytona `error` / Platinum `failed`. There is no transitional state that
+    // Platinum `failed`. There is no transitional state that
     // maps to `terminal`, so a second observation would only cost the box's
     // client another pass of waiting for an answer that cannot change.
     candidates = [midTurnCandidate()];
@@ -3211,6 +3239,21 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
     expect(pausedCompute).toEqual([]);
   });
 
+  for (const outcome of ['recovered', 'recovery-in-flight'] as const) {
+    test(`a removed active runtime is not condemned when recovery is ${outcome}`, async () => {
+      candidates = [candidate({ provider: 'platinum' })];
+      statusByExternal['ext-1'] = 'removed';
+      removalOutcome = outcome;
+
+      const result = await reapAndReconcileSandboxes(NOW);
+
+      expect(removalRecoveryCalls).toEqual(['ext-1']);
+      expect(endedCompute).toEqual([]);
+      expect(result.billingClosed).toBe(0);
+      expect(rowUpdates()).toEqual([]);
+    });
+  }
+
   test('provider-removed preserves the established external identity', async () => {
     candidates = [candidate()];
     statusByExternal['ext-1'] = 'removed';
@@ -3218,6 +3261,7 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
     const r = await reapAndReconcileSandboxes(NOW);
 
     expect(r.reconciled).toBe(1);
+    expect(removalRecoveryCalls).toEqual(['ext-1']);
     expect(endedCompute).toEqual(['sb-1']);
     const sbUpdate = updateCalls.find((c) => c.table === sessionSandboxes);
     expect(sbUpdate?.updates.status).toBe('stopped');
@@ -3228,14 +3272,15 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
     expect(stops).toEqual([]);
   });
 
-  test('a legacy e2b row reconciles locally as removed without a provider call', async () => {
-    // E2B support is discontinued; the DB enum still holds the value.
-    candidates = [candidate({ provider: 'e2b' as never })];
+  test.each(['daytona', 'e2b'])('a legacy %s row reconciles locally as removed without a provider call', async (provider) => {
+    // Both providers are removed; the DB enum still holds the values.
+    candidates = [candidate({ provider: provider as never })];
 
     const r = await reapAndReconcileSandboxes(NOW);
 
     expect(r.reconciled).toBe(1);
     expect(statusCalls).toEqual([]);
+    expect(removalRecoveryCalls).toEqual([]);
     expect(endedCompute).toEqual(['sb-1']);
     expect(updateCalls.find((c) => c.table === sessionSandboxes)?.updates.status).toBe('stopped');
     expect(stops).toEqual([]);
@@ -3285,10 +3330,12 @@ describe('reapAndReconcileSandboxes — the one rule: deadline_at <= now', () =>
 // ── orphan-box reaper: stops provider boxes the DB sweep can't see ────────────
 describe('reapOrphanProviderBoxes', () => {
   const NOW2 = new Date('2026-06-21T12:00:00Z');
+  // Each test is its own pass; the 15-minute pass interval has its own test below.
+  beforeEach(() => resetOrphanPassClockForTests());
   const hoursAgo = (h: number) => new Date(NOW2.getTime() - h * 3_600_000);
 
   test('keeps monitor boxes', async () => {
-    monitorKeepRows = [{ provider: 'daytona', externalId: 'monitor' }];
+    monitorKeepRows = [{ provider: 'platinum', externalId: 'monitor' }];
     managedBoxes = ['monitor'].map((externalId) => ({ externalId, createdAt: hoursAgo(48) }));
     expect((await reapOrphanProviderBoxes(NOW2)).stopped).toBe(0);
     expect(stops).toEqual([]);
@@ -3316,7 +3363,7 @@ describe('reapOrphanProviderBoxes', () => {
 
   test('stops boxes with no live DB row; keeps live, too-young, and unknown-age boxes', async () => {
     // keepSet (the DB's view of live boxes) comes from the sessionSandboxes query.
-    candidates = [{ provider: 'daytona', externalId: 'keep-1' }];
+    candidates = [{ provider: 'platinum', externalId: 'keep-1' }];
     managedBoxes = [
       { externalId: 'keep-1', createdAt: hoursAgo(48) }, // in keepSet → live
       { externalId: 'orphan-1', createdAt: hoursAgo(48) }, // orphan + old → STOP
@@ -3332,6 +3379,19 @@ describe('reapOrphanProviderBoxes', () => {
     expect(r.orphans).toBe(2);
     expect(r.stopped).toBe(2);
     expect(r.errors).toBe(0);
+  });
+
+  test('lists the org at most every 15 minutes: the 5-minute maintenance cycle in between skips the pass', async () => {
+    candidates = [];
+    managedBoxes = [{ externalId: 'orphan-late', createdAt: hoursAgo(10) }];
+    const at = (minutes: number) => new Date(NOW2.getTime() + minutes * 60_000);
+    managedListings = 0;
+    expect((await reapOrphanProviderBoxes(at(0))).listed).toBe(1);
+    expect(await reapOrphanProviderBoxes(at(5))).toMatchObject({ listed: 0, stopped: 0 });
+    expect(await reapOrphanProviderBoxes(at(10))).toMatchObject({ listed: 0, stopped: 0 });
+    expect(managedListings).toBe(1);
+    expect((await reapOrphanProviderBoxes(at(15))).listed).toBe(1);
+    expect(managedListings).toBe(2);
   });
 
   test('continues past a stop failure (bad box never sinks the sweep)', async () => {
@@ -3352,7 +3412,7 @@ describe('reapOrphanProviderBoxes', () => {
 
   test('keeps a provider box referenced by a live App runtime', async () => {
     candidates = [];
-    appRuntimeKeepRows = [{ provider: 'daytona', externalId: 'app-live' }];
+    appRuntimeKeepRows = [{ provider: 'platinum', externalId: 'app-live' }];
     managedBoxes = [
       { externalId: 'app-live', createdAt: hoursAgo(48) },
       { externalId: 'real-orphan', createdAt: hoursAgo(48) },
@@ -3364,17 +3424,13 @@ describe('reapOrphanProviderBoxes', () => {
     expect(r).toMatchObject({ listed: 2, orphans: 1, stopped: 1, errors: 0 });
   });
 
-  test('lists and stops orphan boxes through every configured provider adapter', async () => {
-    managedBoxes = [{ externalId: 'daytona-orphan', createdAt: hoursAgo(10) }];
-    platinumManagedBoxes = [{ externalId: 'platinum-orphan', createdAt: hoursAgo(10) }];
+  test('lists and stops orphan boxes through the Platinum adapter', async () => {
+    managedBoxes = [{ externalId: 'platinum-orphan', createdAt: hoursAgo(10) }];
 
     const r = await reapOrphanProviderBoxes(NOW2);
 
-    expect(stopsByProvider).toEqual([
-      { provider: 'platinum', externalId: 'platinum-orphan' },
-      { provider: 'daytona', externalId: 'daytona-orphan' },
-    ]);
-    expect(r).toMatchObject({ listed: 2, orphans: 2, stopped: 2, errors: 0 });
+    expect(stopsByProvider).toEqual([{ provider: 'platinum', externalId: 'platinum-orphan' }]);
+    expect(r).toMatchObject({ listed: 1, orphans: 1, stopped: 1, errors: 0 });
   });
 
   test('env flag off → no-op (never lists or stops)', async () => {
@@ -3863,7 +3919,7 @@ describe('reconcileOrphanComputeSessions', () => {
     sbStatus: 'active',
     sbUpdatedAt: new Date(NOW3.getTime() - HOUR).toISOString(),
     sbMetadata: {},
-    sessionProvider: 'daytona',
+    sessionProvider: 'platinum',
     sessionExternalId: 'ext-1',
     appStatus: null,
     appUpdatedAt: null,
@@ -3911,7 +3967,7 @@ describe('reconcileOrphanComputeSessions', () => {
         appStatus: 'running',
         appUpdatedAt: new Date(NOW3.getTime() - HOUR).toISOString(),
         appMetadata: {},
-        appProvider: 'daytona',
+        appProvider: 'platinum',
         appExternalId: 'app-ext-1',
       }),
     ];
@@ -3935,7 +3991,7 @@ describe('reconcileOrphanComputeSessions', () => {
         appStatus: 'stopped',
         appUpdatedAt: stoppedAt.toISOString(),
         appMetadata: {},
-        appProvider: 'daytona',
+        appProvider: 'platinum',
         appExternalId: 'app-ext-1',
       }),
     ];

@@ -69,8 +69,10 @@ const CREDENTIAL_HEADERS = new Set([
   'cookie',
   'x-kortix-user-context',
   'x-kortix-service-call',
-  // Sandbox-provider preview credentials (daytona.ts).
-  'x-daytona-preview-token',
+  // Platinum's edge preview token (PLATINUM_PREVIEW_TOKEN_HEADER in
+  // apps/api/src/platform/providers/platinum.ts; the edge also reads x-pt-token).
+  'x-pt-preview-token',
+  'x-pt-token',
 ])
 
 const STRIP_RESPONSE_HEADERS = new Set([

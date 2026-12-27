@@ -237,6 +237,18 @@ flow(
 
       await ctx.step("GET …/log pages the root thread backwards by seq and reads the child thread by thread=", async () => {
         const first = (await owner.get(LOG, { params, query: { limit: 5 } })).status(200);
+        const counts: number[] = [];
+        for (let i = 0; i < 10; i++) {
+          const page = (await owner.get(LOG, { params, query: { limit: 5 } })).status(200);
+          page.body().has("$.source", "store").has("$.messages.length", 5);
+          const timing = page.header("server-timing") ?? "";
+          const count = Number(/db;[^,]*n=(\d+)/.exec(timing)?.[1]);
+          if (!(count > 0) || /http;[^,]*n=[1-9]/.test(timing)) throw new Error(`Unexpected timing: ${timing}`);
+          counts.push(count);
+        }
+        counts.sort((a, b) => a - b);
+        console.log(`Stored log DB counts: ${counts}`);
+        if ((counts[4]! + counts[5]!) / 2 > 7) throw new Error(`Stored log exceeds seven statements: ${counts}`);
         first.body().schema(SessionLogPageSchema).has("$.thread_id", root).has("$.has_more", true).has("$.messages.length", 5);
         const seqs = first.json<{ messages: Array<{ seq: number }> }>().messages.map((m) => m.seq);
         const older = (await owner.get(LOG, { params, query: { limit: 5, before_seq: seqs[0]! } })).status(200);
@@ -297,6 +309,17 @@ flow(
       await ctx.step("a bad before_seq → 400; an unknown thread → 404", async () => {
         (await owner.get(LOG, { params, query: { before_seq: "x" } })).status(400);
         (await owner.get(LOG, { params, query: { thread: "ses_not_a_thread" } })).status(404);
+      });
+      await ctx.step("a nonmember and a deleted session cannot read stored messages", async () => {
+        (await ctx.client.as(ctx.P.NONMEMBER).get(LOG, { params })).status(403);
+        const db = new Client({ connectionString: ctx.env.databaseUrl! });
+        await db.connect();
+        try {
+          await db.query(`UPDATE kortix.project_sessions SET metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object('deletedAt', now()) WHERE session_id = $1`, [sessionId]);
+          (await owner.get(LOG, { params })).status(404).body().has("$.error", "Not found");
+        } finally {
+          await db.end();
+        }
       });
     } finally {
       await close();

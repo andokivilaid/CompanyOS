@@ -15,9 +15,14 @@
  */
 
 import { useTranslations } from '../i18n';
-import { useFilePreviewStore } from '../internal/stores/file-preview-store';
+
+import { type FileOwner, useFilePreviewStore } from '../internal/stores/file-preview-store';
+import { ProjectScope } from '../internal/project-scope';
+import { InteractionProvider } from '../primitives/interaction-provider';
 import { getFileIcon } from './project';
 import { workspaceFileSource } from './runtime/file-source';
+import { useSessionFileSource } from './runtime/session-file-source';
+import type { FileSource } from './viewer/file-source';
 import { FilePreviewModal } from './viewer/file-preview-modal';
 
 const NO_OP = () => {};
@@ -35,25 +40,52 @@ function HistoryContent(_props: { filePath: string; onClose: () => void }) {
   );
 }
 
-/** The dialog body. Renders nothing while the store is closed. */
+/** The dialog. A host may mount it above its `InteractionProvider`, so it brings its own. */
 export function FilePreviewDialog() {
+  return (
+    <InteractionProvider>
+      <OpenFilePreview />
+    </InteractionProvider>
+  );
+}
+
+/** The dialog body. Renders nothing while the store is closed. */
+function OpenFilePreview() {
   const isOpen = useFilePreviewStore((s) => s.isOpen);
   const filePath = useFilePreviewStore((s) => s.filePath);
+  const owner = useFilePreviewStore((s) => s.owner);
   const closePreview = useFilePreviewStore((s) => s.closePreview);
 
   if (!isOpen || !filePath) return null;
 
+  if (owner) return <OwnedFilePreview key={`${owner.projectId}:${owner.sessionId}`} owner={owner} path={filePath} onClose={closePreview} />;
+  return <Preview path={filePath} onClose={closePreview} source={workspaceFileSource} />;
+}
+
+function OwnedFilePreview({ owner, path, onClose }: { owner: FileOwner; path: string; onClose: () => void }) {
+  const source = useSessionFileSource(owner, 'wake');
+  return (
+    <ProjectScope {...owner} embedded>
+      <Preview path={path} onClose={onClose} source={source} />
+    </ProjectScope>
+  );
+}
+
+function Preview({ path: filePath, onClose: closePreview, source }: { path: string; onClose: () => void; source: FileSource }) {
+  const lineNumber = useFilePreviewStore((s) => s.lineNumber);
   return (
     <FilePreviewModal
+      docMarkdown
       selectedFilePath={filePath}
       panelMode="viewer"
       // One file: prev/next stay hidden (the modal derives that from the list length).
       filePathList={[filePath]}
       currentFileIndex={0}
+      targetLine={lineNumber}
       onClose={closePreview}
       onNext={NO_OP}
       onPrev={NO_OP}
-      source={workspaceFileSource}
+      source={source}
       HistoryContent={HistoryContent}
       renderFileIcon={(name) =>
         getFileIcon(name, {

@@ -357,6 +357,9 @@ function deriveThread(input: {
       const m = message(threadId, id, msg.role === 'system' ? 'system' : 'user', isoOf(msg.timestamp || input.createdAt))
       if (msg.role === 'system') m.kind = 'context'
       if (msg.role === 'custom') m.origin = 'automation'
+      // An extension's hidden note (`display: false`: the reply and
+      // goal guards' notes) is model context, never a bubble from the person: its text is synthetic.
+      const hiddenNote = msg.role === 'custom' && msg.display === false
       if (input.child && msg.role === 'user' && !out.some((x) => x.message.role === 'user')) m.origin = 'subagent'
       m.model = v1Model(row)
       if (typeof row?.info.agent === 'string') m.agent = row.info.agent
@@ -374,7 +377,7 @@ function deriveThread(input: {
           // prompt part stays synthetic, so the turn model reads the prompt
           // as an internal continuation and the transcript never renders it
           // as a user bubble.
-          m.blocks.push({ type: 'text', id: (part?.id as string | undefined) ?? `${id}-n${i}`, text: display, ...(modelText !== display ? { model_text: modelText } : {}), ...(part?.synthetic === true ? { synthetic: true } : {}) })
+          m.blocks.push({ type: 'text', id: (part?.id as string | undefined) ?? `${id}-n${i}`, text: display, ...(modelText !== display ? { model_text: modelText } : {}), ...(part?.synthetic === true || hiddenNote ? { synthetic: true } : {}) })
         } else if (c.type === 'image') {
           const part = pool.take('file', (p) => String(p.mime).startsWith('image/'))
           const block: J = { type: 'attachment', id: (part?.id as string | undefined) ?? `${id}-n${i}`, ...attachment(c, input.images), ...(part?.filename ? { name: part.filename } : {}) }
@@ -414,6 +417,8 @@ function deriveThread(input: {
     if (failure) {
       const data = failure.data as { message?: string } | undefined
       m.error = { code: failure.code ?? failure.name, message: data?.message ?? msg.errorMessage ?? '' }
+      // A safety stop is classified by pi's raw stop reason (turn-events.ts): a restore writes it back.
+      if (failure.code === 'content_filter') m.ext = { pi: { version: PI_VERSION, data: { rawStopReason: msg.rawStopReason } } }
     }
     if (msg.stopReason === 'error') m.status = 'error'
     if (msg.stopReason === 'aborted') m.status = 'aborted'
@@ -532,8 +537,9 @@ export function piSessionLog(
    * ~75% of a scaled-up export).
    * `tail`: derive only the last `tail` entries of the root branch: a read of the newest page costs
    * the page, not the session. Children are derived whole; a child whose spawning call is before the
-   * window has `spawned_by: null` there, so the caller widens the window then. */
-  opts: { hashes?: boolean; tail?: number } = {},
+   * window has `spawned_by: null` there, so the caller widens the window then.
+   * `threadId`: derive messages only for the selected child (and the root for spawn links). */
+  opts: { hashes?: boolean; tail?: number; threadId?: string } = {},
 ): { log: SessionLog; hashes: Map<string, string>; images: Map<string, string> } {
   const created = s.header?.timestamp ?? iso(0)
   const hashMessages = opts.hashes !== false
@@ -554,8 +560,9 @@ export function piSessionLog(
     ...(s.header ? { ext: { pi: { version: PI_VERSION, native_id: s.header.id, data: { cwd: s.header.cwd, header_version: s.header.version ?? null, ...(Object.keys(store).length ? { codemode_store: store } : {}) } } } } : {}),
   }
   const children = s.children.map((child): SessionLogThread => {
-    const entries = child.agentMessages.map((m, i) => ({ type: 'message', id: `${child.id}:s${child.seqs[i]}`, index: i, message: m }))
-    const messages = finish(deriveThread({ threadId: child.id, entries, ids: (e) => child.messageIds[e.index] ?? undefined, transcript: child.transcript, busy: child.busy, child: true, seqOf: (e) => child.seqs[e.index]!, createdAt: child.createdAt, images }))
+    const selected = opts.threadId === undefined || opts.threadId === child.id
+    const entries = selected ? child.agentMessages.map((m, i) => ({ type: 'message', id: `${child.id}:s${child.seqs[i]}`, index: i, message: m })) : []
+    const messages = selected ? finish(deriveThread({ threadId: child.id, entries, ids: (e) => child.messageIds[e.index] ?? undefined, transcript: child.transcript, busy: child.busy, child: true, seqOf: (e) => child.seqs[e.index]!, createdAt: child.createdAt, images })) : []
     return { ...V, thread_id: child.id, parent_thread_id: s.rootId, spawned_by: spawnedBy(rootMessages, child.id), agent: child.agentName, title: child.title, created_at: iso(child.createdAt), messages }
   })
   const log: SessionLog = {
@@ -615,6 +622,11 @@ export function piQueued(s: PiSessionSnapshot): SessionLogMessage[] {
   })
 }
 
+/** Native timestamps shared by snapshot and targeted live reads. */
+export function piEntryTime(entry: { type?: string; timestamp?: unknown; message?: { timestamp?: unknown } }): string {
+  return entry.type === 'compaction' ? isoOf(entry.timestamp) : iso(entry.type === 'message' ? entry.message?.timestamp : entry.timestamp)
+}
+
 /** A live message's seq (see the header) and pi timestamp; null for a message pi has not appended that is not the reply it streams or a queued prompt. */
 export function piLive(s: PiSessionSnapshot, threadId: string, messageId: string): { seq: number; created_at: string; queued?: true } | null {
   // As deriveThread times each record.
@@ -622,7 +634,7 @@ export function piLive(s: PiSessionSnapshot, threadId: string, messageId: string
   if (threadId === s.rootId) {
     const seqOf = rootSeqs(s)
     const e = s.entries.find((x) => s.entryMessageIds[x.id] === messageId) as J | undefined
-    if (e) return { seq: seqOf(e.id), created_at: e.type === 'compaction' ? isoOf(e.timestamp) : at(e.type === 'message' ? e.message : e) }
+    if (e) return { seq: seqOf(e.id), created_at: piEntryTime(e) }
     if (messageId === s.reply?.id) return { seq: seqOf(), created_at: at(s.reply) }
     const queued = queuedSeq(s, messageId)
     return queued ? { ...queued, queued: true } : null
@@ -635,7 +647,7 @@ export function piLive(s: PiSessionSnapshot, threadId: string, messageId: string
 }
 
 /** The session-log port over a live pi runtime. `read` returns null while the runtime is down; `target` is where `restore` writes. */
-export function createPiSessionLogPort(read: () => PiSessionSnapshot | null, target?: PiRestoreTarget): SessionLogPort {
+export function createPiSessionLogPort(read: () => PiSessionSnapshot | null, target?: PiRestoreTarget, live?: SessionLogPort['live']): SessionLogPort {
   let lastSession: string | null = null
   /** The last export's images: the strings of the snapshot it read, replaced at each export. */
   let images = new Map<string, string>()
@@ -659,9 +671,10 @@ export function createPiSessionLogPort(read: () => PiSessionSnapshot | null, tar
     /** Every message id of the store; null without a dump. pi deletes no message (entries are append-only). */
     async held() {
       const s = read()
-      return s ? new Set(piSessionLog(s).log.threads.flatMap((t) => t.messages.map((m) => m.message_id))) : null
+      return s ? new Set(piSessionLog(s, { hashes: false }).log.threads.flatMap((t) => t.messages.map((m) => m.message_id))) : null
     },
     live(threadId: string, messageId: string) {
+      if (live) return live(threadId, messageId)
       const s = read()
       return s ? piLive(s, threadId, messageId) : null
     },

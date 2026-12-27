@@ -2,10 +2,11 @@
 # Sandbox entrypoint. Runs as PID 1, ensures the workspace directory is
 # materialized + stable before handing off to the compiled daemon.
 #
-# Why this matters: Daytona's runtime can delete the original /workspace
-# AFTER our container starts (overlayfs init race). If the daemon launches
-# directly via WORKDIR /workspace, its CWD becomes "/workspace (deleted)"
-# the moment Daytona's init clobbers the dir, and every fs operation the
+# Why this matters: a container runtime with an overlayfs init race (the
+# removed Daytona provider had one) can delete the original /workspace AFTER
+# our container starts. If the daemon launches directly via WORKDIR
+# /workspace, its CWD becomes "/workspace (deleted)" the moment the runtime's
+# init clobbers the dir, and every fs operation the
 # daemon subsequently attempts (Node's mkdir/stat/chdir) silently misbehaves
 # — the agent runtime never spawns, materializeRepo never runs, the sandbox
 # sits stuck at `starting` forever.
@@ -70,12 +71,12 @@ desktop() {
       while :; do
         # The Kortix proxy authenticates every viewer, so voxl's own login is
         # off. Its Host and Origin checks stay on: the box's browser loads any
-        # site, and a page there reaches this port on loopback. The edges
-        # rename the Host (Platinum `6901-<id>.aec.local`, Daytona
-        # `6901-<id>.daytonaproxy01.net`); the proxy sends no Origin here.
+        # site, and a page there reaches this port on loopback. Platinum's
+        # edge renames the Host (`6901-<id>.aec.local`); the proxy sends no
+        # Origin here.
         voxl --port="${DESKTOP_PORT}" --enable-resize=true --files-root="${HOME}" \
           --enable-basic-auth=false \
-          --allowed-hosts="${KORTIX_DESKTOP_ALLOWED_HOSTS:-.aec.local,.daytonaproxy01.net}" || true
+          --allowed-hosts="${KORTIX_DESKTOP_ALLOWED_HOSTS:-.aec.local}" || true
         sleep 1
       done
       ;;
@@ -150,7 +151,16 @@ if [ "$(id -u)" -eq 0 ] && id kortix >/dev/null 2>&1; then
   # runtime user reaches the socket through the docker group.
   if [ "${KORTIX_CONTAINER_RUNTIME:-}" = 1 ] && command -v dockerd >/dev/null 2>&1 \
       && ! pgrep -x dockerd >/dev/null 2>&1; then
-    nohup dockerd >/var/log/dockerd.log 2>&1 </dev/null &
+    # Workspace cache (project flag `platinum_cache`, KORTIX_WORKSPACE_CACHE): Docker keeps its images,
+    # layers and volumes in /workspace/.docker, so they come back with the cached workspace instead of
+    # being loaded again at every boot (the Supabase image load alone is ~64 s on a 6 vCPU box).
+    # A cached session always has its /workspace volume; wait out a late mount as the volume check below does.
+    docker_root=
+    if [ -n "${KORTIX_WORKSPACE_CACHE:-}" ]; then
+      for _ in $(seq 1 240); do mountpoint -q /workspace && break; sleep 0.25; done
+      if mountpoint -q /workspace; then mkdir -p /workspace/.docker && docker_root=/workspace/.docker; fi
+    fi
+    nohup dockerd ${docker_root:+--data-root "$docker_root"} >/var/log/dockerd.log 2>&1 </dev/null &
   fi
   export HOME=/home/kortix USER=kortix LOGNAME=kortix SHELL=/bin/bash
   if command -v setpriv >/dev/null 2>&1; then
@@ -431,19 +441,32 @@ if [ "${KORTIX_DRIVE_SYNC:-}" = "1" ]; then
     { sudo -n mkdir -p /drives && sudo -n chown "$(id -u):$(id -g)" /drives; } 2>/dev/null \
       || echo "[entrypoint] drive sync: cannot hand /drives to $(id -un) (no passwordless sudo); the daemon syncs into ~/drives" >&2
   fi
+  # A Platinum box with copies of single files its person picked
+  # (KORTIX_DRIVE_COPIES=1): the copies land in /drives/me, which Platinum may
+  # have made as root to hold a picked folder's mount. Hand it to the runtime
+  # user unless it is a mount itself.
+  if [ "${KORTIX_DRIVE_COPIES:-}" = "1" ] && ! mountpoint -q /drives/me 2>/dev/null; then
+    if [ "$(id -u)" -eq 0 ]; then
+      mkdir -p /drives/me && chown "$(id -u):$(id -g)" /drives/me || true
+    else
+      { sudo -n mkdir -p /drives/me && sudo -n chown "$(id -u):$(id -g)" /drives/me; } 2>/dev/null \
+        || echo "[entrypoint] drive copies: cannot hand /drives/me to $(id -un)" >&2
+    fi
+  fi
 fi
 
 DEADLINE_S=120
 # Require 2 consecutive clean probes at a tight 0.25s cadence (~0.5s on the
 # common path where the dir is stable immediately) instead of 4×0.5s=2s. The
 # daemon also anchors its cwd at / and uses absolute ${WORKSPACE} paths, so a
-# brief post-exec flap is already tolerated — 2 probes is enough to clear the
-# Daytona overlayfs init race without paying a flat 2s on every boot.
+# brief post-exec flap is already tolerated — 2 probes is enough to clear an
+# overlayfs init race (the removed Daytona provider's) without paying a flat
+# 2s on every boot.
 STABLE_REQUIRED=2
 # A /workspace volume is mounted before the guest runs (Platinum reports the box
 # running only after the guest mount), so the overlay race does not apply.
 # Nor does it on any Platinum guest (pt-init writes /etc/pt-env before the image
-# runs): /workspace is a directory on the box's own ext4 root, not a Daytona
+# runs): /workspace is a directory on the box's own ext4 root, not an
 # overlay, and the second probe was a flat 250 ms before every daemon start
 # (measured on a session box 2026-11-02: entrypoint at 470 ms, daemon at 780 ms).
 if [ "${KORTIX_WORKSPACE_VOLUME:-}" = "1" ] || [ -f /etc/pt-env ]; then STABLE_REQUIRED=1; fi
@@ -485,8 +508,8 @@ while :; do
   sleep "${INTERVAL_S}"
 done
 
-# CRITICAL: cd to / (always exists) before exec'ing the daemon. Daytona's
-# runtime can delete /workspace AFTER the entrypoint loop exits — if we
+# CRITICAL: cd to / (always exists) before exec'ing the daemon. A runtime
+# with the overlay race can delete /workspace AFTER the entrypoint loop exits — if we
 # cd'd into /workspace and exec'd from there, the daemon would inherit a
 # "deleted" cwd and every subsequent spawn (git, pi) would inherit
 # it too, failing in confusing ways. Anchoring at / keeps the daemon's

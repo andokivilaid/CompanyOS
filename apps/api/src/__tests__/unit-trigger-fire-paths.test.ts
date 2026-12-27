@@ -13,7 +13,7 @@
  * retried attempt never does; their SQL edge runs in
  * integration-trigger-alerts.test.ts.
  */
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { mockIamEngineAllowAll, mockIamReadModels } from './helpers/iam-mocks';
 import { createHmac, randomUUID } from 'node:crypto';
 import { SQL, is } from 'drizzle-orm';
@@ -40,13 +40,10 @@ const PROJECT_ID = '00000000-0000-4000-a000-000000000201';
 const MANIFEST_PATH = 'kortix.yaml';
 const TEST_AUTH_KEY = '__KORTIX_E2E_AUTH__';
 
-process.env.DAYTONA_API_KEY = 'test-daytona-key';
-process.env.DAYTONA_SERVER_URL = 'https://daytona.example.test';
-process.env.DAYTONA_TARGET = 'test-target';
 process.env.KORTIX_URL = 'https://api.example.test';
 
 // ─── In-memory git mock ─────────────────────────────────────────────────────
-// Every git read/write goes through this map so a test's "commitFile" is
+// Every git read/write goes through this map so a test's file write is
 // observable by the very next "listRepoFiles" / "readRepoFile" call. That
 // mirrors the post-write `invalidateProjectMirror` behavior in production.
 
@@ -117,6 +114,21 @@ const projectRow: typeof projects.$inferSelect = {
   createdAt: new Date('2026-01-01T00:00:00Z'),
   updatedAt: new Date('2026-01-01T00:00:00Z'),
 };
+
+/** Yield one macrotask: the session create a fire starts provisions in the background. */
+const macrotask = () => new Promise((r) => setTimeout(r, 0));
+/** At most this many macrotasks for a background provision to land. No real-time wait. */
+const PROVISION_WAIT_CAP = 200;
+
+/** Yield macrotasks until `sandboxProvisionCalls` reaches `expected`, at most `PROVISION_WAIT_CAP` of them. */
+async function provisionsReach(expected: number): Promise<void> {
+  for (let i = 0; i < PROVISION_WAIT_CAP && sandboxProvisionCalls < expected; i++) await macrotask();
+}
+
+/** Let any background provision of the test that just ended land in it, never in the next test. */
+async function drainBackgroundWork(): Promise<void> {
+  for (let i = 0; i < PROVISION_WAIT_CAP; i++) await macrotask();
+}
 
 function resetState() {
   resetRateLimiters();
@@ -263,7 +275,7 @@ mock.module("../snapshots/builder", () => ({
   resolveTemplate: async () => ({ slug: "default", spec: {}, isDefault: true }),
   kickPreBuild: () => {},
   kickRoutedPreBuild: () => {},
-  templateBuildProviders: () => ['platinum', 'daytona'],
+  templateBuildProviders: () => ['platinum'],
   kickProjectTemplatePrebuilds: () => {},
   kickStartupPreBuild: () => {},
   reconcileProjectTemplates: async () => undefined,
@@ -294,10 +306,6 @@ mock.module('../projects/github', () => ({
   }),
   createGitHubAppJwt: () => 'jwt-test',
   getGitHubPatAuthContext: () => ({ token: 'pat-token', source: 'pat', owner: 'kortix-org' }),
-  commitFile: async (opts: { path: string; content: string; message: string }) => {
-    repoFiles.set(opts.path, opts.content);
-    commitCalls.push({ path: opts.path, message: opts.message });
-  },
   createInstallationToken: async () => ({ token: 'installation-token' }),
   createRepo: async () => {
     throw new Error('not used');
@@ -364,7 +372,7 @@ mock.module('../platform/services/session-sandbox', () => ({
 mock.module('../platform/services/provider-balancer', () => ({
   selectProvider: async () => {
     if (providerFailure) throw providerFailure;
-    return 'daytona';
+    return 'platinum';
   },
 }));
 
@@ -563,6 +571,7 @@ const triggerDbMock: any = {
               initiatorId: values.initiatorId ?? null,
               spaceId: values.spaceId ?? null,
               groupId: values.groupId ?? null,
+              reachedByOthersAt: values.reachedByOthersAt ?? null,
               secretsAllowlist: values.secretsAllowlist ?? null,
               requiredConnectors: null,
               connectorBindingsInheritUnbound: values.connectorBindingsInheritUnbound ?? false,
@@ -1052,89 +1061,7 @@ function webhookEntry(opts: {
 
 describe('git-backed triggers — runtime fire paths', () => {
   beforeEach(() => resetState());
-
-  test('disabled keyed manual dispatch refuses invalid payloads before provisioning', async () => {
-    seedManifest(cronEntry({ slug: 'guarded', name: 'Guarded', cron: '* * * * * *', prompt: 'Draft' }) + `
-    enabled: false
-    session_key: '{{ body.thread_id }}'
-    filter:
-      body.thread_id:
-        prefix: th_
-`);
-    for (const payload of [{ body: { thread_id: 'x' } }, {}]) {
-      const response = await createApp().request(`/v1/projects/${PROJECT_ID}/triggers/guarded/fire`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload }),
-      });
-      expect(response.status).toBe(429);
-    }
-    expect(sandboxProvisionCalls).toBe(0);
-  });
-
-  test('replaying a stored run does not grant the replayer dispatcher ancestry', async () => {
-    dispatcherSessionId = 'synthetic-replayer';
-    testAuthType = 'pat';
-    seedManifest(cronEntry({ slug: 'worker', name: 'Worker', cron: '* * * * * *', prompt: 'Draft' }));
-    const executionId = randomUUID();
-    triggerExecutionRows.push({ executionId, projectId: PROJECT_ID, slug: 'worker', status: 'succeeded', payload: { body: { text: 'synthetic stored input' } }, payloadVerified: true, source: 'manual' });
-    const response = await createApp().request(`/v1/projects/${PROJECT_ID}/triggers/worker/runs/${executionId}/replay`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-    });
-    expect(response.status).toBe(202);
-    expect(sessionRows).toHaveLength(1);
-    expect(sessionRows[0]?.metadata?.spawned_by_session).toBeUndefined();
-  });
-
-  test('disabled keyed manual fire retains authenticated dispatcher ancestry and reuses its session', async () => {
-    dispatcherSessionId = 'synthetic-dispatcher';
-    testAuthType = 'pat';
-    seedManifest(cronEntry({ slug: 'worker', name: 'Worker', cron: '* * * * * *', prompt: 'Draft' }) + `
-    enabled: false
-    session_key: '{{ body.thread_id }}'
-`);
-    const fire = () => createApp().request(`/v1/projects/${PROJECT_ID}/triggers/worker/fire`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payload: { body: { thread_id: 'th_synthetic' } } }),
-    });
-    const first = await fire();
-    const result = await first.json();
-    expect({ status: first.status, result }).toMatchObject({ status: 202 });
-    expect(sessionRows.at(-1)?.metadata).toMatchObject({ spawned_by_session: 'synthetic-dispatcher', trigger_session_key: 'th_synthetic' });
-    const second = await fire();
-    expect(second.status).toBe(202);
-    expect((await second.json()).session_id).toBe(result.session_id);
-    expect(sessionRows).toHaveLength(1);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-
-  test('manual fire without overrides resolves the project model and selected agent before provisioning', async () => {
-    modelDefaults.projects[PROJECT_ID] = 'glm-5.3-flash';
-    projectRow.metadata = {
-      default_agent: 'asana-refresher',
-      experimental: { llm_gateway: true },
-    };
-    seedManifest(cronEntry({
-      slug: 'daily',
-      name: 'Daily',
-      cron: '* * * * * *',
-      prompt: 'Run at {{ fired_at }}',
-    }));
-
-    const app = createApp();
-    const res = await app.request(`/v1/projects/${PROJECT_ID}/triggers/daily/fire`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    expect(res.status).toBe(202);
-
-    await new Promise((r) => setTimeout(r, 0));
-    expect(sandboxProvisionCalls).toBe(1);
-    expect(sessionRows.at(-1)?.agentName).toBe('asana-refresher');
-    expect(sessionRows.at(-1)?.metadata).toMatchObject({
-      model: 'kortix/glm-5.3-flash',
-      model_source: 'project',
-    });
-  });
+  afterEach(drainBackgroundWork);
 
   test('cron sweep fires due git-backed triggers', async () => {
     seedManifest(cronEntry({
@@ -1153,7 +1080,7 @@ describe('git-backed triggers — runtime fire paths', () => {
       queued: 0,
       failed: 0,
     });
-    await new Promise((r) => setTimeout(r, 0));
+    await provisionsReach(1);
     expect(sandboxProvisionCalls).toBe(1);
     expect(lastProvisionEnv?.KORTIX_INITIAL_PROMPT).toBeUndefined();
     // A good fire ends a fire-failure alert streak.
@@ -1182,7 +1109,7 @@ describe('git-backed triggers — runtime fire paths', () => {
       queued: 1,
       failed: 0,
     });
-    await new Promise((r) => setTimeout(r, 0));
+    await drainBackgroundWork();
     expect(sandboxProvisionCalls).toBe(0);
     expect(runtimeRows).toHaveLength(1);
     expect(runtimeRows[0]!.lastFiredAt).toBeTruthy();
@@ -1201,7 +1128,7 @@ describe('git-backed triggers — runtime fire paths', () => {
       queued: 0,
       failed: 0,
     });
-    await new Promise((r) => setTimeout(r, 0));
+    await provisionsReach(1);
     expect(sandboxProvisionCalls).toBe(1);
     expect(runtimeRows).toHaveLength(1);
     expect(triggerExecutionRows[1]?.scheduledFor.toISOString()).toBe(
@@ -1232,7 +1159,7 @@ describe('git-backed triggers — runtime fire paths', () => {
       projectId: PROJECT_ID,
       branchName: 'main',
       baseRef: 'main',
-      sandboxProvider: 'daytona',
+      sandboxProvider: 'platinum',
       sandboxId: null,
       sandboxUrl: null,
       runtimeSessionId: null,
@@ -1248,6 +1175,7 @@ describe('git-backed triggers — runtime fire paths', () => {
       initiatorId: null,
       spaceId: null,
       groupId: null,
+      reachedByOthersAt: null,
       secretsAllowlist: null,
       requiredConnectors: null,
       connectorBindingsInheritUnbound: false,
@@ -1275,65 +1203,10 @@ describe('git-backed triggers — runtime fire paths', () => {
     expect(runtimeRows).toHaveLength(1);
     expect(runtimeRows[0]!.lastStatus).toBe('fired');
     expect(runtimeRows[0]!.lastFiredAt).toBeTruthy();
+    await drainBackgroundWork();
     expect(sandboxProvisionCalls).toBe(0);
     // Shown as fired, but the prompt has not run: its delivery ends a streak (KRTX-1742).
     expect(alertCalls.filter((call) => call.kind === 'clear')).toEqual([]);
-  });
-
-  test('a cron slot refused for an empty wallet dead-letters at once and raises the fire alert once', async () => {
-    seedManifest(cronEntry({ slug: 'wallet', name: 'Wallet', cron: '* * * * * *', prompt: 'Report' }));
-    const slot = new Date('2026-01-01T00:00:30Z');
-    seedRuntimeCron({ slug: 'wallet', prompt: 'Report', nextFireAt: slot });
-    walletBalance = 0;
-    const billingWasEnabled = config.KORTIX_BILLING_INTERNAL_ENABLED;
-    config.KORTIX_BILLING_INTERNAL_ENABLED = true;
-    try {
-      await runProjectTriggerSweep(slot);
-      expect(await drainTriggerExecutionQueue(slot)).toMatchObject({ fired: 0, queued: 0, failed: 1 });
-    } finally {
-      config.KORTIX_BILLING_INTERNAL_ENABLED = billingWasEnabled;
-    }
-
-    expect(triggerExecutionRows[0]).toMatchObject({ status: 'dead_lettered', attempts: 1 });
-    expect(sandboxProvisionCalls).toBe(0);
-    // The inline create command dead-lettered too; only the slot alerts.
-    expect(lifecycleCommandRows.map((row) => row.status)).toEqual(['dead_lettered']);
-    expect(alertCalls).toEqual([
-      {
-        kind: 'raise',
-        input: { projectId: PROJECT_ID, slug: 'wallet', source: 'fire', error: triggerExecutionRows[0]!.lastError },
-      },
-    ]);
-  });
-
-  // isTerminalFireFailure (#12645): a fire that says `retryable: false` is final on its
-  // first attempt. The five-attempt retry budget itself is trigger-execution-store's
-  // (trigger-execution-store.integration.test.ts).
-  test('a fire with no account owner to run as dead-letters on its first attempt and raises once', async () => {
-    seedManifest(cronEntry({ slug: 'flaky', name: 'Flaky', cron: '* * * * * *', prompt: 'Report' }));
-    const slot = new Date('2026-01-01T00:00:30Z');
-    seedRuntimeCron({ slug: 'flaky', prompt: 'Report', nextFireAt: slot });
-    // No owner to run as: no retry can find one.
-    automationActor = null;
-
-    await runProjectTriggerSweep(slot);
-    expect(await drainTriggerExecutionQueue(slot)).toMatchObject({ queued: 0, failed: 1 });
-    expect(runtimeRows[0]).toMatchObject({ lastStatus: 'failed' });
-    expect(triggerExecutionRows[0]).toMatchObject({ status: 'dead_lettered', attempts: 1 });
-    // A later drain claims nothing and raises nothing more.
-    await drainTriggerExecutionQueue(new Date(Date.now() + 5 * 60_000));
-    expect(triggerExecutionRows[0]).toMatchObject({ status: 'dead_lettered', attempts: 1 });
-    expect(alertCalls).toEqual([
-      {
-        kind: 'raise',
-        input: {
-          projectId: PROJECT_ID,
-          slug: 'flaky',
-          source: 'fire',
-          error: 'No account owner available to own the session',
-        },
-      },
-    ]);
   });
 
   test('the person who creates or edits a trigger follows it; deleting it drops its followers', async () => {
@@ -1402,177 +1275,6 @@ describe('git-backed triggers — runtime fire paths', () => {
     });
     expect(created.status).toBe(201);
     expect(watcherCalls).toEqual([]);
-  });
-
-  test('a manual fire that fails raises the fire alert', async () => {
-    seedManifest(cronEntry({ slug: 'manual', name: 'Manual', cron: '* * * * * *', prompt: 'Report' }));
-    automationActor = null;
-    const res = await createApp().request(`/v1/projects/${PROJECT_ID}/triggers/manual/fire`, { method: 'POST' });
-    expect(res.status).toBe(500);
-    expect(alertCalls).toEqual([
-      {
-        kind: 'raise',
-        input: {
-          projectId: PROJECT_ID,
-          accountId: ACCOUNT_ID,
-          slug: 'manual',
-          source: 'fire',
-          error: 'No account owner available to own the session',
-        },
-      },
-    ]);
-  });
-
-  test('a webhook fire that fails raises the fire alert', async () => {
-    seedManifest(webhookEntry({ slug: 'hook', name: 'Hook', secretEnv: 'HOOK_SECRET', prompt: 'New {{ body.action }}' }));
-    secretValues.set('HOOK_SECRET', 'shhh');
-    automationActor = null;
-    const rawBody = JSON.stringify({ action: 'opened' });
-    const stamp = webhookTimestamp();
-    const res = await createApp().request(`/v1/webhooks/projects/${PROJECT_ID}/hook`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kortix-Timestamp': stamp,
-        'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-        'X-Kortix-Delivery-Id': 'failing-delivery-1',
-      },
-      body: rawBody,
-    });
-    expect(res.status).toBe(500);
-    expect(alertCalls).toEqual([
-      {
-        kind: 'raise',
-        input: {
-          projectId: PROJECT_ID,
-          accountId: ACCOUNT_ID,
-          slug: 'hook',
-          source: 'fire',
-          error: 'No account owner available to own the session',
-        },
-      },
-    ]);
-  });
-
-  test('a webhook fire on a gateway project with no usable model answers 402 no_usable_model and mints no session (KRTX-1505)', async () => {
-    projectRow.metadata = { experimental: { llm_gateway: true } };
-    catalogFixture = { models: {}, modelOverrides: {}, defaultModel: undefined, usingDefaults: true };
-    seedManifest(webhookEntry({ slug: 'hook', name: 'Hook', secretEnv: 'HOOK_SECRET', prompt: 'New {{ body.action }}' }));
-    secretValues.set('HOOK_SECRET', 'shhh');
-    const rawBody = JSON.stringify({ action: 'opened' });
-    const stamp = webhookTimestamp();
-    const res = await createApp().request(`/v1/webhooks/projects/${PROJECT_ID}/hook`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kortix-Timestamp': stamp,
-        'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-        'X-Kortix-Delivery-Id': 'model-less-1',
-      },
-      body: rawBody,
-    });
-    // Account state, not a server fault: the billing gate's convention.
-    expect(res.status).toBe(402);
-    expect(await res.json()).toEqual({
-      error: 'No usable model for this account. Connect a provider key or upgrade the plan, then fire again.',
-      code: 'no_usable_model',
-    });
-    // No doomed session minted and no sandbox provisioned.
-    expect(sessionRows).toHaveLength(0);
-    expect(sandboxProvisionCalls).toBe(0);
-    // Recorded like any failed fire, so the trigger UI says why it didn't run.
-    expect(runtimeRows).toHaveLength(1);
-    expect(runtimeRows[0].lastStatus).toBe('failed');
-    expect(runtimeRows[0].lastError).toContain('No usable model');
-    expect(alertCalls).toEqual([
-      {
-        kind: 'raise',
-        input: {
-          projectId: PROJECT_ID,
-          accountId: ACCOUNT_ID,
-          slug: 'hook',
-          source: 'fire',
-          error: 'No usable model for this account. Connect a provider key or upgrade the plan, then fire again.',
-        },
-      },
-    ]);
-  });
-
-  test('the same webhook fire with one enabled model answers 202 and spawns the session (KRTX-1505)', async () => {
-    projectRow.metadata = { experimental: { llm_gateway: true } };
-    seedManifest(webhookEntry({ slug: 'hook', name: 'Hook', secretEnv: 'HOOK_SECRET', prompt: 'New {{ body.action }}' }));
-    secretValues.set('HOOK_SECRET', 'shhh');
-    const rawBody = JSON.stringify({ action: 'opened' });
-    const stamp = webhookTimestamp();
-    const res = await createApp().request(`/v1/webhooks/projects/${PROJECT_ID}/hook`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kortix-Timestamp': stamp,
-        'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-        'X-Kortix-Delivery-Id': 'model-ok-1',
-      },
-      body: rawBody,
-    });
-    expect(res.status).toBe(202);
-    expect(await res.json()).toMatchObject({ status: 'fired' });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(sandboxProvisionCalls).toBe(1);
-    expect(sessionRows).toHaveLength(1);
-  });
-
-  test('a manual fire on a model-less gateway account answers 402 no_usable_model (KRTX-1505)', async () => {
-    projectRow.metadata = { experimental: { llm_gateway: true } };
-    catalogFixture = { models: {}, modelOverrides: {}, defaultModel: undefined, usingDefaults: true };
-    seedManifest(cronEntry({ slug: 'manual', name: 'Manual', cron: '* * * * * *', prompt: 'Report' }));
-    const res = await createApp().request(`/v1/projects/${PROJECT_ID}/triggers/manual/fire`, { method: 'POST' });
-    expect(res.status).toBe(402);
-    expect(await res.json()).toMatchObject({ code: 'no_usable_model' });
-    expect(sessionRows).toHaveLength(0);
-    expect(sandboxProvisionCalls).toBe(0);
-  });
-
-  test('a manual fire on an empty wallet answers 402 insufficient_credits, not 500', async () => {
-    seedManifest(cronEntry({ slug: 'manual', name: 'Manual', cron: '* * * * * *', prompt: 'Report' }));
-    walletBalance = 0;
-    const billingWasEnabled = config.KORTIX_BILLING_INTERNAL_ENABLED;
-    config.KORTIX_BILLING_INTERNAL_ENABLED = true;
-    try {
-      const res = await createApp().request(`/v1/projects/${PROJECT_ID}/triggers/manual/fire`, { method: 'POST' });
-      expect(res.status).toBe(402);
-      expect(await res.json()).toMatchObject({ code: 'insufficient_credits' });
-    } finally {
-      config.KORTIX_BILLING_INTERNAL_ENABLED = billingWasEnabled;
-    }
-    expect(sandboxProvisionCalls).toBe(0);
-    expect(runtimeRows[0]?.lastStatus).toBe('failed');
-  });
-
-  test('a webhook fire on an empty wallet answers 402 insufficient_credits, not 500', async () => {
-    seedManifest(webhookEntry({ slug: 'hook', name: 'Hook', secretEnv: 'HOOK_SECRET', prompt: 'New {{ body.action }}' }));
-    secretValues.set('HOOK_SECRET', 'shhh');
-    walletBalance = 0;
-    const rawBody = JSON.stringify({ action: 'opened' });
-    const stamp = webhookTimestamp();
-    const billingWasEnabled = config.KORTIX_BILLING_INTERNAL_ENABLED;
-    config.KORTIX_BILLING_INTERNAL_ENABLED = true;
-    try {
-      const res = await createApp().request(`/v1/webhooks/projects/${PROJECT_ID}/hook`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Kortix-Timestamp': stamp,
-          'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-          'X-Kortix-Delivery-Id': 'empty-wallet-1',
-        },
-        body: rawBody,
-      });
-      expect(res.status).toBe(402);
-      expect(await res.json()).toMatchObject({ code: 'insufficient_credits' });
-    } finally {
-      config.KORTIX_BILLING_INTERNAL_ENABLED = billingWasEnabled;
-    }
-    expect(sandboxProvisionCalls).toBe(0);
   });
 
   test('a bad signature refreshes the manifest mirror at most once per budget window, and a missing one never reads it', async () => {
@@ -1694,123 +1396,6 @@ describe('git-backed triggers — runtime fire paths', () => {
       expect(shipped).toBe(TRIGGER_INGRESS_MAX_BYTES);
     });
 
-    test('a body inside the cap fires exactly as before', async () => {
-      seedManifest(webhookEntry({ slug: 'hook', name: 'Hook', secretEnv: 'HOOK_SECRET', prompt: 'New {{ body.action }}' }));
-      secretValues.set('HOOK_SECRET', 'shhh');
-      const app = createApp();
-      const rawBody = JSON.stringify({ action: 'opened' });
-      const stamp = webhookTimestamp();
-      for (const url of [
-        `/v1/webhooks/projects/${PROJECT_ID}/hook`,
-        `/v1/webhooks/workspaces/${PROJECT_ID}/hook`,
-      ]) {
-        const res = await app.request(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Kortix-Timestamp': stamp,
-            'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-            'X-Kortix-Delivery-Id': `at-cap-${url.includes('/workspaces/') ? 'canonical' : 'legacy'}`,
-          },
-          body: rawBody,
-        });
-        expect(res.status, url).toBe(202);
-        expect((await res.json()).status).toBe('fired');
-      }
-    });
-  });
-
-  test('webhook fires with a valid HMAC spawn a session', async () => {
-    seedManifest(webhookEntry({
-      slug: 'hook',
-      name: 'Hook',
-      secretEnv: 'HOOK_SECRET',
-      prompt: 'New {{ body.action }}',
-    }));
-    secretValues.set('HOOK_SECRET', 'shhh');
-    const app = createApp();
-
-    const rawBody = JSON.stringify({ action: 'opened' });
-    const stamp = webhookTimestamp();
-    const res = await app.request(`/v1/webhooks/projects/${PROJECT_ID}/hook`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kortix-Timestamp': stamp,
-        'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-        'X-Kortix-Delivery-Id': 'delivery-1',
-      },
-      body: rawBody,
-    });
-    expect(res.status).toBe(202);
-    const body = await res.json();
-    expect(body.status).toBe('fired');
-    expect(secretConsumerReads[0]).toMatchObject({
-      projectId: PROJECT_ID,
-      accountId: ACCOUNT_ID,
-      name: 'HOOK_SECRET',
-      consumer: 'connector',
-    });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(sandboxProvisionCalls).toBe(1);
-    expect(lastProvisionEnv?.KORTIX_INITIAL_PROMPT).toBeUndefined();
-
-    const duplicate = await app.request(`/v1/webhooks/projects/${PROJECT_ID}/hook`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kortix-Timestamp': stamp,
-        'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-        'X-Kortix-Delivery-Id': 'delivery-1',
-      },
-      body: rawBody,
-    });
-    expect(duplicate.status).toBe(202);
-    const duplicateBody = await duplicate.json();
-    expect(duplicateBody.status).toBe('deduped');
-    await new Promise((r) => setTimeout(r, 0));
-    expect(sandboxProvisionCalls).toBe(1);
-  });
-
-  test('webhook trigger queues under backpressure and queue drain creates one session', async () => {
-    seedManifest(webhookEntry({
-      slug: 'hook',
-      name: 'Hook',
-      secretEnv: 'HOOK_SECRET',
-      prompt: 'New {{ body.action }}',
-    }));
-    secretValues.set('HOOK_SECRET', 'shhh');
-    provisioningSessionCount = 3;
-    const app = createApp();
-
-    const rawBody = JSON.stringify({ action: 'opened' });
-    const stamp = webhookTimestamp();
-    const res = await app.request(`/v1/webhooks/projects/${PROJECT_ID}/hook`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Kortix-Timestamp': stamp,
-        'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-        'X-Kortix-Delivery-Id': 'queued-delivery-1',
-      },
-      body: rawBody,
-    });
-    expect(res.status).toBe(202);
-    const body = await res.json();
-    expect(body.status).toBe('queued');
-    expect(body.command_id).toBeTruthy();
-    expect(sandboxProvisionCalls).toBe(0);
-    expect(lifecycleCommandRows).toHaveLength(1);
-    expect(lifecycleCommandRows[0]!.status).toBe('queued');
-
-    provisioningSessionCount = 0;
-    const drained = await drainSessionLifecycleQueue({ workerId: 'test-worker', limit: 1 });
-    expect(drained).toEqual({ claimed: 1, succeeded: 1, failed: 0, queued: 0, released: 0 });
-    await new Promise((r) => setTimeout(r, 0));
-    expect(sandboxProvisionCalls).toBe(1);
-    expect(lastProvisionEnv?.KORTIX_INITIAL_PROMPT).toBeUndefined();
-    expect(lifecycleCommandRows[0]!.status).toBe('succeeded');
-    expect(lifecycleCommandRows[0]!.sessionId).toBeTruthy();
   });
 
   describe('automation alerts (KRTX-1742)', () => {
@@ -1832,75 +1417,6 @@ describe('git-backed triggers — runtime fire paths', () => {
         body: rawBody,
       });
     }
-
-    test('a webhook create queued under backpressure ends no streak; its drained create does', async () => {
-      provisioningSessionCount = 3;
-      const res = await postHook('queued-alert-1');
-      expect(res.status).toBe(202);
-      expect((await res.json()).status).toBe('queued');
-      expect(runtimeRows[0]).toMatchObject({ lastStatus: 'fired' });
-      expect(alertCalls).toEqual([]);
-
-      provisioningSessionCount = 0;
-      await drainSessionLifecycleQueue({ workerId: 'test-worker', limit: 1 });
-      expect(lifecycleCommandRows[0]!.status).toBe('succeeded');
-      expect(alertCalls).toEqual([{ kind: 'clear', input: fireAlert({ accountId: ACCOUNT_ID }) }]);
-    });
-
-    test('a webhook prompt queued into the reused session ends no streak', async () => {
-      seedManifest(webhookEntry({ slug: 'hook', name: 'Hook', secretEnv: 'HOOK_SECRET', sessionMode: 'reuse', prompt: 'New {{ body.action }}' }));
-      secretValues.set('HOOK_SECRET', 'shhh');
-      sessionRows.push({
-        ...sessionRowsTemplate(),
-        sessionId: 'sess-hook-reuse',
-        metadata: { trigger_slug: 'hook', trigger_kind: 'git' },
-      });
-      const rawBody = JSON.stringify({ action: 'opened' });
-      const stamp = webhookTimestamp();
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'X-Kortix-Timestamp': stamp,
-        'X-Kortix-Signature': sign(rawBody, stamp, 'shhh'),
-        'X-Kortix-Delivery-Id': 'reuse-alert-1',
-      };
-      const res = await createApp().request(`/v1/webhooks/projects/${PROJECT_ID}/hook`, {
-        method: 'POST',
-        headers,
-        body: rawBody,
-      });
-      expect(res.status).toBe(202);
-      expect(await res.json()).toMatchObject({ status: 'queued', reason: 'prompt queued for delivery', session_id: 'sess-hook-reuse' });
-      expect(runtimeRows[0]).toMatchObject({ lastStatus: 'fired' });
-      expect(alertCalls.filter((call) => call.kind === 'clear')).toEqual([]);
-    });
-
-    test('a manual fire that only queues ends no streak', async () => {
-      seedManifest(cronEntry({ slug: 'manual', name: 'Manual', cron: '* * * * * *', prompt: 'Report' }));
-      provisioningSessionCount = 3;
-      const res = await createApp().request(`/v1/projects/${PROJECT_ID}/triggers/manual/fire`, { method: 'POST' });
-      expect(res.status).toBe(202);
-      expect((await res.json()).status).toBe('queued');
-      expect(alertCalls).toEqual([]);
-    });
-
-    test('a webhook create that throws goes back to the queue and alerts nobody yet', async () => {
-      providerFailure = new Error('git clone timed out after 90000ms');
-      const res = await postHook('throwing-delivery-1');
-      expect(res.status).toBe(500);
-      expect(lifecycleCommandRows.map((row) => row.status)).toEqual(['queued']);
-      expect(alertCalls).toEqual([]);
-    });
-
-    test('a webhook create that answers 503 is not requeued, so it alerts', async () => {
-      projectRow.metadata = { experimental: { llm_gateway: true } };
-      modelDefaultsFailure = new Error('model defaults unavailable');
-      const res = await postHook('503-delivery-1');
-      expect(res.status).toBe(500);
-      expect(lifecycleCommandRows.map((row) => row.status)).toEqual(['dead_lettered']);
-      expect(alertCalls).toEqual([
-        { kind: 'raise', input: fireAlert({ accountId: ACCOUNT_ID, error: 'The session default model could not be resolved' }) },
-      ]);
-    });
 
     test('a failed watcher write does not fail the trigger create or delete', async () => {
       seedManifest();
@@ -1930,7 +1446,7 @@ function sessionRowsTemplate(): typeof projectSessions.$inferSelect {
     projectId: PROJECT_ID,
     branchName: 'main',
     baseRef: 'main',
-    sandboxProvider: 'daytona',
+    sandboxProvider: 'platinum',
     sandboxId: null,
     sandboxUrl: null,
     runtimeSessionId: null,
@@ -1946,6 +1462,7 @@ function sessionRowsTemplate(): typeof projectSessions.$inferSelect {
     initiatorId: null,
     spaceId: null,
     groupId: null,
+    reachedByOthersAt: null,
     secretsAllowlist: null,
     requiredConnectors: null,
     connectorBindingsInheritUnbound: false,

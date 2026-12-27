@@ -13,10 +13,12 @@
  */
 
 import { useMemo, useState } from 'react';
-import { Image, View } from 'react-native';
+import { Image } from 'expo-image';
+import { View } from 'react-native';
 import { humanizeSearchQuery } from '@kortix/sdk';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
 import { Text } from '@/components/ui/text';
+import { IMAGE_FADE } from '@/lib/files/image-cache';
 import { ImageIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
 import { imageSearchBadge, imageSearchTiles, parseImageSearchOutput } from '@/lib/session/tools/web-media';
@@ -57,7 +59,15 @@ function ImageTile({ url, title, size }: { url: string; title: string; size: num
         opacity: pressed ? 0.8 : 1,
       })}
     >
-      <Image source={{ uri: url }} style={{ width: size, height: size }} resizeMode="cover" onError={() => setFailed(true)} />
+      <Image
+        source={{ uri: url }}
+        style={{ width: size, height: size }}
+        contentFit="cover"
+        cachePolicy="memory-disk"
+        transition={IMAGE_FADE}
+        recyclingKey={url}
+        onError={() => setFailed(true)}
+      />
     </PressableSurface>
   );
 }

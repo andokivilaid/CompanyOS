@@ -1,3 +1,4 @@
+import { Chrome } from '../icons/chrome';
 import { Edge } from '../icons/edge';
 import { cn } from '../lib/utils';
 
@@ -8,17 +9,16 @@ type BrowserKey = 'chrome' | 'brave' | 'arc' | 'opera' | 'vivaldi' | 'edge';
 
 /**
  * Official brand colors, from simple-icons (CC0). The SVG files in
- * `public/browser-icons/` are the same set. Edge is not in simple-icons 13:
- * it renders the house full-colour `Edge` mark instead.
+ * `public/browser-icons/` are the same set. Chrome and Edge render their
+ * full-colour marks instead: Chrome in one flat blue reads as Chromium, and
+ * Edge is not in simple-icons 13.
  */
-const CHROME_BLUE = '#4285F4';
 const BRAVE_ORANGE = '#FB542B';
 const ARC_PINK = '#FCBFBD';
 const OPERA_RED = '#FF1B2D';
 const VIVALDI_RED = '#EF3939';
 
-const BROWSER_BRAND_HEX: Record<Exclude<BrowserKey, 'edge'>, string> = {
-  chrome: CHROME_BLUE,
+const BROWSER_BRAND_HEX: Record<Exclude<BrowserKey, 'chrome' | 'edge'>, string> = {
   brave: BRAVE_ORANGE,
   arc: ARC_PINK,
   opera: OPERA_RED,
@@ -47,7 +47,8 @@ export function BrowserIcon({
   className?: string;
 }) {
   const key = browserKey(brand);
-  if (key === 'edge' && tone === 'brand') return <Edge className={className} />;
+  if (tone === 'brand' && key === 'chrome') return <Chrome className={cn('shrink-0', className)} />;
+  if (tone === 'brand' && key === 'edge') return <Edge className={cn('shrink-0', className)} />;
   const file = key === 'edge' ? 'chrome' : key;
   const url = `url(/browser-icons/${file}.svg)`;
   return (
@@ -55,7 +56,7 @@ export function BrowserIcon({
       aria-hidden="true"
       className={cn('inline-block size-4 shrink-0', tone === 'current' && 'bg-current', className)}
       style={{
-        backgroundColor: tone === 'brand' && key !== 'edge' ? BROWSER_BRAND_HEX[key] : undefined,
+        backgroundColor: tone === 'brand' && key !== 'chrome' && key !== 'edge' ? BROWSER_BRAND_HEX[key] : undefined,
         maskImage: url,
         WebkitMaskImage: url,
         maskSize: 'contain',
@@ -83,7 +84,7 @@ export function BrowserLogoTile({
     <span
       className={cn(
         LOGO_TILE_BACKGROUND,
-        'ring-border flex size-9 shrink-0 items-center justify-center rounded-sm ring-1 ring-inset',
+        'ring-border flex size-9 shrink-0 items-center justify-center rounded-md ring-1 ring-inset',
         className,
       )}
     >

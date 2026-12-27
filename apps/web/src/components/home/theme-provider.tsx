@@ -1,10 +1,11 @@
 'use client';
 
 import {
+  applyInterfaceThemes,
+  clearInterfaceThemes,
   isThemedPath,
   normalizeDarkTheme,
   normalizeLightTheme,
-  syncInterfaceThemes,
 } from '@/lib/interface-themes';
 import { applyReduceMotion } from '@kortix/ui/internal/hooks/use-reduced-motion';
 import { useUserPreferencesStore } from '@kortix/ui/internal/stores/user-preferences-store';
@@ -23,12 +24,12 @@ import * as React from 'react';
 function ThemeChoiceSync() {
   const light = useUserPreferencesStore((s) => normalizeLightTheme(s.preferences.lightTheme));
   const dark = useUserPreferencesStore((s) => normalizeDarkTheme(s.preferences.darkTheme));
-
-  const pathname = usePathname();
+  const themed = isThemedPath(usePathname());
 
   React.useLayoutEffect(() => {
-    syncInterfaceThemes(document.documentElement, pathname, { light, dark });
-  }, [pathname, light, dark]);
+    if (themed) applyInterfaceThemes(document.documentElement, { light, dark });
+    else clearInterfaceThemes(document.documentElement);
+  }, [themed, light, dark]);
 
   return null;
 }
@@ -45,10 +46,9 @@ function ThemeChoiceSync() {
  * driven by that value would strip the pre-paint attribute for a frame.
  */
 function ReduceMotionSync() {
-  const pathname = usePathname();
+  const themed = isThemedPath(usePathname());
 
   React.useLayoutEffect(() => {
-    const themed = isThemedPath(pathname);
     const apply = () =>
       applyReduceMotion(
         document.documentElement,
@@ -56,7 +56,7 @@ function ReduceMotionSync() {
       );
     apply();
     return useUserPreferencesStore.subscribe(apply);
-  }, [pathname]);
+  }, [themed]);
 
   return null;
 }

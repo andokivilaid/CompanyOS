@@ -107,7 +107,7 @@ export function DriveRenameDialog({
             </Field>
           </ModalBody>
           <ModalFooter>
-            <Button type="button" variant="outline-ghost" onClick={onClose}>
+            <Button type="button" variant="outline" onClick={onClose}>
               {t('cancel')}
             </Button>
             <Button type="submit" disabled={!canSubmit}>

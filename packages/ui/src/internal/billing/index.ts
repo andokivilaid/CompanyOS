@@ -50,6 +50,9 @@ export { useDownloadRestriction } from './use-download-restriction';
 // The on-open paywall gate for a further workspace (KRTX-4713)
 export { useFreeGrantUnspent } from './use-free-grant-unspent';
 
+// The signup trial a person with no model can still start (KRTX-6076)
+export { useSignupTrialOffer } from './use-signup-trial-offer';
+
 // =============================================================================
 // TYPE EXPORTS
 // =============================================================================

@@ -166,25 +166,6 @@ export interface UseSessionWorkingOptions {
 const workingObserverCounts = new Map<string, number>();
 
 /**
- * The instant a status frame counts from: the store's own arrival stamp
- * (`sessionStatusAt`, written by `setStatus` when the frame landed), falling
- * back to the observer's clock only for a slot that predates the stamp slice.
- *
- * Stamping at OBSERVATION was the old rule, and it had a resurrection hole: a
- * remount resets the observation state, the effect re-stamps whatever the
- * store still holds, and a dead stream's last idle frame came back looking
- * brand new — fresh enough to veto the open `/turn` row for another full
- * `STREAM_OBSERVATION_MAX_MS` window. The frame's age is a fact about the
- * frame, so it lives with the frame.
- */
-export function streamObservationStamp(
-  storeStampMs: number | undefined,
-  nowMs: number,
-): number {
-  return storeStampMs ?? nowMs;
-}
-
-/**
  * ONE reading of "which turns are open", for the `/turn` query.
  *
  * It claims the SESSION-OPEN BUNDLE first. Three hooks mount this query on a
@@ -272,8 +253,8 @@ export function useSessionWorking(
   const statusOrigin = useSyncStore((state) =>
     streamKey ? state.sessionStatusOrigin[streamKey] : undefined,
   );
-  // When the frame LANDED in the store — the stamp `observed` below counts
-  // from, so a remount cannot resurrect a dead stream's frame as fresh.
+  // When the frame LANDED in the store. Its age is a fact about the frame, so
+  // a remount cannot make a dead stream's frame look fresh.
   const statusAtMs = useSyncStore((state) =>
     streamKey ? state.sessionStatusAt[streamKey] : undefined,
   );
@@ -304,35 +285,6 @@ export function useSessionWorking(
     };
   }, [sessionId]);
 
-  // Stamped when THIS tab observed the frame — the store keeps no arrival time,
-  // and an unstamped frame cannot be ranked against a server read. Written in
-  // an effect, never during render (a render-phase ref write deadlocked the
-  // session shell once already).
-  const [observed, setObserved] = useState<{
-    key: string;
-    status: SessionStatus;
-    origin: 'wire' | 'local';
-    atMs: number;
-  } | null>(null);
-  useEffect(() => {
-    if (!status) {
-      setObserved((previous) => (previous && previous.key === streamKey ? previous : null));
-      return;
-    }
-    // An origin flip over an unchanged value re-stamps too: the store kept the
-    // object's identity on purpose (`setStatus`), but a wire frame landing
-    // over a fabricated one — or the reverse — is a new observation. The stamp
-    // itself is the store's arrival time (`streamObservationStamp`), so a
-    // remount observing an OLD frame does not mint it a new age.
-    setObserved({
-      key: streamKey,
-      status,
-      origin: statusOrigin ?? 'wire',
-      atMs: streamObservationStamp(statusAtMs, Date.now()),
-    });
-  }, [status, statusOrigin, statusAtMs, streamKey]);
-  const stream = observed && observed.key === streamKey ? observed : null;
-
   // The runtime's own output for THIS session's wire id. Quantized to a second
   // in the store, so subscribing here cannot re-render at the stream's rate.
   const activityAtMs = useSyncStore((s) =>
@@ -345,9 +297,12 @@ export function useSessionWorking(
     buildWorkingInputs({
       turn,
       inbox,
-      status: stream?.status,
-      statusAtMs: stream?.atMs ?? 0,
-      statusOrigin: stream?.origin,
+      // Read in render, never copied into state by an effect: the copy came one
+      // render after the runtime output it ends, so a session that had just
+      // finished opened as `working` (KRTX-6060).
+      status,
+      statusAtMs: statusAtMs ?? 0,
+      statusOrigin,
       activityAtMs,
       optimistic,
       abort,
@@ -365,6 +320,7 @@ export function useSessionWorking(
   const query = useQuery({
     queryKey: qk.project.sessionTurn(projectId, sessionId),
     enabled: canRead,
+    staleTime: 2_000,
     // The bundle answers only the FIRST read; see `readSessionTurnObservation`.
     queryFn: () =>
       readSessionTurnObservation(projectId, sessionId, {
@@ -403,7 +359,7 @@ export function useSessionWorking(
   // Keyed on the PHASE, not on the observation instant. The instant changes on
   // every frame, and the runtime emits many per turn — see `streamTurnPhase`
   // for the measured `busy`/`retry` oscillation this stops re-fetching on.
-  const streamPhase = streamTurnPhase(stream?.status);
+  const streamPhase = streamTurnPhase(status);
   useEffect(() => {
     if (!canRead || streamConnected || streamPhase === 'none') return;
     void queryClient.invalidateQueries({
@@ -449,6 +405,7 @@ export function useSessionWorking(
     serverVerdict && query.data
       ? projectServerWorking({
           working: serverVerdict,
+          turns: query.data.turns,
           atMs: query.data.atMs,
           optimistic,
           abort,

@@ -44,14 +44,41 @@ describe('the notice text', () => {
     expect(body).toContain('`/workspace` is this session\'s own folder')
     expect(body).not.toContain('git pull')
     expect(body).not.toContain('/workspace/kortix.yaml')
-    expect(body).toContain('kortix workspaces clone')
-    expect(body).toContain('kortix cr open')
+    // The same two commands change the config on every workspace (Config Volume Plan P5.3).
+    expect(body).toContain('`kortix config pull <dir>`')
+    expect(body).toContain('`kortix config push <dir> -m "<what and why>"`')
+    expect(body).not.toContain('workspaces clone')
+    expect(body).not.toContain('git push')
     expect(body).toContain('kortix sessions reload ses-1')
     expect(body).toContain('does NOT change the config this')
     expect(body).toContain('lands on the base branch')
-    expect(body).toContain('`kortix cr open` against the base branch')
+    expect(body).toContain('It commits, pushes your session branch and opens a change request against the base branch')
+    // A merge wakes the session that opened the request: an agent adds no trigger to wait for it.
+    expect(body).toContain('When a person merges that change request, Kortix wakes this session: report it then. Add no trigger for it.')
     expect(body).toContain('Review the Git diff of those source files')
     expect(body).toContain('no reverse mapping to kortix.yaml')
+  })
+
+  test('a config served from the config volume: names the version, and a change is a new version or waits for a person; no git step', () => {
+    const body = renderConfigReleaseNotice({
+      sourceCommit: COMMIT,
+      sourceVersion: 'vc_01JZ0000000000000000000000',
+      sourcePaths: PI_RELEASE_SOURCE_PATHS,
+      sessionId: 'ses-1',
+    })
+    expect(body).toContain('at config version vc_01JZ0000000000000000000000')
+    expect(body).toContain("on the workspace's config volume")
+    expect(body).toContain('`kortix config pull <dir>`')
+    expect(body).toContain('`kortix config push <dir> -m "<what and why>"`')
+    expect(body).toContain('It saves them as a new config version')
+    expect(body).toContain('the change request that waits for a person')
+    expect(body).toContain('When a person merges that change request, Kortix wakes this session: report it then. Add no trigger for it.')
+    expect(body).toContain('once it is saved as a new config version')
+    expect(body).toContain("moves this session onto the workspace's current config")
+    expect(body).toContain('no reverse mapping to kortix.yaml')
+    for (const gitStep of ['workspaces clone', 'git push', 'kortix cr open', 'base branch', 'Git diff', 'session branch', 'commit 1234']) {
+      expect(body).not.toContain(gitStep)
+    }
   })
 
   test('names the read-only directory, so a permission error explains itself', () => {
@@ -81,6 +108,16 @@ describe('the notice text', () => {
     expect(body).toContain('`agents`, `skills` or `AGENTS.md`')
     expect(body).not.toContain('commit null')
     expect(body).not.toContain('undefined')
+  })
+
+  test('with the session tree, config is edited in /workspace and saved with no folder; without a volume version the box has no tree', () => {
+    const base = { sourceCommit: COMMIT, sourcePaths: PI_RELEASE_SOURCE_PATHS, oneTree: true, manifestIssues: [{ path: 'agents', message: 'x', severity: 'error' as const }] }
+    const body = renderConfigReleaseNotice({ ...base, sourceVersion: 'vc_1' })
+    expect(body).toContain('edit those files in `/workspace`')
+    expect(body).toContain('`kortix config push -m "<what and why>"`')
+    expect(body).not.toContain('config pull')
+    expect(body).not.toContain('<dir>')
+    expect(renderConfigReleaseNotice(base)).toContain('`kortix config pull <dir>`')
   })
 
   test('names the manifest and the registered files as repository paths, never as /workspace paths', () => {
@@ -114,14 +151,22 @@ describe('kortix.yaml issues (manifest_issues)', () => {
     expect(body).not.toContain('not.an.issue')
     expect(body).toContain('An agent or trigger with an error is off until the error is fixed.')
     expect(body).toContain('run `kortix validate`')
-    expect(body).toContain('`kortix cr open` against the base branch')
+    expect(body).toContain('To fix kortix.yaml: run `kortix config pull <dir>`')
+    expect(body).toContain('then `kortix config push <dir> -m "<what and why>"`')
+    expect(body).not.toContain('kortix cr open')
+  })
+
+  test('on a config volume the issues are named at the version, not on a branch', () => {
+    const body = renderConfigReleaseNotice({ sourceCommit: COMMIT, sourceVersion: 'vc_01JZ0000000000000000000000', sourcePaths: PI_RELEASE_SOURCE_PATHS, manifestIssues: ISSUES })
+    expect(body).toContain('kortix.yaml at config version vc_01JZ0000000000000000000000 has 1 error and 2 warnings:')
+    expect(body).not.toContain('base branch')
   })
 
   test('no issues, or an API that sends none: no section', () => {
     for (const set of [{ schema: 3, manifest_issues: [] }, { schema: 3 }, null]) {
       const body = renderConfigReleaseNotice({ sourceCommit: COMMIT, sourcePaths: PI_RELEASE_SOURCE_PATHS, manifestIssues: manifestIssuesOf(set) })
       expect(body).not.toContain('kortix.yaml has issues')
-      expect(body).not.toContain('kortix validate')
+      expect(body).not.toContain('To fix kortix.yaml')
     }
   })
 

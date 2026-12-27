@@ -17,10 +17,17 @@
  * A top bar: the chat's session header, the detail panel's header, the
  * browser's address bar, the file preview's header, the terminal's header.
  * Callers add horizontal padding, gap and justification. `h-11` is 40.48px
- * (`--spacing` is 0.23rem): a `size-7` control (25.76px) plus 7.36px above
- * and below.
+ * (`--spacing` is 0.23rem): a 29px control plus 5.5px above and below. The
+ * default Button and the `icon` Button are 29px, the height of the address pill.
  */
 export const SESSION_BAR_CLASS = 'border-border flex h-11 shrink-0 items-center border-b';
+
+/**
+ * The address pill in a top bar: the web viewer's URL field and the open
+ * App's name. 29px (`h-8`), the height of the bar's icon buttons.
+ */
+export const ADDRESS_PILL_CLASS =
+  'bg-muted flex h-8 min-w-0 flex-1 items-center gap-1 rounded-lg border border-transparent px-2 text-xs tracking-tight transition-colors';
 
 /**
  * A detail layer docked in the right panel: it fills the panel edge to edge.

@@ -56,7 +56,7 @@ export function InlineMetaHint({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <HoverCard open={open} onOpenChange={setOpen} openDelay={300}>
+    <HoverCard open={open} onOpenChange={setOpen}>
       <HoverCardTrigger asChild>
         <button
           type="button"
@@ -71,7 +71,7 @@ export function InlineMetaHint({
             if (event.detail === 0) setOpen(true);
           }}
           aria-expanded={open}
-          className="hover:text-foreground focus-visible:ring-ring rounded-sm text-left focus-visible:ring-2 focus-visible:outline-none"
+          className="hover:text-foreground focus-visible:ring-ring rounded-md text-left focus-visible:ring-2 focus-visible:outline-none"
         >
           {label}
         </button>
@@ -86,6 +86,26 @@ export function InlineMetaHint({
   );
 }
 
+const fullDateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+function getFullDateTimeFormat(locale: string | undefined): Intl.DateTimeFormat {
+  const key = locale ?? "";
+  let formatter = fullDateTimeFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+    });
+    fullDateTimeFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+
 /** Relative label with an exact, localized date and time on hover or focus. */
 export function InlineMetaTime({
   date,
@@ -98,19 +118,10 @@ export function InlineMetaTime({
 }) {
   const value = new Date(date);
   if (Number.isNaN(value.getTime())) return <span>{children}</span>;
-  const full = new Intl.DateTimeFormat(locale, {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-    timeZoneName: "short",
-  }).format(value);
+  const full = getFullDateTimeFormat(locale).format(value);
   return (
     <Hint label={full} side="top" align="start" alignOffset={0}>
-      <time dateTime={value.toISOString()} tabIndex={0} className="rounded-sm focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none">{children}</time>
+      <time dateTime={value.toISOString()} tabIndex={0} className="rounded-md focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none">{children}</time>
     </Hint>
   );
 }

@@ -153,7 +153,7 @@ describe('WorkspaceHandoff: the streamed provisioning steps', () => {
     expect(html.split('text-kortix-green').length - 1).toBe(2);
     expect(html).toContain('text-kortix-orange');
     expect(html).toContain('animate-spinner-orbit');
-    expect(html.split('stroke-dasharray').length - 1).toBe(1);
+    expect(html.split('stroke-dasharray="3 3.4"').length - 1).toBe(1);
   });
 
   test('the step in progress keeps the caption shimmer; the finished steps do not shimmer', () => {

@@ -2,6 +2,8 @@
 // separators, LOG_FORMAT, parseLogStdout, decodeStatusChar). branches.ts
 // imports FIELD_SEP for its branch listing.
 
+import { diffLines, structuredPatch } from 'diff';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { validateRef, validateSha } from '../git-ref';
 import {
@@ -100,11 +102,13 @@ function decodeStatusChar(code: string): GitCommitFile['status'] {
  * Resolve a ref (branch name, tag, "HEAD") to a full 40-char commit SHA.
  * Used by the snapshot builder to pin a build to a specific commit even
  * when the default branch moves underneath it.
+ * `freshness: true` asks the remote for this ref now: a session branch pushed
+ * straight to the upstream is not in the mirror until the next refresh.
  */
 export async function resolveCommitSha(
   project: GitBackedProject,
   ref?: string,
-  freshness: Extract<MirrorRefresh, false | 'tip-proof'> = false,
+  freshness: MirrorRefresh = false,
 ): Promise<string> {
   const treeRef = validateRef(ref || project.defaultBranch);
   const repoPath = await (freshness
@@ -509,22 +513,203 @@ export async function getCommitDiff(
     throw new CommitDiffTooLargeError(sha);
   }
 
-  const result = await runGit(
-    ['--literal-pathspecs', 'diff-tree', '-p', '--root', '-M', '--no-color', sha, ...pathspec],
-    repoPath,
-    false,
-  );
+  // A changed file `hide` denies, under its new or its old name, is left out:
+  // each of its names becomes an exclude pathspec. Never an include list of
+  // the kept files: a pathspec also selects every path below the one it
+  // names, so a kept `skills` would select a denied `skills/notes/SKILL.md`.
+  // An exclude also drops what is below it, so it can only hide more. A name
+  // git printed with a byte that is not UTF-8 is excluded by a glob
+  // ({@link excludePathspec}).
+  let args = ['--literal-pathspecs', 'diff-tree', '-p', '--root', '-M', '--no-color', sha, ...pathspec];
+  if (options.hide) {
+    const { isDenied } = options.hide;
+    const nameStatus = await runGit(
+      ['--literal-pathspecs', 'diff-tree', '-r', '--no-commit-id', '--name-status', '-z', '--root', '-M', sha, ...pathspec],
+      repoPath,
+      false,
+    );
+    const { files } = parseGitFileChanges(nameStatus.stdout, '');
+    const hidden = files.filter((f) => isDenied(f.path) || (f.old_path !== null && isDenied(f.old_path)));
+    if (hidden.length > 0) {
+      if (hidden.length === files.length) return { hash: sha, parent: ids[1] ?? null, patch: '' };
+      // Without `--literal-pathspecs` the magic is read: each name is marked literal, a glob only where a byte was not UTF-8.
+      const excludes = [...new Set(hidden.flatMap((f) => (f.old_path ? [f.old_path, f.path] : [f.path])))].map(excludePathspec);
+      args = ['diff-tree', '-p', '--root', '-M', '--no-color', sha, '--', ...(treePath ? [`:(literal)${treePath}`] : []), ...excludes];
+    }
+  }
+
+  const result = await runGit(args, repoPath, false);
 
   return { hash: sha, parent: ids[1] ?? null, patch: result.stdout };
 }
 
-/** Resolves a branch name to its tip commit SHA (full 40-char hex). */
+/**
+ * An exclude pathspec for `path` as git's output decodes to: literal, or a
+ * glob when the name held a byte that is not UTF-8 (read as U+FFFD), with `*`
+ * in its place. `*` never matches a `/`, so the glob only excludes more.
+ */
+export function excludePathspec(path: string): string {
+  if (!path.includes('\uFFFD')) return `:(exclude,literal)${path}`;
+  return `:(exclude,glob)${path.split('\uFFFD').map((part) => part.replace(/[*?[\\]/g, '\\$&')).join('*')}`;
+}
+
+/** The parents of commit `sha`, the first parent first: none for a root commit. */
+export async function commitParents(project: GitBackedProject, sha: string): Promise<string[]> {
+  const repoPath = await refreshMirror(project);
+  validateSha(sha);
+  const result = await runGit(['rev-list', '--parents', '-n', '1', sha], repoPath, false);
+  return result.stdout.trim().split(/\s+/).filter(Boolean).slice(1);
+}
+
+/** Git's blob id of `bytes`: sha1 over `blob <length>\0` and the bytes. */
+export function gitBlobId(bytes: Uint8Array): string {
+  return createHash('sha1').update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex');
+}
+
+/** True when git's `-I` / numstat reads `bytes` as binary: a NUL byte in its first 8,000 bytes. */
+export function looksBinary(bytes: Uint8Array): boolean {
+  return bytes.subarray(0, 8000).includes(0);
+}
+
+/** A hunk range as git prints it: `start` when it holds one line, the line before when it holds none. */
+const hunkRange = (start: number, lines: number) => (lines === 0 ? `${start - 1},0` : lines === 1 ? `${start}` : `${start},${lines}`);
+
+/** A file's mode as git records it: `100755` when the owner execute bit is set, else `100644` (also when the store names no bits). Git reads the owner bit only. */
+export function gitFileMode(bits: number | undefined): '100644' | '100755' {
+  return bits !== undefined && (bits & 0o100) !== 0 ? '100755' : '100644';
+}
+
+/** The C escapes git writes in a quoted name. Any other byte under 0x20, DEL and each byte of a non-ASCII character is three octal digits. */
+const GIT_NAME_ESCAPES: Record<number, string> = { 0x07: 'a', 0x08: 'b', 0x09: 't', 0x0a: 'n', 0x0b: 'v', 0x0c: 'f', 0x0d: 'r', 0x22: '"', 0x5c: '\\' };
+
+/**
+ * `prefix` and `path` as one name in patch text, quoted as git quotes it
+ * (default `core.quotePath`): bare when every byte is printable ASCII other
+ * than `"` and `\`, else the whole token in double quotes with C escapes. A
+ * file name then never starts a patch line of its own or reaches a terminal
+ * as a control byte.
+ */
+function gitPatchName(prefix: string, path: string): string {
+  const token = `${prefix}${path}`;
+  if (/^[\x20\x21\x23-\x5b\x5d-\x7e]*$/.test(token)) return token;
+  let quoted = '';
+  for (const byte of new TextEncoder().encode(token)) {
+    const named = GIT_NAME_ESCAPES[byte];
+    quoted += named ? `\\${named}` : byte < 0x20 || byte > 0x7e ? `\\${byte.toString(8).padStart(3, '0')}` : String.fromCharCode(byte);
+  }
+  return `"${quoted}"`;
+}
+
+/** A `---` / `+++` line. Git ends it with a tab when the name holds a space. */
+const fileNameLine = (marker: '---' | '+++', name: string) => `${marker} ${name}${name.includes(' ') ? '\t' : ''}`;
+
+/** One file's change as {@link fileChangePatch} answers it: git's patch text and numstat counts. */
+export interface FileChange {
+  patch: string;
+  status: 'added' | 'deleted' | 'modified';
+  additions: number;
+  deletions: number;
+}
+
+/** How {@link fileChangePatch} diffs one file. Every field is optional: no limit, mode `100644`, a patch. */
+export interface FileChangeOptions {
+  oldMode?: '100644' | '100755';
+  newMode?: '100644' | '100755';
+  /** Milliseconds the line diff may run (jsdiff's `timeout`). At or under 0, or when the diff runs past it, the change takes git's binary form. */
+  timeoutMs?: number;
+  /** The most bytes, old and new together, the line diff reads. Over it, the change takes git's binary form. */
+  maxTextBytes?: number;
+  /** false: the status and the counts only; `patch` is '' and no patch text is built. */
+  patch?: boolean;
+}
+
+/**
+ * One file's change in the format of `git diff-tree -p` (no renames): the
+ * `diff --git` header, `new file` / `deleted file` with the mode, `old mode` /
+ * `new mode` for a mode change, the `index` line of the two blob ids, and
+ * unified hunks with 3 lines of context, or `Binary files … differ`. A mode
+ * change of equal bytes is the header alone, as git prints it. `old` is null
+ * for an added file, `new` null for a deleted one. Answers the patch and git's
+ * numstat counts (0 and 0 for a binary file, as `--numstat` prints `-`). A
+ * name that holds a control byte, `"`, `\` or a non-ASCII byte is C-quoted,
+ * as git quotes it.
+ *
+ * A text change that `opts` does not let the line diff finish (over
+ * `maxTextBytes`, no `timeoutMs` left, or the diff aborted at it) takes git's
+ * binary form and counts: the line diff is quadratic in the changed lines, and
+ * a caller bounds the time it may block. Diffs of a store without git (the
+ * config volume) use it, so the file routes answer one patch format whatever
+ * the store.
+ */
+export function fileChangePatch(
+  path: string,
+  oldBytes: Uint8Array | null,
+  newBytes: Uint8Array | null,
+  opts: FileChangeOptions = {},
+): FileChange {
+  const status = oldBytes === null ? 'added' : newBytes === null ? 'deleted' : 'modified';
+  const before = oldBytes ?? new Uint8Array();
+  const after = newBytes ?? new Uint8Array();
+  const oldMode = opts.oldMode ?? '100644';
+  const newMode = opts.newMode ?? '100644';
+  const withPatch = opts.patch ?? true;
+  const sameBytes = status === 'modified' && Buffer.compare(before, after) === 0;
+  const header: string[] = [];
+  const aName = gitPatchName('a/', path);
+  const bName = gitPatchName('b/', path);
+  const oldName = oldBytes ? aName : '/dev/null';
+  const newName = newBytes ? bName : '/dev/null';
+  if (withPatch) {
+    const oldId = oldBytes ? gitBlobId(oldBytes).slice(0, 7) : '0000000';
+    const newId = newBytes ? gitBlobId(newBytes).slice(0, 7) : '0000000';
+    header.push(`diff --git ${aName} ${bName}`);
+    if (status === 'added') header.push(`new file mode ${newMode}`, `index ${oldId}..${newId}`);
+    else if (status === 'deleted') header.push(`deleted file mode ${oldMode}`, `index ${oldId}..${newId}`);
+    else if (oldMode !== newMode) header.push(`old mode ${oldMode}`, `new mode ${newMode}`, ...(sameBytes ? [] : [`index ${oldId}..${newId}`]));
+    else header.push(`index ${oldId}..${newId} ${newMode}`);
+  }
+  const only = (patch: string[], additions = 0, deletions = 0): FileChange => ({ patch: withPatch ? `${patch.join('\n')}\n` : '', status, additions, deletions });
+  // Equal bytes (a mode change), or no line on either side (an empty file): no content to diff.
+  if (sameBytes || (before.byteLength === 0 && after.byteLength === 0)) return only(header);
+  const timeout = opts.timeoutMs ?? Number.POSITIVE_INFINITY;
+  const binaryForm = () => only([...header, `Binary files ${oldName} and ${newName} differ`]);
+  const overCap = before.byteLength + after.byteLength > (opts.maxTextBytes ?? Number.POSITIVE_INFINITY);
+  if (looksBinary(before) || looksBinary(after) || overCap || !(timeout > 0)) return binaryForm();
+  const decode = (bytes: Uint8Array) => new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+  if (!withPatch) {
+    const changes = diffLines(decode(before), decode(after), { timeout });
+    if (!changes) return binaryForm();
+    const count = (side: 'added' | 'removed') => changes.reduce((n, change) => n + (change[side] ? change.count : 0), 0);
+    return only([], count('added'), count('removed'));
+  }
+  const diff = structuredPatch(path, path, decode(before), decode(after), '', '', { context: 3, timeout });
+  if (!diff) return binaryForm();
+  if (diff.hunks.length === 0) return only(header);
+  const lines = [...header, fileNameLine('---', oldName), fileNameLine('+++', newName)];
+  let additions = 0;
+  let deletions = 0;
+  for (const hunk of diff.hunks) {
+    lines.push(`@@ -${hunkRange(hunk.oldStart, hunk.oldLines)} +${hunkRange(hunk.newStart, hunk.newLines)} @@`, ...hunk.lines);
+    for (const line of hunk.lines) {
+      if (line.startsWith('+')) additions += 1;
+      else if (line.startsWith('-')) deletions += 1;
+    }
+  }
+  return only(lines, additions, deletions);
+}
+
+/**
+ * Resolves a branch name to its tip commit SHA (full 40-char hex). Unforced,
+ * the mirror may be one refresh interval old. `freshness` asks the remote
+ * about this branch alone (see `MirrorRefresh`).
+ */
 export async function resolveBranchTip(
   project: GitBackedProject,
   ref: string,
+  freshness: MirrorRefresh = false,
 ): Promise<string> {
   validateRef(ref);
-  const repoPath = await refreshMirror(project);
+  const repoPath = await (freshness ? refreshMirror(project, freshness, { freshRef: ref }) : refreshMirror(project));
   // refs/heads/<ref> stays fully qualified: a tag must never shadow a branch.
   return resolveCommitShaAt(repoPath, `refs/heads/${ref}`);
 }

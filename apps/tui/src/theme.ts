@@ -104,6 +104,22 @@ export function themeFor(name: ThemeName): Theme {
 /** The theme for this process. Resolved once — a terminal does not restyle. */
 export const theme: Theme = themeFor(resolveThemeName());
 
+/** The environment decides the theme (`KORTIX_TUI_THEME`, `COLORFGBG`): no need to ask the terminal. */
+export function themeFromEnvironment(env: Record<string, string | undefined> = process.env): boolean {
+  const forced = env.KORTIX_TUI_THEME?.toLowerCase();
+  return forced === 'light' || forced === 'dark' || Boolean(env.COLORFGBG);
+}
+
+/**
+ * The terminal's own answer (OSC 11, what OpenCode reads): Ghostty and iTerm2
+ * set no `COLORFGBG`, so a light terminal got the dark theme. Applied in place
+ * before the first frame; every component reads `theme` when it renders.
+ */
+export function applyTerminalThemeMode(mode: 'light' | 'dark' | null): void {
+  if (mode !== 'light' && mode !== 'dark') return;
+  Object.assign(theme, themeFor(mode));
+}
+
 /** Status glyphs. One column wide, so a list never reflows when state changes. */
 export const glyph = {
   running: '●',

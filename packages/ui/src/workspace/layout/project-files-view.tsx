@@ -7,6 +7,7 @@
  * member can open, so it lives outside customization entirely).
  */
 
+import type { ReactNode } from 'react';
 import { ErrorState } from '../../primitives/error-state';
 import { ManifestAnnotationsProvider } from '../../files/project/manifest-annotations';
 import {
@@ -17,6 +18,7 @@ import {
   ProjectFilesProvider,
   useSelectedVersion,
 } from '../../files/project';
+import { useConfigVolumeServedAt } from '../../files/project/config-version';
 import { getProject } from '@kortix/sdk';
 import { contract, qk } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
@@ -25,7 +27,7 @@ import { useTranslations } from '../../i18n';
 import { ProjectFilesSkeleton } from './project-files-skeleton';
 import { resolveFilesRef } from './resolve-files-ref';
 
-export function ProjectFilesView({ projectId }: { projectId: string }) {
+export function ProjectFilesView({ projectId, headerStart }: { projectId: string; headerStart?: ReactNode }) {
   const t = useTranslations('projectHome');
   // `qk.project.summary(id)` is the canonical getProject cache slot — the
   // same one `useProjectCan` reads (lib/use-project-can.ts:55). The sidebar's
@@ -43,10 +45,17 @@ export function ProjectFilesView({ projectId }: { projectId: string }) {
   });
 
   const selectedVersion = useSelectedVersion(projectId);
-  const { ref, defaultBranch, ready } = resolveFilesRef({
+  // The store the default branch's root listing names: with the flag on and no
+  // volume version yet, git answers and a selected branch still applies.
+  // Pending (flagged workspaces only) holds the skeleton.
+  const servedFromConfigVolume = useConfigVolumeServedAt(projectId, projectQuery.data?.default_branch ?? '');
+  const resolved = resolveFilesRef({
     selectedVersion,
     project: projectQuery.data,
+    servedFromConfigVolume: servedFromConfigVolume === true,
   });
+  const { ref, defaultBranch } = resolved;
+  const ready = resolved.ready && servedFromConfigVolume !== undefined;
 
   // Only the ref is a hard prerequisite (useFileList gates on `enabled: !!ref`).
   // Everything else the explorer needs it fetches itself, and it renders its own
@@ -75,7 +84,7 @@ export function ProjectFilesView({ projectId }: { projectId: string }) {
         <FilesStoreProvider>
           {/* kortix.yaml's open issues on its card and in its viewer. */}
           <ManifestAnnotationsProvider projectId={projectId} onDefaultBranch={!!ref && ref === defaultBranch}>
-            <FileExplorerPage />
+            <FileExplorerPage headerStart={headerStart} />
           </ManifestAnnotationsProvider>
         </FilesStoreProvider>
       </FileExplorerSourceProvider>

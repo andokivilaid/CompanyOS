@@ -55,6 +55,15 @@ export interface ProjectDirectoryListing {
    * is `null`.
    */
   next_cursor?: string | null;
+  /**
+   * The store that answered: `config_volume` when the workspace is served
+   * from its config volume (the `config_volume` flag is on and the volume
+   * holds a version) or the request named a version, else `git`. Read it to
+   * tell whether the workspace's files are versions or a branch: the flag
+   * alone does not say, because git answers until the volume holds its first
+   * version. Absent from older servers.
+   */
+  source?: 'config_volume' | 'git';
 }
 
 /** The workspace name of {@link ProjectDirectoryListing}: the same type. */
@@ -242,12 +251,32 @@ export async function fetchWorkspaceFileRaw(
 /** @deprecated Use `fetchWorkspaceFileRaw`. Kept permanently. */
 export const fetchProjectFileRaw = fetchWorkspaceFileRaw;
 
-/** Commit an edited text file only if its viewed blob revision is unchanged. */
+/**
+ * The raw-bytes read of {@link fetchWorkspaceFileRaw} as a request the host
+ * sends itself, for a host that streams the file to disk (React Native's
+ * `FileSystem.downloadAsync`) instead of reading it into a Blob.
+ */
+export async function workspaceFileRawRequest(
+  projectId: string,
+  path: string,
+  ref?: string,
+): Promise<AuthenticatedRequest> {
+  const params = new URLSearchParams({ path });
+  if (ref) params.set('ref', ref);
+  return authenticatedRequest(
+    `${platformConfig().backendUrl}/workspaces/${encodeURIComponent(projectId)}/files/raw?${params.toString()}`,
+  );
+}
+
+/**
+ * Commit an edited text file only if its viewed blob revision is unchanged. `revision` is the blob revision of the
+ * text this wrote, the `expected_revision` of the next edit; an older API answers none.
+ */
 export async function writeWorkspaceFile(
   projectId: string,
   input: { path: string; ref: string; content: string; expected_revision: string },
 ) {
-  return unwrap(await backendApi.put<{ commit_sha: string }>(
+  return unwrap(await backendApi.put<{ commit_sha: string; revision?: string }>(
     `/workspaces/${projectId}/files/content`, input, { showErrors: false },
   ));
 }

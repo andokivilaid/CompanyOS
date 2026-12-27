@@ -12,7 +12,8 @@ import type { Api, AssistantMessageEvent, AssistantMessageEventStream, Model, Pr
 import { createAssistantMessageEventStream, createProvider, getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai'
 import { CLAUDE_AGENT_MODELS, CLAUDE_AGENT_PROVIDER_ID, CLAUDE_AGENT_PROVIDER_NAME, type ClaudeAgentModel } from '@kortix/api-contract/claude-agent'
 import { logger } from '@/lib/log/logger'
-import { ClaudeLoginMissing, claudeGateway } from './sdk'
+import { claudeGateway } from '@/lib/claude-gateway'
+import { ClaudeLoginMissing } from './sdk'
 import { ClaudeSessions, type Effort } from './sessions'
 import { ClaudeReply } from './stream'
 

@@ -26,6 +26,7 @@ import {
   AlertDialogTitle,
 } from './alert-dialog';
 import { buttonVariants } from './button';
+import { SessionDotMatrix } from './dot-matrix/session-dot-matrix';
 import { useUiStrings } from '../providers/ui-provider';
 import { cn } from '../lib/utils';
 
@@ -81,10 +82,17 @@ export function ConfirmDialog({
               onConfirm();
             }}
             disabled={isPending || confirmDisabled}
-            className={cn(buttonVariants({ variant: confirmVariant, size: 'sm' }), 'gap-1.5')}
+            aria-busy={isPending || undefined}
+            className={cn(buttonVariants({ variant: confirmVariant }), 'gap-1.5')}
           >
-            {confirmIcon}
-            {isPending ? `${confirmText}…` : confirmText}
+            {isPending ? (
+              <span aria-hidden className="inline-flex shrink-0">
+                <SessionDotMatrix size={14} />
+              </span>
+            ) : (
+              confirmIcon
+            )}
+            {confirmText}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

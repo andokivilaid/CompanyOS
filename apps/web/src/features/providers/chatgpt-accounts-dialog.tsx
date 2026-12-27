@@ -49,7 +49,7 @@ export function ChatGptAccountsDialog({ projectId, open, onOpenChange }: {
               oauth={{ projectId, onConnected: () => undefined }} />
           ) : project.isError ? (
             <ErrorState size="sm" title={t('loadError')}
-              action={<Button size="sm" variant="secondary" disabled={project.isFetching} onClick={() => void project.refetch()}>{common('retry')}</Button>} />
+              action={<Button variant="secondary" disabled={project.isFetching} onClick={() => void project.refetch()}>{common('retry')}</Button>} />
           ) : (
             <div role="status" aria-label={t('loadingKeys')}><Loading /></div>
           )}

@@ -18,11 +18,19 @@ import { AppState, Keyboard, type TextInputInstance } from 'react-native';
  * iOS ignores a focus that lands earlier, hence the 300 ms beat.
  */
 export function useFieldRefocus(ref: React.RefObject<TextInputInstance | null>, editable = true): () => void {
+  const rafRef = React.useRef<number | null>(null);
+
   const refocus = React.useCallback(() => {
     const input = ref.current;
     if (!input || !editable || Keyboard.isVisible()) return;
     input.blur();
-    requestAnimationFrame(() => input.focus());
+    if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafRef.current);
+    }
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      ref.current?.focus();
+    });
   }, [ref, editable]);
 
   React.useEffect(() => {
@@ -30,14 +38,18 @@ export function useFieldRefocus(ref: React.RefObject<TextInputInstance | null>, 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active' && previous !== 'active') {
-        if (timer !== undefined) clearTimeout(timer);
+        clearTimeout(timer);
         timer = setTimeout(refocus, 300);
       }
       previous = next;
     });
     return () => {
       sub.remove();
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
+      if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
     };
   }, [refocus]);
 

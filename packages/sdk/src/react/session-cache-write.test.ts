@@ -309,8 +309,8 @@ describe('filtered list caches (KRTX-639)', () => {
     expect(ids(qc, auto)).toEqual(['NEW']);
   });
 
-  // KRTX-4705: the mobile Sessions page's default list asks for person-started
-  // sessions only; a machine-started row waits for its own refetch.
+  // KRTX-4705: a list of person-started sessions only; a machine-started row
+  // waits for its own refetch.
   test('a humans cache takes member-started roots, never machine-started ones', () => {
     const qc = new QueryClient();
     const humans = qk.project.sessionsPaged('P1', 'visible', { parent: 'root', startedBy: 'humans' });

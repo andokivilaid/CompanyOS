@@ -10,6 +10,40 @@ import { CompactSign } from 'jose';
 import { safeEgressFetch } from '../shared/ssrf-guard';
 
 const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+
+/**
+ * Parameters Kortix sets itself on an authorization request. An application's
+ * `authorization_params` add provider extras (`access_type`, `prompt`) and
+ * never replace these: the state and PKCE challenge bind the response to this
+ * session, and `redirect_uri` is the one callback Kortix owns. `scope` and
+ * `resource` stay open: an application may already set them this way.
+ */
+export const RESERVED_AUTHORIZATION_PARAMS: ReadonlySet<string> = new Set([
+  'response_type',
+  'client_id',
+  'redirect_uri',
+  'state',
+  'code_challenge',
+  'code_challenge_method',
+]);
+
+/** Parameters Kortix sets itself on a token request; `token_params` never replace them. */
+export const RESERVED_TOKEN_PARAMS: ReadonlySet<string> = new Set([
+  'grant_type',
+  'code',
+  'redirect_uri',
+  'code_verifier',
+  'refresh_token',
+  'device_code',
+  'client_id',
+  'client_secret',
+  'client_assertion',
+  'client_assertion_type',
+]);
+
+function isReserved(reserved: ReadonlySet<string>, key: string): boolean {
+  return reserved.has(key.trim().toLowerCase());
+}
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
@@ -119,6 +153,42 @@ export function safeError(payload: Record<string, unknown>): string {
     : 'provider_error';
 }
 
+/**
+ * A token request the provider refused. The message names only the RFC 6749
+ * error code: callers match it and show it. `description` is the provider's
+ * `error_description`, for the log only: one `invalid_grant` covers an expired
+ * code, a client mismatch and a PKCE mismatch. Every credential the request
+ * sent is cut out of it first, because a provider can echo one back.
+ */
+export class OAuth2TokenRequestError extends Error {
+  readonly description?: string;
+
+  constructor(status: number, payload: Record<string, unknown>, sent: readonly string[]) {
+    super(`OAuth2 token request failed (${status}): ${safeError(payload)}`);
+    if (typeof payload.error_description !== 'string') return;
+    // RFC 6749 §5.2: printable ASCII without `"` and `\`. Both sides are cut
+    // the same way, so a stripped character never hides a sent value.
+    const printable = (value: string) => value.replace(/[^\x20\x21\x23-\x5B\x5D-\x7E]/g, '');
+    const text = printable(payload.error_description);
+    // Each value as sent and as the form body carried it (`a b/c` is `a+b%2Fc`).
+    // Longest first: a value that contains another is cut out whole.
+    const values = sent
+      .flatMap((value) => [value, new URLSearchParams({ value }).toString().slice('value='.length)])
+      .map(printable)
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    // One pass over at most 200 kept characters: a `[redacted]` is never
+    // scanned again, and a 1 MiB reason costs what a short one does.
+    let description = '';
+    for (let at = 0; at < text.length && description.length < 200; ) {
+      const value = values.find((candidate) => text.startsWith(candidate, at));
+      description += value ? '[redacted]' : text[at];
+      at += value ? value.length : 1;
+    }
+    this.description = description.slice(0, 200) || undefined;
+  }
+}
+
 function endpoint(application: OAuth2ApplicationInput, key: keyof OAuth2ApplicationInput): string {
   const value = application[key];
   if (typeof value !== 'string' || !value.startsWith('https://')) {
@@ -165,7 +235,9 @@ async function tokenRequest(
   const tokenUrl = endpoint(application, 'token_url');
   const headers = new Headers({ 'content-type': 'application/x-www-form-urlencoded' });
   await applyClientAuthentication(application, tokenUrl, body, headers, runtime);
-  for (const [key, value] of Object.entries(application.token_params ?? {})) body.set(key, value);
+  for (const [key, value] of Object.entries(application.token_params ?? {})) {
+    if (!isReserved(RESERVED_TOKEN_PARAMS, key)) body.set(key, value);
+  }
   if (application.resource) body.set('resource', application.resource);
   if (application.audience) body.set('audience', application.audience);
   const response = await providerFetch(
@@ -175,7 +247,10 @@ async function tokenRequest(
   );
   const payload = await boundedJson(response);
   if (!response.ok) {
-    throw new Error(`OAuth2 token request failed (${response.status}): ${safeError(payload)}`);
+    const sent = [...body].filter(([key]) => key !== 'grant_type' && key !== 'scope').map(([, value]) => value);
+    // The header's credential (`Basic <base64>`) is sent too: cut it out the same way.
+    const authorization = headers.get('authorization')?.replace(/^\S+\s+/, '') ?? '';
+    throw new OAuth2TokenRequestError(response.status, payload, [...sent, authorization, application.client_secret ?? '']);
   }
   return tokenSet(payload, application, runtime.now?.() ?? Date.now(), priorRefreshToken);
 }
@@ -213,11 +288,8 @@ export function buildOAuth2AuthorizationRequest(
   // RFC 8707: bind the grant to the protected resource. MCP requires it on the
   // authorization request as well as on every token request.
   if (application.resource) url.searchParams.set('resource', application.resource);
-  for (const [key, value] of Object.entries(application.authorization_params ?? {})) {
-    url.searchParams.set(key, value);
-  }
-  for (const [key, value] of Object.entries(input.authorizationParams ?? {})) {
-    url.searchParams.set(key, value);
+  for (const [key, value] of Object.entries({ ...application.authorization_params, ...input.authorizationParams })) {
+    if (!isReserved(RESERVED_AUTHORIZATION_PARAMS, key)) url.searchParams.set(key, value);
   }
   return {
     authorizationUrl: url.href,
@@ -366,6 +438,8 @@ export interface AuthorizationServerMetadata {
   issuer?: string;
   application: Partial<OAuth2ApplicationInput>;
   registration_endpoint?: string;
+  /** The server takes a CIMD URL as the client_id (no registration). */
+  client_id_metadata_document_supported?: boolean;
   token_endpoint_auth_methods_supported?: string[];
   code_challenge_methods_supported?: string[];
   scopes_supported?: string[];
@@ -406,6 +480,9 @@ export async function fetchAuthorizationServerMetadata(
       scopes,
     },
     registration_endpoint: httpsMetadataUrl(payload.registration_endpoint),
+    ...(payload.client_id_metadata_document_supported === true
+      ? { client_id_metadata_document_supported: true }
+      : {}),
     token_endpoint_auth_methods_supported: stringList(
       payload.token_endpoint_auth_methods_supported,
     ),

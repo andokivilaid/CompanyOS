@@ -1,5 +1,6 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
 import type { MiddlewareHandler } from 'hono';
+import { Window } from 'happy-dom';
 
 const artifactId = '10000000-0000-4000-8000-000000000001';
 const projectId = '10000000-0000-4000-8000-000000000002';
@@ -15,12 +16,20 @@ mock.module('../config', () => ({ config }));
 mock.module('../channels/core/signed-state', () => ({ verifyChannelState: (_purpose: string, token: string) => token === 'valid' ? { a: artifactId } : token === 'commit' ? { a: artifactId, c: 'vc-fixed' } : null }));
 mock.module('../middleware/rate-limit', () => ({ createArtifactContentRateLimitMiddleware: () => (async (_c, next) => next()) as MiddlewareHandler }));
 mock.module('../sandbox-proxy/routes/public-share', () => ({ PUBLIC_SHARE_SANDBOX_CSP: csp }));
-mock.module('../drives/volumes', () => ({ DriveStorageError: StorageError, driveStorageAvailable: () => storageAvailable }));
-mock.module('./formats', () => ({ renderDoc: (text: string) => `<html><body><article>${text}</article></body></html>` }));
+mock.module('../drives/volumes', () => ({
+  DriveStorageError: StorageError,
+  driveStorageAvailable: () => storageAvailable,
+  // projects/config-volume/project-folder-import.ts imports these; never called here.
+  listVolumeFilesPage: async () => ({ entries: [], next_cursor: null }),
+  readVolumeFile: async () => new Response(null, { status: 404 }),
+  writeVolumeFiles: async () => undefined,
+}));
+mock.module('./formats', () => ({ renderDoc: (text: string) => `<html><body><article>${text}</article></body></html>`, resolveArtifactKind: (r: { type: string }) => r.type === 'file' ? 'slides' : 'page' }));
 mock.module('./service', () => ({
-  artifactPrivateFolder: async () => null,
+  artifactPrivateFolder: async () => null, contentServed: async () => true,
   artifactPublicContentUrl: (id: string) => `https://content.example.test/p/${id}/`, contentTypeFor: mime,
   getArtifactById: async () => row, normalizeArtifactPath: (path: string) => path,
+  topLevelFiles: async (r: { type: string; entry: string }) => (r.type === 'file' ? ['deck.pdf', 'deck.pptx'] : [r.entry]),
   readArtifactFile: async (_row: unknown, path: string, at: string | null, range?: string) => {
     reads.push({ path, at, range });
     if (!files.has(path)) throw new StorageError(404);
@@ -41,6 +50,58 @@ beforeEach(() => {
 });
 
 const signed = (path = 'index.html', query = '', token = 'valid', headers?: HeadersInit) => artifactContentApp.request(`http://api.example.test/s/${token}/${path}${query}`, { headers });
+
+const away = 'https://example.com/profile';
+const links = `<p id="kept">Page-owned content</p><a id="plain" href="${away}">Profile</a><a id="self" href="${away}" target="_self">Self</a>`
+  + `<a id="top" href="${away}" target="_top">Top</a><a id="blank" href="${away}" target="_blank">Blank</a><a id="named" href="${away}" target="preview">Named</a>`
+  + '<a id="fragment" href="#kept">Fragment</a><a id="inside" href="other.html">Inside</a><a id="mail" href="mailto:someone@example.com">Mail</a>';
+/** How a viewer's frame asks for the page. */
+const frame = { 'Sec-Fetch-Dest': 'iframe' };
+
+/** The served page in a DOM that runs its scripts: the target each link's click navigates, and the page text after the clicks. */
+async function clickLinks(response: Response, url: string): Promise<{ targets: Record<string, string>; text: string }> {
+  const window = new Window({ url, settings: { enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true } });
+  const targets: Record<string, string> = {};
+  let clicked = '';
+  window.open = (href?: string | URL, target?: string) => {
+    targets[clicked] = `${target} ${href}`;
+    return null;
+  };
+  window.document.write(await response.text());
+  for (const anchor of Array.from(window.document.querySelectorAll('a'))) {
+    clicked = anchor.id;
+    anchor.click();
+  }
+  const text = window.document.querySelector('#kept')?.textContent ?? '';
+  await window.happyDOM.close();
+  return { targets, text };
+}
+
+test('in a frame, a link to another site opens in a new tab and the page stays; a fragment, a page of the artifact and a named target keep theirs', async () => {
+  const url = 'http://api.example.test/s/valid/';
+  const expected = {
+    plain: `_blank ${away}`, self: `_blank ${away}`, top: `_blank ${away}`, blank: `_blank ${away}`, named: `preview ${away}`,
+    fragment: `_self ${url}#kept`, inside: `_self ${url}other.html`, mail: '_self mailto:someone@example.com',
+  };
+  // A doc renders its Markdown links as plain anchors: the reported page.
+  row = { ...row, type: 'doc', entry: 'report.md' }; files.set('report.md', links);
+  expect(await clickLinks(await signed('', '', 'valid', frame), url)).toEqual({ targets: expected, text: 'Page-owned content' });
+  // An html page, and the same page on its public link.
+  row = { ...row, type: 'html', entry: 'index.html' }; files.set('index.html', `<!doctype html><html><body>${links}</body></html>`);
+  const page = await signed('', '', 'valid', frame);
+  expect(page.headers.get('Vary')).toBe('Sec-Fetch-Dest');
+  expect(await clickLinks(page, url)).toEqual({ targets: expected, text: 'Page-owned content' });
+  const pub = `http://api.example.test/p/${artifactId}/`;
+  expect((await clickLinks(await artifactContentApp.request(pub, { headers: frame }), pub)).targets.plain).toBe(`_blank ${away}`);
+});
+
+test("a script's read of a page (an editor saves what it reads) and a download get the file as written", async () => {
+  const html = `<!doctype html><html><body>${links}</body></html>`;
+  files.set('index.html', html);
+  for (const response of [await signed(), await signed('index.html', '', 'valid', { 'Sec-Fetch-Dest': 'empty' }), await signed('index.html', '?download=1', 'valid', frame)]) {
+    expect(await response.text()).toBe(html);
+  }
+});
 
 test('a page is served byte for byte with the sandbox CSP, its validators and no frame-ancestors; ?annotate=1 changes nothing', async () => {
   for (const query of ['', '?annotate=1']) {
@@ -84,4 +145,107 @@ test('a public page and its metadata are served while a Drive is stored', async 
 test('the dedicated content origin adds allow-same-origin', async () => {
   config.ARTIFACT_CONTENT_URL = 'http://api.example.test';
   expect((await signed()).headers.get('Content-Security-Policy')).toBe(`${csp} allow-same-origin`);
+});
+
+test('?download=1 sends any file as an attachment under its own name; a doc as its Markdown', async () => {
+  row!.type = 'file'; row!.entry = 'Q3 board deck.pptx'; files.set('Q3 board deck.pptx', 'PK-synthetic');
+  const deck = await signed(encodeURIComponent('Q3 board deck.pptx'), '?download=1');
+  expect(deck.status).toBe(200);
+  expect(await deck.text()).toBe('PK-synthetic');
+  expect(deck.headers.get('Content-Disposition')).toBe(`attachment; filename="Q3 board deck.pptx"; filename*=UTF-8''Q3%20board%20deck.pptx`);
+  // Without it the entry is served inline, as the viewer reads it.
+  expect((await signed(encodeURIComponent('Q3 board deck.pptx'))).headers.has('Content-Disposition')).toBe(false);
+  row!.type = 'doc'; row!.entry = 'report.md'; files.set('report.md', '# Report');
+  const doc = await signed('report.md', '?download=1');
+  expect(await doc.text()).toBe('# Report');
+  expect(doc.headers.get('Content-Disposition')).toContain('filename="report.md"');
+});
+
+test('a non-ASCII name keeps an ASCII fallback and its UTF-8 form', async () => {
+  row!.type = 'file'; row!.entry = 'Prévision "2027".xlsx'; files.set('Prévision "2027".xlsx', 'PK');
+  const sheet = await signed(encodeURIComponent('Prévision "2027".xlsx'), '?download=1');
+  expect(sheet.headers.get('Content-Disposition')).toBe(`attachment; filename="Pr_vision _2027_.xlsx"; filename*=UTF-8''Pr%C3%A9vision%20%222027%22.xlsx`);
+});
+
+test('a public file artifact names its entry, kind and files for the share page', async () => {
+  row!.type = 'file'; row!.entry = 'deck.pptx';
+  const meta = await (await artifactContentApp.request(`http://api.example.test/meta/${artifactId}`)).json();
+  // The files list the deck's PDF copy, so the share page offers both downloads.
+  expect(meta).toMatchObject({ type: 'file', kind: 'slides', entry: 'deck.pptx', files: ['deck.pdf', 'deck.pptx'] });
+});
+
+test('a public doc lists its files too: the share page offers its Markdown', async () => {
+  row!.type = 'doc'; row!.entry = 'report.md';
+  const meta = await (await artifactContentApp.request(`http://api.example.test/meta/${artifactId}`)).json();
+  expect(meta.files).toEqual(['report.md']);
+});
+
+test("a public link serves a deck without its review comments; the signed view keeps them", async () => {
+  const deck = '<!doctype html><body><section class="slide"><p>Plan</p></section><template data-comments="">[{"id":"c1","author_id":"synthetic-user","text":"internal"}]</template></body>';
+  files.set('index.html', deck);
+  const pub = await (await artifactContentApp.request(`http://api.example.test/p/${artifactId}/index.html`)).text();
+  expect(pub).toContain('<p>Plan</p>');
+  expect(pub).not.toContain('data-comments');
+  expect(pub).not.toContain('internal');
+  expect(await (await signed('index.html')).text()).toBe(deck);
+});
+
+test('a public link and its download serve a deck without speaker notes; the signed view keeps them', async () => {
+  const deck = '<!doctype html><body><section class="slide"><h1>Plan</h1><aside class="notes">say the secret number</aside></section>'
+    + '<section class="slide two"><p>Next</p><aside class=\'slide-notes x notes\'>second note</aside></section>'
+    + '<section class="slide"><aside class="notesy">kept</aside></section></body>';
+  files.set('index.html', deck);
+  for (const query of ['', '?download=1']) {
+    const pub = await (await artifactContentApp.request(`http://api.example.test/p/${artifactId}/index.html${query}`)).text();
+    expect(pub).toContain('<h1>Plan</h1>');
+    expect(pub).toContain('<p>Next</p>');
+    expect(pub).not.toContain('secret number');
+    expect(pub).not.toContain('second note');
+    expect(pub).toContain('<aside class="notesy">kept</aside>');
+  }
+  expect(await (await signed('index.html')).text()).toBe(deck);
+});
+
+test('a nested close tag inside the comments or notes does not end the cut early', async () => {
+  files.set('index.html', '<body><template data-comments=""><template>a</template>leaked-comment</template>'
+    + '<section class="slide"><aside class="notes"><aside>x</aside>leaked-note</aside><p>Kept</p></section></body>');
+  const pub = await (await artifactContentApp.request(`http://api.example.test/p/${artifactId}/index.html`)).text();
+  expect(pub).toBe('<body><section class="slide"><p>Kept</p></section></body>');
+});
+
+test('a Range read of the public entry through another path reads it whole and cuts the notes', async () => {
+  files.set('index.html', '<body><section class="slide"><aside class="notes">ranged-note</aside><p>Kept</p></section></body>');
+  reads.length = 0;
+  const res = await artifactContentApp.request(`http://api.example.test/p/${artifactId}/index`, { headers: { range: 'bytes=40-200' } });
+  expect(res.status).toBe(200);
+  expect(await res.text()).toBe('<body><section class="slide"><p>Kept</p></section></body>');
+  expect(reads.filter((r) => r.path === 'index.html').map((r) => r.range)).toEqual([undefined]);
+});
+
+test('a quoted attribute value with > does not hide a notes aside from the cut', async () => {
+  files.set('index.html', '<body><section class="slide"><aside title="a>b" class="notes">quoted-note</aside><p>Kept</p></section></body>');
+  const pub = await (await artifactContentApp.request(`http://api.example.test/p/${artifactId}/index.html`)).text();
+  expect(pub).toBe('<body><section class="slide"><p>Kept</p></section></body>');
+});
+
+test('a public link cuts comments and notes from every HTML file in the folder, download and Range included', async () => {
+  const copy = '<body><section class="slide"><aside class="notes">copy-note</aside><p>Kept</p></section>'
+    + '<template data-comments="">[{"id":"c1","text":"copy-comment"}]</template></body>';
+  files.set('deck (copy).html', copy);
+  files.set('nested/page.html', copy);
+  for (const path of ['deck%20(copy).html', 'nested/page.html', 'nested/page']) {
+    for (const query of ['', '?download=1']) {
+      reads.length = 0;
+      const res = await artifactContentApp.request(`http://api.example.test/p/${artifactId}/${path}${query}`, { headers: { range: 'bytes=10-50' } });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('<body><section class="slide"><p>Kept</p></section></body>');
+      expect(reads.filter((r) => r.path.endsWith('.html')).map((r) => r.range)).toEqual([undefined]);
+    }
+  }
+  expect(await (await signed('nested/page.html')).text()).toBe(copy);
+  // A non-HTML file keeps its Range read on the public link.
+  reads.length = 0;
+  const css = await artifactContentApp.request(`http://api.example.test/p/${artifactId}/style.css`, { headers: { range: 'bytes=0-3' } });
+  expect(css.status).toBe(206);
+  expect(reads[0]?.range).toBe('bytes=0-3');
 });

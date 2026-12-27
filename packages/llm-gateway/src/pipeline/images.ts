@@ -9,10 +9,10 @@ import type {
   UpstreamDescriptor,
 } from '../domain';
 import type { FetchImpl } from '../http';
-import { GatewayResolutionError } from '../errors';
+import { GatewayResolutionError, resolutionErrorStatus } from '../errors';
 import { upstreamFetch } from '../upstream-fetch';
 import { calculateCost } from '../usage/pricing';
-import { fallbackModelsOf } from './dispatch';
+import { fallbackModelsOf, modelRefusal } from './dispatch';
 import {
   admissionUnavailable,
   admitOrRefuse,
@@ -307,7 +307,7 @@ async function plan(run: Run): Promise<Refusal | null> {
     run.emit.mark('routed');
   } catch (error) {
     if (error instanceof GatewayResolutionError) {
-      return { status: 400, code: error.code, message: error.message, suggestion: error.suggestion };
+      return { status: resolutionErrorStatus(error.code), code: error.code, message: error.message, suggestion: error.suggestion };
     }
     run.logger.error(`[gateway] ${run.id}: image routing unavailable — ${error instanceof Error ? error.message : String(error)}`);
     return { status: 502, code: 'routing_unavailable', message: 'Model routing is unavailable', suggestion: 'Retry the request.' };
@@ -336,7 +336,7 @@ async function tryModel(run: Run, model: string): Promise<Response | null> {
   } catch (error) {
     const resolution = error instanceof GatewayResolutionError ? error : null;
     failed(run, model, {
-      status: resolution?.code === 'provider_pool_rate_limited' ? 429 : 400,
+      status: resolutionErrorStatus(resolution?.code),
       code: resolution?.code ?? 'model_unavailable',
       message: resolution?.message ?? `No provider is configured for model "${model}"`,
       suggestion: resolution?.suggestion ?? 'Connect the provider or choose another model.',
@@ -353,7 +353,7 @@ async function tryModel(run: Run, model: string): Promise<Response | null> {
     }, 'resolve');
     return null;
   }
-  // Pooled accounts of one model: only a 429 moves to the next one (R6).
+  // Pooled accounts of one model: a 429 (R6), or an account that does not run the model, moves to the next one.
   for (const descriptor of candidates) {
     const outcome = await tryCandidate(run, descriptor, model);
     if (outcome !== 'next-account') return outcome;
@@ -440,7 +440,7 @@ async function tryCandidate(run: Run, candidate: UpstreamDescriptor, model: stri
   // The image quota is separate from chat, and the pool cooldown is keyed per
   // secret: noting it here would block chat on this login (R6). A 429 tries
   // the next pooled account within this request only.
-  return attempt.status === 429 ? 'next-account' : null;
+  return attempt.status === 429 || modelRefusal(attempt.status, attempt.detail) ? 'next-account' : null;
 }
 
 /**
@@ -499,6 +499,7 @@ async function settle(run: Run, descriptor: UpstreamDescriptor, model: string, r
       requestId: run.id,
       operation: `images.${run.req.operation}` as const,
       ...(principal.billingHold ? { billingHoldUsd: principal.billingHold.amountUsd } : {}),
+      budgetReservationId: principal.budgetReservationId,
     });
   } catch (error) {
     run.logger.error(`[gateway] ${run.id}: image usage was not recorded — ${error instanceof Error ? error.message : String(error)}`);

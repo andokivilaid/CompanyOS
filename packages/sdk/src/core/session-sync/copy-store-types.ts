@@ -12,12 +12,11 @@ export interface StoredCopy<T> {
   e: T;
 }
 
-/** What a kind of copy needs from the store: when it may be painted, how it is cut to size, its capture time. */
+/** What a kind of copy needs from the store: when it may be painted, how it is cut to size. */
 export interface CopyCodec<T> {
   paintable(value: T | null | undefined): value is T;
   /** The serialized copy within `maxChars`, or null when nothing worth keeping fits. */
   fit(stored: StoredCopy<T>, maxChars: number): string | null;
-  capturedAt(value: T): number;
 }
 
 /** The store over one kind of copy; `SavedCopyStore` is this over the session-log page. */

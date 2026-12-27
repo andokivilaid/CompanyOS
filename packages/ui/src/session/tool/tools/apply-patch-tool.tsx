@@ -17,7 +17,7 @@ import { ToolRegistry } from '../shared/registry';
 import { ToolResultCard } from '../shared/result-card';
 import type { ToolProps } from '../shared/types';
 import { cn } from '../../../lib/utils';
-import { useFilePreviewStore } from '../../../internal/stores/file-preview-store';
+import { useFilePreview } from '../../../internal/stores/file-preview-store';
 import { getDirectory, getFilename } from '../../../internal/session-types';
 import {
   CaretRightIcon as ChevronRight,
@@ -56,9 +56,9 @@ export function ApplyPatchTool({ call, defaultOpen, forceOpen, locked }: ToolPro
   const running = useContext(ToolRunningContext);
   // Selector, not the bare store: destructuring the hook subscribes this row to
   // EVERY field, so opening one file preview re-rendered every patch row on
-  // screen. `openPreview` is a stable action, so this row now never re-renders
+  // screen. `openPreview` is stable within its session, so this row now never re-renders
   // for the preview state at all.
-  const openPreview = useFilePreviewStore((s) => s.openPreview);
+  const { openPreview } = useFilePreview();
 
   const files = useMemo(() => {
     const raw = metadata.files;
@@ -173,7 +173,8 @@ export function ApplyPatchTool({ call, defaultOpen, forceOpen, locked }: ToolPro
 								    nobody asked for; hover does the separating. */}
                 <button
                   type="button"
-                  className="hover:bg-muted flex w-full min-w-0 items-center gap-2.5 rounded-sm px-2 py-2 text-left transition-colors duration-150"
+                  className="hover:bg-muted flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors duration-150"
+                  aria-expanded={hasDiff ? isOpen : undefined}
                   onClick={() => (hasDiff ? setExpanded(isOpen ? null : i) : undefined)}
                 >
                   {hasDiff ? (
@@ -218,7 +219,7 @@ export function ApplyPatchTool({ call, defaultOpen, forceOpen, locked }: ToolPro
                 </button>
 
                 {isOpen && hasDiff && (
-                  <div className="border-border/60 bg-muted/20 mt-1 mb-1 overflow-hidden rounded-sm border">
+                  <div className="border-border bg-muted/20 mt-1 mb-1 overflow-hidden rounded-md border">
                     {file.before != null && file.after != null ? (
                       <InlineDiffView
                         oldValue={file.before}

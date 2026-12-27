@@ -1,8 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { expect, test } from 'bun:test';
 
-const cli = new URL('../index.ts', import.meta.url).pathname;
 function run(...args: string[]) {
-  const result = Bun.spawnSync([process.execPath, cli, 'providers', ...args], {
+  const result = Bun.spawnSync([...cliCommand, 'providers', ...args], {
     env: { ...process.env, KORTIX_DISABLE_SANDBOX_ENV_FILE: '1' },
   });
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };

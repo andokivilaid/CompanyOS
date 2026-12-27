@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { chatThreadParticipants, chatThreads, projectSessionGrants, projectSessions } from '@kortix/db';
 import { db } from '../../shared/db';
+import { KEEPS_TO_OWNER_DECISION, KEEPS_TO_OWNER_NOTICE, markMemberAdmitted, sessionKeepsToItsOwner } from '../core/person-only-secrets';
 import { config } from '../../config';
 import { lookupEmailsByUserIds } from '../../projects/lib/access';
 import { sessionWebUrl } from '../slack/util';
@@ -55,6 +56,8 @@ export function policyFromMetadata(
 }
 
 async function grantSessionMember(sessionId: string, userId: string): Promise<void> {
+  // The mark first: no value only the owner may use enters the session once the member can reach it.
+  await markMemberAdmitted(sessionId);
   await db
     .insert(projectSessionGrants)
     .values({ sessionId, principalType: 'member', principalId: userId })
@@ -122,10 +125,16 @@ export async function ensureTeamsThreadParticipant(input: {
 
   if (input.sessionOwnerId && input.actorUserId === input.sessionOwnerId) return { allowed: true };
 
-  if (policy === 'project_open') {
+  /** Admit the member, unless the session holds a value only its owner may use. */
+  const admit = async (): Promise<ParticipantVerdict> => {
+    if (await sessionKeepsToItsOwner({ projectId: input.projectId, sessionId: input.sessionId, userId: input.actorUserId })) {
+      return { allowed: false, notice: KEEPS_TO_OWNER_NOTICE };
+    }
     await grantSessionMember(input.sessionId, input.actorUserId);
     return { allowed: true };
-  }
+  };
+
+  if (policy === 'project_open') return admit();
 
   if (policy === 'owner_only') {
     return {
@@ -139,10 +148,7 @@ export async function ensureTeamsThreadParticipant(input: {
   // not carry over to the next session's owner.
   const loaded = await loadParticipant(input);
   const existing = loaded && loaded.sessionId === input.sessionId ? loaded : null;
-  if (existing?.status === 'approved' && existing.userId === input.actorUserId) {
-    await grantSessionMember(input.sessionId, input.actorUserId);
-    return { allowed: true };
-  }
+  if (existing?.status === 'approved' && existing.userId === input.actorUserId) return admit();
   if (existing?.status === 'denied' && existing.userId === input.actorUserId) {
     return {
       allowed: false,
@@ -315,6 +321,9 @@ export async function decideTeamsThreadJoin(input: {
   }
   if (!('userId' in (await resolveProjectChatActor(deciderUser, session.projectId)))) {
     return { ok: false, text: 'Your Kortix account no longer has access to this Kortix workspace, so you cannot approve people for it.' };
+  }
+  if (input.decision === 'approved' && (await sessionKeepsToItsOwner({ projectId: session.projectId, sessionId, userId: requesterUserId }))) {
+    return { ok: false, text: KEEPS_TO_OWNER_DECISION };
   }
 
   const now = new Date();

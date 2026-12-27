@@ -1,16 +1,15 @@
 'use client';
 
-import { acceptAccountInviteAndLand, type MyAccountInvite, type ProvisionPhase } from '@kortix/sdk';
+import { acceptAccountInviteAndLand, type MyAccountInvite } from '@kortix/sdk';
 import { qk } from '@kortix/sdk/react';
 import { ArrowRightIcon, MagnifyingGlassIcon, PlusIcon } from '@phosphor-icons/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState, useTransition, type MouseEvent } from 'react';
+import { useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 
 import { Button } from '@kortix/ui/button';
 import { EntityAvatar } from '@kortix/ui/entity-avatar';
-import { Field, FieldLabel } from '@kortix/ui/field';
 import { InlineMeta } from '@kortix/ui/inline-meta';
 import { Input } from '@kortix/ui/input';
 import { KortixLogo } from '@kortix/ui/kortix-logo';
@@ -22,8 +21,7 @@ import { AccountTopBar } from '@/features/workspace/account-top-bar';
 import { useLocale, useTranslations } from '@/i18n/use-translations';
 import { performSignOut } from '@/lib/auth/perform-sign-out';
 import { useSignedOutRedirect } from '@/lib/auth/use-signed-out-redirect';
-import { isAccountCreationRestricted, isBillingEnabled } from '@/lib/config';
-import { showWorkspaceSurveys } from '@/lib/analytics/survey-gate';
+import { isAccountCreationRestricted } from '@/lib/config';
 import { isModifiedClick } from '@kortix/ui/internal/lib/navigation/modified-click';
 import { writeLastProjectId } from '@kortix/ui/internal/lib/onboarding/last-project-cookie';
 import { cn } from '@kortix/ui';
@@ -38,16 +36,8 @@ import {
   inviteLandingPath,
   type WorkspaceRow,
 } from '@kortix/ui/workspace/project-selector/project-selector-model';
-import { INITIAL_FORM_STATE, isSubmittable } from '@kortix/ui/workspace/new/new-workspace-form';
-import { useCreateWorkspace } from '@kortix/ui/workspace/new/use-create-workspace';
-import { WorkspaceHandoff } from '@kortix/ui/workspace/new/workspace-handoff';
-import {
-  suggestWorkspaceName,
-  validateWorkspaceName,
-  withNameParam,
-  workspaceNameMessage,
-} from '@kortix/ui/workspace/new/workspace-name';
 import { useWorkspaceStateActions } from '@kortix/ui/workspace/sidebar/use-workspace-list';
+import { WorkspaceCreateForm } from '@/features/workspace/new/workspace-create-form';
 import { useProjectSelectorData } from './use-project-selector-data';
 
 /**
@@ -55,10 +45,9 @@ import { useProjectSelectorData } from './use-project-selector-data';
  *
  * One column, three states (`project-selector-model.ts`):
  *
- *  - 0 workspaces, 0 invites — "Create a workspace" with the create form on
- *    the page: the name (a suggested one prefilled) and one primary button in
- *    a narrow column, "More options" to `/workspaces/new` for the icon and the
- *    repository, and one quiet line for the person who expected an invite;
+ *  - 0 workspaces, 0 invites — the create form `/workspaces/new` renders
+ *    (`WorkspaceCreateForm`, KRTX-5440), and one quiet line for the person
+ *    who expected an invite;
  *  - invites pending        — the invitations first, each with Join, then
  *    the create action;
  *  - 1+ workspaces          — one flat list, one row per workspace, search
@@ -91,34 +80,21 @@ export interface ProjectSelectorViewProps {
   stateActionId?: string | null;
   onRetryAll: () => void;
   onLogOut: () => void;
-  /**
-   * The create form shown on the page when there is no workspace and no
-   * invite. Absent: the empty state links to `createHref` instead.
-   */
-  inlineCreate?: InlineCreateProps;
+  /** The create form, shown when there is no workspace and no invite. */
+  createForm: ReactNode;
+  /** A create from `createForm` is in flight: it stays on screen (it shows the handoff). */
+  creating?: boolean;
 }
 
-/** The inline create form's state, owned by `ProjectSelector`. */
-export interface InlineCreateProps {
-  name: string;
-  nameError: string | null;
-  canSubmit: boolean;
-  /** The create is in flight: the page shows the handoff instead. */
-  submitting: boolean;
-  phase: ProvisionPhase | null;
-  error: string | null;
-  canRetry: boolean;
-  onNameChange: (name: string) => void;
-  onNameBlur: () => void;
-  onSubmit: () => void;
-  onRetry: () => void;
-  /** "More options" is navigating to `/workspaces/new`: the link shows a spinner. */
-  openingMore: boolean;
-  /** Open `href` (`/workspaces/new`) carrying the name on screen. */
-  onOpenMore: (href: string) => void;
-  /** Prefetch the URL `onOpenMore` will push (pointer enter, focus). */
-  onWarmMore: (href: string) => void;
-}
+// Include portaled menus without installing a body:has(...) wildcard that
+// restyles the transcript on stream updates. Leave focus rings intact.
+const CHOOSER_SHADOWS_CSS = `
+  body *, body *::before, body *::after {
+    --tw-shadow: 0 0 #0000 !important;
+    --tw-inset-shadow: 0 0 #0000 !important;
+    --tw-drop-shadow: drop-shadow(0 0 #0000) !important;
+  }
+`;
 
 export function ProjectSelectorView(props: ProjectSelectorViewProps) {
   const t = useTranslations('workspaces.chooser');
@@ -132,11 +108,11 @@ export function ProjectSelectorView(props: ProjectSelectorViewProps) {
   const hasWorkspaces = workspaces.length > 0;
   const hasInvites = invites.length > 0;
   const restricted = !createHref && !hasWorkspaces && !hasInvites;
-  const inlineCreate = createHref && !hasWorkspaces && !hasInvites ? props.inlineCreate : undefined;
   // The handoff follows the create, not the list: the create primes the list
   // with the new workspace before the route changes, and gating on an empty
   // list flashed "Choose a workspace" in between (finding 38).
-  const creating = props.inlineCreate?.submitting === true ? props.inlineCreate : undefined;
+  const showCreateForm =
+    !loadFailed && (props.creating === true || (Boolean(createHref) && !hasWorkspaces && !hasInvites));
 
   const [title, description] = restricted
     ? [t('restrictedTitle'), t('restrictedBody', { email: email ?? '' })]
@@ -147,7 +123,11 @@ export function ProjectSelectorView(props: ProjectSelectorViewProps) {
         : [t('createTitle'), t('createBody')];
 
   return (
-    <main className="mx-auto flex min-h-svh w-full max-w-lg flex-col px-6 py-20">
+    <main
+      // The create form takes the column width `/workspaces/new` gives it.
+      className={cn('mx-auto flex min-h-svh w-full flex-col px-6 py-20', showCreateForm ? 'max-w-md' : 'max-w-lg')}
+    >
+      <style>{CHOOSER_SHADOWS_CSS}</style>
       <AccountTopBar
         email={email}
         name={props.name}
@@ -160,12 +140,8 @@ export function ProjectSelectorView(props: ProjectSelectorViewProps) {
           it start at the top and scroll once the list is taller. Blank while
           the reads resolve (one round trip): a centered block that changes
           height would slide the header down under the eye. */}
-      {loading ? null : creating ? (
-        // The page turns over to the handoff, as `/workspaces/new` does: the
-        // heading "Create a workspace" above a create in flight is stale.
-        <div className="my-auto w-full">
-          <WorkspaceHandoff workspaceName={creating.name.trim()} phase={creating.phase} />
-        </div>
+      {loading ? null : showCreateForm ? (
+        <div className="my-auto w-full">{props.createForm}</div>
       ) : (
         <div className="my-auto w-full">
           <header className="flex flex-col items-center gap-2 text-center">
@@ -180,7 +156,7 @@ export function ProjectSelectorView(props: ProjectSelectorViewProps) {
                 <p className="text-sm font-medium">{t('loadErrorTitle')}</p>
                 <p className="text-muted-foreground text-xs">{t('loadErrorBody')}</p>
               </div>
-              <Button size="sm" variant="outline" onClick={props.onRetryAll}>
+              <Button variant="outline" onClick={props.onRetryAll}>
                 {t('retry')}
               </Button>
             </div>
@@ -240,132 +216,19 @@ export function ProjectSelectorView(props: ProjectSelectorViewProps) {
                 </section>
               ) : null}
 
-              {createHref && inlineCreate ? (
-                <div className="flex flex-col items-center gap-6">
-                  <InlineCreateForm createHref={createHref} form={inlineCreate} />
-                  <p className="text-muted-foreground max-w-sm text-center text-xs text-balance">
-                    {t('invitedHint', { email: email ?? '' })}
-                  </p>
-                </div>
-              ) : createHref ? (
-                <div className="space-y-3">
-                  <Button
-                    asChild
-                    variant={hasWorkspaces || hasInvites ? 'outline' : 'default'}
-                    className="w-full gap-1.5"
-                  >
-                    <Link href={createHref} prefetch data-testid="selector-create">
-                      <PlusIcon className="size-4 shrink-0" />
-                      {t('createAction')}
-                    </Link>
-                  </Button>
-                  {!hasWorkspaces && !hasInvites ? (
-                    <p className="text-muted-foreground text-center text-xs text-balance">
-                      {t('invitedHint', { email: email ?? '' })}
-                    </p>
-                  ) : null}
-                </div>
+              {createHref ? (
+                <Button asChild variant="outline" className="w-full gap-1.5">
+                  <Link href={createHref} prefetch data-testid="selector-create">
+                    <PlusIcon className="size-4 shrink-0" />
+                    {t('createAction')}
+                  </Link>
+                </Button>
               ) : null}
             </div>
           )}
         </div>
       )}
     </main>
-  );
-}
-
-/**
- * Create the first workspace on the chooser itself: the name and one primary
- * button, the width of the field. The icon and the repository source stay on
- * `/workspaces/new` ("More options"); a name-only create is a managed
- * workspace, the same default that page submits.
- */
-function InlineCreateForm({ createHref, form }: { createHref: string; form: InlineCreateProps }) {
-  const t = useTranslations('workspaces.chooser');
-  const tWorkspaces = useTranslations('workspaces.create');
-  const tNew = useTranslations('newWorkspace');
-  return (
-    <form
-      className="flex w-full max-w-sm flex-col gap-3"
-      data-testid="selector-create-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        form.onSubmit();
-      }}
-    >
-      <Field>
-        <FieldLabel htmlFor="selector-workspace-name">{tNew('name.label')}</FieldLabel>
-        <Input
-          id="selector-workspace-name"
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          value={form.name}
-          // Read-only while "More options" opens: the push already carries
-          // this name, so a later edit would be lost.
-          readOnly={form.openingMore}
-          onChange={(event) => form.onNameChange(event.target.value)}
-          onBlur={form.onNameBlur}
-          placeholder={tNew('name.placeholder')}
-          aria-invalid={form.nameError ? true : undefined}
-          aria-describedby={form.nameError ? 'selector-workspace-name-error' : undefined}
-        />
-      </Field>
-      {form.nameError ? (
-        <p id="selector-workspace-name-error" className="text-destructive text-xs">
-          {form.nameError}
-        </p>
-      ) : null}
-      {isBillingEnabled() ? (
-        <p className="text-muted-foreground text-xs" data-testid="create-free-credits-rule">
-          {tWorkspaces('freeCreditsRule')}
-        </p>
-      ) : null}
-      <Button
-        type="submit"
-        disabled={!form.canSubmit || form.openingMore}
-        className="w-full"
-        data-testid="selector-create"
-      >
-        {t('createAction')}
-      </Button>
-      {form.error ? (
-        <div role="alert" className="flex flex-col items-center gap-1.5">
-          <p className="text-destructive text-center text-xs">{form.error}</p>
-          {form.canRetry ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-foreground"
-              onClick={form.onRetry}
-            >
-              {tNew('actions.tryAgain')}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-foreground self-center">
-        <Link
-          href={createHref}
-          prefetch
-          data-testid="selector-create-more"
-          aria-busy={form.openingMore || undefined}
-          aria-disabled={form.openingMore || undefined}
-          onPointerEnter={() => form.onWarmMore(createHref)}
-          onFocus={() => form.onWarmMore(createHref)}
-          onClick={(event) => {
-            // A modified click opens a new tab on the static href.
-            if (isModifiedClick(event)) return;
-            event.preventDefault();
-            form.onOpenMore(createHref);
-          }}
-        >
-          {form.openingMore ? <Loading className="size-3.5 shrink-0" /> : null}
-          {t('moreOptions')}
-        </Link>
-      </Button>
-    </form>
   );
 }
 
@@ -401,7 +264,7 @@ function InviteRow({
   const role = KNOWN_ROLES.has(invite.initial_role) ? t(`role.${invite.initial_role}`) : null;
 
   return (
-    <li className="bg-popover flex items-center gap-3 rounded-md border px-4 py-3" data-testid="selector-invite">
+    <li className="bg-popover flex items-center gap-3 border rounded-lg px-4 py-3" data-testid="selector-invite">
       <EntityAvatar label={title} size="lg" />
       <div className="min-w-0 flex-1 space-y-0.5">
         <p className="text-foreground truncate text-sm font-medium">{title}</p>
@@ -413,7 +276,6 @@ function InviteRow({
         </InlineMeta>
       </div>
       <Button
-        size="sm"
         disabled={disabled}
         aria-busy={joining || undefined}
         onClick={() => onJoin(invite)}
@@ -453,7 +315,7 @@ function WorkspaceRowLink({
         : t('setupRequired');
     return (
       <li
-        className="bg-popover flex items-center gap-3 rounded-md border px-4 py-2.5"
+        className="bg-popover flex items-center gap-3 border rounded-lg px-4 py-2.5"
         data-testid="selector-project"
         data-state={row.state}
       >
@@ -463,7 +325,6 @@ function WorkspaceRowLink({
           <span className="text-muted-foreground block truncate text-xs">{meta}</span>
         </span>
         <Button
-          size="sm"
           variant="outline"
           disabled={acting || !onStateAction}
           aria-busy={acting || undefined}
@@ -482,7 +343,7 @@ function WorkspaceRowLink({
         href={`/workspaces/${project.project_id}${connectComputer ? '/settings/computer' : ''}`}
         onClick={(event) => onOpen(event, row)}
         data-testid="selector-project"
-        className="group bg-popover hover:bg-hover focus-visible:ring-ring duration-fast flex items-center gap-3 rounded-md border px-4 py-2.5 transition-colors outline-none focus-visible:ring-2"
+        className="group bg-popover hover:bg-hover focus-visible:ring-ring duration-fast flex items-center gap-3 border rounded-lg px-4 py-2.5 transition-colors outline-none focus-visible:ring-2"
       >
         <EntityAvatar label={project.name} glyph={project.icon_glyph} emoji={project.icon} size="md" />
         <span className="min-w-0 flex-1 space-y-0.5">
@@ -513,16 +374,6 @@ export function ProjectSelector({ connectComputer }: { connectComputer?: boolean
   const setSelectedAccountId = useCurrentAccountStore((state) => state.setSelectedAccountId);
   const data = useProjectSelectorData();
   const { data: adminRole } = useAdminRole();
-  const workspaceCount = data.workspaces.length;
-
-  /**
-   * A survey may pop only after the person's first workspace exists
-   * (`survey-gate.ts`): PostHog's automatic display pinned this page behind
-   * the acquisition modal for a zero-workspace account.
-   */
-  useEffect(() => {
-    showWorkspaceSurveys(workspaceCount);
-  }, [workspaceCount]);
 
   const [openingProjectId, setOpeningProjectId] = useState<string | null>(null);
   // Never cleared: `performSignOut` replaces the document.
@@ -537,7 +388,8 @@ export function ProjectSelector({ connectComputer }: { connectComputer?: boolean
     ? '/workspaces/new'
     : null;
 
-  const inlineCreate = useInlineCreate(Boolean(createHref));
+  // Set while a create from the empty state runs (`creating` on the view).
+  const [creating, setCreating] = useState(false);
   const stateActions = useWorkspaceStateActions((workspaceId) => router.push(`/workspaces/${workspaceId}`));
   const stateActionId = stateActions.setup.isPending
     ? (stateActions.setup.variables ?? null)
@@ -592,64 +444,23 @@ export function ProjectSelector({ connectComputer }: { connectComputer?: boolean
       }}
       stateActionId={stateActionId}
       onRetryAll={data.retryAll}
-      inlineCreate={inlineCreate}
+      creating={creating}
+      createForm={
+        <WorkspaceCreateForm
+          firstWorkspace
+          connectComputer={connectComputer}
+          onSubmittingChange={setCreating}
+          footer={
+            <p className="text-muted-foreground text-center text-xs text-balance">
+              {t('invitedHint', { email: user?.email ?? '' })}
+            </p>
+          }
+        />
+      }
       onLogOut={() => {
         setSigningOut(true);
         void performSignOut();
       }}
     />
   );
-}
-
-/**
- * The inline create's state: a suggested name (seeded after mount, so server
- * and client render the same first frame), the same validation and submit as
- * `/workspaces/new`, and its `useCreateWorkspace` orchestration, which opens
- * the created workspace.
- */
-function useInlineCreate(allowed: boolean): InlineCreateProps {
-  const tNew = useTranslations('newWorkspace');
-  const [name, setName] = useState('');
-  const [touched, setTouched] = useState(false);
-  useEffect(() => {
-    setName((current) => current || suggestWorkspaceName());
-  }, []);
-  const { create, status, error, retry, canRetry, phase } = useCreateWorkspace();
-  // "More options" navigates to `/workspaces/new`, which can take seconds on a
-  // cold route. The push runs in a transition so the link shows a spinner
-  // from the click until the page commits, and it carries the name on screen
-  // (`?name=`) so the next page does not suggest a different one.
-  const router = useRouter();
-  const [openingMore, startOpeningMore] = useTransition();
-  // The managed source: the server makes the account (`new_workspace: true`).
-  const state = { ...INITIAL_FORM_STATE, name };
-  const submitting = status === 'creating';
-
-  // Same rule as `/workspaces/new` (`workspaceNameMessage`): an error that
-  // disables submit reports itself live; only "required" waits for blur.
-  const nameError = workspaceNameMessage(validateWorkspaceName(name), touched, tNew);
-  const canSubmit = allowed && isSubmittable(state) && !submitting;
-
-  return {
-    name,
-    nameError,
-    canSubmit,
-    submitting,
-    phase,
-    error: status === 'error' ? error : null,
-    canRetry,
-    onNameChange: setName,
-    onNameBlur: () => setTouched(true),
-    onSubmit: () => {
-      setTouched(true);
-      if (canSubmit) void create(state);
-    },
-    onRetry: retry,
-    openingMore,
-    onOpenMore: (href) => {
-      if (openingMore) return;
-      startOpeningMore(() => router.push(withNameParam(href, name)));
-    },
-    onWarmMore: (href) => router.prefetch(withNameParam(href, name)),
-  };
 }

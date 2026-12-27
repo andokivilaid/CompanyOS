@@ -1,10 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
-
-const CLI_ENTRY = join(import.meta.dir, '..', 'index.ts');
+import { cliCommand } from './support/cli-command.ts';
 
 async function runCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn([process.execPath, 'run', CLI_ENTRY, ...args], {
+  const proc = Bun.spawn([...cliCommand, ...args], {
     env: {
       ...process.env,
       KORTIX_NO_UPDATE_CHECK: '1',

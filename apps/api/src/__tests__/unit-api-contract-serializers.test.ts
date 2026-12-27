@@ -49,7 +49,7 @@ function sessionRow(
     projectId: PROJECT_ID,
     branchName: 'kortix/session-1',
     baseRef: 'main',
-    sandboxProvider: 'daytona',
+    sandboxProvider: 'platinum',
     sandboxId: null,
     sandboxUrl: null,
     runtimeSessionId: 'ses_abc',
@@ -65,6 +65,7 @@ function sessionRow(
     initiatorId: null,
     spaceId: null,
     groupId: null,
+    reachedByOthersAt: null,
     secretsAllowlist: null,
     requiredConnectors: null,
     connectorBindingsInheritUnbound: false,
@@ -150,7 +151,7 @@ describe('serializeProject ⇄ ProjectSchema', () => {
     );
   });
 
-  test.each(['managed', 'justavps', 'unknown'])(
+  test.each(['managed', 'justavps', 'daytona', 'unknown'])(
     'does not surface retired or unknown project pin %s',
     (provider) => {
       const out = serializeProject(
@@ -168,6 +169,15 @@ describe('serializeSession ⇄ ProjectSessionSchema', () => {
       viewerId: USER_ID,
       canManageProject: false,
     });
+    expect(ProjectSessionSchema.strict().parse(out)).toEqual(out);
+  });
+
+  test('a stored session row on a removed provider (daytona) still serializes and parses', () => {
+    const out = serializeSession(sessionRow({ sandboxProvider: 'daytona' }), {
+      viewerId: USER_ID,
+      canManageProject: false,
+    });
+    expect(out.sandbox_provider).toBe('daytona');
     expect(ProjectSessionSchema.strict().parse(out)).toEqual(out);
   });
 
@@ -440,6 +450,16 @@ describe('buildSecretView ⇄ SecretSchema', () => {
     });
   });
 
+  test('strategy lock: an App-only credential reports locked; a stale lock on a broker connector row does not', () => {
+    const view = (shared: ReturnType<typeof secretRow>) =>
+      buildSecretView({ identifier: 'APP_TOKEN', name: 'APP_TOKEN', shared, canManageShared: true }).strategy_locked;
+
+    expect(view(secretRow({ strategy: 'runtime', consumer: 'connector', strategyLocked: true }))).toBe(true);
+    expect(view(secretRow({ strategy: 'runtime', consumer: 'connector', strategyLocked: false }))).toBe(false);
+    expect(view(secretRow({ strategy: 'broker', consumer: 'connector', strategyLocked: true }))).toBe(false);
+    expect(view(secretRow({ strategy: 'broker', consumer: 'llm_gateway', strategyLocked: true }))).toBe(true);
+  });
+
   test('two identifiers sharing the same key parse as independent secrets', () => {
     const primary = buildSecretView({
       identifier: 'GMAPS-primary',
@@ -470,7 +490,7 @@ describe('buildSecretView ⇄ SecretSchema', () => {
     expect(parsed.configured).toBe(false);
     expect(parsed.effective_source).toBe('mine');
     // The fixture's `valueEnc` is no real envelope, so the override reads undecryptable.
-    expect(parsed.mine).toEqual({ active: true, updated_at: NOW.toISOString(), status: 'undecryptable' });
+    expect(parsed.mine).toEqual({ active: true, updated_at: NOW.toISOString(), status: 'undecryptable', value_issue: null });
     expect(parsed.status).toBeUndefined();
   });
 

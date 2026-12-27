@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AuthenticatedRequest } from '../core/http/authenticated-request';
 import { authenticatedFetch, getAuthToken } from '../core/http/auth';
 
 /** Images at or below this size auto-load; larger ones wait for a tap. */
@@ -86,19 +87,25 @@ export function useSandboxImage({
   sandboxUrl,
   filePath,
   enabled,
+  request,
 }: {
   sandboxUrl: string | undefined;
   filePath: string;
   enabled: boolean;
+  /** Resolve a private file source before contacting its storage provider. */
+  request?: (signal: AbortSignal) => Promise<AuthenticatedRequest>;
 }) {
   const rawUrl =
-    sandboxUrl && filePath ? `${sandboxUrl}/file/raw?path=${encodeURIComponent(filePath)}` : null;
+    !request && sandboxUrl && filePath ? `${sandboxUrl}/file/raw?path=${encodeURIComponent(filePath)}` : null;
+  const [resolved, setResolved] = useState<{ load: typeof request; file: AuthenticatedRequest }>();
+  const [reload, setReload] = useState(0);
   const [phase, setPhase] = useState<SandboxImagePhase>('probing');
   const [token, setToken] = useState<string | null>(null);
   const [sizeBytes, setSizeBytes] = useState<number | null>(null);
   // Bumped on retry so the host's Image remounts and requests the file again.
   const [attempt, setAttempt] = useState(0);
   const retriedRef = useRef(false);
+  const previousRequest = useRef<typeof request>(undefined);
   const aliveRef = useRef(true);
 
   useEffect(() => {
@@ -109,12 +116,33 @@ export function useSandboxImage({
   }, []);
 
   useEffect(() => {
-    if (!enabled || !rawUrl) return;
+    if (!enabled || (!rawUrl && !request)) return;
     const controller = new AbortController();
     let cancelled = false;
-    retriedRef.current = false;
+    if (!request || previousRequest.current !== request) retriedRef.current = false;
+    previousRequest.current = request;
     setPhase('probing');
     (async () => {
+      if (request) {
+        try {
+          const file = await request(controller.signal);
+          if (cancelled) return;
+          const response = await authenticatedFetch(file.url, { method: 'HEAD', signal: controller.signal });
+          if (cancelled) return;
+          if (!response.ok) { setPhase('error'); return; }
+          const length = parseContentLength(response.headers.get('content-length'));
+          // A HEAD that refreshed an expired token may have replaced the headers.
+          const refreshed = await getAuthToken();
+          if (cancelled) return;
+          setResolved({ load: request, file: refreshed ? { ...file, headers: { ...file.headers, authorization: `Bearer ${refreshed}` } } : file });
+          setSizeBytes(length);
+          setPhase(decideImageLoad({ contentLength: length, limitBytes: IMAGE_AUTO_LOAD_LIMIT_BYTES }));
+        } catch {
+          if (!cancelled) setPhase('error');
+        }
+        return;
+      }
+      if (!rawUrl) return;
       const authToken = await getAuthToken().catch(() => null);
       if (cancelled) return;
       let contentLength: number | null = null;
@@ -144,7 +172,7 @@ export function useSandboxImage({
       cancelled = true;
       controller.abort();
     };
-  }, [enabled, rawUrl]);
+  }, [enabled, rawUrl, request, reload]);
 
   const loadAnyway = useCallback(() => setPhase('load'), []);
 
@@ -156,6 +184,11 @@ export function useSandboxImage({
       return;
     }
     retriedRef.current = true;
+    if (request) {
+      setAttempt((n) => n + 1);
+      setReload((n) => n + 1);
+      return;
+    }
     getAuthToken()
       .catch(() => null)
       .then((fresh) => {
@@ -163,14 +196,16 @@ export function useSandboxImage({
         setToken(fresh);
         setAttempt((n) => n + 1);
       });
-  }, []);
+  }, [request]);
 
   const source = useMemo(
     () =>
-      rawUrl
+      request
+        ? resolved?.load === request && resolved ? { uri: resolved.file.url, headers: resolved.file.headers } : undefined
+        : rawUrl
         ? { uri: rawUrl, headers: token ? { Authorization: `Bearer ${token}` } : undefined }
         : undefined,
-    [rawUrl, token],
+    [rawUrl, token, request, resolved],
   );
 
   return { phase, source, sizeBytes, attempt, loadAnyway, handleError };

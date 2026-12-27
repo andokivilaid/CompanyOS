@@ -1,5 +1,5 @@
 import { connectorHeldCalls, connectors, connectorCalls } from '@kortix/db';
-import { composioToolkitLogo } from '../connectors/composio';
+import { connectorIconFor } from '../connectors/connector-icons-live';
 /**
  * Approval links — the AUTHENTICATED half, mounted at /v1/approval-links.
  *
@@ -88,6 +88,9 @@ const ApprovalLinkSchema = z.object({
 approvalLinksApp.openapi(createRoute({
   method: 'get',
   path: '/{token}',
+  operationId: 'approval_links.get',
+  'x-kortix-action': 'project.read',
+  'x-kortix-exposure': 'human',
   tags: ['approvals'],
   summary: 'Read the decision an approval link asks for',
   ...auth,
@@ -168,26 +171,25 @@ approvalLinksApp.openapi(createRoute({
 
   // The connector's own name and logo, so the approval page can say WHICH
   // connector for any of the catalogue's thousands, not only the ones a client
-  // could guess a logo for from the slug. Same source as the connect card: the
-  // row's stored icon, else the Composio catalogue logo for its app.
+  // could guess a logo for from the slug. Same source as the connector list
+  // (`connector-icons-live.ts`), custom MCP servers included.
   let connectorSlug: string | null = null;
   let connectorName: string | null = null;
   let connectorIconUrl: string | null = null;
   if (row.connectorId) {
     const [connector] = await db
-      .select({ slug: connectors.slug, name: connectors.name, config: connectors.config })
+      .select({
+        slug: connectors.slug,
+        name: connectors.name,
+        provider: connectors.providerType,
+        config: connectors.config,
+      })
       .from(connectors)
       .where(eq(connectors.connectorId, row.connectorId))
       .limit(1);
     connectorSlug = connector?.slug ?? null;
     connectorName = connector?.name ?? null;
-    const config = (connector?.config ?? {}) as { icon_url?: unknown; app?: unknown };
-    connectorIconUrl =
-      typeof config.icon_url === 'string' && config.icon_url
-        ? config.icon_url
-        : typeof config.app === 'string' && config.app
-          ? await composioToolkitLogo(config.app)
-          : null;
+    connectorIconUrl = connector ? await connectorIconFor(connector) : null;
   }
 
   const expired = isApprovalExpired(row);

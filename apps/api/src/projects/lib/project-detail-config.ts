@@ -4,20 +4,22 @@
  *  visibility + per-capability gating. The route applies the returned
  *  `headers` (`X-Kortix-Config-Source`, `X-Kortix-Repo-Status`) and answers.
  */
+import { transientGitMirrorCause } from '../git/mirror';
 import type { Context } from 'hono';
 import { PROJECT_ACTIONS } from '../../iam';
-import { listRepoFiles, loadProjectConfig } from '../git';
+import { loadProjectConfig } from '../git';
+import { configReaderAt, type ConfigRefReader } from '../config-source';
+import type { ProjectFileEntry } from '../git/types';
 import { savedProjectConfig } from '../config-summary/service';
 import { disconnectedProjectConfig } from '../git/config';
 import { isRepositoryDisconnectedError } from '../../shared/repository-health';
-import { withProjectGitAuth } from './git';
 import { type loadProjectForUser, projectCapabilityAllowed } from './access';
 import { applyDetailCapabilityFilter } from './detail-capability-filter';
 import { MANIFEST_SYNTAX_ISSUE_PATH } from '@kortix/manifest-schema';
 import { addMyKortixAgent, projectBuiltinAgents } from './my-kortix-agent';
 import { featureFlagsEnvValue } from './feature-flag-env';
 import { managedSkillFeatureFlag } from '../../skills/catalog';
-import { denierFromConfig, filterConfigResourcesForUser } from './project-resources';
+import { filterConfigResourcesForUser, headFileDenier } from './project-resources';
 import type { AppEnv } from '../../types';
 import { errorMessage } from '../../shared/error-message';
 
@@ -35,12 +37,16 @@ export async function loadProjectDetailConfig(
   // The saved summary of the default branch: no git on this path
   // (`config-summary/service.ts`). A moved tip rebuilds it behind the response.
   const saved = await savedProjectConfig(loaded.row);
-  let files: Awaited<ReturnType<typeof listRepoFiles>> = [];
+  let files: ProjectFileEntry[] = [];
   let rawConfig: Awaited<ReturnType<typeof loadProjectConfig>>;
-  const listLive = async (gitProject: Awaited<ReturnType<typeof withProjectGitAuth>>) => {
+  const listLive = async (reader: ConfigRefReader, rosterFrom: 'saved' | 'live') => {
     try {
-      return await listRepoFiles(gitProject, ref);
+      return await reader.listFiles();
     } catch (error) {
+      // Git is busy (a merge just moved the base): the retryable 503. An empty
+      // listing would answer the default agent roster, and the caller's real
+      // agents would vanish from the screen until the next read.
+      if (rosterFrom === 'live' && transientGitMirrorCause(error)?.kind === 'busy') throw error;
       console.warn('[projects] repo detail listing unavailable', {
         projectId,
         error: errorMessage(error),
@@ -49,43 +55,37 @@ export async function loadProjectDetailConfig(
       return [];
     }
   };
-  if (saved) {
-    headers['X-Kortix-Config-Source'] = `snapshot; commit=${saved.sourceCommit}`;
-    rawConfig = saved.config;
-    // Past the stored path cap the list comes from git, as before.
-    if (saved.filesComplete) files = saved.files;
-    else {
-      const gitProject = await withProjectGitAuth(loaded.row).catch((error) => {
-        if (isRepositoryDisconnectedError(error)) return null;
-        throw error;
-      });
-      if (gitProject) files = await listLive(gitProject);
-      else headers['X-Kortix-Repo-Status'] = 'disconnected';
-    }
-  } else {
-    headers['X-Kortix-Config-Source'] = 'live';
-    // A disconnected repository still renders the project shell: no files,
-    // and a config whose `manifest_version.unknown_reason` names the cause.
-    // `git_connection` below carries the reason and the fix.
-    const gitProject = await withProjectGitAuth(loaded.row).catch((error) => {
+  // The store of a live read: the config volume head of a workspace served
+  // from it (no git connection needed), else git at `ref`. A disconnected
+  // repository still renders the project shell: no files, and a config whose
+  // `manifest_version.unknown_reason` names the cause. `git_connection` below
+  // carries the reason and the fix.
+  const liveReader = async (): Promise<ConfigRefReader | null> => {
+    const reader = await configReaderAt(loaded.row, ref, { gitAuth: 'eager' }).catch((error) => {
       if (isRepositoryDisconnectedError(error)) return null;
       throw error;
     });
-    if (!gitProject) {
-      headers['X-Kortix-Repo-Status'] = 'disconnected';
-    } else {
-      files = await listLive(gitProject);
-    }
-    rawConfig = gitProject ? await loadProjectConfig(gitProject, files) : disconnectedProjectConfig();
-  }
-  // Per-resource scoping: hide agents/skills this member isn't granted (owner/
-  // admins/SAs see everything). No-op when the project has no resource grants.
-  const denierCtx = {
-    userId: loaded.userId,
-    accountId: loaded.row.accountId,
-    projectId,
-    actingTokenId: (c.get('iamTokenId') as string | undefined) ?? undefined,
+    if (!reader) headers['X-Kortix-Repo-Status'] = 'disconnected';
+    return reader;
   };
+  if (saved) {
+    headers['X-Kortix-Config-Source'] = `snapshot; commit=${saved.sourceCommit}`;
+    rawConfig = saved.config;
+    // Past the stored path cap the list is read live, as before.
+    if (saved.filesComplete) files = saved.files;
+    else {
+      const reader = await liveReader();
+      if (reader) files = await listLive(reader, 'saved');
+    }
+  } else {
+    headers['X-Kortix-Config-Source'] = 'live';
+    const reader = await liveReader();
+    if (reader) files = await listLive(reader, 'live');
+    rawConfig = reader ? await loadProjectConfig(loaded.row, files, ref, reader) : disconnectedProjectConfig();
+  }
+  // Per-resource scoping: hide the agents/skills IAM closes to this caller
+  // (owner/admins/SAs see everything), with the request's own actor.
+  const denierCtx = { actor: loaded.actor, projectId, row: loaded.row };
   const filteredConfig = await filterConfigResourcesForUser(rawConfig, denierCtx);
   // My Kortix (slug `mykortix`) is listed first when kortix.yaml sets
   // `builtin_agents.my_kortix: true`. Off: the config is exactly the
@@ -105,14 +105,20 @@ export async function loadProjectDetailConfig(
   const enabledFlags = new Set(featureFlagsEnvValue(loaded.row.metadata).split(','));
   const config = {
     ...withAgents,
+    // Server-side only: the OpenCode folder a legacy manifest names, and the file that declares a command.
+    legacy_opencode_dir: undefined,
+    commands: withAgents.commands.map(({ name, path, description }) => ({ name, path, description })),
     skills: withAgents.skills.filter((skill) => {
       const flag = managedSkillFeatureFlag(skill.name);
       return !flag || enabledFlags.has(flag);
     }),
   };
   // …and hide the raw FILES of those resources from the file list (visibility
-  // isolation). Reuses the config already loaded — no extra git round-trip.
-  const denier = await denierFromConfig(rawConfig, denierCtx);
+  // isolation). Reuses the config already loaded — no extra git round-trip. A
+  // config that cannot decide the scope (its manifest read failed or was read
+  // in part) hides every file but the root manifest from a caller the scope
+  // applies to, as the file routes do.
+  const denier = await headFileDenier(rawConfig, denierCtx, loaded.row.manifestPath);
   const visibleFiles = denier ? files.filter((f) => !denier.isDenied(f.path)) : files;
   // Per-CAPABILITY filtering (distinct from the per-resource grants above): the
   // /detail bundle serves several read surfaces behind ONE project.read floor, so

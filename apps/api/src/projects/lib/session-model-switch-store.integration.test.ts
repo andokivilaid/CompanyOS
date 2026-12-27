@@ -3,6 +3,7 @@ import { projectSessions, sessionLifecycleCommands } from '@kortix/db';
 import { eq } from 'drizzle-orm';
 import { db } from '../../shared/db';
 import { seedProject, seedSession, removeSeeded, localTestDatabaseUrl } from '../../__tests__/helpers/integration-fixtures';
+import { readSessionControlState } from './session-control-readers';
 import { storeSessionModelSwitch } from './session-model-switch-store';
 
 test('concurrent retry stores one continuation and refuses a changed payload', async () => {
@@ -43,6 +44,51 @@ test('concurrent retry stores one continuation and refuses a changed payload', a
     const [afterError] = await db.select().from(projectSessions).where(eq(projectSessions.sessionId, sessionId));
     expect(afterError?.metadata?.model).toBe('kortix/after-error');
 
+  } finally {
+    await db.delete(sessionLifecycleCommands).where(eq(sessionLifecycleCommands.sessionId, sessionId));
+    await db.delete(projectSessions).where(eq(projectSessions.sessionId, sessionId));
+    await removeSeeded([project]);
+  }
+});
+
+test('a session deleted during admission rejects the switch under the row lock without writing', async () => {
+  localTestDatabaseUrl();
+  const project = await seedProject('deleted-model-switch');
+  const actor = crypto.randomUUID();
+  const sessionId = await seedSession(project, actor);
+  try {
+    // deleteSession() stamps metadata.deletedAt and leaves the row 'stopped'.
+    await db.update(projectSessions).set({ status: 'stopped', metadata: { deletedAt: new Date().toISOString() } })
+      .where(eq(projectSessions.sessionId, sessionId));
+    expect(await storeSessionModelSwitch({
+      projectId: project.project_id, accountId: project.account_id, sessionId,
+      actorUserId: actor, actorSessionId: null, model: 'kortix/synthetic-model', key: 'deleted',
+    })).toMatchObject({ kind: 'rejected', rejection: { code: 'SESSION_DELETED' } });
+    const [session] = await db.select().from(projectSessions).where(eq(projectSessions.sessionId, sessionId));
+    expect(session?.metadata?.model).toBeUndefined();
+    expect(await db.select().from(sessionLifecycleCommands).where(eq(sessionLifecycleCommands.sessionId, sessionId))).toHaveLength(0);
+  } finally {
+    await db.delete(sessionLifecycleCommands).where(eq(sessionLifecycleCommands.sessionId, sessionId));
+    await db.delete(projectSessions).where(eq(projectSessions.sessionId, sessionId));
+    await removeSeeded([project]);
+  }
+});
+
+// An open composer may hold a local pick over the saved model, so setting the
+// saved model again must still reach it: `model_rev` tells it to re-read the row.
+test('setting the model a session already has saved changes model_rev', async () => {
+  localTestDatabaseUrl();
+  const project = await seedProject('same-model-switch');
+  const actor = crypto.randomUUID();
+  const sessionId = await seedSession(project, actor);
+  try {
+    await db.update(projectSessions).set({ metadata: { model: 'kortix/synthetic-model', model_source: 'explicit', model_picked_at: 1 } }).where(eq(projectSessions.sessionId, sessionId));
+    const saved = (await readSessionControlState(sessionId)).model_rev;
+    expect((await storeSessionModelSwitch({
+      projectId: project.project_id, accountId: project.account_id, sessionId,
+      actorUserId: actor, actorSessionId: null, model: 'kortix/synthetic-model', key: 'same',
+    })).kind).toBe('stored');
+    expect((await readSessionControlState(sessionId)).model_rev).not.toBe(saved);
   } finally {
     await db.delete(sessionLifecycleCommands).where(eq(sessionLifecycleCommands.sessionId, sessionId));
     await db.delete(projectSessions).where(eq(projectSessions.sessionId, sessionId));

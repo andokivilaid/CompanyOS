@@ -10,7 +10,7 @@
  *     transcript's activity burst, reduced to what a terminal row can carry).
  *  2. Turn an SDK `DiffLine[]` into the single unified-diff string OpenTUI's
  *     `<diff>` renderable parses.
- *  3. The small text rules a terminal needs: tail N lines, truncate to N
+ *  3. The small text rules a terminal needs: head N lines, truncate to N
  *     columns, relative time.
  *
  * `formatElapsed` is NOT redeclared here — `lib/transcript-view.ts` owns it.
@@ -24,7 +24,10 @@ import {
   type DiffLine,
   type SessionLogMessage,
   type SessionLogTurn,
+  type ToolView,
   normalizeActivityToolName,
+  parseKortixToolResult,
+  toolKind,
 } from '@kortix/sdk';
 
 /** `show` and `show_user`, named as the SDK's `groupShowSegments` names them. */
@@ -110,11 +113,41 @@ export function collapseToolRuns(parts: readonly ClassifiedPart[]): TurnRow[] {
   return rows;
 }
 
-/** Row keys the reader can expand or collapse, in document order. */
-export function toggleableKeys(rows: readonly TurnRow[]): string[] {
-  return rows
-    .filter((row) => row.kind === 'steps' || row.part.kind === 'reasoning')
-    .map((row) => row.key);
+/** `keys` with `key` flipped: the expanded set after the reader toggles a row. */
+export function toggleKey(keys: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(keys);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
+}
+
+/**
+ * A shell call draws as one closed row the reader opens, not as its command and
+ * output. A shell call that answers with a Kortix card (`kortix … --json`) draws
+ * that card instead, so it is no row. `ToolCard` and `toggleableKeys` both ask
+ * this, so the cursor never lands on a row that does not open.
+ */
+export function isShellRow(tool: ToolView): boolean {
+  if (toolKind(tool.name) !== 'bash') return false;
+  return !(
+    tool.status === 'done' && parseKortixToolResult(tool.outputText ?? tool.output, tool.name)
+  );
+}
+
+/**
+ * Row keys the reader can expand or collapse, in document order: steps runs,
+ * reasoning, and shell calls. The calls of a run are rows only while the run is
+ * open in `expanded`; closed, they are not on screen.
+ */
+export function toggleableKeys(rows: readonly TurnRow[], expanded: ReadonlySet<string>): string[] {
+  return rows.flatMap((row) => {
+    if (row.kind === 'steps') {
+      const calls = expanded.has(row.key) ? row.tools.filter((part) => isShellRow(part.tool)) : [];
+      return [row.key, ...calls.map((part) => part.id)];
+    }
+    if (row.part.kind === 'reasoning') return [row.key];
+    return row.part.kind === 'tool' && isShellRow(row.part.tool) ? [row.key] : [];
+  });
 }
 
 // ============================================================================
@@ -179,14 +212,6 @@ export function stepsLabel(summary: StepsSummary): string {
 // ============================================================================
 // Text rules
 // ============================================================================
-
-/** The last `max` lines of `text`, and how many were dropped above them. */
-export function tailLines(text: string, max: number): { lines: string[]; hidden: number } {
-  const all = text.replace(/\s+$/, '').split('\n');
-  if (max <= 0) return { lines: [], hidden: all.length };
-  if (all.length <= max) return { lines: all, hidden: 0 };
-  return { lines: all.slice(all.length - max), hidden: all.length - max };
-}
 
 /** The first `max` lines of `text`, and how many were dropped below them. */
 export function headLines(text: string, max: number): { lines: string[]; hidden: number } {

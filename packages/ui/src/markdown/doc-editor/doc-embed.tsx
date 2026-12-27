@@ -171,7 +171,7 @@ function LinkEmbedView({ node, editor, getPos, deleteNode }: ReactNodeViewProps)
   };
   const action = (label: string, Icon: typeof TrashIcon, run: () => void) => (
     <Hint label={label} side="top">
-      <Button variant="secondary" size="icon-sm" aria-label={label} onClick={run}>
+      <Button variant="secondary" size="icon" aria-label={label} onClick={run}>
         <Icon className="size-3.5" />
       </Button>
     </Hint>

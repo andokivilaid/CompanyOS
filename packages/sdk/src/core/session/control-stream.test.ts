@@ -10,6 +10,7 @@ import {
   sessionStreamEventClient,
   subscribeSessionStreamConnections,
 } from './control-stream';
+import { notifyHostSignal } from './host-signals';
 
 /** One connection the fake transport holds open until the test ends it. */
 interface FakeConnection {
@@ -665,5 +666,134 @@ test('a runtime status frame that carries parked hands it over; one without it d
     { state: 'down', reason: 'box_paused', parked: true },
     { state: 'down', reason: 'daemon_503' },
   ]);
+  stream.close();
+});
+
+test('eventClients LRU eviction never evicts a session with an active stream', async () => {
+  const active = openSessionStream({ projectId: 'p1', sessionId: 'active-lru', runtime: true, timing: TIMING });
+  const activeClient = sessionStreamEventClient('p1', 'active-lru');
+  // Touch >64 inactive sessions to trigger LRU eviction.
+  for (let i = 0; i < 80; i += 1) {
+    sessionStreamEventClient('p1', `inactive-lru-${i}`);
+  }
+  expect(sessionStreamEventClient('p1', 'active-lru')).toBe(activeClient);
+  active.close();
+});
+
+test('liveness watchdog clamps remaining delay when Date.now() jumps backwards', async () => {
+  const realNow = Date.now;
+  let offset = 0;
+  Date.now = () => realNow() + offset;
+  try {
+    const stream = openSessionStream({
+      projectId: 'p1',
+      sessionId: 'ntp-jump',
+      timing: { backoffMs: [5], livenessMs: 40 },
+    });
+    await tick(10);
+    connections[0]!.push(hello);
+    await tick(5);
+    // Simulate a 1-hour backwards NTP clock jump after activity.
+    offset = -3_600_000;
+    // Bounded to at most ~2 * livenessMs (80ms) instead of waiting 1 hour.
+    await tick(130);
+    expect(connections[0]!.signal.aborted).toBe(true);
+    stream.close();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+/** The n-th connection the fake transport opened, failing the test when it never did. */
+function connection(n: number): FakeConnection {
+  const opened = connections[n];
+  if (!opened) throw new Error(`expected connection #${n}`);
+  return opened;
+}
+
+test('a host retry reconnects at once, past the backoff and over a connection that may be dead; online skips the backoff', async () => {
+  const states: boolean[] = [];
+  const stream = openSessionStream({
+    projectId: 'p1',
+    sessionId: 'retry',
+    runtime: true,
+    onConnectionChange: (connected) => states.push(connected),
+    timing: { backoffMs: [60_000], livenessMs: 60_000 },
+  });
+  await tick();
+  connection(0).push(hello);
+  connection(0).push({ channel: 'runtime', epoch: 'e1', seq: 7, type: 'message.updated', payload: {} });
+  await tick();
+  expect(states).toEqual([true]);
+
+  // The app comes back from the background: the socket may be dead with no
+  // error yet. A retry replaces it at the same cursors, and the view does not
+  // read a loss for it.
+  notifyHostSignal('retry');
+  await tick();
+  expect(connection(0).signal.aborted).toBe(true);
+  expect(connections).toHaveLength(2);
+  expect(connection(1).url).toContain('since=7&epoch=e1');
+  connection(1).push(heartbeat);
+  await tick();
+  expect(states).toEqual([true]);
+
+  // A real drop waits out the backoff (60 s here); Reconnect does not wait.
+  connection(1).end();
+  await tick();
+  expect(states).toEqual([true, false]);
+  expect(connections).toHaveLength(2);
+  notifyHostSignal('retry');
+  await tick();
+  expect(connections).toHaveLength(3);
+  connection(2).push(heartbeat);
+  await tick();
+  expect(states).toEqual([true, false, true]);
+
+  // A live connection is not replaced for a foreground or a network signal.
+  notifyHostSignal('visible');
+  notifyHostSignal('online');
+  await tick();
+  expect(connections).toHaveLength(3);
+
+  // The network is back: a stream that waits out a backoff connects now.
+  connection(2).end();
+  await tick();
+  expect(connections).toHaveLength(3);
+  notifyHostSignal('online');
+  await tick();
+  expect(connections).toHaveLength(4);
+  stream.close();
+  // A closed stream no longer listens.
+  notifyHostSignal('retry');
+  await tick();
+  expect(connections).toHaveLength(4);
+});
+
+test('a chat draft reaches the subscribers that read drafts, and never the runtime events', async () => {
+  const drafts: unknown[] = [];
+  const events: unknown[] = [];
+  const stream = openSessionStream({
+    projectId: 'p1',
+    sessionId: 's1',
+    runtime: true,
+    onChatDraft: (draft) => drafts.push(draft),
+    onRuntimeEvent: (event) => events.push(event),
+    timing: TIMING,
+  });
+  await tick();
+  const push = (seq: number, payload: unknown) => connections[0]!.push({ channel: 'runtime', epoch: 'e1', seq, type: 'kortix.chat.draft', payload });
+  push(1, { runtime_session_id: 'ses_a', draft_id: 'call_1', state: 'writing', text: 'Hel' });
+  push(2, { runtime_session_id: 'ses_a', draft_id: 'call_1', state: 'sent', text: 'Hello' });
+  // A frame this SDK cannot read is skipped.
+  push(3, { draft_id: 'call_1', state: 'paused', text: 'x' });
+  push(4, { state: 'writing', text: 'x' });
+  push(5, null);
+  await tick();
+  expect(drafts).toEqual([
+    { draftId: 'call_1', state: 'writing', text: 'Hel' },
+    { draftId: 'call_1', state: 'sent', text: 'Hello' },
+  ]);
+  expect(events).toEqual([]);
   stream.close();
 });

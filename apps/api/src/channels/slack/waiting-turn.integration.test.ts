@@ -22,18 +22,30 @@ const posted: Array<{ channel: string; threadTs?: string; blocks: unknown[] }> =
 const updated: Array<{ channel: string; ts: string; title: string; blocks: Record<string, unknown>[]; tasks: unknown[] }> = [];
 const plainPosted: Array<{ channel: string; text: string }> = [];
 
+function recordUpdate(channel: string, ts: string, title: string, blocks: Record<string, unknown>[]): void {
+  const plan = blocks.find((b) => (b as { type?: string }).type === 'plan') as
+    | { tasks?: unknown[] }
+    | undefined;
+  updated.push({ channel, ts, title, blocks, tasks: plan?.tasks ?? [] });
+}
+
 mock.module('../slack-api', () => ({
   ...realSlackApi,
   postBlocks: async (_t: string, channel: string, _x: string, blocks: unknown[], threadTs?: string) => {
     posted.push({ channel, threadTs, blocks });
     return '900.0100';
   },
+  postBlocksResult: async (_t: string, channel: string, _x: string, blocks: unknown[], threadTs?: string) => {
+    posted.push({ channel, threadTs, blocks });
+    return { ok: true, ts: '900.0100' };
+  },
   updateBlocks: async (_t: string, channel: string, ts: string, title: string, blocks: Record<string, unknown>[]) => {
-    const plan = blocks.find((b) => (b as { type?: string }).type === 'plan') as
-      | { tasks?: unknown[] }
-      | undefined;
-    updated.push({ channel, ts, title, blocks, tasks: plan?.tasks ?? [] });
+    recordUpdate(channel, ts, title, blocks);
     return true;
+  },
+  updateBlocksResult: async (_t: string, channel: string, ts: string, title: string, blocks: Record<string, unknown>[]) => {
+    recordUpdate(channel, ts, title, blocks);
+    return { ok: true, ts };
   },
   postMessage: async (_t: string, channel: string, text: string) => {
     plainPosted.push({ channel, text });

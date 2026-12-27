@@ -9,7 +9,11 @@ export function sandboxSlugFromSessionMetadata(metadata: unknown): string | unde
   return /^[a-z0-9][a-z0-9_-]{0,127}$/.test(slug) ? slug : undefined;
 }
 
-/** Read the immutable repository policy. Legacy restrictions always remain restrictive. */
+/**
+ * Read the stored repository policy. Session create decides it, and
+ * session-repository-access.ts decides it again when the agent's grant changes.
+ * Legacy restrictions always remain restrictive.
+ */
 export function repositoryAccessFromSessionMetadata(metadata: unknown): boolean {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return true;
   const record = metadata as Record<string, unknown>;

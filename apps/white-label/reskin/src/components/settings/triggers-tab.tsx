@@ -186,7 +186,7 @@ export function TriggerRow({
         <Button
           variant="ghost"
           size="icon"
-          className="size-8 text-muted-foreground hover:text-muted-foreground"
+          className="text-muted-foreground hover:text-muted-foreground"
           disabled={firing}
           onClick={onFire}
           aria-label={`Run ${slug}`}
@@ -197,7 +197,7 @@ export function TriggerRow({
         <Button
           variant="ghost"
           size="icon"
-          className="size-8 text-muted-foreground hover:text-destructive"
+          className="text-muted-foreground hover:text-destructive"
           disabled={removing}
           onClick={onRemove}
           aria-label={`Delete ${slug}`}
@@ -246,7 +246,6 @@ function EditTriggerDialog({
       <ModalTrigger asChild>
         <Button
           variant="ghost"
-          size="sm"
           className="text-muted-foreground"
           aria-label={`Edit ${slug}`}
         >
@@ -406,7 +405,6 @@ function TriggersPauseCard({
         </div>
         <Button
           variant={paused ? 'default' : 'outline'}
-          size="sm"
           disabled={setActivation.isPending}
           onClick={() => setActivation.mutate(!paused)}
         >

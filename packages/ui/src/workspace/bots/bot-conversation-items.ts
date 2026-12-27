@@ -1,0 +1,1074 @@
+import type { OrbState } from 'thinking-orbs';
+import { extractGatewayErrorDetails, parseNoticeBatch, parseSubagentNotice, toolKind, unwrapError, type BotMessageOrigin, type BotRun, type BotRunStep, type GatewayErrorDetails, type SessionLogBlock, type SessionLogMessage, type ToolCallBlock } from '@kortix/sdk';
+import type { KortixSendError } from '@kortix/sdk/react';
+import { fileTagBlocks, isBotHandoff, parseApprovalNotice, parseBotSender, parsePeerMessagePrompt, parseReminderPrompt, parseSessionAttachmentRef, removeSpans, reportFiles, stripReferenceBlocks, type ApprovalNotice } from '@kortix/shared';
+
+import { stripKortixSystemTags, withoutReviewMark } from '../../internal/lib/utils/kortix-system-tags';
+import { separateGenuiClosers, splitGenui } from '../../markdown/code/genui-fence';
+import { shownResults } from './bot-media';
+import { parseReplyContexts, serializeReplyContext, stripReplyContexts } from '../../session/thread/reply-context';
+
+/**
+ * The Bot chat as a conversation: what the person typed and what the Bot
+ * said, nothing else. The session behind it keeps every step; this view reads
+ * the same session log (`kortix.session/2`) and drops the work.
+ *
+ *   person  a prompt a person sent: its typed text (may be empty) and its
+ *           message `blocks`, which hold its files (attachment blocks and
+ *           `<file>` tags; the row draws them). In a shared Bot chat, `sender`
+ *           names who (the API's sender line, `parseBotSender`), null when unstamped
+ *   bot     the Bot's text between two results: one markdown block
+ *   result  the files, pages and links the Bot showed on purpose (`show`)
+ *   failed  a reply that ended in an error before it said anything
+ *   task    work the Bot handed to a background session (a `child` run):
+ *           its goal, its status and how long it has run (`withTasks`)
+ *   reminder a reminder that fired into the chat: its text, never drawn as
+ *           something the person typed (`reminderMessage`)
+ *   approval a decided connector approval: approved, denied, or what the
+ *           approved call did (`parseApprovalNotice`)
+ */
+export type ConversationItem =
+  | {
+      kind: 'person';
+      key: string;
+      text: string;
+      at: string;
+      sender: BotSender | null;
+      blocks?: readonly SessionLogBlock[];
+      /** The session that works on this message's thread: the bubble's actions open it. Absent: none yet. */
+      workSessionId?: string;
+      /** The message did not send: the typed send error, or null when the server gave up without one. */
+      unsent?: KortixSendError | null;
+      /** Why it did not send, in words, when the refusal has no typed error (the Agent's thread limit). */
+      unsentNote?: string;
+      /** The Kortix artifacts its text links to, as the URLs their cards open (`messageArtifactUrls`). */
+      artifacts?: readonly string[];
+      /** A threaded 1:1: the message it answers, when that one is not right above (`chatTimeline`). */
+      answers?: AnswersMessage;
+    }
+  | {
+      kind: 'bot';
+      key: string;
+      text: string;
+      at: string;
+      streaming: boolean;
+      /** A row of the stored DM (`bot-conversation-dm.ts`): `stored`, a post; `live`, the reply the turn writes until a post carries it. Absent: a session-log reply. */
+      post?: 'stored' | 'live';
+      /** The stored message behind the row, when its key is not that message's: it was drawn while it was written (`useBotChatDrafts`) and kept its place. */
+      messageId?: string;
+      /** The files a post carries: paths in the Bot's workspace, drawn as result cards. */
+      files?: readonly { path: string; kind: string }[];
+      /** The session that wrote the post: "View work" opens it. Absent: no such session. */
+      workSessionId?: string;
+      /** What the post came from, when not the message above it: drawn over its bubble. */
+      origin?: BotMessageOrigin;
+      /** The Kortix artifacts the post shows under its text, as the URLs their cards open (`messageArtifactUrls`). */
+      artifacts?: readonly string[];
+      /** A threaded 1:1: the message it answers, when that one is not right above (`chatTimeline`). */
+      answers?: AnswersMessage;
+    }
+  | { kind: 'result'; key: string; calls: ToolCallBlock[]; at: string }
+  | {
+      kind: 'failed';
+      key: string;
+      at: string;
+      /** The run's own error, when it gave one. */
+      error?: ReplyFailure;
+      /** The person message the failed reply answers (its `reply_to`), when the log names it. */
+      prompt?: string;
+    }
+  | { kind: 'task'; key: string; at: string; run: BotRun; report?: TaskReport; subagents?: number }
+  | { kind: 'reminder'; key: string; at: string; text: string; recurring: boolean }
+  | { kind: 'approval'; key: string; at: string; notice: ApprovalNotice }
+  /** A reminder the Bot set on this chat (`kortix board remind`): what it says then, and its id in the Scheduled list. */
+  | { kind: 'remind'; key: string; at: string; text: string; reminderId: string }
+  /**
+   * A platform notice in the chat (`BotMessage.source: 'notice'`): one quiet line, never a bubble. Centred across
+   * the column; `failure`: the notice is why a thread has no answer, so it stands where the answer would, on the
+   * Agent's side, behind the failure glyph.
+   */
+  | { kind: 'notice'; key: string; at: string; text: string; failure?: true }
+  /**
+   * A threaded 1:1: the ONE row of what the Agent works on now, however many
+   * things work (`chatTimeline` picks the one it describes). It shows what the
+   * worker does. `rootId`: the thread; null for a session the Agent started,
+   * which works on its own. `sessionId`: the thread's running worker; null
+   * before the chat lists it. `about`: the title of that session.
+   */
+  | {
+      kind: 'working';
+      key: string;
+      at: string;
+      rootId: string | null;
+      sessionId: string | null;
+      about?: string;
+      /** The thread's worker goes on after it answered: `about` is the ask it works on. No typing dots then. */
+      answered?: true;
+      /** The thread has no worker `START_GRACE_MS` after its last ask: the line says its start takes longer than usual. */
+      slowStart?: true;
+      /** No model works on the thread yet: it has no worker, or its worker's computer boots. */
+      starting?: true;
+      /** The plan of the session the Agent started (`BotRun.steps`), drawn under the line. Absent: it wrote none. */
+      steps?: readonly BotRunStep[];
+      /** The session the Agent started, when the line is about one (`about`): a click on the line can open it. */
+      workSessionId?: string;
+    };
+
+/** A step the person can picture, as the working row names it (`botPage.chat.step.<key>`). */
+export type WorkStep = keyof typeof WORK_STEPS;
+
+/** The SDK's English words for each step it reads from a session's log (`sessionLogActivityText`). */
+const WORK_STEPS = {
+  thinking: 'Thinking',
+  handoff: 'Handing off to an agent',
+  checkIn: 'Checking in with an agent',
+  newTask: 'Starting a new task',
+  progress: 'Updating progress',
+  taskList: 'Reviewing the task list',
+  planning: 'Planning',
+  readFiles: 'Reading files',
+  searchFiles: 'Searching files',
+  readPage: 'Reading a web page',
+  searchWeb: 'Searching the web',
+  searchImages: 'Searching for images',
+  makeImage: 'Creating an image',
+  makeVideo: 'Creating a video',
+  makeSlides: 'Creating a presentation',
+  share: 'Sharing the result',
+  change: 'Making changes',
+} as const;
+const WORK_STEP_OF = new Map<string, WorkStep>(Object.entries(WORK_STEPS).map(([step, words]) => [words, step as WorkStep]));
+
+/**
+ * The step an SDK activity line names, or null. The SDK also has filler for a
+ * turn whose log names no step ("Working on it...", "Figuring out what's
+ * next..."), and "Working on the computer" for any shell command: they say
+ * nothing about the work, so they are null and the row says it thinks. Pure.
+ */
+export function workStepOf(activity: string | null | undefined): WorkStep | null {
+  const words = (activity ?? '').replace(/(\.\.\.|…)$/, '').trim();
+  if (words.startsWith('Thinking about ')) return 'thinking';
+  return WORK_STEP_OF.get(words) ?? null;
+}
+
+/** The orb beside each step: it scans what the Agent reads, writes what it makes, links what it hands off. */
+const STEP_ORB: Record<WorkStep, OrbState> = {
+  // Not `working`: its first second is a lopsided scatter of dots that reads as broken.
+  thinking: 'solving',
+  handoff: 'connecting',
+  checkIn: 'connecting',
+  newTask: 'connecting',
+  progress: 'solving',
+  taskList: 'searching',
+  planning: 'solving',
+  readFiles: 'searching',
+  searchFiles: 'searching',
+  readPage: 'searching',
+  searchWeb: 'searching',
+  searchImages: 'searching',
+  makeImage: 'composing',
+  makeVideo: 'composing',
+  makeSlides: 'composing',
+  share: 'composing',
+  change: 'composing',
+};
+export const orbOf = (step: WorkStep | null | undefined): OrbState => STEP_ORB[step ?? 'thinking'];
+
+/** The message another one answers: its thread, and one plain line of its text. */
+export interface AnswersMessage {
+  rootId: string;
+  /** That message: a click on the line scrolls to it. */
+  messageId: string;
+  text: string;
+}
+
+/**
+ * What a finished task reported back (the platform's subagent notice in the
+ * chat): its short title, and the files it delivered in the Bot's drive
+ * folder (`/drives/…`), most useful first.
+ */
+export interface TaskReport {
+  title: string | null;
+  files: string[];
+  /** Ports of apps the task left running in its own box (`localhost:4174`, "port 4174"). */
+  ports: number[];
+}
+
+/** Who wrote a person message in a shared Bot chat: the API's sender line. */
+export type BotSender = { id: string; name: string };
+
+/** How the API answers a Bot inbox item into its session (`inboxAnswerText`, apps/api lib/bots/service.ts). */
+const INBOX_ANSWER_PREFIX = 'Inbox answer for ';
+
+/** Origins of a prompt the platform wrote, not the person (`SessionLogMessage.origin`). */
+const PLATFORM_ORIGINS = new Set<SessionLogMessage['origin']>(['subagent', 'notification']);
+
+/**
+ * The raw text of a person's prompt (its visible text blocks, joined), or
+ * null when the message is not the person's: a notice the platform delivered
+ * (a child-session report, a batch of them, a peer message), a Bot chat
+ * handoff brief, or harness context (`synthetic` text). The text may be empty:
+ * a prompt of files only.
+ */
+function personRaw(message: SessionLogMessage): string | null {
+  if (message.role !== 'user' || message.kind !== 'turn' || message.hidden_reason) return null;
+  if (message.origin && PLATFORM_ORIGINS.has(message.origin)) return null;
+  const raw = message.blocks.flatMap((block) => (block.type === 'text' && !block.synthetic ? [block.text] : [])).join('\n');
+  if (parseSubagentNotice(raw) || (parseNoticeBatch(raw)?.length ?? 0) > 0 || parsePeerMessagePrompt(raw)) return null;
+  if (isBotHandoff(raw.trimStart())) return null;
+  return raw;
+}
+
+/** A file part the runtime never received (pi's `undelivered_file` harness block). */
+const isUndeliveredFile = (block: SessionLogBlock) => block.type === 'harness' && block.kind === 'undelivered_file';
+
+/** Whether a prompt carries files: an attachment block, a harness file mention, or a `<file>` tag in its text. */
+function carriesFiles(message: SessionLogMessage, raw: string): boolean {
+  return (
+    message.blocks.some((block) => block.type === 'attachment' || (block.type === 'harness' && block.kind === 'file')) ||
+    fileTagBlocks(raw).length > 0
+  );
+}
+
+/**
+ * The text a person typed in a user message, or null when the message is not
+ * the person's (`personRaw`), holds no text (a prompt of files only), or is
+ * an inbox answer. `<kortix_system>` blocks are dropped. The sender line of a
+ * shared Bot chat stays on the text: `personMessage` splits it.
+ */
+export function personText(message: SessionLogMessage): string | null {
+  const raw = personRaw(message);
+  if (raw === null) return null;
+  const text = stripKortixSystemTags(raw).trim();
+  if (!text || isBotHandoff(text) || text.startsWith(INBOX_ANSWER_PREFIX)) return null;
+  return text;
+}
+
+/**
+ * A person message as the chat draws it: who sent it (null when unstamped),
+ * the text they typed without the sender line and without `<file>` tags, and
+ * whether it carries files. A prompt of files only has empty text and still
+ * draws. The API puts the sender line first on a prompt with text and last on
+ * a prompt of files only (so file indices never move), so it is read from the
+ * start once the file tags are out.
+ */
+export function personMessage(message: SessionLogMessage): { sender: BotSender | null; text: string; files: boolean } | null {
+  const raw = personRaw(message);
+  if (raw === null) return null;
+  const visible = stripKortixSystemTags(raw);
+  const { sender, body } = parseBotSender(removeSpans(visible, fileTagBlocks(visible)).trim());
+  const text = withoutReviewMark(body.trim());
+  const files = carriesFiles(message, visible);
+  if (isBotHandoff(text) || text.startsWith(INBOX_ANSWER_PREFIX)) return null;
+  if (!text && !files) return null;
+  return { sender, text, files };
+}
+
+/**
+ * A reminder that fired into the chat (the `[REMINDER …]` header the API
+ * writes, `parseReminderPrompt`): its text without the header, and whether it
+ * repeats. Null for any other message. A person's reminder fires as that
+ * person, so its sender line is read off first. Pure.
+ */
+export function reminderMessage(message: SessionLogMessage): { text: string; recurring: boolean } | null {
+  const raw = personRaw(message);
+  if (raw === null) return null;
+  const { body } = parseBotSender(stripKortixSystemTags(raw).trim());
+  const info = parseReminderPrompt(body.trim());
+  return info ? { text: info.prompt, recurring: info.recurring } : null;
+}
+
+/**
+ * Whether a bubble carries its sender's name: a person message from someone
+ * else, in a chat with more than one person. The viewer's own messages and
+ * unstamped ones never do. Pure.
+ */
+export function showSender(item: ConversationItem, viewerId: string | null | undefined, memberCount: number): boolean {
+  if (item.kind !== 'person' || !item.sender || memberCount <= 1) return false;
+  return item.sender.id !== viewerId;
+}
+
+/**
+ * A message time the UI can always format. Optimistic and streaming messages
+ * can carry an empty or unparsable time; those read as now.
+ */
+export function messageTime(...candidates: ReadonlyArray<string | number | null | undefined>): string {
+  for (const value of candidates) {
+    if (value === null || value === undefined || value === '') continue;
+    if (typeof value === 'string') {
+      if (Number.isFinite(Date.parse(value))) return value;
+      continue;
+    }
+    const ms = value < 1e12 ? value * 1000 : value;
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+  return new Date().toISOString();
+}
+
+const REMIND_COMMAND = /\bkortix\s+board\s+remind\b/;
+/** The `kortix board remind` options that take a value. */
+const REMIND_VALUE_FLAGS = new Set(['--in', '--at', '--every', '--cron', '--timezone', '--project', '--workspace', '--host']);
+
+/** The words of one shell command, quotes and backslashes read, up to its end (`;`, `|`, `&`, a redirect or a new line). Pure. */
+function shellWords(source: string): string[] {
+  const words: string[] = [];
+  let word: string | null = null;
+  let quote: string | null = null;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (ch === '\\' && quote === '"' && i + 1 < source.length) word = (word ?? '') + source[++i];
+      else word = (word ?? '') + ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      word ??= '';
+    } else if (ch === '\\' && i + 1 < source.length) word = (word ?? '') + source[++i];
+    else if (ch === '\n' || ';|&<>'.includes(ch)) break;
+    else if (/\s/.test(ch)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else word = (word ?? '') + ch;
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/**
+ * A reminder the Bot set on its chat: a finished shell call of
+ * `kortix board remind "<text>" --in …` whose answer names the new reminder
+ * ("Reminder set (<id>)", or the `--json` reminder). Its `text` is the
+ * command's text argument ('' when the command is not readable). Null for
+ * any other call: `remind ls`, `remind cancel`, a refused or paused one. Pure.
+ */
+export function reminderSet(block: ToolCallBlock): { id: string; text: string } | null {
+  if (block.status !== 'complete' || !block.result || block.result.is_error) return null;
+  const input = block.input as { command?: unknown } | string | null | undefined;
+  const command = typeof input === 'string' ? input : typeof input?.command === 'string' ? input.command : '';
+  const at = command.search(REMIND_COMMAND);
+  if (at < 0) return null;
+  const said = block.result.content.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+  let id = /Reminder set \(([^)\s]+)\)/.exec(said)?.[1];
+  let text = '';
+  if (!id) {
+    try {
+      const reminder = JSON.parse(said.trim()) as { id?: unknown; prompt?: unknown };
+      if (typeof reminder.id === 'string') id = reminder.id;
+      if (typeof reminder.prompt === 'string') text = reminder.prompt;
+    } catch {
+      // Not the --json answer: no reminder was set.
+    }
+  }
+  if (!id) return null;
+  const words = shellWords(command.slice(at).replace(REMIND_COMMAND, ''));
+  for (let i = 0; i < words.length && !text; i++) {
+    const word = words[i]!;
+    if (word === '--') text = words[i + 1] ?? '';
+    else if (REMIND_VALUE_FLAGS.has(word)) i++;
+    else if (!word.startsWith('--')) text = word;
+  }
+  return { id, text: text.replace(/\s+/g, ' ').trim() };
+}
+
+/** A finished turn shorter than this reads as one quick task: only its outcome shows. */
+export const QUICK_TURN_MS = 60_000;
+
+/**
+ * Where a quick task's outcome starts. A finished turn that ran under
+ * `QUICK_TURN_MS`, called a tool, and said something after its last tool
+ * call shows only what it said after that call: "I'll set a reminder"
+ * before the call is preamble. Longer turns keep their updates. Returns the
+ * first block index to show (0 = show everything).
+ */
+export function quickPreambleEnd(message: SessionLogMessage): number {
+  if (message.role !== 'assistant' || message.status === 'streaming') return 0;
+  const start = Date.parse(message.created_at);
+  const end = Date.parse(message.completed_at ?? '');
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end - start >= QUICK_TURN_MS) return 0;
+  const blocks = message.blocks;
+  const lastCall = blocks.findLastIndex((block) => block.type === 'tool_call' && toolKind(block.name) !== 'show');
+  if (lastCall < 0) return 0;
+  const saysAfter = blocks.some((block, i) => i > lastCall && block.type === 'text' && !block.synthetic && block.text.trim() !== '');
+  return saysAfter ? lastCall + 1 : 0;
+}
+
+/**
+ * The conversation a session log thread reads as. Hidden: tool calls and
+ * their results (a reminder the Bot set is one chip, `reminderSet`), reasoning, step and harness blocks, compactions, context and
+ * system messages, retracted or failed attempts, and every prompt
+ * `personText` refuses. Consecutive `show` calls of one message are one
+ * result. Pure.
+ */
+export function conversationItems(messages: readonly SessionLogMessage[]): ConversationItem[] {
+  const items: ConversationItem[] = [];
+  // The last person message is unanswered, and a model call for it failed (a hidden
+  // `failed_attempt`): if no reply follows, the chat says so instead of going quiet.
+  let unanswered = false;
+  let failedSince: SessionLogMessage | null = null;
+  for (const message of messages) {
+    if (message.role === 'assistant' && message.hidden_reason === 'failed_attempt' && unanswered) failedSince = message;
+    if (message.role === 'user') {
+      const reminder = reminderMessage(message);
+      if (reminder) {
+        // The Bot answers it like a person's message: a failed reply to it still says so.
+        unanswered = true;
+        failedSince = null;
+        items.push({ kind: 'reminder', key: message.message_id, at: messageTime(message.created_at), text: reminder.text, recurring: reminder.recurring });
+        continue;
+      }
+      const notice = parseApprovalNotice(personRaw(message));
+      if (notice) {
+        unanswered = true;
+        failedSince = null;
+        items.push({ kind: 'approval', key: message.message_id, at: messageTime(message.created_at), notice });
+        continue;
+      }
+      const person = personMessage(message);
+      if (person) {
+        unanswered = true;
+        failedSince = null;
+      }
+      if (person)
+        items.push({
+          kind: 'person',
+          key: message.message_id,
+          text: person.text,
+          at: messageTime(message.created_at),
+          sender: person.sender,
+          // A file the runtime never received draws nothing, but its block stays: Retry reads it.
+          ...(person.files || message.blocks.some(isUndeliveredFile) ? { blocks: message.blocks } : {}),
+        });
+      continue;
+    }
+    if (message.role !== 'assistant' || message.kind !== 'turn' || message.hidden_reason) continue;
+    const at = messageTime(message.completed_at, message.created_at);
+    const lastText = message.blocks.findLastIndex((block) => block.type === 'text');
+    const skipBefore = quickPreambleEnd(message);
+    let said = false;
+    let shown: ToolCallBlock[] | null = null;
+    // The text blocks of one message, until a result, read as one reply.
+    let reply: {
+      kind: 'bot';
+      key: string;
+      text: string;
+      at: string;
+      streaming: boolean;
+    } | null = null;
+    message.blocks.forEach((block, index) => {
+      const reminder = block.type === 'tool_call' ? reminderSet(block) : null;
+      if (block.type === 'tool_call' && reminder) {
+        // The chip stands where the call ran: above the line the Bot says after it.
+        items.push({ kind: 'remind', key: `${message.message_id}:${block.id}`, at: messageTime(block.started_at, message.created_at), text: reminder.text, reminderId: reminder.id });
+        shown = null;
+        reply = null;
+        return;
+      }
+      if (block.type === 'tool_call' && toolKind(block.name) === 'show' && block.status !== 'error') {
+        if (!shown) {
+          shown = [];
+          items.push({
+            kind: 'result',
+            key: `${message.message_id}:${block.id}`,
+            calls: shown,
+            at,
+          });
+        }
+        shown.push(block);
+        reply = null;
+        said = true;
+        return;
+      }
+      if (block.type !== 'text' || block.synthetic) return;
+      if (index < skipBefore) return;
+      const text = block.text.trim();
+      if (!text) return;
+      shown = null;
+      said = true;
+      const streaming = message.status === 'streaming' && index === lastText;
+      if (reply) {
+        reply.text = `${reply.text}\n\n${text}`;
+        reply.streaming = streaming;
+        return;
+      }
+      reply = {
+        kind: 'bot',
+        key: `${message.message_id}:${block.id}`,
+        text,
+        at,
+        streaming,
+      };
+      items.push(reply);
+    });
+    if (said) {
+      unanswered = false;
+      failedSince = null;
+    }
+    if (!said && message.status === 'error') items.push({ kind: 'failed', key: `${message.message_id}:failed`, at, ...failureOf(message), ...answers(message) });
+  }
+  if (unanswered && failedSince && items[items.length - 1]?.kind !== 'failed')
+    items.push({
+      kind: 'failed',
+      key: `${failedSince.message_id}:failed`,
+      at: messageTime(failedSince.completed_at, failedSince.created_at),
+      ...failureOf(failedSince),
+      ...answers(failedSince),
+    });
+  return items;
+}
+
+/** The person message an assistant message answers, as a failed item names it. */
+function answers(message: SessionLogMessage): { prompt?: string } {
+  return message.reply_to ? { prompt: message.reply_to } : {};
+}
+
+/** A quiet run of at least this long between two items starts a new time line (ms). */
+export const GROUP_GAP_MS = 5 * 60_000;
+
+/**
+ * Where a run sits. `person`: the viewer's own messages (and unstamped ones),
+ * on the right. `peer`: another person's messages in a shared chat, on the
+ * left with their name. `bot`: the Bot's replies, on the left.
+ */
+export type ConversationSide = 'person' | 'peer' | 'bot';
+
+export type ConversationRow =
+  | { type: 'time'; key: string; at: string }
+  | {
+      type: 'group';
+      key: string;
+      side: ConversationSide;
+      items: ConversationItem[];
+    };
+
+/**
+ * The side of one item for `viewerId`: a person message stamped with someone
+ * else's id is `peer`; the viewer's own, or any person message while the
+ * viewer is unknown, is `person`. An unstamped message (a `/` command is
+ * stored with no sender line) has no known author: in a `shared` chat it is
+ * `peer`, never the viewer's own, so it is not drawn or retried as theirs.
+ * Pure.
+ */
+export function sideOf(item: ConversationItem, viewerId?: string | null, shared = false): ConversationSide {
+  if (item.kind !== 'person') return 'bot';
+  if (!item.sender) return viewerId && shared ? 'peer' : 'person';
+  return viewerId && item.sender.id !== viewerId ? 'peer' : 'person';
+}
+
+const senderId = (item: ConversationItem | undefined) => (item?.kind === 'person' ? (item.sender?.id ?? null) : null);
+
+const dayOf = (iso: string) => new Date(messageTime(iso)).toDateString();
+
+/**
+ * The items as runs of one side (`sideOf` for `viewerId`), with a centred
+ * time line at the start, after a quiet run of `GROUP_GAP_MS` or more, and
+ * where the day changes. A run of one side is one group until another side
+ * speaks, another person speaks (a shared Bot chat), a reminder fires (it
+ * starts a group, and the Bot's answer joins it), or a time line splits it. Pure.
+ */
+export function conversationRows(items: readonly ConversationItem[], viewerId?: string | null, shared = false): ConversationRow[] {
+  const rows: ConversationRow[] = [];
+  let prev: ConversationItem | undefined;
+  for (const item of items) {
+    const gap = prev ? Date.parse(messageTime(item.at)) - Date.parse(messageTime(prev.at)) : 0;
+    if (!prev || gap >= GROUP_GAP_MS || dayOf(item.at) !== dayOf(prev.at)) {
+      rows.push({ type: 'time', key: `time:${item.key}`, at: item.at });
+    }
+    const side = sideOf(item, viewerId, shared);
+    const last = rows[rows.length - 1];
+    const lastItem = last?.type === 'group' ? last.items[last.items.length - 1] : undefined;
+    // A reminder that fired, or an approval's outcome, starts a run: the Bot's answer to it joins it, so the caption sits tight above that line.
+    // A notice stands alone: nothing joins it, and it joins nothing.
+    const joins = last?.type === 'group' && last.side === side && item.kind !== 'reminder' && item.kind !== 'approval' && item.kind !== 'notice' && lastItem?.kind !== 'notice';
+    if (joins && senderId(lastItem) === senderId(item)) last.items.push(item);
+    else rows.push({ type: 'group', key: item.key, side, items: [item] });
+    prev = item;
+  }
+  for (const row of rows) if (row.type === 'group' && row.side === 'bot') row.items = resultsLast(row.items);
+  return rows;
+}
+
+/**
+ * A Bot reply reads text first, then what it made: every result of the run
+ * (files and links it showed, wherever in the reply it showed them) joins one
+ * result at the end, under the first one's key. Pure.
+ */
+function resultsLast(items: ConversationItem[]): ConversationItem[] {
+  const results = items.filter((item): item is Extract<ConversationItem, { kind: 'result' }> => item.kind === 'result');
+  if (results.length === 0) return items;
+  const rest = items.filter((item) => item.kind !== 'result');
+  const merged: ConversationItem = {
+    kind: 'result',
+    key: results[0]!.key,
+    calls: results.flatMap((result) => result.calls),
+    at: results[results.length - 1]!.at,
+  };
+  return [...rest, merged];
+}
+
+/**
+ * The text the viewer sent last, or null: what "Try again" sends again. Only
+ * the last person message counts: when it is someone else's (`peer` for
+ * `viewerId`, a shared Bot chat), there is nothing for the viewer to retry,
+ * and an earlier message of the viewer's is not resent either. Pure.
+ */
+export function lastPersonText(items: readonly ConversationItem[], viewerId?: string | null, shared = false): string | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.kind === 'person') return sideOf(item, viewerId, shared) === 'person' ? item.text : null;
+  }
+  return null;
+}
+
+/** The session a Retry sends to: the prompt route accepts only an attachment reference saved in it. */
+export type RetryTarget = { projectId: string; sessionId: string };
+
+/** A file a Retry sends again: an attachment of the original message, by its stored reference. */
+export type RetryFile = { type: 'file'; mime: string; url: string; filename?: string };
+
+/**
+ * What Retry on a failed reply sends: the original message's text (its
+ * `<file>` tags kept) and its attachments. `label` and `blocks` are what its
+ * bubble draws: the original message's text and files.
+ */
+export interface RetryPrompt {
+  text: string;
+  files: RetryFile[];
+  label: string;
+  blocks?: readonly SessionLogBlock[];
+}
+
+/**
+ * What Retry on the failed reply `failedKey` sends, `'reattach'` when only a
+ * file of the prompt cannot be sent again (the person attaches it again), or
+ * null when Retry does not show. The prompt is the person message the reply names (`reply_to`);
+ * a reply that names none answers the nearest prompt above it (a person
+ * message or a reminder that fired), as the session log groups a turn. Null when: a later failed reply or a later
+ * person message follows (only the last failure retries), the named prompt is
+ * not in the chat, it is someone else's, or it never sent (`unsent`). Pure.
+ */
+export function failedTurnPrompt(items: readonly ConversationItem[], failedKey: string, target: RetryTarget, viewerId?: string | null, shared = false): RetryPrompt | 'reattach' | null {
+  const at = items.findIndex((item) => item.key === failedKey);
+  const failed = items[at];
+  if (!failed || failed.kind !== 'failed') return null;
+  if (items.slice(at + 1).some((item) => item.kind === 'person' || item.kind === 'failed')) return null;
+  let prompt: ConversationItem | undefined;
+  if (failed.prompt) prompt = items.slice(0, at).find((item) => item.kind === 'person' && item.key === failed.prompt);
+  // The nearest prompt above: a failed answer to a reminder or an approval's outcome retries nothing the person sent.
+  else prompt = items.slice(0, at).findLast((item) => item.kind === 'person' || item.kind === 'reminder' || item.kind === 'approval');
+  if (!prompt || prompt.kind !== 'person' || sideOf(prompt, viewerId, shared) !== 'person' || prompt.unsent !== undefined) return null;
+  return retryParts(prompt, target);
+}
+
+/**
+ * A person message as it can be sent again: the text it carried without the
+ * sender line (the API stamps a new one) and `<kortix_system>` blocks, with
+ * its `<file>` tags, and each attachment by its stored reference. `'reattach'`
+ * when a file has no reference to send again: an attachment with no reference the
+ * prompt route accepts (`parseSessionAttachmentRef`, saved in `target`; a
+ * `blob:` preview cannot be sent), a file the runtime never received
+ * (`undelivered_file`), or a harness file mention. Null when nothing is left
+ * to send. Pure.
+ */
+function retryParts(item: Extract<ConversationItem, { kind: 'person' }>, target: RetryTarget): RetryPrompt | 'reattach' | null {
+  if (!item.blocks) return { text: item.text, files: [], label: item.text };
+  const files: RetryFile[] = [];
+  for (const block of item.blocks) {
+    if ((block.type === 'harness' && block.kind === 'file') || isUndeliveredFile(block)) return 'reattach';
+    if (block.type !== 'attachment') continue;
+    const url = [block.ref, block.url].find((ref) => savedIn(ref, target));
+    if (!url || !block.mime?.trim()) return 'reattach';
+    files.push({ type: 'file', mime: block.mime, url, ...(block.name ? { filename: block.name } : {}) });
+  }
+  const raw = item.blocks.flatMap((block) => (block.type === 'text' && !block.synthetic ? [block.text] : [])).join('\n');
+  const text = stripKortixSystemTags(raw).replace(SENDER_TAGS, '').trim();
+  if (!text && files.length === 0) return null;
+  return { text, files, label: item.text, blocks: item.blocks };
+}
+
+/** A reference the prompt route accepts for `target`: the shared parser, and the same session. */
+function savedIn(ref: string | undefined, target: RetryTarget): boolean {
+  const scope = parseSessionAttachmentRef(ref);
+  return !!scope && scope.projectId === target.projectId && scope.sessionId === target.sessionId;
+}
+
+/** Every sender line in a prompt's text: first on a prompt with text, last on a prompt of files only. */
+const SENDER_TAGS = /<kortix_sender\b[^>]*\/>\n?/g;
+
+/** An inbox row's ids: the send's own name, the ids it went under, and the prompt's own id (the stored DM row's, `SessionPrompt`). */
+type InboxIds = { client_message_id: string; message_id: string; wire_message_id?: string | null; prompt_id?: string | null };
+/** A delivered row's ids (`SessionSentPrompt`): the log's id, the id it was sent under, the send's own name, and the prompt's id. */
+type SentIds = { message_id: string; wire_message_id?: string | null; client_message_id?: string | null; prompt_id?: string | null };
+/** A recent send's id pairing (`useSessionPrompts().paired`): the send's own name, the log's id, the id it was sent under. */
+type PairIds = { client_message_id: string; message_id: string; wire_message_id?: string | null };
+
+/**
+ * Every id each send has gone under, by its `clientMessageId`. Each send of
+ * this view names its own wire id from the start (`sends`), so a send first
+ * seen as delivered, or already in the log, still matches. The inbox row
+ * names the wire id, and the id the log holds it under once the server places
+ * it. A `sent` row pairs the send's `client_message_id` with the log's id
+ * until the log holds it. A `paired` row keeps that pairing for a grace after
+ * the log holds it, so a send first seen after the journal under a re-minted
+ * id still matches; it pairs only a send this view knows, never another
+ * person's. An older API sends no client id: a `sent` row then pairs by the
+ * wire id. A row's `prompt_id` joins its send's ids too: the stored DM keeps
+ * a prompt under it. The pairs are kept: they outlive the rows. Returns `known` itself
+ * when nothing is new. Pure.
+ */
+export function learnSendIds(
+  known: ReadonlyMap<string, ReadonlySet<string>>,
+  prompts: readonly InboxIds[],
+  sent: readonly SentIds[],
+  sends: readonly { id: string; wire: string }[] = [],
+  paired: readonly PairIds[] = [],
+): ReadonlyMap<string, ReadonlySet<string>> {
+  let next: Map<string, Set<string>> | null = null;
+  const add = (client: string, ids: readonly (string | null | undefined)[]) => {
+    const have = (next ?? known).get(client);
+    const fresh = ids.filter((id): id is string => !!id && !have?.has(id));
+    if (fresh.length === 0) return;
+    next ??= new Map([...known].map(([key, value]) => [key, new Set(value)]));
+    next.set(client, new Set([...(have ?? []), ...fresh]));
+  };
+  for (const send of sends) add(send.id, [send.wire]);
+  for (const p of prompts) if (p.client_message_id) add(p.client_message_id, [p.message_id, p.wire_message_id, p.prompt_id]);
+  for (const s of sent) {
+    if (s.client_message_id) add(s.client_message_id, [s.message_id, s.wire_message_id, s.prompt_id]);
+    for (const [client, ids] of next ?? known)
+      if (ids.has(s.message_id) || (s.wire_message_id && ids.has(s.wire_message_id))) add(client, [s.message_id, s.wire_message_id, s.prompt_id]);
+  }
+  for (const p of paired) if ((next ?? known).has(p.client_message_id)) add(p.client_message_id, [p.message_id, p.wire_message_id]);
+  return next ?? known;
+}
+
+// ── Replies ─────────────────────────────────────────────────────────────────
+//
+// A reply carries the message it answers as a leading `<reply_context>` block,
+// the wire format the session page's Reply writes (`reply-context.ts`):
+//
+//   <reply_context>the replied message, plain text</reply_context>
+//   the person's own text
+//
+// One format for both surfaces: the session page ("View work") draws a Bot
+// chat reply as a quote, and the model reads the block as the message it
+// answers. The quote is an excerpt, at most `REPLY_EXCERPT_MAX` characters.
+
+/** The longest quote a reply carries (characters); a longer message is cut and ends in "…". */
+export const REPLY_EXCERPT_MAX = 400;
+
+/** A piece of a post: its words, or one ```openui block as its whole fence. */
+export interface PostPart {
+  kind: 'words' | 'block';
+  text: string;
+}
+
+/**
+ * A post cut where its ```openui blocks stand, in order: a block is drawn on
+ * the page, between the bubbles that hold the words. A post without one is one
+ * part. Pure.
+ */
+export function postParts(text: string): PostPart[] {
+  if (!text.trim()) return [];
+  if (!/openui/i.test(text)) return [{ kind: 'words', text }];
+  const parts: PostPart[] = [];
+  for (const segment of splitGenui(separateGenuiClosers(text))) {
+    if (segment.kind === 'markdown') {
+      if (segment.text.trim()) parts.push({ kind: 'words', text: segment.text.trim() });
+      continue;
+    }
+    const fence = '`'.repeat([...segment.code.matchAll(/`+/g)].reduce((longest, run) => Math.max(longest, run[0].length + 1), 3));
+    parts.push({ kind: 'block', text: `${fence}openui${segment.version === 1 ? '' : `-v${segment.version}`}\n${segment.code}${segment.closed ? `\n${fence}` : ''}` });
+  }
+  return parts;
+}
+
+/** A post's words, without its ```openui blocks: a quote or a title of it never shows their source. Pure. */
+export function postWords(text: string): string {
+  return postParts(text)
+    .filter((part) => part.kind === 'words')
+    .map((part) => part.text)
+    .join('\n\n');
+}
+
+/**
+ * The quote a reply carries for `text` (plain text, markdown already
+ * stripped): trimmed, blank-line runs collapsed, and cut to `max` characters
+ * with "…" at the end. Pure.
+ */
+export function replyExcerpt(text: string, max = REPLY_EXCERPT_MAX): string {
+  const plain = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  // By code point, so a cut never splits an emoji.
+  const chars = Array.from(plain);
+  if (chars.length <= max) return plain;
+  return `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+}
+
+/** `text` as a reply to `quote`: the quote's excerpt as a leading `<reply_context>` line. Pure. */
+export function withReply(quote: string, text: string): string {
+  const excerpt = replyExcerpt(quote);
+  if (!excerpt) return text;
+  return text ? `${serializeReplyContext(excerpt)}\n${text}` : serializeReplyContext(excerpt);
+}
+
+/**
+ * A person message split into the message it replies to and the person's own
+ * text. No `<reply_context>` block: `quote` is null and `text` is unchanged.
+ * More than one block (a message sent from the session page) reads as one
+ * quote, the blocks in order. The reference blocks of `@` mentions are for the
+ * agent, so the text leaves them out (`stripReferenceBlocks`). Pure.
+ */
+export function parseReply(text: string): { quote: string | null; text: string } {
+  const { quotes } = parseReplyContexts(text);
+  if (quotes.length === 0) return { quote: null, text: stripReferenceBlocks(text) };
+  const quote = quotes.filter(Boolean).join('\n');
+  return { quote: quote || null, text: stripReferenceBlocks(stripReplyContexts(text)) };
+}
+
+/**
+ * The corners of one bubble in a run from the same side: the run's outer
+ * corners are round (`rounded-2xl`), the joins between bubbles small
+ * (`rounded-md`). A bubble on its own is round all over. `edge`: a threaded
+ * 1:1 joins only the side the speaker is on (`start`: the Agent's left edge,
+ * `end`: the person's right edge), so bubbles of different widths keep their
+ * free side round. Pure.
+ */
+export function bubbleCorners(index: number, count: number, edge: 'start' | 'end'): string {
+  if (count <= 1) return 'rounded-2xl';
+  const first = index === 0;
+  const last = index === count - 1;
+  if (edge === 'start') return first ? 'rounded-2xl rounded-bl-md' : last ? 'rounded-2xl rounded-tl-md' : 'rounded-2xl rounded-l-md';
+  return first ? 'rounded-2xl rounded-br-md' : last ? 'rounded-2xl rounded-tr-md' : 'rounded-2xl rounded-r-md';
+}
+
+/** The kinds a Bot run draws as chips and captions, not bubbles or cards: they end a run of joined corners. */
+const UNJOINED_KINDS: ReadonlySet<ConversationItem['kind']> = new Set(['task', 'reminder', 'approval', 'remind', 'notice', 'working']);
+
+/**
+ * The parts an item stacks in a run, in order: a post's bubbles, each card
+ * under it (artifacts, then files), and the blocks between them; what the
+ * Agent showed: one card each, under one for the calls with nothing to open. `false`: a
+ * block, drawn on the page, which no bubble joins.
+ */
+function stackedParts(item: ConversationItem): boolean[] {
+  if (item.kind === 'result') {
+    const shown = shownResults(item.calls, item.at).length;
+    const inline = shown === 0 || item.calls.some((call) => shownResults([call], item.at).length === 0);
+    return Array.from({ length: shown + (inline ? 1 : 0) }, () => true);
+  }
+  if (item.kind !== 'bot') return UNJOINED_KINDS.has(item.kind) ? [] : [true];
+  const cards = (item.artifacts?.length ?? 0) + new Set(item.files?.map((file) => file.path)).size;
+  return [...postParts(item.text).map((part) => part.kind === 'words'), ...Array.from({ length: cards }, () => true)];
+}
+
+/** The origin opens something, so it is drawn as a button: a reminder and a channel are a plain line. Pure. */
+export function originIsButton(origin: { kind: string; id: string | null }): boolean {
+  return origin.kind === 'trigger' || ((origin.kind === 'task' || origin.kind === 'change_request') && !!origin.id);
+}
+
+/**
+ * The corners of every part of one run (`bubbleCorners` on
+ * `edge`): the text bubbles and the cards under them join as one stack. An
+ * item that names what it answers or came from (a line above its bubble) starts a new
+ * stack, whose first part is the origin's button where it has one
+ * (`originIsButton`). A new stack also starts at what follows a chip, a caption or a drawn block (which
+ * has no corners: ''). One list per item. Pure.
+ */
+export function runPartCorners(items: readonly ConversationItem[], edge: 'start' | 'end'): string[][] {
+  const stacks: number[] = [];
+  let open = false;
+  const places = items.map((item) => {
+    const parts = stackedParts(item);
+    if (parts.length === 0 || ((item.kind === 'bot' || item.kind === 'person') && item.answers) || (item.kind === 'bot' && item.origin)) open = false;
+    const place = parts.map((joins, index) => {
+      if (!joins) {
+        open = false;
+        return null;
+      }
+      // The origin's button is the stack's first part: the bubble under it joins it.
+      if (!open) stacks.push(index === 0 && item.kind === 'bot' && item.origin && originIsButton(item.origin) ? 1 : 0);
+      open = true;
+      const stack = stacks.length - 1;
+      return { stack, at: stacks[stack]!++ };
+    });
+    // A message that did not send carries a line under its bubble.
+    if (item.kind === 'person' && item.unsent !== undefined) open = false;
+    return place;
+  });
+  return places.map((place) => place.map((part) => (part ? bubbleCorners(part.at, stacks[part.stack]!, edge) : '')));
+}
+
+/** `items` of one run with each origin named once: a post from the same origin as the one above it needs no second button. Pure. */
+export function originsOnce(items: readonly ConversationItem[]): ConversationItem[] {
+  const originOf = (item: ConversationItem | undefined) => (item?.kind === 'bot' && item.origin ? `${item.origin.kind}:${item.origin.id ?? item.origin.label ?? ''}` : null);
+  return items.map((item, index) => (item.kind === 'bot' && item.origin && originOf(item) === originOf(items[index - 1]) ? { ...item, origin: undefined } : item));
+}
+
+// ── Tasks ───────────────────────────────────────────────────────────────────
+//
+// Real work goes to a background session (a `child` run). The Bot's own turn
+// ends when it hands the work off, so without these the chat goes quiet while
+// the work runs. A task joins the chat in the reply that started it, above the
+// line that reply ends with.
+
+/** A run's time is the API's, a reply's can be the box's: a line this much older than the run still follows it. */
+const TASK_CLOCK_SLACK_MS = 2_000;
+
+/**
+ * `items` with a task for each `child` run started from `sessionId` (or from
+ * any session of a set: a DM spans the chat's sessions), oldest
+ * first: each goes before the first person message sent after the run started
+ * (the end of the Bot's reply to the request), or last, and then above the
+ * line the Bot wrote after it started the run. Pure.
+ */
+export function withTasks(
+  items: readonly ConversationItem[],
+  runs: readonly BotRun[],
+  sessionId: string | ReadonlySet<string>,
+  reports: ReadonlyMap<string, TaskReport> = new Map(),
+): ConversationItem[] {
+  const from = (parent: string | null) => (typeof sessionId === 'string' ? parent === sessionId : parent !== null && sessionId.has(parent));
+  const tasks = runs
+    .filter((run) => run.trigger === 'child' && from(run.parent_session_id))
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  if (tasks.length === 0) return [...items];
+  const out = [...items];
+  for (const run of tasks) {
+    const started = Date.parse(run.created_at);
+    const before = out.findIndex((item) => item.kind === 'person' && Date.parse(messageTime(item.at)) > started);
+    const report = reports.get(run.session_id);
+    // Sessions the task started itself show on its step in progress, never as tasks of their own.
+    const subagents = runs.filter((other) => other.parent_session_id === run.session_id && other.status === 'running').length;
+    const task: ConversationItem = { kind: 'task', key: `task:${run.run_id}`, at: run.created_at, run, ...(report ? { report } : {}), ...(subagents ? { subagents } : {}) };
+    let at = before < 0 ? out.length : before;
+    // The chip stands above every line the Bot said after it started the task, as the turn ran:
+    // its own outcome, and the chips and outcomes of the tasks that followed.
+    for (let prev = out[at - 1]; prev && (prev.kind === 'bot' || prev.kind === 'task' || prev.kind === 'result' || prev.kind === 'failed'); prev = out[at - 1]) {
+      const time = Date.parse(prev.kind === 'task' ? prev.at : messageTime(prev.at));
+      // A chip's time is the API's, like the run's: an earlier or same-time chip stays above. A line's can be the box's: it takes the slack.
+      if (prev.kind === 'task' ? !(time > started) : !(time >= started - TASK_CLOCK_SLACK_MS)) break;
+      at -= 1;
+    }
+    out.splice(at, 0, task);
+  }
+  return out;
+}
+
+/**
+ * A task's goal as a short title: the brief's first sentence (its first line,
+ * up to the first ". "), without a leading "Task:" or "Goal:" label and
+ * without a trailing "requested by <name>". Pure.
+ */
+export function taskTitle(brief: string): string {
+  const first = brief.trim().split('\n')[0]!.trim();
+  const unlabelled = first.replace(/^(?:task|goal)\s*:\s*/i, '');
+  const line = unlabelled ? unlabelled.charAt(0).toUpperCase() + unlabelled.slice(1) : first;
+  const sentence = line.split(/(?<=[.!?])\s/)[0]!.trim();
+  return sentence.replace(/\s+(?:as\s+)?requested by [^.!?]+([.!?]?)$/i, '$1').replace(/[.]$/, '') || line;
+}
+
+/** `/drives/…` file paths in a report, each once, a page or document first (`@kortix/shared`, shared with the API). */
+export { reportFiles };
+
+/** The box daemon's port: never an app the task built. */
+const DAEMON_PORT = 8000;
+
+/**
+ * Ports of apps a report says are running, each once, in the order named:
+ * `localhost:4174`, `127.0.0.1:4174`, "on port 4174". Pure.
+ */
+export function reportPorts(text: string): number[] {
+  const found = new Set<number>();
+  for (const match of text.matchAll(/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(\d{2,5})\b|\bport\s+(\d{2,5})\b/gi)) {
+    const port = Number(match[1] ?? match[2]);
+    if (port >= 1024 && port <= 65535 && port !== DAEMON_PORT) found.add(port);
+  }
+  return [...found];
+}
+
+/**
+ * The finished tasks' reports in a chat log, by the task's session id: the
+ * subagent notices the platform posts when a background session ends (one
+ * notice, or a batch of them). Pure.
+ */
+export function taskReports(messages: readonly SessionLogMessage[]): Map<string, TaskReport> {
+  const reports = new Map<string, TaskReport>();
+  for (const message of messages) {
+    if (message.role !== 'user') continue;
+    const raw = message.blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+    const batch = (parseNoticeBatch(raw) ?? []).flatMap((item) => (item.kind === 'peer_idle' ? [] : [item.notice]));
+    const notices = batch.length > 0 ? batch : [parseSubagentNotice(raw)].filter((notice) => notice !== null);
+    for (const notice of notices) {
+      const result = notice.result ?? '';
+      reports.set(notice.sessionId, { title: notice.title ?? null, files: reportFiles(result), ports: reportPorts(result) });
+    }
+  }
+  return reports;
+}
+
+/**
+ * Why a reply failed, as the session page's error row reads it
+ * (`TurnErrorDisplay`): the gateway's sentence, its structured fields and
+ * the technical text behind them.
+ */
+export interface ReplyFailure {
+  /** The gateway's sentence, else the error's own text. */
+  text: string;
+  /** The daemon's classification (`TurnErrorCode`), when it gave one. */
+  code?: string;
+  details?: GatewayErrorDetails;
+  /** The technical text behind `text`, when it says more. */
+  raw?: string;
+  /** Sending again can work (`failureIsTransient`). */
+  transient: boolean;
+}
+
+/** The failed item's error. An aborted turn, or one with no error text, gives none. */
+function failureOf(message: SessionLogMessage): { error?: ReplyFailure } {
+  const raw = message.error?.message?.trim();
+  const code = message.error?.code;
+  if (!raw || /abort/i.test(code ?? '')) return {};
+  const details = extractGatewayErrorDetails(raw);
+  const text = details?.message || unwrapError(raw);
+  return {
+    error: {
+      text,
+      ...(code ? { code } : {}),
+      ...(details ? { details } : {}),
+      ...(raw !== text ? { raw } : {}),
+      transient: failureIsTransient({ code, details, text }),
+    },
+  };
+}
+
+/** Daemon codes a second try cannot get past: the person fixes a key, credits, a plan or the message. */
+const LASTING_CODES = new Set(['auth', 'credits', 'context_length', 'output_length']);
+/** The Kortix credit and plan sentences (`TurnErrorDisplay` shows them as a top-up or an upgrade card). */
+const LASTING_TEXT = /credit|free usage|subscri|budget|billing/i;
+
+/**
+ * A failure that sending again can get past: a rate limit, a timeout, an
+ * upstream 5xx or a dropped connection. Not a missing or refused provider key,
+ * no credits, a plan limit or a message too long: Retry fails the same way
+ * there, and the error row carries the fix. Pure.
+ */
+export function failureIsTransient({ code, details, text }: { code?: string; details?: Pick<GatewayErrorDetails, 'code' | 'upstreamStatus'>; text: string }): boolean {
+  if (code && LASTING_CODES.has(code)) return false;
+  // Every provider code is a setup the person fixes, except a pool cooling down, which clears by itself.
+  if (details?.code?.startsWith('provider_') && details.code !== 'provider_pool_rate_limited') return false;
+  const status = details?.upstreamStatus;
+  if (status !== undefined && status !== 408 && status !== 429 && status < 500) return false;
+  return !LASTING_TEXT.test(text);
+}
+
+/** A send the server refused or never got, as `failureIsTransient` reads it: billing and a missing connector last. Pure. */
+export function sendFailureIsTransient(error: Pick<KortixSendError, 'kind' | 'message' | 'gateway'>): boolean {
+  if (error.kind === 'billing' || error.kind === 'connector') return false;
+  return failureIsTransient({ details: error.gateway, text: error.message });
+}
+

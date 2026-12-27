@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { slackAgentPersona } from './persona';
-import { and, asc, eq, isNull, lt } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt, sql } from 'drizzle-orm';
 import { chatEventDedup, chatTurnStreams, projectSessions } from '@kortix/db';
 import { db } from '../../shared/db';
 import { registerSessionFailureNotifier } from '../../shared/session-failure-notifier';
@@ -9,19 +9,25 @@ import { sessionWebUrl, slackChannelIsDm } from './util';
 import { markdownToMrkdwn, mrkdwnToRichTextElements, slackMentionsAsText, unlabelledMentionIds } from './mrkdwn';
 import { slackUserNames } from './labels';
 import { loadSlackTokenForProject } from '../install-store';
+import { logger } from '../../lib/logger';
 import type { SlackPersona } from '../slack-api';
 import {
   addReaction,
   joinChannel,
-  postBlocks,
+  postBlocksResult,
   postMessage,
   removeReaction,
   setAssistantStatus,
   startStream,
   stopStream,
+  threadMessages,
   updateBlocks,
+  updateBlocksResult,
+  type SlackThreadMessage,
   type StreamTaskChunk,
 } from '../slack-api';
+import { SLACK_LIMITS, renderAnswerBlocks, type SlackBlock } from './answer-blocks';
+import { fallbackTextFromBlocks, isSlackBlockRejection, plainTextOfBlocks, sanitizeAgentBlocks } from './agent-blocks';
 import { STREAM_TTL_MS, WORKING_EMOJI } from './app';
 import { claimExpiringKey } from './dedup';
 import { SLACK_STOP_ACTION, SLACK_SWITCH_AGENT_ACTION } from './stop-action';
@@ -41,6 +47,7 @@ export function rowToHandle(row: typeof chatTurnStreams.$inferSelect, token: str
     sessionId: row.sessionId,
     teamId: row.teamId,
     originatingEvent: row.originatingEvent as SlackEvent,
+    promptKey: (row.originatingEvent as { promptKey?: string } | null)?.promptKey,
   };
 }
 
@@ -98,7 +105,7 @@ export async function saveTurn(handle: LiveTurn): Promise<void> {
     messageTs: handle.ts || null,
     finalized: handle.finalized,
     steps: handle.steps,
-    originatingEvent: handle.originatingEvent as unknown,
+    originatingEvent: { ...handle.originatingEvent, promptKey: handle.promptKey } as unknown,
     expiresAt: new Date(handle.expiry),
     updatedAt: new Date(),
   };
@@ -108,9 +115,21 @@ export async function saveTurn(handle: LiveTurn): Promise<void> {
     .onConflictDoUpdate({ target: chatTurnStreams.sessionId, set: values as Partial<typeof chatTurnStreams.$inferInsert> });
 }
 
-export async function deleteTurn(sessionId: string): Promise<void> {
+/** Match the exact Slack plan, not just its session, across an async finalization. */
+function turnRow(sessionId: string, turn?: LiveTurn) {
+  return and(
+    eq(chatTurnStreams.sessionId, sessionId),
+    turn && eq(chatTurnStreams.channel, turn.channel),
+    turn && eq(chatTurnStreams.triggerTs, turn.triggerTs),
+    turn && (turn.promptKey
+      ? sql`${chatTurnStreams.originatingEvent}->>'promptKey' = ${turn.promptKey}`
+      : sql`${chatTurnStreams.originatingEvent}->>'promptKey' IS NULL`),
+  );
+}
+
+export async function deleteTurn(sessionId: string, turn?: LiveTurn): Promise<void> {
   if (!sessionId) return;
-  await db.delete(chatTurnStreams).where(eq(chatTurnStreams.sessionId, sessionId));
+  await db.delete(chatTurnStreams).where(turnRow(sessionId, turn));
 }
 
 /**
@@ -118,11 +137,11 @@ export async function deleteTurn(sessionId: string): Promise<void> {
  * `slack send` answer relay, a late `session.idle`/`session.error` relay, and the
  * stale-turn GC sweep can all race. Returns true to the winner.
  */
-export async function claimFinalize(sessionId: string): Promise<boolean> {
+export async function claimFinalize(sessionId: string, turn?: LiveTurn): Promise<boolean> {
   const rows = await db
     .update(chatTurnStreams)
     .set({ finalized: true, updatedAt: new Date() })
-    .where(and(eq(chatTurnStreams.sessionId, sessionId), eq(chatTurnStreams.finalized, false)))
+    .where(and(turnRow(sessionId, turn), eq(chatTurnStreams.finalized, false)))
     .returning({ sessionId: chatTurnStreams.sessionId });
   return rows.length > 0;
 }
@@ -168,7 +187,7 @@ export async function sweepStaleSlackTurns(): Promise<void> {
           .where(and(eq(chatTurnStreams.sessionId, row.sessionId), eq(chatTurnStreams.finalized, false)));
         continue;
       }
-      if (!(await claimFinalize(row.sessionId))) continue;
+      if (!(await claimFinalize(row.sessionId, rowToHandle(row, '')))) continue;
       const token = await loadSlackTokenForProject(row.projectId);
       if (token) {
         // Last-resort close: the runtime holds no turn, yet no end relay reached
@@ -186,7 +205,7 @@ export async function sweepStaleSlackTurns(): Promise<void> {
           sessionId: row.sessionId,
         });
       }
-      await deleteTurn(row.sessionId);
+      await deleteTurn(row.sessionId, rowToHandle(row, ''));
       await abortDeadRuntimeTurn(row.sessionId);
     }
   } finally {
@@ -357,31 +376,45 @@ export function buildSlackTurnEnv(teamId: string, event: SlackEvent): Record<str
 export async function finalizeTurn(
   handle: LiveTurn,
   opts: {
+    /** The agent's answer as it wrote it: raw Markdown, rendered here. */
     answer?: string;
+    /** Platform failure copy, already mrkdwn: rendered as sections. */
     error?: string;
+    /** Block Kit. With `error` (and no `answer`) they are the platform's own
+     *  (the agent picker) and pass through, so their action_ids keep their
+     *  handlers; otherwise they are the agent's (`slack send --blocks`) and
+     *  are sanitized. */
     blocks?: unknown[];
     title?: string;
     /** The step in flight neither finished nor failed — e.g. the turn ended by
      *  ASKING. `complete` would claim work that never happened. */
     unfinished?: boolean;
+    /** False: the plan closes without the buttons (the reply below carries them). */
+    controls?: boolean;
   },
-): Promise<void> {
-  if (handle.finalized) return;
+): Promise<boolean> {
+  // True when the reply reached the thread, or there was none to post.
+  if (handle.finalized) return false;
   handle.finalized = true;
   const hasContent = Boolean(opts.answer || opts.error || (opts.blocks && opts.blocks.length > 0));
-  const rawBody = opts.answer ?? opts.error ?? '';
-  const truncated = rawBody.length > MAX_BODY;
-  const body = rawBody.slice(0, MAX_BODY);
+  const content: AnswerContent =
+    opts.answer || !opts.error
+      ? { markdown: opts.answer ?? '', blocks: opts.blocks }
+      : { mrkdwn: opts.error, platformBlocks: opts.blocks };
   const ev = handle.originatingEvent;
   const threadRoot = ev.thread_ts ?? ev.ts ?? handle.triggerTs;
+  const hasPlan = Boolean(handle.ts && handle.steps.length > 0);
 
   // Did the content actually reach the thread? We gate the ✅ on this so we never
-  // imply a reply that was rejected, and we fall back to a plain post when a
-  // block render fails — a long answer dropped into one Block Kit section can be
-  // rejected (sections cap at 3000 chars), and that must not silently vanish.
+  // imply a reply that was rejected, and we fall back to a plain post when every
+  // block render fails, so a rejected answer never silently vanishes.
   let rendered = false;
+  // The post that carries the controls once this lands; the older posts lose theirs.
+  let controlsTs: string | null = null;
   // The session's agent is the author of anything posted fresh below.
   const persona = await slackAgentPersona(handle).catch(() => null);
+  const footer = opts.controls === false ? [] : answerFooter(handle, persona);
+  const answer = prepareAnswer(content, (hasPlan ? 1 : 0) + footer.length, handle.sessionId);
 
   // Render the result — BEST-EFFORT. The row is already claimed-finalized by the
   // time we get here, so a Slack API hiccup while rendering must not throw: that
@@ -389,48 +422,46 @@ export async function finalizeTurn(
   // since the GC only sweeps UN-finalized rows. We log and fall through to always
   // clear the ⏳ below.
   try {
-    if (handle.ts && handle.steps.length > 0) {
+    if (hasPlan) {
       // A plan message exists — close out the last in-progress step and render the
-      // final plan (+ answer/error) into it via chat.update.
+      // final plan (+ answer/error) into it via chat.update. chat.update is
+      // idempotent, so every rung of the ladder is tried until one lands.
       const last = handle.steps[handle.steps.length - 1];
       if (last && last.status === 'in_progress') last.status = opts.unfinished ? 'pending' : opts.error ? 'error' : 'complete';
-      rendered = await updateBlocks(
-        handle.token,
-        handle.channel,
-        handle.ts,
-        planTitleFor(opts),
-        buildFinalPlanBlocks(handle, body, opts, truncated, persona),
+      const plan = { type: 'plan', title: planTitleFor(opts), tasks: buildPlanTasks(handle.steps) };
+      const rungs = answer.rungs.length > 0 ? answer.rungs : [{ name: 'sections' as const, blocks: [] }];
+      // The message's `text` is what notifications and screen readers show:
+      // the answer itself, not only the plan's title.
+      const text = opts.answer && answer.text ? answer.text : planTitleFor(opts);
+      // Only a refusal of the payload makes a simpler body worth trying; a
+      // timeout may have landed the richer one, which a lower rung would replace.
+      const posted = await postAnswerRungs(handle.sessionId, { ...answer, rungs }, footer, (blocks) =>
+        updateBlocksResult(handle.token, handle.channel, handle.ts, text, [plan, ...blocks]),
       );
-    } else if (hasContent) {
+      rendered = posted.ok;
+      if (rendered && footer.length > 0) controlsTs = handle.ts;
+    } else if (hasContent && ((opts.blocks && opts.blocks.length > 0) || (handle.projectId && handle.sessionId))) {
       // The agent posted no `slack step` (no plan message) but we have a reply or
-      // an error to surface — post it fresh in-thread.
-      if (opts.blocks && opts.blocks.length > 0) {
-        const ts = await postBlocks(handle.token, handle.channel, body, [...opts.blocks, ...answerFooter(handle, persona)], threadRoot, persona);
-        rendered = ts != null;
-      } else if (handle.projectId && handle.sessionId) {
-        // An answer or an error with no plan stream: the body, then the same
-        // footer the plan path ends with (the agent, Switch agent, Open in
-        // Kortix), so every reply offers the way to the session.
-        const ts = await postBlocks(
-          handle.token,
-          handle.channel,
-          body,
-          [...toSectionBlocks(body, truncated), ...answerFooter(handle, persona)],
-          threadRoot,
-          persona,
-        );
-        rendered = ts != null;
-      } else {
-        // Plain post already — slackApiCall retries transient failures, so there's
-        // no block-vs-text fallback to add here.
-        const ts = await postMessage(handle.token, handle.channel, body, threadRoot, persona);
-        rendered = ts != null;
-      }
+      // an error to surface — post it fresh in-thread: the body, then the same
+      // footer the plan path ends with (the agent, Switch agent, Open in
+      // Kortix), so every reply offers the way to the session.
+      const posted = await postAnswerRungs(handle.sessionId, answer, footer, (blocks) =>
+        postBlocksResult(handle.token, handle.channel, answer.text, blocks, threadRoot, persona),
+      );
+      rendered = posted.ok;
+      controlsTs = posted.ts;
+    } else if (hasContent) {
+      // Plain post already — slackApiCall retries transient failures, so there's
+      // no block-vs-text fallback to add here.
+      const ts = await postMessage(handle.token, handle.channel, answer.plain, threadRoot, persona);
+      rendered = ts != null;
     }
-    // chat.update rejected the blocks (e.g. invalid_blocks) — don't lose real
-    // content; post it fresh as plain text so it still lands in the thread.
-    if (!rendered && hasContent && (handle.ts && handle.steps.length > 0 || opts.blocks && opts.blocks.length > 0 || handle.projectId && handle.sessionId)) {
-      const ts = await postMessage(handle.token, handle.channel, plainFallback(handle, body), threadRoot, persona);
+    // No block render landed — don't lose real content; post it fresh as plain
+    // text. After an ambiguous failure (a timeout) the blocks may have landed,
+    // and this can duplicate the answer: a rare duplicate beats a lost reply,
+    // which is what this path did before the ladder existed.
+    if (!rendered && hasContent && (hasPlan || (opts.blocks && opts.blocks.length > 0) || (handle.projectId && handle.sessionId))) {
+      const ts = await postMessage(handle.token, handle.channel, plainFallback(handle, answer.plain), threadRoot, persona);
       rendered = ts != null;
     }
     // A silent finalize with no plan message and no content leaves the thread
@@ -439,6 +470,11 @@ export async function finalizeTurn(
     if (opts.answer && !opts.error && rendered) {
       await addReaction(handle.token, handle.channel, handle.triggerTs, 'white_check_mark');
     }
+    // After the answer, so the read never delays it.
+    if (controlsTs) {
+      const thread = await readThread(handle.token, handle.channel, threadRoot, handle.sessionId);
+      await retireOlderControls(handle.token, handle.channel, thread, controlsTs, handle.sessionId);
+    }
   } catch (err) {
     console.warn('[slack-webhook] finalize render failed (turn still closed)', { sessionId: handle.sessionId, err: (err as Error)?.message });
   }
@@ -446,6 +482,172 @@ export async function finalizeTurn(
   // status line, which a turn that posted nothing would otherwise keep.
   await removeReaction(handle.token, handle.channel, handle.triggerTs, WORKING_EMOJI).catch(() => {});
   await showWorkingStatus(handle.token, ev, '');
+  return rendered || !hasContent;
+}
+
+// ── The answer's fallback ladder ─────────────────────────────────────────────
+// One answer, several candidate bodies ("rungs"), best first. Slack rejects a
+// whole message for one bad block, so a rejected rung falls to the next:
+//   agent               the agent's own blocks, sanitized (`platform`: the
+//                       platform's own blocks, as built)
+//   rendered            the Markdown answer rendered as Block Kit
+//   rendered_no_images  the same with images as links (Slack refuses a
+//                       message when it cannot fetch an image)
+//   sections            the legacy mrkdwn sections: the safety net
+// Platform failure copy is mrkdwn already and has only the `sections` rung.
+
+type AnswerRungName = 'platform' | 'agent' | 'rendered' | 'rendered_no_images' | 'sections';
+
+interface AnswerRung {
+  name: AnswerRungName;
+  blocks: SlackBlock[];
+}
+
+/** What a reply carries: the agent's Markdown or platform mrkdwn, and blocks. */
+interface AnswerContent {
+  markdown?: string;
+  mrkdwn?: string;
+  /** The agent's blocks: sanitized, so none can act as a platform control. */
+  blocks?: unknown[];
+  /** The platform's own blocks: posted as built. */
+  platformBlocks?: unknown[];
+}
+
+interface PreparedAnswer {
+  rungs: AnswerRung[];
+  /** Top-level `text` of a posted message: notifications and screen readers read it. */
+  text: string;
+  /** mrkdwn body for a plain-text post, ≤ MAX_BODY. */
+  plain: string;
+}
+
+interface AnswerAttempt {
+  rung: AnswerRungName;
+  error?: string;
+}
+
+/** The text `slack send --blocks` sends when the agent gave no `--text`. */
+const BLOCKS_ONLY_TEXT = 'Done.';
+/** chat.update rejects a top-level `text` over 4,000 characters. */
+const MAX_TOP_LEVEL_TEXT = 3900;
+const TRUNCATED_ANSWER_NOTE = '_… open the session for the full answer._';
+
+function clipText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function renderedRung(markdown: string, maxBlocks: number, images: boolean): SlackBlock[] {
+  const { blocks, truncated } = renderAnswerBlocks(markdown, { maxBlocks, images });
+  // A table's own "N more rows" note already says what was cut when it ends the answer.
+  if (blocks.length > 0 && truncated && blocks[blocks.length - 1]!.type !== 'context') {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: TRUNCATED_ANSWER_NOTE }] });
+  }
+  return blocks;
+}
+
+/**
+ * Build the rungs for one reply. `reserved` is the blocks the message adds
+ * around the body (the plan, the footer); Slack allows 50 in all.
+ */
+function prepareAnswer(content: AnswerContent, reserved: number, sessionId: string): PreparedAnswer {
+  const room = Math.max(1, SLACK_LIMITS.messageBlocks - reserved);
+  const rungs: AnswerRung[] = [];
+  if (content.platformBlocks && content.platformBlocks.length > 0) {
+    rungs.push({ name: 'platform', blocks: content.platformBlocks as SlackBlock[] });
+  }
+
+  let agentBlocks: SlackBlock[] = [];
+  if (content.blocks && content.blocks.length > 0) {
+    const sanitized = sanitizeAgentBlocks(content.blocks, { maxBlocks: room });
+    if (sanitized.warnings.length > 0) {
+      logger.warn('[slack-webhook] agent blocks adjusted before posting', { sessionId, warnings: sanitized.warnings });
+    }
+    agentBlocks = sanitized.blocks;
+    if (agentBlocks.length > 0) rungs.push({ name: 'agent', blocks: agentBlocks });
+  }
+
+  const markdown = (content.markdown ?? '').trim();
+  const hasProse = markdown !== '' && markdown !== BLOCKS_ONLY_TEXT;
+  // When the agent's blocks are refused, the lower rungs still carry what the
+  // blocks said, under the agent's `--text` line.
+  const blocksText = agentBlocks.length > 0 ? plainTextOfBlocks(agentBlocks, MAX_BODY + 1) : '';
+  const proseAndBlocks = blocksText ? `${markdown}\n\n${blocksText}` : markdown;
+  if (hasProse) {
+    // A renderer bug must cost the rich rungs, never the answer.
+    const safeRender = (images: boolean) => {
+      try {
+        return renderedRung(proseAndBlocks, room - 1, images);
+      } catch (err) {
+        logger.warn('[slack-webhook] answer render failed; posting mrkdwn sections', {
+          sessionId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+        return [];
+      }
+    };
+    const rendered = safeRender(true);
+    if (rendered.length > 0) rungs.push({ name: 'rendered', blocks: rendered });
+    if (rendered.some((b) => b.type === 'image')) {
+      const noImages = safeRender(false);
+      if (noImages.length > 0) rungs.push({ name: 'rendered_no_images', blocks: noImages });
+    }
+  }
+
+  // A blocks-only answer: its notification line is the first header or
+  // section; its fallback body is every block's text, so a rejected card or
+  // table still reaches the thread whole.
+  const blocksOnly = agentBlocks.length > 0 && !hasProse;
+  const headline = blocksOnly ? fallbackTextFromBlocks(agentBlocks) || fallbackTextFromBlocks(content.blocks ?? []) : '';
+  const mrkdwn = content.mrkdwn ?? (markdown ? markdownToMrkdwn(markdown) : '');
+  const source = blocksOnly ? blocksText || mrkdwn : blocksText && mrkdwn ? `${mrkdwn}\n\n${blocksText}` : mrkdwn;
+  const plain = source.slice(0, MAX_BODY);
+  const sections = toSectionBlocks(plain, source.length > MAX_BODY);
+  if (sections.length > 0) rungs.push({ name: 'sections', blocks: sections });
+
+  return { rungs, text: clipText(headline || source, MAX_TOP_LEVEL_TEXT), plain };
+}
+
+
+/**
+ * Post the rungs with chat.postMessage, which is NOT idempotent: the next rung
+ * is tried only after a definite Slack rejection. An ambiguous failure stops
+ * the ladder (a second blocks post would likely duplicate it); the caller still
+ * posts the plain-text fallback, as before the ladder.
+ */
+async function postAnswerRungs(
+  sessionId: string,
+  answer: PreparedAnswer,
+  footer: SlackBlock[],
+  post: (blocks: SlackBlock[]) => Promise<{ ok: boolean; ts?: string | null; error?: string }>,
+): Promise<{ ok: boolean; ts: string | null }> {
+  const attempts: AnswerAttempt[] = [];
+  let ok = false;
+  let ts: string | null = null;
+  for (const rung of answer.rungs) {
+    const r = await post([...rung.blocks, ...footer]);
+    attempts.push({ rung: rung.name, error: r.error });
+    if (r.ok) {
+      ok = true;
+      ts = r.ts ?? null;
+      break;
+    }
+    // Only a refusal of the payload itself proves nothing landed. Anything
+    // else (a timeout, `internal_error`, `fatal_error`) may have posted.
+    if (!isSlackBlockRejection(r.error, rung.blocks)) break;
+  }
+  logAnswerFallback(sessionId, attempts, ok);
+  return { ok, ts };
+}
+
+/** Say which rung finally rendered, and why the better ones did not. Silent when the first one did. */
+function logAnswerFallback(sessionId: string, attempts: AnswerAttempt[], ok: boolean): void {
+  if (attempts.length === 0 || (ok && attempts.length === 1)) return;
+  const rejected = ok ? attempts.slice(0, -1) : attempts;
+  logger.warn('[slack-webhook] answer fell back down the render ladder', {
+    sessionId,
+    rendered: ok ? attempts[attempts.length - 1]!.rung : null,
+    rejected: rejected.map((a) => `${a.rung}: ${a.error ?? 'unknown'}`),
+  });
 }
 
 // Slack Block Kit caps a section's text at 3000 chars and the outer message has
@@ -522,36 +724,21 @@ function buildPlanTasks(steps: StreamTaskChunk[]): Array<Record<string, unknown>
   });
 }
 
-function buildFinalPlanBlocks(
-  handle: LiveTurn,
-  body: string,
-  opts: { answer?: string; error?: string; blocks?: unknown[]; title?: string },
-  truncated = false,
-  persona: SlackPersona | null = null,
-): unknown[] {
-  const blocks: Array<Record<string, unknown>> = [
-    {
-      type: 'plan',
-      title: planTitleFor(opts),
-      tasks: buildPlanTasks(handle.steps),
-    },
-  ];
-  if (opts.blocks && opts.blocks.length > 0) {
-    for (const b of opts.blocks) blocks.push(b as Record<string, unknown>);
-  } else if (body) {
-    // Chunk into ≤3000-char sections so a long answer isn't rejected wholesale.
-    for (const b of toSectionBlocks(body, truncated)) blocks.push(b);
-  }
-  blocks.push(...answerFooter(handle, persona));
-  return blocks;
-}
+/** The footer's block id on an answer. */
+const ANSWER_CONTROLS = 'answer_controls';
+// Retire the old automatic report footer when an explicit reply replaces it.
+const CONTROL_BLOCK_IDS: ReadonlySet<string> = new Set([ANSWER_CONTROLS, 'follow_up_controls']);
+/** At most this many older posts lose their controls per answer: a thread from before the rule has one per post. */
+const MAX_CONTROLS_RETIRED = 20;
 
 /**
- * What every agent answer ends with: Switch agent (the channel's agent picker,
- * in a modal for the clicker) and Open in Kortix (the whole session: logs,
- * files, diff). The agent is already named by the post's author and face. A
- * button, not a slash command: it works in every app's command name and in
- * the DM assistant pane, which runs no slash command.
+ * What the newest agent post in a thread ends with: Switch agent (the
+ * thread's agent picker, in a modal for the clicker) and Open in Kortix (the
+ * whole session: logs, files, diff). The agent is already named by the post's
+ * author and face. A button, not a slash command: it works in every app's
+ * command name and in the DM assistant pane, which runs no slash command.
+ * Only the newest post carries it: `retireOlderControls` removes it from the
+ * posts before.
  */
 export function answerFooter(
   handle: Pick<LiveTurn, 'channel' | 'projectId' | 'sessionId'>,
@@ -574,7 +761,43 @@ export function answerFooter(
       url: sessionWebUrl(config.FRONTEND_URL, handle.projectId, handle.sessionId),
     });
   }
-  return controls.length ? [{ type: 'actions', block_id: 'answer_controls', elements: controls }] : [];
+  return controls.length
+    ? [{ type: 'actions', block_id: ANSWER_CONTROLS, elements: controls }]
+    : [];
+}
+
+function hasControls(message: SlackThreadMessage): boolean {
+  return message.blocks.some((block) => typeof block.block_id === 'string' && CONTROL_BLOCK_IDS.has(block.block_id));
+}
+
+/** The thread's messages, or null when Slack does not answer: the controls then stay where they are. */
+async function readThread(token: string, channel: string, threadTs: string, sessionId: string): Promise<SlackThreadMessage[] | null> {
+  const read = await threadMessages(token, channel, threadTs);
+  if (Array.isArray(read)) return read;
+  logger.warn('[slack-webhook] thread not read; older posts keep their controls', { sessionId, error: read.error });
+  return null;
+}
+
+/**
+ * Remove the controls from every post in `thread` except `keepTs`, the post
+ * that carries them now. One set of buttons per thread, under the newest post.
+ * Best-effort: a post Slack refuses to edit keeps its buttons.
+ */
+async function retireOlderControls(
+  token: string,
+  channel: string,
+  thread: SlackThreadMessage[] | null,
+  keepTs: string | null,
+  sessionId: string,
+): Promise<void> {
+  if (!thread || !keepTs) return;
+  const older = thread.filter((message) => message.ts !== keepTs && hasControls(message)).slice(-MAX_CONTROLS_RETIRED);
+  for (const message of older) {
+    const blocks = message.blocks.filter((block) => !(typeof block.block_id === 'string' && CONTROL_BLOCK_IDS.has(block.block_id)));
+    if (blocks.length === 0) continue;
+    const r = await updateBlocksResult(token, channel, message.ts, message.text, blocks);
+    if (!r.ok) logger.warn('[slack-webhook] older post keeps its controls', { sessionId, ts: message.ts, error: r.error });
+  }
 }
 
 // ── Turn-stream relays ──────────────────────────────────────────────────────
@@ -708,10 +931,63 @@ export async function relayTurnAnswerDetailed(
   if (handle.finalized) return { ok: false, reason: 'turn_finalized' };
   // Win the finalize race against a late session.idle/error relay (or a duplicate
   // send) so the turn is closed exactly once.
-  if (!(await claimFinalize(sessionId))) return { ok: false, reason: 'finalize_lost_race' };
-  await finalizeTurn(handle, { answer: markdownToMrkdwn(text), blocks });
-  await deleteTurn(sessionId);
+  if (!(await claimFinalize(sessionId, handle))) return { ok: false, reason: 'finalize_lost_race' };
+  const delivered = await finalizeTurn(handle, { answer: text, blocks });
+  await deleteTurn(sessionId, handle);
+  // Every write failed: say so, so `slack send` exits non-zero instead of
+  // claiming a reply the thread never got.
+  if (!delivered) return { ok: false, reason: 'post_failed' };
+  // A repeat of this `slack send` (an agent retrying a slow call) finds no row
+  // and would post the same answer again through the rescue path below: two
+  // identical answers 3 s apart (dev, 2026-12-04). Take the rescue's claim now.
+  await claimAnswerRescue(sessionId, text, blocks);
   return { ok: true };
+}
+
+function inTurnThread(handle: LiveTurn, channel: string, threadTs: string): boolean {
+  const ev = handle.originatingEvent;
+  return handle.channel === channel && (ev.thread_ts ?? ev.ts ?? handle.triggerTs) === threadTs;
+}
+
+/**
+ * The buttons for a reply the session is about to post into the thread of
+ * its open Slack turn, or null when the reply goes anywhere else. The gateway
+ * appends them to the post, so the reply is the newest post with buttons.
+ */
+export async function openTurnFooter(input: { sessionId: string; channel: string; threadTs: string }): Promise<SlackBlock[] | null> {
+  const handle = await loadTurn(input.sessionId);
+  if (!handle || handle.finalized || !inTurnThread(handle, input.channel, input.threadTs)) return null;
+  const persona = await slackAgentPersona(handle).catch(() => null);
+  return answerFooter(handle, persona) as SlackBlock[];
+}
+
+/**
+ * The agent answered its Slack turn with `slack send --channel C --thread T`
+ * (the follow-up prompt names that exact command) instead of a plain
+ * `slack send`. The reply is a connector post, not a turn relay, so the turn
+ * stayed open instead of settling on delivery. A reply into the open turn's own thread
+ * closes the turn quietly: the plan closes without buttons, the ⏳ clears, the
+ * end posts nothing, and `postedTs` (the reply, which carries the buttons from
+ * `openTurnFooter`) is the only post in the thread with buttons.
+ * True when it closed the turn.
+ */
+export async function closeTurnAnsweredInThread(input: {
+  sessionId: string;
+  channel: string;
+  threadTs: string;
+  postedTs?: string | null;
+}): Promise<boolean> {
+  const handle = await loadTurn(input.sessionId);
+  if (!handle || handle.finalized || !inTurnThread(handle, input.channel, input.threadTs)) return false;
+  if (!(await claimFinalize(input.sessionId, handle))) return false;
+  await finalizeTurn(handle, { controls: false });
+  await addReaction(handle.token, handle.channel, handle.triggerTs, 'white_check_mark').catch(() => {});
+  await deleteTurn(input.sessionId, handle);
+  if (input.postedTs) {
+    const thread = await readThread(handle.token, handle.channel, input.threadTs, input.sessionId);
+    await retireOlderControls(handle.token, handle.channel, thread, input.postedTs, input.sessionId);
+  }
+  return true;
 }
 
 // ── Last-resort answer delivery, with no turn row left ────────────────────────
@@ -739,8 +1015,11 @@ const ANSWER_RESCUE_TTL_MS = STREAM_TTL_MS;
 // reaches the thread. It was one rescue per session per TTL, which silenced
 // every answer after the first within 15 minutes: the "No active Slack turn
 // to answer" an agent saw on its second turn (INC-2026-09-08-CONNECTOR-GATEWAY).
-export async function claimAnswerRescue(sessionId: string, text: string): Promise<boolean> {
-  const digest = createHash('sha256').update(text).digest('hex').slice(0, 16);
+// The blocks are part of the answer: two blocks-only sends share the text "Done.".
+export async function claimAnswerRescue(sessionId: string, text: string, blocks?: unknown[]): Promise<boolean> {
+  const hash = createHash('sha256').update(text);
+  if (blocks && blocks.length > 0) hash.update(`\u0000${JSON.stringify(blocks)}`);
+  const digest = hash.digest('hex').slice(0, 16);
   // Fail CLOSED. The whole point is to not post twice into a thread someone is
   // reading; a dropped rescue is still recoverable from the session link.
   return claimExpiringKey(`slack:answerrescue:${sessionId}:${digest}`, ANSWER_RESCUE_TTL_MS, {
@@ -754,34 +1033,65 @@ export async function postAnswerWithoutTurnDetailed(
   text: string,
   blocks?: unknown[],
 ): Promise<TurnRelayResult> {
+  const thread = await sessionSlackThread(sessionId);
+  if (!thread) return { ok: false, reason: 'no_slack_thread' };
+  if (!(await claimAnswerRescue(sessionId, text, blocks))) return { ok: false, reason: 'answer_already_posted' };
+  if (!(await postInSessionThread(sessionId, thread, { markdown: text, blocks }))) {
+    return { ok: false, reason: 'post_failed' };
+  }
+  return { ok: true };
+}
+
+/** The Slack thread a Slack-started session lives in. */
+interface SessionSlackThread {
+  projectId: string;
+  channel: string;
+  threadTs: string;
+  token: string;
+}
+
+/**
+ * `project_sessions.metadata.slack`, written once at create
+ * (channels/slack/session.ts), and the project's bot token. Null for a session
+ * no Slack message started, or a project whose Slack install is gone.
+ */
+async function sessionSlackThread(sessionId: string): Promise<SessionSlackThread | null> {
   const [row] = await db
     .select({ projectId: projectSessions.projectId, metadata: projectSessions.metadata })
     .from(projectSessions)
     .where(eq(projectSessions.sessionId, sessionId))
     .limit(1);
-  if (!row) return { ok: false, reason: 'no_slack_thread' };
+  if (!row) return null;
   const slack = (row.metadata as { slack?: { channel?: string; thread_ts?: string } } | null)?.slack;
-  const channel = slack?.channel;
-  const threadTs = slack?.thread_ts;
-  if (!channel || !threadTs) return { ok: false, reason: 'no_slack_thread' }; // not a Slack-started session
+  if (!slack?.channel || !slack.thread_ts) return null;
   const token = await loadSlackTokenForProject(row.projectId);
-  if (!token) return { ok: false, reason: 'no_slack_thread' };
-  if (!(await claimAnswerRescue(sessionId, text))) return { ok: false, reason: 'answer_already_posted' };
+  if (!token) return null;
+  return { projectId: row.projectId, channel: slack.channel, threadTs: slack.thread_ts, token };
+}
 
-  const rendered = markdownToMrkdwn(text);
-  const truncated = rendered.length > MAX_BODY;
-  const body = rendered.slice(0, MAX_BODY);
-  const url = sessionWebUrl(config.FRONTEND_URL, row.projectId, sessionId);
-  const persona = await slackAgentPersona({ sessionId, projectId: row.projectId, token }).catch(() => null);
-  const footer = answerFooter({ channel, projectId: row.projectId, sessionId }, persona);
-  const finalBlocks =
-    blocks && blocks.length > 0 ? [...blocks, ...footer] : [...toSectionBlocks(body, truncated), ...footer];
-
-  const ts = await postBlocks(token, channel, body, finalBlocks, threadTs, persona);
-  if (ts) return { ok: true };
-  // Block render rejected (a section caps at 3000 chars) — never lose the answer.
-  const fallback = await postMessage(token, channel, `${body}\n\n<${url}|Open session in Kortix ↗>`, threadTs, persona);
-  return fallback != null ? { ok: true } : { ok: false, reason: 'post_failed' };
+/** Deliver an explicit `slack send` when there is no live plan to finish. */
+async function postInSessionThread(
+  sessionId: string,
+  thread: SessionSlackThread,
+  content: AnswerContent,
+): Promise<boolean> {
+  const { projectId, channel, threadTs, token } = thread;
+  const url = sessionWebUrl(config.FRONTEND_URL, projectId, sessionId);
+  const persona = await slackAgentPersona({ sessionId, projectId, token }).catch(() => null);
+  const footer = answerFooter({ channel, projectId, sessionId }, persona);
+  const answer = prepareAnswer(content, footer.length, sessionId);
+  const posted = await postAnswerRungs(sessionId, answer, footer, (blocks) =>
+    postBlocksResult(token, channel, answer.text, blocks, threadTs, persona),
+  );
+  if (posted.ok) {
+    const replies = posted.ts ? await readThread(token, channel, threadTs, sessionId) : null;
+    await retireOlderControls(token, channel, replies, posted.ts, sessionId);
+    return true;
+  }
+  // No block rung landed. After an ambiguous failure the post may have landed
+  // anyway; a rare duplicate beats a lost reply, as before the ladder.
+  const fallback = await postMessage(token, channel, `${answer.plain}\n\n<${url}|Open session in Kortix ↗>`, threadTs, persona);
+  return fallback != null;
 }
 
 // Called when the agent's turn ends — `session.idle` (finished) or
@@ -814,37 +1124,42 @@ export async function relayTurnEnd(
   sessionId: string,
   status: 'idle' | 'error' = 'idle',
   errorInfo?: TurnErrorInfo,
-  opts: { deferred?: boolean; finalText?: string } = {},
+  opts: { messageId?: string; deferred?: LiveTurn } = {},
 ): Promise<boolean> {
   const handle = await loadTurn(sessionId);
   if (!handle) {
-    // No open turn — the row was finalized/expired/GC'd before this arrived. A
-    // dropped IDLE is the benign tail of an already-answered turn, but a dropped
-    // ERROR means we lost a real failure signal, so surface that one.
+    // No live plan to settle. Report and other background turns must send explicitly.
     if (status === 'error') {
       console.warn('[slack-webhook] turn-end ERROR relay dropped — no open turn for session', { sessionId });
     }
     return false;
   }
   if (handle.finalized) return false;
+  const deferred = opts.deferred;
+  if (deferred && (handle.channel !== deferred.channel || handle.triggerTs !== deferred.triggerTs || handle.promptKey !== deferred.promptKey)) return false;
+  if (handle.promptKey) {
+    // The webhook opens a plan before delivering the prompt. An older turn's
+    // end is valid for the session, but not for the Slack prompt waiting to run.
+    if (!opts.messageId) return false;
+    const { turnMatchesFollowUp } = await import('../../projects/surface');
+    if (!(await turnMatchesFollowUp(sessionId, opts.messageId, handle.promptKey))) return false;
+  }
   const sinceActivity = Date.now() - turnLastActivityAt(handle);
-  // An end with the turn's answer is that turn's own end: the route already
-  // dropped a replay of another turn (`identity_mismatch`), and waiting would
-  // hold a fast reply back for the whole window.
-  if (status === 'idle' && !opts.finalText?.trim() && sinceActivity < IDLE_END_GRACE_MS) {
+  // Initial turns and plans written by older replicas have no queue key.
+  if (status === 'idle' && !handle.promptKey && sinceActivity < IDLE_END_GRACE_MS) {
     console.info('[slack-webhook] turn-end deferred — turn is younger than the idle grace window', {
       sessionId,
       sinceActivityMs: sinceActivity,
-      deferred: opts.deferred === true,
+      deferred: Boolean(deferred),
     });
     setTimeout(() => {
-      void relayTurnEnd(sessionId, status, errorInfo, { deferred: true, finalText: opts.finalText }).catch((err) =>
+      void relayTurnEnd(sessionId, status, errorInfo, { ...opts, deferred: handle }).catch((err) =>
         console.warn('[slack-webhook] deferred turn-end failed', { sessionId, err }),
       );
     }, IDLE_END_GRACE_MS - sinceActivity + 250).unref();
     return true;
   }
-  if (!(await claimFinalize(sessionId))) return false;
+  if (!(await claimFinalize(sessionId, handle))) return false;
   if (status === 'error') {
     // Turn the runtime error into honest, specific copy (out of credits /
     // usage limit / provider auth / the real error), not a blank failure line.
@@ -858,13 +1173,9 @@ export async function relayTurnEnd(
         : { error: classified.text, title: classified.title },
     );
   } else {
-    // The agent ended its turn without `slack send`. Its last message is
-    // still its answer: post it, so the thread never loses a reply the
-    // session page shows. No text (a turn that only acted): close quietly.
-    const answer = opts.finalText?.trim();
-    await finalizeTurn(handle, answer ? { answer: markdownToMrkdwn(answer) } : {});
+    await finalizeTurn(handle, {});
   }
-  await deleteTurn(sessionId);
+  await deleteTurn(sessionId, handle);
   return true;
 }
 
@@ -878,10 +1189,10 @@ export async function relayTurnEnd(
 export async function relayProvisioningFailure(sessionId: string, message: string): Promise<boolean> {
   const handle = await loadTurn(sessionId);
   if (!handle || handle.finalized) return false;
-  if (!(await claimFinalize(sessionId))) return false;
+  if (!(await claimFinalize(sessionId, handle))) return false;
   const detail = (message ?? '').trim().slice(0, 400) || 'Provisioning failed before the run could start.';
   await finalizeTurn(handle, { error: `:warning: *I couldn't start this run.* ${detail}`, title: "Couldn't start" });
-  await deleteTurn(sessionId);
+  await deleteTurn(sessionId, handle);
   return true;
 }
 

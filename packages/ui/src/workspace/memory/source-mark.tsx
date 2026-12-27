@@ -12,7 +12,7 @@ import { superscript } from './body-doc';
 
 /** A source number as superscript digits in the text's colour; the padding widens its hit area without moving the text. */
 const MARK =
-  'text-foreground hover:text-muted-foreground focus-visible:ring-ring -mx-0.5 -my-1 rounded-sm px-0.5 py-1 outline-none transition-colors duration-fast focus-visible:ring-2';
+  'text-foreground hover:text-muted-foreground focus-visible:ring-ring -mx-0.5 -my-1 rounded-md px-0.5 py-1 outline-none transition-colors duration-fast focus-visible:ring-2';
 
 /** The API's name for a person without a display name (`apps/api/src/memory/serialize.ts`). */
 const MEMBER_FALLBACK = 'A member';

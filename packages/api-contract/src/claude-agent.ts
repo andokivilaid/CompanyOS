@@ -23,7 +23,7 @@ export interface ClaudeAgentModel {
   /** Claude Code's model alias: what `claude --model` takes. */
   readonly id: string
   readonly name: string
-  /** The model Claude Code 2.1.316 resolves the alias to. */
+  /** The model Claude Code 2.1.354 resolves the alias to. */
   readonly resolved: string
   readonly description: string
   /** Tokens, as Claude Code reports it (`getContextUsage().rawMaxTokens`). */
@@ -31,12 +31,16 @@ export interface ClaudeAgentModel {
   readonly output: number
 }
 
-/** Claude Code 2.1.316's model list (`initializationResult().models`), without `default`. */
+/**
+ * Claude Code 2.1.354's model list (`supportedModels()`), without `default`. Read from the pinned
+ * Claude Code itself, never typed by hand: after a Claude Agent SDK bump, run
+ * `bun apps/kortix-sandbox-agent-server/scripts/claude-models.ts --write`.
+ */
 export const CLAUDE_AGENT_MODELS: readonly ClaudeAgentModel[] = [
-  { id: 'opus', name: 'Claude Opus 5.5', resolved: 'claude-opus-5-5', description: 'Best for everyday, complex tasks', context: 1_000_000, output: 64_000 },
-  { id: 'fable', name: 'Claude Fable 5.1', resolved: 'claude-fable-5-1', description: 'Most capable, for the hardest and longest tasks', context: 1_000_000, output: 64_000 },
-  { id: 'sonnet', name: 'Claude Sonnet 5.5', resolved: 'claude-sonnet-5-5', description: 'Efficient for routine tasks', context: 1_000_000, output: 64_000 },
-  { id: 'haiku', name: 'Claude Haiku 5.5', resolved: 'claude-haiku-5-5', description: 'Fastest, for quick tasks', context: 1_000_000, output: 64_000 },
+  { id: 'opus', name: 'Claude Opus 5.6', resolved: 'claude-opus-5-6', description: 'For complex work and everyday tasks', context: 1_000_000, output: 64_000 },
+  { id: 'fable', name: 'Claude Fable 5.2', resolved: 'claude-fable-5-2', description: 'For your toughest challenges', context: 1_000_000, output: 64_000 },
+  { id: 'sonnet', name: 'Claude Sonnet 5.6', resolved: 'claude-sonnet-5-6', description: 'Most efficient for simpler tasks', context: 1_000_000, output: 64_000 },
+  { id: 'haiku', name: 'Claude Haiku 5.5', resolved: 'claude-haiku-5-5', description: 'Fastest for quick answers', context: 1_000_000, output: 64_000 },
 ]
 
 export const CLAUDE_AGENT_DEFAULT_MODEL = 'opus'

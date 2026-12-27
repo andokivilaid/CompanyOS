@@ -36,8 +36,8 @@ const RELAY_HINTS: Record<string, string> = {
   stream_open_failed:
     'Slack refused to open the live plan block. Continue working; post the answer with `slack send` when done.',
   no_slack_thread: 'This session has no Slack thread to fall back to.',
-  answer_already_posted: 'This exact answer was already posted to the thread.',
-  post_failed: 'Slack rejected the post. Retry once; if it keeps failing, report it in the thread with `--channel/--thread`.',
+  answer_already_posted: 'This exact answer was already attempted. Check the thread before sending it again.',
+  post_failed: 'Delivery did not confirm. Check the thread with `slack thread`; if the reply is absent, use `slack send --channel <id> --thread <ts>`.',
   missing_session_context:
     'KORTIX_PROJECT_ID / KORTIX_SESSION_ID are not set in this environment, so there is no turn to relay into.',
 };
@@ -89,7 +89,9 @@ async function relayTurnStream(
     return {
       ok: false,
       reason: 'relay_request_failed',
-      hint: `The turn-stream request failed: ${message}. This is an API/auth problem, not a missing turn — retry once, then report it in the thread with \`slack send --channel <id> --thread <ts>\`.`,
+      hint: kind === 'answer'
+        ? `The answer request failed: ${message}. Check the Slack thread before retrying; if the reply is absent, use \`slack send --channel <id> --thread <ts>\`.`
+        : `The progress request failed: ${message}. Retry the step once.`,
       ...(status ? { status } : {}),
     };
   }
@@ -116,7 +118,7 @@ function readSourcesFlag(flags: Record<string, string>): Array<{ url: string; te
 // shim speaks Slack method names; the Connector speaks connector actions.
 //
 // Use the reserved platform-owned channel slug first. Projects may define their
-// own `[[connectors]] slug="slack"` (often Pipedream Slack), which must not
+// own `[[connectors]] slug="slack"` (often Composio Slack), which must not
 // shadow the built-in Slack CLI. Keep the legacy `slack` fallback so old API
 // deployments / old materialized rows continue to work during rollout.
 const SLACK_CONNECTORS = ['kortix_slack', 'slack'] as const;
@@ -254,27 +256,62 @@ async function bindThread(channel: string, threadTs: string, force = false): Pro
   });
 }
 
+interface SendFile {
+  path: string;
+  title?: string;
+}
+
+// `--file <path>` repeats; a `--file-title <title>` titles the `--file` before it.
+function readFileFlags(argv: string[]): SendFile[] {
+  const files: SendFile[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (flag !== '--file' && flag !== '--file-title') continue;
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith('--')) throw new CliError(`${flag} needs a value`);
+    i++;
+    if (flag === '--file') {
+      files.push({ path: value });
+      continue;
+    }
+    const last = files.at(-1);
+    if (!last || last.title !== undefined) {
+      throw new CliError('--file-title titles the --file before it: one --file-title after each --file');
+    }
+    last.title = value;
+  }
+  return files;
+}
+
 async function send(opts: {
   channel: string;
   text?: string;
   threadTs?: string;
-  file?: string;
+  files: SendFile[];
   blocks?: unknown[];
+  /** With `threadTs`: also show the reply in the channel (Slack `reply_broadcast`). */
+  broadcast?: boolean;
 }) {
-  if (opts.file) {
-    if (!existsSync(opts.file)) throw new CliError(`File not found: ${opts.file}`);
-    const fileData = readFileSync(opts.file);
-    const fileName = opts.file.split('/').pop() || 'file';
+  if (opts.files.length > 0) {
+    const files = opts.files.map(({ path, title }) => {
+      if (!existsSync(path)) throw new CliError(`File not found: ${path}`);
+      return {
+        filename: path.split('/').pop() || 'file',
+        content_base64: readFileSync(path).toString('base64'),
+        ...(title ? { title } : {}),
+      };
+    });
     // Upload via the server-side proxy — the bot token stays on the server (the
     // 3-step external-upload + form-encoding can't ride the JSON Connector gateway).
+    // Every file and --text post as one message.
     const projectId = kortixProjectId();
     if (!projectId) throw new CliError('KORTIX_PROJECT_ID not set — cannot upload.');
     const res = await kortixPost<{ ok?: boolean; files?: unknown }>(
       `/projects/${projectId}/channels/slack/file/upload`,
       {
         channel: opts.channel,
-        filename: fileName,
-        content_base64: fileData.toString('base64'),
+        // One untitled file keeps the single-file body an older API also reads.
+        ...(files.length === 1 && !files[0]?.title ? files[0] : { files }),
         ...(opts.text ? { comment: opts.text } : {}),
         ...(opts.threadTs ? { thread_ts: opts.threadTs } : {}),
       },
@@ -299,6 +336,7 @@ async function send(opts: {
   body.text = opts.text ?? deriveFallbackText(opts.blocks);
   if (opts.blocks && opts.blocks.length > 0) body.blocks = opts.blocks;
   if (opts.threadTs) body.thread_ts = opts.threadTs;
+  if (opts.broadcast) body.reply_broadcast = true;
   const data = await apiPost('chat.postMessage', body);
   if (!data.ok) throw new CliError(data.error ?? 'send failed');
   // The API binds the thread to this session on a successful post, so a human
@@ -542,13 +580,24 @@ async function main(): Promise<void> {
       );
     }
     case 'send': {
+      // Checked before any post. `--broadcast <word>` would swallow the word as
+      // its value, so the flag takes none.
+      const broadcast = flags.broadcast !== undefined;
+      if (broadcast) {
+        if (flags.broadcast !== 'true') {
+          throw new CliError('--broadcast takes no value: put it after the message text or before another flag');
+        }
+        if (!flags.thread || !flags.channel) throw new CliError('--broadcast needs --thread and --channel');
+        if (process.argv.includes('--file')) throw new CliError('--broadcast does not work with --file yet');
+      }
       const text = readTextFlag(flags) ?? args[0];
       const blocks = readBlocksFlag(flags);
+      const files = readFileFlags(process.argv.slice(2));
       // No --channel + no --file → this is the turn answer. Finalizes the
       // live streamed message rather than posting a separate one. --blocks
       // is allowed here: Slack accepts a closing `blocks` chunk on stopStream
       // so the answer can be full Block Kit (header/section/actions/etc.).
-      if (!flags.channel && !flags.file) {
+      if (!flags.channel && files.length === 0) {
         if (!text && (!blocks || blocks.length === 0)) {
           throw new CliError('message text required, e.g. slack send "Done — here is the summary"');
         }
@@ -561,14 +610,14 @@ async function main(): Promise<void> {
           break;
         }
         throw new CliError(
-          `The answer was not delivered into a Slack turn (${relayed.reason}). ${relayed.hint}`,
+          `Slack answer delivery was not confirmed (${relayed.reason}). ${relayed.hint}`,
           'ANSWER_NOT_RELAYED',
           1,
           { reason: relayed.reason, ...(relayed.status ? { status: relayed.status } : {}) },
         );
       }
       validateRequired(flags, 'channel');
-      if (!text && !flags.file && !blocks) {
+      if (!text && files.length === 0 && !blocks) {
         throw new CliError('--text, --text-file, --blocks, --blocks-file, and/or --file required');
       }
       const { channel } = requiredFlags(flags, 'channel');
@@ -578,7 +627,8 @@ async function main(): Promise<void> {
           text,
           blocks,
           threadTs: flags.thread,
-          file: flags.file,
+          files,
+          broadcast,
         }),
       );
       break;
@@ -677,8 +727,12 @@ Turn commands (use these when answering a Slack message):
   send         "<answer>"                # deliver your reply — finalizes the live update
 
 Commands:
-  send         (--channel, [--text|--text-file], [--blocks|--blocks-file], [--thread], [--file])
+  send         (--channel, [--text|--text-file], [--blocks|--blocks-file], [--thread [--broadcast]], [--file [--file-title]]...)
                # binds the thread to this session: @mention replies (any DM reply) come back here (see thread_binding)
+               # --broadcast (needs --thread, not with --file): the thread reply also shows in the channel ("Also send to channel")
+               # --file repeats (up to 10, 80 MB in total): all files post as ONE message, --text is its comment.
+               # --file-title <title> after a --file titles that file (default: its filename), e.g.
+               #   slack send --channel C --thread T --text "Done" --file a.png --file-title "After: a" --file b.png
   edit         (--channel, --ts, --text|--text-file|--blocks|--blocks-file)
   delete       (--channel, --ts)
   react        (--channel, --ts, --emoji)
@@ -698,16 +752,21 @@ Commands:
   download     (--url, --out)
   manifest     (--url, --project-id, [--name])
 
-Block Kit (rich messages):
-  --blocks '[{"type":"header","text":{"type":"plain_text","text":"Hi"}},
-              {"type":"section","text":{"type":"mrkdwn","text":"*bold* + _italic_"}},
-              {"type":"divider"},
-              {"type":"actions","elements":[{"type":"button","text":{"type":"plain_text","text":"OK"},"action_id":"ok"}]}]'
-  --blocks-file message.json    # read JSON from a file
+Formatting the answer:
+  send "<markdown>" renders as native Block Kit: headings, lists, one table,
+  code, quotes, dividers. Write Markdown; do not hand-build blocks for prose.
+
+Block Kit (cards, carousels, charts, data tables, buttons only):
+  send --text "<the answer in one line>" --blocks-file answer.json
+  --blocks '<json array>'       # inline JSON
+  --blocks-file answer.json     # read JSON from a file
   --blocks -                    # read JSON from stdin
-  Design visually + copy JSON from: https://app.slack.com/block-kit-builder
-  --text is always sent as the notification fallback; if omitted, the first
-  section/header text is used.
+  {"type":"markdown","text":"..."} blocks render like a Markdown answer.
+  --text is the notification line and the fallback when Slack rejects the
+  blocks: put the real answer in it, never "Done.".
+  Check the shape (no token): curl -s https://slack.com/api/blocks.validate \\
+    --data-urlencode "blocks@answer.json"
+  Validated patterns: the kortix-slack skill, references/block-kit-patterns.md
 `);
       break;
   }

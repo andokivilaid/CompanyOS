@@ -217,6 +217,61 @@ describe('generic OAuth2 lifecycle protocol', () => {
       }),
     ).rejects.toThrow('OAuth2 token request failed (400): invalid_grant');
   });
+
+  // KRTX-5149: one `invalid_grant` covers an expired code, a client mismatch and
+  // a PKCE mismatch. The provider's reason tells them apart, for the log only.
+  test('keeps the provider reason for the log, without the credentials the request sent', async () => {
+    const failure = await exchangeOAuth2AuthorizationCode(
+      { ...PUBLIC_APP, token_endpoint_auth_method: 'client_secret_basic', client_secret: 'client-secret-123' },
+      { code: 'code-abc123', callbackUrl: 'https://api.kortix.test/v1/connectors/oauth2/callback', pkceVerifier: 'code-abc123-verifier' },
+      {
+        fetchImpl: async () =>
+          Response.json(
+            {
+              error: 'invalid_grant',
+              error_description: `Grant not found for code-abc123 (code-abc123-verifier, client-secret-123, Basic ${Buffer.from('public-client:client-secret-123').toString('base64')})\n"x"`,
+            },
+            { status: 400 },
+          ),
+      },
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      message: 'OAuth2 token request failed (400): invalid_grant',
+      description: 'Grant not found for [redacted] ([redacted], [redacted], Basic [redacted])x',
+    });
+  });
+
+  test('cuts each sent value once and never scans its own [redacted] again, also in a 1 MiB reason', async () => {
+    const failure = await exchangeOAuth2AuthorizationCode(
+      { ...PUBLIC_APP, token_params: { a: 'e', b: 'd' } },
+      { code: 'code-abc123', callbackUrl: 'https://api.kortix.test/v1/connectors/oauth2/callback', pkceVerifier: 'verifier-123' },
+      {
+        fetchImpl: async () =>
+          Response.json(
+            { error: 'invalid_grant', error_description: `code-abc123 e d ${'x'.repeat(1_000_000)}` },
+            { status: 400 },
+          ),
+      },
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      description: `[redacted] [redacted] [redacted] ${'x'.repeat(167)}`,
+    });
+  });
+
+  test('also cuts a credential the way the form body carried it', async () => {
+    const failure = await exchangeOAuth2AuthorizationCode(
+      { ...PUBLIC_APP, token_endpoint_auth_method: 'client_secret_post', client_secret: 'se cret/+=' },
+      { code: 'co/de+1=', callbackUrl: 'https://api.kortix.test/cb', pkceVerifier: 'verifier-123' },
+      {
+        fetchImpl: async (_url, init) =>
+          Response.json({ error: 'invalid_grant', error_description: `got ${String(init?.body)}` }, { status: 400 }),
+      },
+    ).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      description:
+        'got grant_type=authorization_code&code=[redacted]&redirect_uri=[redacted]&code_verifier=[redacted]&client_id=[redacted]&client_secret=[redacted]',
+    });
+  });
 });
 
 describe('RFC 8707 resource indicator', () => {
@@ -234,5 +289,59 @@ describe('RFC 8707 resource indicator', () => {
       callbackUrl: 'https://api.kortix.test/v1/connectors/oauth2/callback',
     });
     expect(new URL(result.authorizationUrl).searchParams.has('resource')).toBe(false);
+  });
+});
+
+describe('reserved OAuth parameters', () => {
+  const CALLBACK = 'https://api.kortix.test/v1/connectors/oauth2/callback';
+
+  test('application and caller extras never replace the state, PKCE challenge or callback', () => {
+    const result = buildOAuth2AuthorizationRequest(
+      {
+        ...PUBLIC_APP,
+        authorization_params: {
+          state: 'attacker-state',
+          redirect_uri: 'https://attacker.example/callback',
+          code_challenge: 'attacker-challenge',
+          code_challenge_method: 'plain',
+          response_type: 'token',
+          client_id: 'attacker-client',
+          access_type: 'offline',
+        },
+      },
+      { callbackUrl: CALLBACK, authorizationParams: { STATE: 'upper-case', prompt: 'consent' } },
+    );
+    const url = new URL(result.authorizationUrl);
+    expect(url.searchParams.getAll('state')).toEqual([result.state]);
+    expect(url.searchParams.getAll('redirect_uri')).toEqual([CALLBACK]);
+    expect(url.searchParams.get('code_challenge')).not.toBe('attacker-challenge');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(url.searchParams.get('response_type')).toBe('code');
+    expect(url.searchParams.get('client_id')).toBe('public-client');
+    expect(url.searchParams.has('STATE')).toBe(false);
+    expect(url.searchParams.get('access_type')).toBe('offline');
+    expect(url.searchParams.get('prompt')).toBe('consent');
+  });
+
+  test('token_params never replace the code, verifier or callback of a code exchange', async () => {
+    let body = new URLSearchParams();
+    await exchangeOAuth2AuthorizationCode(
+      {
+        ...PUBLIC_APP,
+        token_params: { code: 'attacker-code', code_verifier: 'attacker-verifier', redirect_uri: 'https://attacker.example', grant_type: 'password', tenant: 'common' },
+      },
+      { code: 'code-123', callbackUrl: CALLBACK, pkceVerifier: 'verifier-123' },
+      {
+        fetchImpl: async (_url, init) => {
+          body = new URLSearchParams(String(init?.body));
+          return Response.json({ access_token: 'access-123', expires_in: 3600 });
+        },
+      },
+    );
+    expect(body.get('code')).toBe('code-123');
+    expect(body.get('code_verifier')).toBe('verifier-123');
+    expect(body.get('redirect_uri')).toBe(CALLBACK);
+    expect(body.get('grant_type')).toBe('authorization_code');
+    expect(body.get('tenant')).toBe('common');
   });
 });

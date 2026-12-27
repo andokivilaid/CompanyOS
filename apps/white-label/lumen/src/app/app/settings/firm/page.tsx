@@ -63,7 +63,7 @@ export default function FirmSettings() {
 
   return (
     <form onSubmit={save} className="max-w-xl space-y-6">
-      {!admin && <p className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">Only owners and admins change firm settings.</p>}
+      {!admin && <p className="rounded-xl bg-muted px-3 py-2 text-sm text-muted-foreground">Only owners and admins change firm settings.</p>}
       <fieldset disabled={!admin} className="space-y-5">
         <div className="flex items-center gap-4">
           <FirmLogo firm={firm} className="size-14 text-2xl" />
@@ -76,7 +76,7 @@ export default function FirmSettings() {
               aria-label="Logo file"
               onChange={(e) => e.target.files?.[0] && uploadLogo(e.target.files[0])}
             />
-            <Button type="button" variant="secondary" size="sm" disabled={!admin || uploading} onClick={() => file.current?.click()}>
+            <Button type="button" variant="secondary" disabled={!admin || uploading} onClick={() => file.current?.click()}>
               {uploading ? <Loading className="size-4" /> : <UploadSimpleIcon className="size-4" />} Upload logo
             </Button>
             <p className="mt-1 text-xs text-muted-foreground">Shown in the sidebar for everyone at the firm.</p>
@@ -108,7 +108,7 @@ export default function FirmSettings() {
           </div>
         </div>
         <TagsInput value={tags} onChange={setTags} />
-        <div className="rounded-lg border border-border px-4 py-3 text-sm">
+        <div className="rounded-xl border border-border px-4 py-3 text-sm">
           <div className="flex items-center justify-between">
             <span className="text-muted-foreground">Workspace</span>
             <span>{firm.status === 'ready' ? 'Ready' : firm.status === 'failed' ? 'Setup failed' : 'Setting up…'}</span>

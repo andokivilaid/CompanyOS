@@ -5,6 +5,13 @@ import { ApiError } from '../../http/api/errors';
 import { configureKortix } from '../../http/config';
 import {
   confirmCheckoutSession,
+  createBoardChannel,
+  getBoardChannel,
+  listBoardChannelMessages,
+  listBoardChannels,
+  listBoardChannelWorkers,
+  postBoardChannelMessage,
+  updateBoardChannel,
   convertPresentationToGoogleSlides,
   createCheckoutSession,
   getGoogleAuthUrl,
@@ -57,6 +64,7 @@ const CHECKOUT_INSTEAD = 'Use setBillingPlan().';
 const PORTAL_INSTEAD = 'Change the plan with setBillingPlan(); manage the card in the Stripe customer portal (createPortalSession()).';
 const DOWNGRADE_INSTEAD = 'Change the plan in the Stripe customer portal (createPortalSession()).';
 const WARM_INSTEAD = 'Warm sessions were removed: create the session with createProjectSession().';
+const CHANNELS_INSTEAD = 'Board channels were removed: talk to an agent in its own chat.';
 
 /** `[name, call, message]` for every export that rejects with
  * `ENDPOINT_RETIRED`. */
@@ -147,6 +155,22 @@ const RETIRED: Array<[name: string, call: () => Promise<unknown>, message: strin
       }),
     retired('claimWarmProjectSession', WARM_INSTEAD),
   ],
+  // #14640 removed the /board/channels routes.
+  ['listBoardChannels', () => listBoardChannels('p'), retired('listBoardChannels', CHANNELS_INSTEAD)],
+  ['createBoardChannel', () => createBoardChannel('p', { name: 'launch' }), retired('createBoardChannel', CHANNELS_INSTEAD)],
+  ['getBoardChannel', () => getBoardChannel('p', 'c'), retired('getBoardChannel', CHANNELS_INSTEAD)],
+  ['updateBoardChannel', () => updateBoardChannel('p', 'c', { topic: 't' }), retired('updateBoardChannel', CHANNELS_INSTEAD)],
+  [
+    'listBoardChannelMessages',
+    () => listBoardChannelMessages('p', 'c', { limit: 10 }),
+    retired('listBoardChannelMessages', CHANNELS_INSTEAD),
+  ],
+  [
+    'postBoardChannelMessage',
+    () => postBoardChannelMessage('p', 'c', { message_id: '11111111-1111-4111-8111-111111111111', text: 'hi' }),
+    retired('postBoardChannelMessage', CHANNELS_INSTEAD),
+  ],
+  ['listBoardChannelWorkers', () => listBoardChannelWorkers('p', 'c'), retired('listBoardChannelWorkers', CHANNELS_INSTEAD)],
 ];
 
 test.each(RETIRED)(

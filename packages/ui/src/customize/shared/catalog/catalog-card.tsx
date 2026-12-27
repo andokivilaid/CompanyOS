@@ -76,11 +76,11 @@ export function CatalogCard({
   select,
 }: CatalogCardProps) {
   const classes = cn(
-    'group flex w-full items-start gap-3 rounded-md border text-left',
+    'group flex w-full items-start gap-3 rounded-lg border text-left',
     'transition-[background-color,border-color] duration-(--duration-normal) ease-out',
     variant === 'plain'
       ? 'border-transparent bg-transparent px-3 py-2.5 hover:bg-accent'
-      : 'bg-accent/50 border-border/60 hover:bg-accent hover:border-border px-4 py-3.5',
+      : 'bg-accent/50 border-border hover:bg-accent hover:border-border px-4 py-3.5',
     'focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none',
     disabled && 'pointer-events-none opacity-60',
     className,

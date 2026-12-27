@@ -1,0 +1,50 @@
+# docker-hub-copy: copy one dev image from our ECR to Docker Hub tags, for the
+# self-hosters that track kortix/kortix-<image>:dev, :dev-latest or
+# :dev-<sha8>. A Docker Hub refusal never fails the job.
+#
+# WHY: Deploy Dev pushed its images to Docker Hub with the shared CI account.
+# On 2026-12-13, 5 of 6 failed dev deploys failed in that push on
+# `429 Too Many Requests`. Dev images now live in ECR
+# (security-baseline/ecr-dev-images.tf) and dev ECS runs them from there.
+# Docker Hub gets a copy, and only from jobs that no deploy job needs.
+#
+# WHAT IT DOES: resolves the source digest, logs Docker in to Docker Hub, and
+# writes every tag with one `docker buildx imagetools create` from
+# <source>@<digest>. A copy keeps the digest. A refused login or copy is
+# retried after 60, 120 and 240 s (4 attempts). After the last one it prints a
+# `::warning title=Docker Hub copy failed::` with the hand-copy command and
+# exits 0. The tags then keep the previous image until the next deploy.
+#
+# Needs in the job's environment: DOCKERHUB_USERNAME and DOCKERHUB_TOKEN
+# (aws-env), and a Docker login to the source registry (docker-hub-cache with
+# `require-login: 'true'`). Put `continue-on-error: true` on the step or the
+# job, and never name that job in a `needs:` of a deploy or verify job:
+# tests/unit/image-build-speed-workflow.test.ts enforces both.
+#
+# Contract test: tests/unit/docker-hub-copy-action.test.ts.
+name: docker-hub-copy
+description: >-
+  Copy an image from ECR to Docker Hub tags by digest, with retries. A Docker
+  Hub refusal ends in a warning, never in a failed step.
+
+inputs:
+  source:
+    required: true
+    description: >-
+      The image to copy: <registry>/<repository>:<tag> or @<digest>, in a
+      registry Docker is logged in to.
+  tags:
+    required: true
+    description: >-
+      Docker Hub references to write, one per line:
+      kortix/kortix-<image>:<tag>.
+
+runs:
+  using: composite
+  steps:
+    - name: Copy to Docker Hub
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        TARGETS: ${{ inputs.tags }}
+      run: bash "$GITHUB_ACTION_PATH/copy.sh"

@@ -41,6 +41,12 @@ Art is a sanctioned layer of the system. It is the only layer where raw color, g
 - **Where:** a first-run empty state, with one muted line below it (#7337: "Sessions you start will show up here"). Mobile has the same idea as a pixel flower (`apps/mobile/components/kortix/PixelDeadFlower.tsx`).
 - **Not:** as a logo substitute. It is art, not the brand mark. Not the empty state of a tab, a folder or a list: that is `EmptyArt` (D14).
 
+### Sculptured Pixel Bot avatars
+
+- **What:** procedural 2D/3D pixel-sculpted Bot faces (`packages/ui/src/internal/components/pixel-bot/`). Five-layer Canvas 2D sandwich: stepped silhouette, distance-field pixel shading (`ceramic`, `voxel`, `dither`, `metal`, `stealth`, or crisp 2D `flat2d`), recessed pixel visor pocket, live square-pixel LED eyes/working/icons, and stepped glass glint. Rendered through `BotMarkTile` (`packages/ui/src/internal/components/bot-mark.tsx`) for every non-built-in Bot; My Kortix keeps `KortixLogo`. Its procedural RGB shading lives in `pixel-bot/core/` (art layer, D4d); the customizer chrome (`PixelBotPicker`) uses semantic UI tokens only.
+- **Where:** Bot sidebar rows, Bot headers, Bot cards, Quick Agent dialog, and Agent General settings (`IdentityHero`). Zero external image assets or file uploads.
+- **Not:** as a replacement for My Kortix's `KortixLogo` or for generic UI icons.
+
 ### Empty-state art
 
 - **What:** two cards fanned behind a front card, drawn in `fill-card`, `fill-muted` and `stroke-foreground/*` (`packages/ui/src/primitives/empty-art.tsx`, `EmptyArt`). With `icon`, one Phosphor glyph sits on the front card in `text-muted-foreground`; without it, the front card is a document. It is `aria-hidden`.
@@ -56,7 +62,7 @@ Art is a sanctioned layer of the system. It is the only layer where raw color, g
 ### Kortix asterisk
 
 - **What:** a four-arm asterisk bullet (`packages/ui/src/primitives/kortix-asterisk.tsx`). `variant="gradient"` runs through the accents (`KORTIX_BULLET_GRADIENT`). `variant="solid"` is one color.
-- **Where:** marketing lists and deck bullets (`presentations/engine/parts.tsx`).
+- **Where:** marketing lists.
 - **Not:** in app chrome, and not as a loader. Do not spin it (D4f bans spinning icons). Use the `kortix-bullet-flow` animation when it must move. Existing `animate-spin` uses on marketing pages are debt.
 
 ### Hyper-logo dissolve
@@ -79,6 +85,12 @@ Art is a sanctioned layer of the system. It is the only layer where raw color, g
 
 - **What:** a frosted secondary surface. Tokens are `effects.liquid-glass`. Only through its utility.
 - **Where:** over imagery or a wallpaper only. Do not use it in flow.
+
+### Scroll-story scenes
+
+- **What:** the drawn scene of a scroll story (`/stories/<slug>`): a canvas or SVG world, its illustrated props, and the timeline that moves them with the scroll. One art module per story in `apps/web/src/features/marketing/stories/art/` (first: `go-home-*`, a night city). Every story runs on the shared engine (`stories/engine/`) inside the shared shell (`stories/scroll-story.tsx`); the story's words and buttons sit outside the art and use tokens.
+- **Where:** marketing, `/stories/*` only. One visual language across stories: agents are light in `kortix-base` (a lit window, a light at a seat), people are warm light, never a robot or a mascot. The index (`/stories`) shows one still per story. Each story's share card is a still from the story with its first two lines (D46, [art-direction.md](art-direction.md), "Scroll-story share cards").
+- **Not:** in app chrome. A prop drawn there (a typed outcome, a phone notification) is an illustration, never a copy of a Kortix screen.
 
 ### Grain texture
 

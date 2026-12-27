@@ -10,6 +10,72 @@ Ids: `D1` to `D8` and `D4a` to `D4k` come from the 2026-10-01 brand-kit build. `
 
 ---
 
+## 2026-12-20
+
+### D57 The homepage leads with team sharing
+- **Date:** 2026-12-20
+- **Decision:** Keep the home hero title. Use the approved subhead in [positioning.md](verbal/positioning.md) word for word in English, with translations for the other home routes. The homepage metadata, README and docs landing follow the same positioning.
+- **Why:** Lead with what teams share. Keep Git ownership in the technical explanation and make the model and hosting choices explicit.
+- **Where:** [positioning.md](verbal/positioning.md) section 1, the home locale catalogs, the website metadata, `README.md` and the docs landing.
+- **Supersedes:** D44 for the home hero, README lead, GitHub About wording and docs landing lead. The title stays unchanged.
+- **Source:** Approved homepage copy update, KRTX-5866.
+
+## 2026-12-11
+
+### D56 One radius ladder, nine steps from 2px to 24px; every control is 8px
+- **Date:** 2026-12-11
+- **Decision:** The web radius ladder copies the reference sheet exactly: `rounded-xs` 2px, `sm` 4, `md` 6, `lg` 8, `xl` 10, `2xl` 12, `3xl` 16, `4xl` 20, `5xl` 24, `full` a pill. Each step is an offset from `--radius` (10px, the `xl` step). `rounded-lg` (8px) is the default corner of every control and row: `Button` at every size, `Input`, `Textarea`, `SelectTrigger`, `InputGroup`, `ButtonGroup`, `InputOTP`, tabs, toggles, sidebar rows, and panels and tables in page flow. Rows inside a floating panel are `rounded-md` (6px), floating panels `rounded-xl` (10px), cards and dialogs `rounded-2xl` (12px). Every class in `packages/ui`, `apps/web` and the white-label apps moved to the step with the same pixels (old `sm` 6 to `md`, `md` 8 to `lg`, `lg` 10 to `xl`, `2xl` 16 to `3xl`, `3xl` 24 to `5xl`); old `xl` (14px, off the ladder) became `2xl` (12px), and bracket radii that equal a step became that step. Mobile keeps its own steps (J-5).
+- **Why:** team request, 2026-12-11: the default button corner matches prod's (8px), and the radii follow one consistent ladder from the reference sheet, with `lg` the default.
+- **Where:** `visual/visual-system.json` (`radius`), `packages/ui/src/styles/theme.css`, `visual/effects.md` ("Radius"), `kortix-design-system` `references/token-map.md`, `packages/ui/skills/kortix-ui/references/theming.md`.
+- **Supersedes:** the 6 / 8 / 10 / 14 / 16 ladder of D4j, where `rounded-md` (8px) was the default and `rounded-lg` (10px) the floating panel, and the `rounded-lg` (10px) control corner of D48.
+- **Source:** the `ui-audit` branch.
+
+## 2026-12-10
+
+### D47 New signups start a card-backed trial; the "free" CTAs say "Sign up"
+- **Date:** 2026-12-10
+- **Decision:** A new person's first workspace starts a 7-day trial: 500 credits and managed models, a card required, no charge until day 7, then the $50 Credits plan until they cancel. Without the card it gets no credits. The public plan that leads /pricing is "Free trial", and every CTA that said "Start for free" or "Get started for free" says "Sign up". The header keeps "Get started" (D4h). Copy never says "No card" or "Free is $0" for a new signup. A workspace that is already on Free keeps its 500 monthly credits.
+- **Why:** team request, 2026-12-10: new accounts must be asked for a card, and "get started for free" must change to "Sign up". With the Free plan still open to new signups, closing the Checkout kept 500 free credits a month, so the trial added nothing and the "free" copy promised what new signups no longer get.
+- **Where:** [claims.md](verbal/claims.md) ("Price"), `apps/web/src/features/billing/pricing-plans.ts` (`trial`, `SIGNUP_TRIAL_TERMS`), `apps/web/translations/*.json` (`billing.pricing.plans.trial`, `billing.pricing.faq.free`), `apps/api/src/accounts/core/create-account.ts`, the `billing` skill `references/plans-and-access.md` ("Signup trial").
+- **Supersedes:** the "Free is $0 … on a person's first workspace" wording of the Price claim (2026-11-27) for new signups.
+- **Source:** the `signup-trial-on` branch.
+
+### D48 One size ladder for buttons, fields and toolbars
+- **Date:** 2026-12-10
+- **Decision:** `Button` has six variants plus Kortix's `brand` and `blue`. Sizes: no prop 29px, `xs` 22px, `sm` 26px, `lg` 33px; icon-only `icon` 29px, `icon-xs` 22px, `icon-sm` 26px, `icon-lg` 33px; corners `rounded-lg`. `ButtonGroup` joins its members; `InputOTP` is the one code field; `Kbd` has one look; `HoverCard` opens after 10 ms and closes after 100 ms with a 100 ms motion; `Input` text is `text-base md:text-sm`. Focus rings are Kortix's: a 0.6px `ring-kortix-base` ring on Button, a `ring` border plus a 3px 15% halo on fields.
+- **Why:** team request, 2026-12-10: a UI audit, so every control and field shares one size ladder, with the brand variants and the prod focus rings kept.
+- **Where:** `packages/ui/src/primitives/` (`button.tsx`, `button-group.tsx`, `input-group.tsx`, `input-otp.tsx`, `kbd.tsx`, `hover-card.tsx`, `input.tsx`), `kortix-design-system` `references/controls.md` and `scripts/controls.mjs`.
+- **Supersedes:** the five-size Button ladder of 2026-12-09 (33px default, `md`, `icon` 33px) and the `size="sm"` of the empty-state button in D14. The rest of D14 stands.
+- **Source:** the `ui-audit` branch.
+
+## 2026-12-07
+
+### D46 A scroll story's share card is a still from the story
+- **Date:** 2026-12-07
+- **Decision:** The share card (Open Graph image, 1200 x 630) of each scroll story is a still from the story's own scene, with the brandmark top left, the story's first two lines (the first in `--foreground`, the second in `--muted-foreground`, `text-6xl`), and the story title under them. The stories index card sets its heading the same way beside the index's grid of story stills. The words stay clear of the bottom-left band, where X lays the page title over the card. Each card is a page at `/presentations/card/<slug>` that mounts the scene the story and its film mount, and `apps/web/scripts/film/card.ts` renders it to the file the page's metadata names.
+- **Why:** team request, 2026-12-07: the share cards should be "high quality custom made og images ... aligned with styles and content on those pages". The symbol-plus-title template rendered as a near-empty white card on X, and X's own title label covered the title.
+- **Where:** [art-direction.md](visual/art-direction.md) ("Scroll-story share cards"), [graphic-elements.md](visual/graphic-elements.md) ("Scroll-story scenes"), `apps/web/src/app/[locale]/presentations/card/`, `kortix-presentation` `references/films.md` ("Share cards").
+- **Supersedes:** for `/stories/*` only, the symbol-plus-title template of the OG rule in `art-direction.md` and the "share card follows the OG template" line of the scroll-story scenes in `graphic-elements.md`. Every other page keeps the template.
+- **Source:** the `stories` branch.
+
+## 2026-11-24
+
+### D45 Every agent writes direct, concise, warm and professional answers
+- **Date:** 2026-11-24
+- **Decision:** Every agent's system prompt, root and subagent, carries a `## How you write` section, placed before "Act before you ask". It asks for the answer first, short sentences, a warm and professional tone, plain words matched to the reader, specific numbers and dates, formatting only when it helps, no filler opener ("Great question", "Certainly"), no recap, no closing offer ("Let me know if…"), and no AI tics (em dashes, "It's not X, it's Y", "delve", "seamless", "robust", "leverage"). It forbids writing the result of a step the agent did not run. The agent's own instructions, a loaded skill or the person's request on voice, length or format win over it. My Kortix keeps its D31 voice, emoji and humor included.
+- **Why:** team request, 2026-11-24: answers should be "direct and concise", in a "warm and professional tone", easy for people to read, "not an ai slop, but actual high quality content". Only My Kortix (D31) and the router had voice rules; Worker, custom workspace agents and subagents had none. An A/B run on two hosted models (`deepseek-v4.1-flash`, `glm-5.3-flash`) cut answer length by 25 to 44 %, em dashes from 45 to 0, 64 to 9 and 45 to 9, and bold by about 70 %. The "did not run" rule came from the same run: without it, "lead with the result" made one model invent a check's output.
+- **Where:** `HOW_YOU_WRITE` in `apps/kortix-sandbox-agent-server/src/harness/pi/runtime.ts`, the harness README ("How agents write"), [voice-and-tone.md](verbal/voice-and-tone.md) section 2.
+- **Supersedes:** nothing. D31 stands for My Kortix.
+- **Source:** the `agent-writing-voice` branch.
+
+### D44 The home hero subhead names the category, then what it does and what you own
+- **Date:** 2026-11-24
+- **Decision:** The home hero subhead is: "The operating system for the AI-native company. Connect every data source, orchestrate agents, and keep their skills, memory and connectors in one git repo you own. Open source, any model, in our cloud or yours." The title stays "The CompanyOS". The README tagline follows: "The open-source CompanyOS: the operating system for the AI-native company.", with the subhead's second sentence as its lead line. The GitHub About reads "Kortix CompanyOS – the open-source operating system for the AI-native company." plus the same sentence and "Any model, in our cloud or yours." The positioning line ("The cloud-native agent harness for companies") leaves the hero and the README and stays the line for the docs index, the Guide and the Developers intros.
+- **Why:** founder, 2026-11-24: "The Operating System For the AI Native Company & then say like – connect all data sources across the company, orchestrate agents", then "store skills, memory connectors, agent, and store everything in one repo or one place … maybe we keep it as a git repo", then "go update the github readme &/or even github page itself description". Draft lines the founder gave and the kit does not allow stay out: the 80/20 agent-to-human split (an unmeasured productivity metric, `claims.md`), "basically free to run" (no price references) and "the most sophisticated system" (the one sanctioned superlative is "the leading open-source alternative").
+- **Where:** `apps/web/src/features/marketing/landing-hero/sand-band-hero.tsx`, `README.md`, the GitHub About of `kortix-ai/CompanyOS`, [positioning.md](verbal/positioning.md) section 1.
+- **Supersedes:** D37 (the subhead sentence). D35's positioning line stands for every surface except the home hero subhead.
+- **Source:** the `hero-subhead` branch.
+
 ## 2026-11-21
 
 ### D43 Wallpapers carry color: ten gradients and a custom one replace the monochrome set
@@ -239,13 +305,13 @@ Ids: `D1` to `D8` and `D4a` to `D4k` come from the 2026-10-01 brand-kit build. `
 - **Supersedes:** nothing; it adds a layer to D10 and D16.
 - **Source:** the `services-page` branch.
 
-### D17 Compliance copy says "SOC 2 Type I verified" and never mentions Type II
-- **Date:** 2026-10-27
-- **Decision:** Every surface states SOC 2 as "SOC 2 Type I verified". Type II is not mentioned anywhere: no "in progress" seal, row, line or footnote. GDPR stays "a posture Kortix runs, not a certificate". No ISO, no HIPAA.
-- **Why:** founder, 2026-10-27: "no whether mention Type ii in progress, just say Soc 2 type 1 verified".
-- **Where:** [claims.md](verbal/claims.md) row "Compliance" and the SOC 2 rule; `/security`, `/enterprise`, `/contact`, `/services`, the home trust band, the a1o page, the README and the open-source blog post.
-- **Supersedes:** the "two facts" SOC 2 rule in claims.md (Type I held, Type II in progress).
-- **Source:** the `services-page` branch.
+### D17 Use the short SOC 2 claim in marketing
+- **Date:** 2026-12-22
+- **Decision:** Write “SOC 2 Type II verified”. Omit the audit period, auditor, criteria and deployment scope in marketing copy. Keep “SOC 2 Type I” only as a separate list item. Use the official AICPA SOC 2 seal, unaltered and linked to https://www.aicpa.org/soc4so, not custom SOC 2 shields. GDPR is an operating posture, not a certification. Do not claim ISO 27001, ISO 42001 or HIPAA certification.
+- **Why:** marketing uses one short label. The report itself holds the period, the auditor, the criteria and the scope.
+- **Where:** [claims.md](verbal/claims.md), public pages and badges, decks, emails, sales copy and the README.
+- **Supersedes:** the 2026-12-21 wording of D17 (both reports, with period, auditor, criteria and deployment scope) and the drawn SOC 2 shields of KRTX-5897.
+- **Source:** KRTX-5899.
 
 ### D16 The home hero says "The sovereign AI Operating System", and the home page leads with three pillars
 - **Date:** 2026-10-27

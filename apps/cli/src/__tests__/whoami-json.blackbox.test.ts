@@ -1,6 +1,7 @@
+import { cliCommand } from './support/cli-command.ts';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 
 // The machine-readable contract of `--json`, black-box: the real CLI process
@@ -13,7 +14,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 // Machine mode never swallows the command's own diagnostics: an auth failure
 // still prints on stderr and exits non-zero.
 
-const CLI_ENTRY = resolve(import.meta.dir, '..', 'index.ts');
 
 const HOST_NAME = 'test';
 const EMAIL = 'owner@example.test';
@@ -140,7 +140,7 @@ function childEnv(dir: string, config: string): Record<string, string | undefine
 
 async function runCli(args: string[], dir: string, config: string): Promise<CliResult> {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: dir,
     env: childEnv(dir, config),
     stdin: 'ignore',

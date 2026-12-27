@@ -8,8 +8,7 @@ import { fileURLToPath } from 'node:url';
  * static import graph from the route entry.
  *
  * `customize/sections/connectors-view.tsx` is 5,075 lines whose own import
- * list pulls `@pipedream/sdk/browser` (10M installed), `HighlightedCode`
- * (shiki, 3.8M) and `PoliciesPanel`. An ES module is all-or-nothing to the bundler, so
+ * list pulls `HighlightedCode` (shiki, 3.8M) and `PoliciesPanel`. An ES module is all-or-nothing to the bundler, so
  * ONE static `import` anywhere in this graph puts all of it in front of a page
  * whose first paint is a grid of cards.
  *
@@ -42,9 +41,6 @@ const FORBIDDEN = [
 
 /** A module's path under packages/ui/src, or under apps/web/src. */
 const moduleId = (file: string) => relative(file.startsWith(UI_SRC) ? UI_SRC : SRC, file);
-
-/** Bare specifiers that must not be reachable either. */
-const FORBIDDEN_PACKAGES = ['@pipedream/sdk'];
 
 const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx'];
 
@@ -95,7 +91,6 @@ function staticSpecifiers(source: string): string[] {
 /** Walks the static graph, recording how each module was first reached. */
 function walkStaticGraph(entry: string) {
   const parentOf = new Map<string, string | null>([[entry, null]]);
-  const packageHits = new Map<string, string>();
   const stack = [entry];
 
   while (stack.length > 0) {
@@ -108,18 +103,13 @@ function walkStaticGraph(entry: string) {
     }
 
     for (const specifier of staticSpecifiers(source)) {
-      const bare = FORBIDDEN_PACKAGES.find(
-        (pkg) => specifier === pkg || specifier.startsWith(`${pkg}/`),
-      );
-      if (bare && !packageHits.has(bare)) packageHits.set(bare, file);
-
       const resolved = resolveModule(specifier, file);
       if (!resolved || parentOf.has(resolved)) continue;
       parentOf.set(resolved, file);
       stack.push(resolved);
     }
   }
-  return { parentOf, packageHits };
+  return { parentOf };
 }
 
 /** The import chain that reached `file`, as repo-relative paths. */
@@ -134,7 +124,7 @@ function chain(parentOf: Map<string, string | null>, file: string): string[] {
 }
 
 describe('connectors route initial chunk', () => {
-  const { parentOf, packageHits } = walkStaticGraph(ROUTE_ENTRY);
+  const { parentOf } = walkStaticGraph(ROUTE_ENTRY);
   const reached = [...parentOf.keys()];
 
   test('the walker actually reached the page body (guards against a silent no-op)', () => {
@@ -155,16 +145,6 @@ describe('connectors route initial chunk', () => {
       const hit = reached.find((file) => file.startsWith(UI_SRC) && moduleId(file).startsWith(forbidden));
       const how = hit ? `\n  reached by: ${chain(parentOf, hit).join('\n           -> ')}` : '';
       expect(`${forbidden}${how}`).toBe(forbidden);
-    });
-  }
-
-  for (const pkg of FORBIDDEN_PACKAGES) {
-    test(`${pkg} is not in the initial chunk`, () => {
-      const importer = packageHits.get(pkg);
-      const how = importer
-        ? `\n  reached by: ${chain(parentOf, importer).join('\n           -> ')}`
-        : '';
-      expect(`${pkg}${how}`).toBe(pkg);
     });
   }
 });

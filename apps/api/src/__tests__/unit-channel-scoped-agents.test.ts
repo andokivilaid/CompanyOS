@@ -42,10 +42,14 @@ mock.module('../iam', () => ({
     if (unscopedAllows instanceof Error) throw unscopedAllows;
     return unscopedAllows;
   },
+  filterUnreservedObjects: async () => [],
 }));
 
 mock.module('../iam/actor', () => ({
   actorForUser: (userId: string, accountId: string) => ({ userId, accountId }),
+  // drives/project-folder.ts and projects/lib/session-token-grant.ts import these; inert in this suite.
+  actorForToken: async (userId: string, accountId: string) => ({ userId, accountId }),
+  loadTokenBinding: Object.assign(async () => null, { invalidate: () => {}, clear: () => {} }),
 }));
 
 const load = async () => await import('../channels/scoped-agents');

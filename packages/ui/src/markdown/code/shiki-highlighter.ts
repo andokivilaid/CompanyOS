@@ -159,7 +159,7 @@ function tooLong(code: string, unbounded?: boolean): boolean {
 // block that re-renders with the same text never re-tokenizes.
 const shikiCache = new Map<string, string>();
 const shikiPending = new Map<string, Promise<string | null>>();
-const SHIKI_CACHE_MAX = 128;
+const SHIKI_CACHE_MAX = 512;
 
 /**
  * 53-bit string hash (cyrb53). The key used to be head(100) + tail(100) +
@@ -198,6 +198,26 @@ function render(h: HighlighterCore, code: string, lang: string, theme: CodeTheme
     theme,
     transformers: shikiTransformers,
   });
+}
+
+/** Cache-only O(1) lookup — never runs Shiki tokenization during render. */
+export function getCachedHighlight(
+  code: string,
+  language: string,
+  theme: CodeThemeName,
+  opts?: { unbounded?: boolean },
+): string | null {
+  if (tooLong(code, opts?.unbounded)) return null;
+  const lang = normalizeLanguage(language);
+  const key = shikiKey(code, lang, theme, opts?.unbounded);
+  return shikiCache.get(key) ?? null;
+}
+
+/** Whether the highlighter singleton and grammar for `language` are already loaded in memory. */
+export function isLangReady(language: string): boolean {
+  if (!highlighterReady) return false;
+  const lang = normalizeLanguage(language);
+  return PLAIN_LANGS.has(lang) || loadedLangs.has(lang);
 }
 
 export function highlightSync(

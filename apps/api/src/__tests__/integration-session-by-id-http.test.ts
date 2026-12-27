@@ -157,10 +157,16 @@ describe('GET /v1/sessions/:sessionId', () => {
     expect(lookup).toEqual(await inProject(SHARED, keys.member));
   });
 
-  test('another member never receives the owner`s private session: 404, as on the project route', async () => {
-    const lookup = await byId(PRIVATE, keys.member);
-    expect(lookup.status).toBe(404);
-    expect(lookup).toEqual(await inProject(PRIVATE, keys.member));
+  // Only the project route offers `request_access`: there the caller already
+  // names the project. By id alone, the 404 must equal the unknown-id one.
+  test('another member never receives the owner`s private session: a plain 404 by id, a requestable 404 in the project', async () => {
+    expect(await byId(PRIVATE, keys.member)).toEqual({ status: 404, body: { error: 'Not found' } });
+    const scoped = await inProject(PRIVATE, keys.member);
+    expect(scoped.status).toBe(404);
+    expect(scoped.body).toMatchObject({
+      error: 'Not found',
+      request_access: { resource_type: 'session', resource_id: PRIVATE, level: 'read' },
+    });
   });
 
   // The id alone must not prove a session exists: a refused project gate

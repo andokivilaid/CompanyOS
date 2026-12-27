@@ -155,7 +155,7 @@ function LoginCard({ login, still }: { login: (typeof LOGINS)[number]; still: bo
   }, [still, login.lines.length]);
 
   return (
-    <figure ref={root} className="dark border-border relative isolate flex flex-col overflow-hidden rounded-xl border">
+    <figure ref={root} className="dark border-border relative isolate flex flex-col overflow-hidden rounded-2xl border">
       {/* The stage: a deep-brand-to-page gradient, the mark as a watermark. The terminal stands on it and ends at the separator. */}
       <div style={{ background: BRANDS[login.id].stage }} className="relative isolate flex flex-1 flex-col overflow-hidden">
         {/* The mark: at the right edge, a quarter past it, centered on the top half of the stage. */}
@@ -167,7 +167,7 @@ function LoginCard({ login, still }: { login: (typeof LOGINS)[number]; still: bo
         <div className="flex items-center gap-3 px-6 pt-6 sm:px-8 sm:pt-8">
           <span
             style={{ background: LOGO_TILE_BACKGROUND, color: LOGO_TILE_INK }}
-            className="inline-flex size-9 items-center justify-center rounded-lg shadow-sm"
+            className="inline-flex size-9 items-center justify-center rounded-xl shadow-sm"
           >
             {login.icon}
           </span>
@@ -179,7 +179,7 @@ function LoginCard({ login, still }: { login: (typeof LOGINS)[number]; still: bo
         <div className="mt-8 flex flex-1 flex-col px-3 sm:px-8">
           <div
             style={{ background: TERMINAL_BACKGROUND, boxShadow: TERMINAL_SHADOW }}
-            className="flex-1 rounded-t-lg"
+            className="flex-1 rounded-t-xl"
           >
             <div aria-hidden className="flex items-center gap-1.5 px-4 py-3">
               <span style={{ background: DOT }} className="size-2.5 rounded-full" />
@@ -239,7 +239,7 @@ export function PlanFlow() {
       </div>
       <p className="text-muted-foreground flex flex-col items-start gap-2 text-sm sm:flex-row sm:items-center sm:gap-3">
         Or any API key:
-        <code className="border-border bg-card text-foreground rounded-md border px-2 py-1 font-mono text-xs">
+        <code className="border-border bg-card text-foreground rounded-lg border px-2 py-1 font-mono text-xs">
           kortix providers set anthropic &quot;$KEY&quot;
         </code>
       </p>

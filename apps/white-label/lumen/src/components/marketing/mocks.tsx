@@ -31,7 +31,7 @@ import { Diamond } from './parts';
 
 function Card({ className, children }: { className?: string; children: React.ReactNode }) {
   return (
-    <div aria-hidden className={cn('rounded-[10px] border border-border bg-card text-[13px] leading-snug text-foreground shadow-lg', className)}>
+    <div aria-hidden className={cn('rounded-xl border border-border bg-card text-[13px] leading-snug text-foreground shadow-lg', className)}>
       {children}
     </div>
   );
@@ -64,7 +64,7 @@ function Composer({ text, mention }: { text: string; mention?: string }) {
         <SlidersHorizontalIcon className="size-4" />
         <span className="flex-1" />
         <MicrophoneIcon className="size-4" />
-        <span className="grid size-7 place-items-center rounded-[6px] bg-navy text-white dark:bg-[#F5F3EF] dark:text-navy">
+        <span className="grid size-7 place-items-center rounded-md bg-navy text-white dark:bg-[#F5F3EF] dark:text-navy">
           <ArrowUpIcon className="size-3.5" weight="bold" />
         </span>
       </div>
@@ -87,7 +87,7 @@ function ComposerMock() {
       <Card className="absolute top-[58px] right-[-8px] w-[64%] min-w-[220px] p-1.5">
         <p className="px-2 pt-1 pb-1.5 text-[11px] text-muted-foreground">Workflows</p>
         {WORKFLOWS.map(([l, t, name], i) => (
-          <div key={name} className={cn('flex items-center gap-2.5 rounded-[6px] px-2 py-1.5', i === 1 && 'bg-foreground/[0.05]')}>
+          <div key={name} className={cn('flex items-center gap-2.5 rounded-md px-2 py-1.5', i === 1 && 'bg-foreground/[0.05]')}>
             <Spine letter={l} tone={t} />
             <span className="truncate">{name}</span>
           </div>
@@ -101,7 +101,7 @@ function ComposerMock() {
 function AnswerMock() {
   return (
     <Card className="p-4">
-      <div className="ml-auto w-fit max-w-[85%] rounded-[8px] bg-foreground/[0.05] px-3 py-2">Which agreements leave liability uncapped?</div>
+      <div className="ml-auto w-fit max-w-[85%] rounded-lg bg-foreground/[0.05] px-3 py-2">Which agreements leave liability uncapped?</div>
       <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
         <BrandGlyph className="size-3.5 text-foreground" />
         Read 6 documents · 4 steps
@@ -113,7 +113,7 @@ function AnswerMock() {
         <Chip n={1} />. The SaaS agreement caps liability at twelve months of fees
         <Chip n={2} />.
       </p>
-      <div className="mt-3 rounded-[6px] border border-border bg-paper/60 p-3">
+      <div className="mt-3 rounded-md border border-border bg-paper/60 p-3">
         <p className="font-mono text-[10.5px] text-muted-foreground">
           [1] msa-brightwater-quillon.pdf · p. 2 · ¶ 11.1 <span className="text-verified">· verified</span>
         </p>
@@ -135,7 +135,7 @@ function QuestionMock() {
       <p className="mt-2 text-[14px] font-medium">Which side does the firm act for in Project Aster?</p>
       <div className="mt-3 space-y-1.5">
         {['Buyer: Brightwater Holdings', 'Seller: Aster Group', 'Neither: a neutral summary'].map((o, i) => (
-          <div key={o} className={cn('flex items-center gap-2.5 rounded-[6px] border px-3 py-2', i === 0 ? 'border-navy/40 bg-navy/[0.04] dark:border-white/40' : 'border-border')}>
+          <div key={o} className={cn('flex items-center gap-2.5 rounded-md border px-3 py-2', i === 0 ? 'border-navy/40 bg-navy/[0.04] dark:border-white/40' : 'border-border')}>
             <span className="font-mono text-[11px] text-muted-foreground">{i + 1}</span>
             {o}
           </div>
@@ -291,7 +291,7 @@ function CellMock() {
       </div>
       <p className="mt-2 font-display text-[18px] tracking-[-0.01em]">Uncapped</p>
       <p className="mt-1 text-muted-foreground">Clause 11.1 excludes any limit on either party’s liability.</p>
-      <div className="mt-3 rounded-[6px] border border-border bg-paper/60 p-2.5 font-display text-[13px] leading-snug">
+      <div className="mt-3 rounded-md border border-border bg-paper/60 p-2.5 font-display text-[13px] leading-snug">
         “…<mark className="bg-lamp/25 text-foreground">shall be limited or capped in amount</mark>.” <Chip n={1} />
       </div>
       <div className="mt-3 flex items-center gap-2 text-[11.5px]">
@@ -336,7 +336,7 @@ function PlaybookMock() {
       </div>
       <p className="font-medium">NDA-01 · Confidentiality term exceeds playbook</p>
       <p className="mt-0.5 text-muted-foreground">Seven years; the playbook allows at most three.</p>
-      <p className="mt-2.5 rounded-[6px] bg-paper/80 px-2.5 py-2 font-display text-[13.5px] leading-snug">
+      <p className="mt-2.5 rounded-md bg-paper/80 px-2.5 py-2 font-display text-[13.5px] leading-snug">
         …shall survive for a period of <del className="text-risk decoration-risk/60">seven (7)</del>{' '}
         <ins className="bg-verified/15 text-foreground no-underline">three (3)</ins> years…
       </p>
@@ -409,7 +409,7 @@ function RedlineMock() {
           <span className="absolute top-0 -right-3 h-full w-[2px] bg-lamp" />
         </p>
       </div>
-      <div className="mx-3 mb-3 rounded-[6px] border border-lamp/40 bg-lamp/10 px-2.5 py-1.5 text-[11.5px]">
+      <div className="mx-3 mb-3 rounded-md border border-lamp/40 bg-lamp/10 px-2.5 py-1.5 text-[11.5px]">
         <span className="font-medium">Comment · Lumen</span> Playbook NDA-01: term limited to three years.
       </div>
     </Card>
@@ -460,7 +460,7 @@ function OversightMock() {
           ['Runs', '96'],
           ['Members', '14'],
         ].map(([l, v]) => (
-          <div key={l} className="rounded-[6px] border border-border p-2">
+          <div key={l} className="rounded-md border border-border p-2">
             <p className="text-[10.5px] text-muted-foreground">{l}</p>
             <p className="font-display text-[18px] tracking-[-0.02em]">{v}</p>
           </div>
@@ -470,7 +470,7 @@ function OversightMock() {
         {bars.map((h, i) => (
           <span
             key={i}
-            className={cn('flex-1 rounded-t-[2px]', i > 9 ? 'bg-[repeating-linear-gradient(135deg,var(--brand)_0_2px,transparent_2px_5px)] opacity-60' : 'bg-navy/80 dark:bg-[#8FA5BF]')}
+            className={cn('flex-1 rounded-t-xs', i > 9 ? 'bg-[repeating-linear-gradient(135deg,var(--brand)_0_2px,transparent_2px_5px)] opacity-60' : 'bg-navy/80 dark:bg-[#8FA5BF]')}
             style={{ height: `${h}%` }}
           />
         ))}
@@ -536,14 +536,14 @@ function MatterMock() {
       </div>
       <div className="mt-3 grid grid-cols-3 gap-2">
         {['Contracts', 'Corporate', 'Property'].map((f, i) => (
-          <div key={f} className="rounded-[6px] border border-border p-2.5">
+          <div key={f} className="rounded-md border border-border p-2.5">
             <FolderSimpleIcon className="size-4 text-muted-foreground" />
             <p className="mt-1.5 truncate text-[12px]">{f}</p>
             <p className="font-mono text-[10px] text-muted-foreground">{[4, 2, 1][i]} files</p>
           </div>
         ))}
       </div>
-      <div className="mt-3 flex items-center gap-2 rounded-[6px] border border-dashed border-border px-3 py-2.5 text-[12px] text-muted-foreground">
+      <div className="mt-3 flex items-center gap-2 rounded-md border border-dashed border-border px-3 py-2.5 text-[12px] text-muted-foreground">
         <PlusIcon className="size-3.5" /> Drop 40 files · duplicates skipped by content
       </div>
     </Card>
@@ -635,7 +635,7 @@ const THREADS = {
 export function AppWindow({ className }: { className?: string }) {
   return (
     <div aria-hidden className={cn('rounded-[14px] bg-white/10 p-2 backdrop-blur-sm md:p-2.5', className)}>
-      <div className="flex h-[440px] overflow-hidden rounded-[10px] bg-background text-[12px] text-foreground md:h-[560px]">
+      <div className="flex h-[440px] overflow-hidden rounded-xl bg-background text-[12px] text-foreground md:h-[560px]">
         <div className="hidden w-[176px] shrink-0 flex-col border-r border-border bg-sidebar p-2.5 md:flex">
           <div className="flex items-center justify-between px-1 pb-3">
             <span className="flex items-center gap-1.5 text-[15px]">
@@ -646,7 +646,7 @@ export function AppWindow({ className }: { className?: string }) {
           {NAV_ITEMS.map(([Icon, label], i) => (
             <div
               key={label}
-              className={cn('flex items-center gap-2 rounded-[6px] px-2 py-1.5', i === 0 && 'mb-1 border border-border bg-card', i === 2 && 'bg-sidebar-accent')}
+              className={cn('flex items-center gap-2 rounded-md px-2 py-1.5', i === 0 && 'mb-1 border border-border bg-card', i === 2 && 'bg-sidebar-accent')}
             >
               <Icon className="size-3.5 text-muted-foreground" />
               {label}
@@ -677,7 +677,7 @@ export function AppWindow({ className }: { className?: string }) {
         </div>
         <div className="flex min-w-0 flex-1 flex-col items-center justify-center bg-pane p-6">
           <p className="display-xs text-center text-[26px]! text-foreground/80">Where should we start?</p>
-          <div className="mt-5 w-full max-w-[440px] rounded-[10px] border border-border bg-card p-3 shadow-md">
+          <div className="mt-5 w-full max-w-[440px] rounded-xl border border-border bg-card p-3 shadow-md">
             <p className="text-muted-foreground">Ask about a matter, a clause or a party…</p>
             <div className="mt-6 flex items-center gap-2 text-muted-foreground">
               <PlusIcon className="size-3.5" />

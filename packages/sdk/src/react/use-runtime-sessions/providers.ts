@@ -55,14 +55,18 @@ export function useRuntimeProviders() {
         queryKey: qk.project.modelPicker(projectId!),
         queryFn: () => getWorkspaceModelPicker(projectId!),
         ...contract('config'),
+        retry: false,
       });
       return projectLlmCatalogToProviderList(catalog);
     },
     enabled: !!projectId,
     staleTime: Infinity,
     gcTime: 10 * 60 * 1000,
-    retry: (failureCount, error) => !isClientError(error) && failureCount < 10,
-    retryDelay: (attempt) => Math.min(1000 * Math.pow(2, attempt), 8000),
+    // One retry layer: the REST client retries a transient read twice. Query
+    // retries here and on the `fetchQuery` above multiplied it to 132 requests
+    // for one failed load, and the picker spun for minutes instead of
+    // settling into its retry state (KRTX-5451).
+    retry: false,
   });
 
   const runtimeProvidersQuery = useQuery<ProviderListResponse>({

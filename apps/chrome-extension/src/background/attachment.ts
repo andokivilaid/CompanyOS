@@ -3,7 +3,8 @@
 import { Shim, type ShimHost, type TabInfo } from './shim';
 import { acquire, release } from './pool';
 import { getToken } from './auth';
-import { getStored, wsUrl } from './state';
+import { authorizedBridge, type BridgeDial } from './bridge-url';
+import { getStored } from './state';
 import type { AttachmentRecord, ChromeConnection, TabScope } from './types';
 
 const SCHEME = /^(https?:|file:|about:blank$)/;
@@ -27,11 +28,12 @@ export type AttachmentEnv = {
   /** The persisted record changed (tab group, pause): write it to session storage. */
   onChanged(a: Attachment): void;
   chrome(): ChromeConnection | undefined;
-  overlay(tabId: number, a: Attachment): void;
+  overlay(tabId: number, a: Attachment): Promise<void>;
 };
 
 export class Attachment {
   groupId: number | undefined;
+  activeTab: number | undefined;
   paused = false;
   touched = new Set<number>();
   /** Where each tab's cursor was last drawn, so it stays put when the agent loads another page. */
@@ -60,7 +62,15 @@ export class Attachment {
     const token = await getToken();
     const { apiUrl } = await getStored();
     if (!token || !apiUrl) return this.end('error');
-    const ws = new WebSocket(`${wsUrl(apiUrl, this.rec.bridgePath)}&token=${encodeURIComponent(token)}`);
+    // A fresh single-use ticket per dial, in a subprotocol; no credential in the URL.
+    let dial: BridgeDial;
+    try {
+      dial = await authorizedBridge(apiUrl, this.rec.bridgePath, this.rec.ticket, token);
+    } catch {
+      return this.redial();
+    }
+    if (this.ended) return;
+    const ws = new WebSocket(dial.url, dial.protocols);
     this.ws = ws;
     ws.onopen = () => {
       this.retries = 0;
@@ -82,9 +92,14 @@ export class Attachment {
       clearInterval(this.ping);
       if (this.ws !== ws || this.ended) return;
       this.shim.closeAll(); // clients are gone with the bridge
-      if (++this.retries > 5) return this.end('error');
-      setTimeout(() => void this.dial(), Math.min(15_000, 1000 * 2 ** this.retries));
+      this.redial();
     };
+  }
+
+  /** Dial again with backoff; give up after 5 tries. */
+  private redial() {
+    if (++this.retries > 5) return void this.end('error');
+    setTimeout(() => void this.dial(), Math.min(15_000, 1000 * 2 ** this.retries));
   }
 
   private send(o: unknown) {
@@ -216,9 +231,12 @@ export class Attachment {
           ),
           new Promise<void>((r) => setTimeout(r, CURSOR_WAIT_MS)),
         ]),
-      touched: (tabId) => {
-        this.touched.add(tabId);
-        this.env.overlay(tabId, this);
+      touched: (tabId) => { this.touched.add(tabId); },
+      interaction: async (tabId) => {
+        const previous = this.activeTab;
+        this.activeTab = tabId;
+        if (previous !== undefined) await this.env.overlay(previous, this);
+        if (tabId !== undefined) await this.env.overlay(tabId, this);
       },
     };
   }

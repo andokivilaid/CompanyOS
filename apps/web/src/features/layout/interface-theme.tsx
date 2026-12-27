@@ -59,8 +59,8 @@ const KORTIX_LABELS: readonly {
   labelKey: InterfaceThemeLabel;
   group: 'light' | 'dark';
 }[] = [
-  // `light` and `dark` are the defaults (DEFAULT_LIGHT_THEME /
-  // DEFAULT_DARK_THEME), labelled "Kortix light" / "Kortix dark".
+  // `pure-light` and `dark` are the defaults (DEFAULT_LIGHT_THEME /
+  // DEFAULT_DARK_THEME), labelled "Pure light" / "Kortix dark".
   { value: 'light', labelKey: 'light', group: 'light' },
   { value: 'pure-light', labelKey: 'pureLight', group: 'light' },
   { value: 'dark', labelKey: 'dark', group: 'dark' },
@@ -113,7 +113,7 @@ export function ThemeSwatch({
   className?: string;
 }) {
   const frame = cn(
-    'border-border inline-flex h-5 w-9 shrink-0 items-center justify-center overflow-hidden rounded-sm border text-xs font-medium',
+    'border-border inline-flex h-5 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border text-xs font-medium',
     className,
   );
 

@@ -88,7 +88,7 @@ export function ToolListRow({
         // free space, and the secondary detail parked on the right. A file list
         // and a source list are the same shape of thing — a set of results the
         // tool found — so they should not read as two different components.
-        'group flex items-center gap-2.5 rounded-sm px-2 py-2 transition-colors duration-150',
+        'group flex items-center gap-2.5 rounded-md px-2 py-2 transition-colors duration-150',
         disabled
           ? 'cursor-default opacity-70'
           : onClick
@@ -97,6 +97,7 @@ export function ToolListRow({
       )}
       role={rowAction ? 'button' : undefined}
       tabIndex={rowAction ? 0 : undefined}
+      aria-expanded={rowAction && chevron ? chevron === 'expanded' : undefined}
       onClick={rowAction}
       onKeyDown={
         rowAction
@@ -224,11 +225,11 @@ export function InlineGrepResults({
               disabled={disabled}
             />
             {isExpanded && (
-              <div className="border-border/20 bg-muted/10 border-t">
+              <div className="border-border bg-muted/10 border-t">
                 {group.matches.map((match, j) => (
                   <div
                     key={j}
-                    className="border-border/10 flex items-start gap-0 border-b last:border-b-0"
+                    className="border-border flex items-start gap-0 border-b last:border-b-0"
                   >
                     <span className="text-muted-foreground w-10 shrink-0 py-1 pr-2 text-right font-mono text-xs select-none">
                       {match.line}

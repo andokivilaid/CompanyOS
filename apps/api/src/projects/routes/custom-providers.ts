@@ -2,6 +2,7 @@ import { createRoute, z } from '@hono/zod-openapi';
 import { PROJECT_ACTIONS } from '../../iam';
 import {
   type CustomLlmProviderDefinition,
+  CUSTOM_PROVIDER_MAX_MODELS,
   CustomLlmProviderInputSchema,
   customProviderIdError,
   probeCustomModels,
@@ -33,6 +34,8 @@ const CustomLlmProviderSchema = z.object({
     attachment: z.boolean().optional(),
     /** Reasons and takes `reasoning_effort`; absent: false. */
     reasoning: z.boolean().optional(),
+    /** The `reasoning_effort` values it takes; absent: low/medium/high. */
+    reasoning_efforts: z.array(z.string()).optional(),
   })),
   secret_name: z.string(),
   has_key: z.boolean(),
@@ -58,6 +61,9 @@ function view(provider: CustomLlmProviderDefinition, secretNames: string[]): Cus
 export function registerCustomProvidersRoutes(): void {
   projectsApp.openapi(createRoute({
     method: 'get', path: '/{workspaceId}/custom-providers', tags: ['projects'],
+    operationId: 'custom_providers.list',
+    'x-kortix-action': 'project.read',
+    'x-kortix-exposure': 'agent',
     summary: 'List the custom LLM providers of a project', ...auth,
     request: { params: Params.omit({ providerId: true }) },
     responses: { 200: json(z.object({ providers: z.array(CustomLlmProviderSchema) }), 'Custom providers'), ...errors(403, 404) },
@@ -78,6 +84,9 @@ export function registerCustomProvidersRoutes(): void {
 
   projectsApp.openapi(createRoute({
     method: 'put', path: '/{workspaceId}/custom-providers/{providerId}', tags: ['projects'],
+    operationId: 'custom_providers.set',
+    'x-kortix-action': PROJECT_ACTIONS.PROJECT_MODEL_WRITE,
+    'x-kortix-exposure': 'agent',
     summary: 'Create or replace a custom LLM provider', ...auth,
     request: { params: Params, body: { content: { 'application/json': { schema: CustomLlmProviderInputSchema } } } },
     responses: { 200: json(CustomLlmProviderSchema, 'The saved provider'), ...errors(400, 403, 404) },
@@ -114,6 +123,24 @@ export function registerCustomProvidersRoutes(): void {
       providerId, name: customProviderSecretName(providerId),
     });
     const detected = await probeCustomModels(input.base_url, key);
+    if (input.import_models) {
+      if (detected.size === 0) {
+        return c.json({
+          error: `${input.base_url.replace(/\/+$/, '')}/models listed no models${key ? '' : ' (no key is saved for this provider)'}. Pass the models with --model.`,
+          code: 'models_not_listed',
+        }, 400);
+      }
+      const listed = new Set(input.models.map((model) => model.id));
+      const imported = [...detected.keys()].filter((id) => !listed.has(id)).map((id) => ({ id, name: id }));
+      const total = input.models.length + imported.length;
+      if (total > CUSTOM_PROVIDER_MAX_MODELS) {
+        return c.json({
+          error: `The endpoint lists ${total} models; a custom provider holds at most ${CUSTOM_PROVIDER_MAX_MODELS}. Pass the ones you want with --model.`,
+          code: 'too_many_models',
+        }, 400);
+      }
+      input.models = [...input.models, ...imported];
+    }
     const next = await writeProjectCustomProvider(projectId, providerId, input, detected);
     // A key saved before its endpoint existed is a legacy secret (no provider
     // to file it under yet): now that the provider exists it moves to the named store.
@@ -126,6 +153,9 @@ export function registerCustomProvidersRoutes(): void {
 
   projectsApp.openapi(createRoute({
     method: 'delete', path: '/{workspaceId}/custom-providers/{providerId}', tags: ['projects'],
+    operationId: 'custom_providers.delete',
+    'x-kortix-action': PROJECT_ACTIONS.PROJECT_MODEL_WRITE,
+    'x-kortix-exposure': 'agent',
     summary: 'Remove a custom LLM provider', ...auth,
     request: { params: Params },
     responses: { 204: { description: 'Removed' }, ...errors(403, 404) },

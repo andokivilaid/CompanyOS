@@ -63,6 +63,10 @@ export function ToolOutcomeIcon({ outcome }: { outcome: Exclude<ToolOutcome, 'ok
   );
 }
 
+/** A row subject that opens a preview or a URL: underlined at rest, stronger on hover. */
+const SUBJECT_LINK_CLASS =
+  'cursor-pointer underline decoration-foreground/25 underline-offset-2 hover:decoration-foreground/60';
+
 // Title + subtitle + args, rendered for the compact inline row layout.
 function InlineTriggerTitle({
   trigger,
@@ -82,7 +86,17 @@ function InlineTriggerTitle({
 
   return (
     <>
-      <span className="text-foreground shrink-0 text-sm whitespace-nowrap">{trigger.title}</span>
+      {/* Same rule as `PanelRowTitle`: the verb is meta ink when a value
+          follows it, because the value is what the reader scans the chain for.
+          Alone, the title is the row's name and keeps the ink. */}
+      <span
+        className={cn(
+          'shrink-0 text-sm whitespace-nowrap',
+          subtitle ? 'text-muted-foreground' : 'text-foreground',
+        )}
+      >
+        {trigger.title}
+      </span>
       {(subtitle || args.length > 0 || trigger.stat) && (
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           {subtitle &&
@@ -93,11 +107,12 @@ function InlineTriggerTitle({
               // too. Kept as a <span role="button"> rather than a real <button>
               // because this content is cloned into the disclosure's own trigger
               // button — nesting one button in another is invalid HTML.
+              // A subject that opens something carries a quiet underline at
+              // rest, so the link is visible before the pointer finds it.
               <span
                 className={cn(
-                  'text-muted-foreground min-w-0 truncate text-sm',
-                  onSubtitleClick &&
-                    'hover:text-foreground cursor-pointer underline-offset-2 hover:underline',
+                  'text-foreground min-w-0 truncate text-sm',
+                  onSubtitleClick && SUBJECT_LINK_CLASS,
                 )}
                 role={onSubtitleClick ? 'button' : undefined}
                 tabIndex={onSubtitleClick ? 0 : undefined}

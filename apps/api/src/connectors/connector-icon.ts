@@ -1,7 +1,7 @@
 /**
  * The icon a connector shows when its row stores none.
  *
- * Only a Pipedream sync writes `config.icon_url`. Every other connector listed
+ * Only a custom MCP sync writes `config.icon_url`. Every other connector listed
  * with `iconUrl: null`, so the Connected tab and the connector page drew a
  * generic glyph while the catalogue card for the same app showed its logo.
  * This resolves the same image the catalogue shows, at read time, so it also
@@ -19,8 +19,10 @@
  *   mcp on a Kortix catalogue app → its icon, served by the web app
  *                                  (`connectors/mcp-apps.ts`). No lookup.
  *
- * A connector the catalogue cannot place gets no icon. The host is never sent
- * to an icon service, so a private hostname does not leave the deployment.
+ * A connector the catalogue cannot place (a custom MCP URL) gets the icon its
+ * own site publishes (`connector-site-icon.ts`): the API asks that site, never
+ * a third-party icon service, and a host that resolves to a private address
+ * gets no icon. So a private hostname does not leave the deployment.
  */
 import { mcpAppForUrl, mcpAppIcon } from './mcp-apps';
 
@@ -87,6 +89,18 @@ export function iconForHost(host: string, icons: ReadonlyMap<string, string>): s
 const FALLBACK_ICON_CAP_MS = 1500;
 
 /**
+ * Composio serves every toolkit's logo at one stable address. When the
+ * toolkit list has not answered within the cap (a cold process), a Composio
+ * connector still gets this logo instead of none, so the first read of the
+ * connector list shows real logos and the web app never caches a blank one.
+ */
+export function composioLogoUrl(app: string): string | null {
+  const key = app.trim().toLowerCase();
+  return /^[a-z0-9_-]+$/.test(key) ? `https://logos.composio.dev/api/${key}` : null;
+}
+const SITE_ICON_CONCURRENCY = 4;
+
+/**
  * Slug → icon for every row that stores no `icon_url`.
  *
  * Both sources are deployment-wide caches that a cold process fills with one
@@ -104,6 +118,8 @@ export async function resolveFallbackIcons(
   deps: {
     composioLogo: (app: string) => Promise<string | null>;
     catalogIcons: () => Promise<CatalogIcons>;
+    /** The icon the site that owns a host publishes. Omitted: no site lookup. */
+    siteIcon?: (host: string) => Promise<string | null>;
     capMs?: number;
   },
 ): Promise<Map<string, string>> {
@@ -141,19 +157,42 @@ export async function resolveFallbackIcons(
   ]);
 
   const icons = new Map<string, string>();
+  const misses: Array<{ slug: string; host: string }> = [];
   pending.forEach((item, index) => {
     const icon =
       item.source.kind === 'kortix'
         ? item.source.icon
         : item.source.kind === 'composio'
-        ? logos[index]
+        ? (logos[index] ?? composioLogoUrl(item.source.app))
         : (logos[index] ??
           (catalog
             ? ((item.source.host ? iconForHost(item.source.host, catalog.byDomain) : null) ??
               iconForName(item.name, catalog.byName))
             : null));
     if (icon) icons.set(item.slug, icon);
+    else if (item.source.kind === 'catalog' && item.source.host) misses.push({ slug: item.slug, host: item.source.host });
   });
+
+  // Last resort, only for rows no cheaper source placed, and at most
+  // SITE_ICON_CONCURRENCY at a time: a project with many custom hosts must not
+  // turn one list request into that many outbound lookups. One cap bounds the
+  // whole step, so the list never waits longer than it did before.
+  const siteIcon = deps.siteIcon;
+  if (siteIcon && misses.length > 0) {
+    let next = 0;
+    let open = true;
+    const worker = async () => {
+      while (next < misses.length) {
+        const miss = misses[next++]!;
+        const icon = await Promise.resolve(miss.host).then(siteIcon).catch(() => null);
+        // Past the cap the lookups still finish and warm the cache, but the
+        // answer has gone: the next read picks them up.
+        if (icon && open) icons.set(miss.slug, icon);
+      }
+    };
+    await capped(Promise.all(Array.from({ length: Math.min(SITE_ICON_CONCURRENCY, misses.length) }, worker)));
+    open = false;
+  }
   return icons;
 }
 

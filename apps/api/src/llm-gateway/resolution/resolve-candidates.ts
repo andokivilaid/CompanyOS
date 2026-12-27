@@ -6,7 +6,9 @@ import {
   resolveProjectSharedProviderSecrets,
   resolveSessionProviderSecrets,
 } from '../../secrets/account-resource';
+import { accountsHeldError } from '../../secrets/accounts-held-error';
 import { modelAccessAllows, modelAccessProvider } from '../model-access';
+import { isRestrictedManagedModelId } from '../restricted-models';
 import { toWireModel } from './effective';
 import {
   type AuthedPrincipal,
@@ -20,6 +22,7 @@ import { firstGatewayKeyValue, type GatewayKeyScope, resolveGatewayKeyValues } f
 import { BEDROCK_PROVIDER_ID, BEDROCK_REGION_NAME } from '../../secrets/llm-credential-names';
 import { CodexRefreshError, resolveCodexAccountCredential, resolveCodexCredential } from '../credentials/codex';
 import { opencodeInferenceBaseUrl, parseOpencodeLogin, resolveOpencodeLogin } from '../credentials/opencode-console';
+import { parseGooglePlanLogin, resolveGooglePlanLogin } from '../credentials/google-plan';
 import { capabilitiesForModel } from '../models/catalog-models';
 import { type CustomLlmProviderDefinition, customProviderDescriptor, customProviderSecretName } from '../custom-providers';
 import { isRefusedCodexModelId } from '../models/codex-models';
@@ -41,6 +44,7 @@ import {
   stripBedrockInferenceProfilePrefix,
 } from './descriptors';
 import { isAwsRegion } from './aws-region';
+import { accountDataBoundary } from '../../accounts/data-boundary-core';
 
 // Bedrock is the one native-transport BYOK provider whose credential is
 // multi-field (see packages/ui/src/internal/lib/llm-providers.ts's env-vars-per-provider
@@ -68,7 +72,23 @@ const BRING_YOUR_OWN_KEY_SUGGESTION =
   'This plan does not include managed models. Add your own provider key to use ' +
   'this model, or pick a model your key covers.';
 
-type ResolutionOptions = { providerSecretPools?: Record<string, string[]>; probe?: boolean };
+type ResolutionOptions = {
+  providerSecretPools?: Record<string, string[]>;
+  probe?: boolean;
+  /**
+   * A probe for a child session that does not exist yet: the live session
+   * that asks to create it. Only the shared-key lookups read it, so a service
+   * account that acts in its own session reaches workspace-shared keys for
+   * its child as it does for itself (`isOwnAgentSession`). Never the caller's
+   * key selection or agent.
+   */
+  callerSessionId?: string;
+};
+
+/** The session the shared-key lookups check: the calling one, else a create probe's caller. */
+function sharedKeySessionId(context: Context): string | undefined {
+  return context.principal.sessionId ?? context.options?.callerSessionId;
+}
 type Context = {
   principal: AuthedPrincipal;
   effectiveModel: string;
@@ -166,7 +186,7 @@ async function codexSharedCandidates(context: Context): Promise<UpstreamDescript
     accountId: principal.accountId, projectId: principal.projectId!,
     userId: principal.userId, grantUserId: principal.keyId ? null : personalUserId,
     providerId: 'codex', name: 'CODEX_AUTH_JSON',
-    sessionId: principal.sessionId, probe: context.options?.probe,
+    sessionId: sharedKeySessionId(context), probe: context.options?.probe,
   });
   if (shared.secrets.length) {
     const { candidates, failed } = await codexAccountCandidates(context, shared.secrets);
@@ -178,6 +198,8 @@ async function codexSharedCandidates(context: Context): Promise<UpstreamDescript
         ? 'The member who connected it must reconnect it, then retry.'
         : 'The members who connected them must reconnect them, then retry.');
   }
+  const held = accountsHeldError('All ChatGPT connections shared with this project', shared);
+  if (held) return held;
   if (shared.coolingDown) return chatGptAccountsResting('All ChatGPT connections shared with this project',
     shared.retryAfterSeconds, 'Retry after the cooldown, or connect another ChatGPT account.');
   // A gateway API key is a workspace key: anyone who manages the workspace
@@ -218,12 +240,12 @@ async function resolveCodexCandidates(context: Context): Promise<UpstreamDescrip
     'Connect Codex to use this model.', 'Connect your ChatGPT/Codex account in project settings, then retry.');
   const pool = await selectedPool(context, 'codex', 'CODEX_AUTH_JSON');
   if (pool?.configured) {
-    if (!pool.secrets.length) throw pool.coolingDown
+    if (!pool.secrets.length) throw accountsHeldError('All selected ChatGPT connections', pool) ?? (pool.coolingDown
       ? chatGptAccountsResting('All selected ChatGPT connections', pool.retryAfterSeconds,
         'Select a granted ChatGPT connection in session settings.')
       : new GatewayResolutionError('provider_not_connected',
         'No usable ChatGPT connection is selected for this session.',
-        'Select a granted ChatGPT connection in session settings.');
+        'Select a granted ChatGPT connection in session settings.'));
     const { candidates, failed } = await codexAccountCandidates(context, pool.secrets);
     if (candidates.length) return candidates;
     if (!failed.length) {
@@ -241,11 +263,21 @@ async function resolveCodexCandidates(context: Context): Promise<UpstreamDescrip
         // Resting after a rate or usage limit: a shared account may serve,
       // else the routed model is unavailable and the project's chain takes
       // over, instead of every request being refused by ChatGPT again.
-      if (personal.restingSeconds) {
+      // Paused, or at the usage limit set on it: the same, with the person's own words.
+      if (personal.restingSeconds || personal.heldBy) {
         const shared = await codexSharedCandidates(context);
         if (Array.isArray(shared)) return shared;
+        const held = accountsHeldError('Your ChatGPT connections', { heldBy: personal.heldBy, retryAfterSeconds: personal.restingSeconds });
+        if (held) throw held;
         throw chatGptAccountsResting('Your ChatGPT connections', personal.restingSeconds,
           'Retry after the cooldown, or connect another ChatGPT account.');
+      }
+      // OpenAI just refused a model on it: a shared account serves first. With
+      // none, the own account still answers: a Free plan runs other models, and
+      // its refusal names the real cause.
+      if (personal.refusedModel) {
+        const shared = await codexSharedCandidates(context);
+        if (Array.isArray(shared)) return shared;
       }
       try {
         const credential = await resolveCodexAccountCredential({
@@ -328,12 +360,13 @@ async function byokDescriptors(context: Context, provider: string,
     ? { 'x-platinum-session': principal.sessionId ?? principal.keyId ?? principal.userId }
     : opencodeHeaders(baseUrl, principal);
   const descriptors: UpstreamDescriptor[] = [];
-  let expiredLogin = false;
+  let expiredLogin: { name: string; signIn: string } | null = null;
   for (const { identifier, secretId, value } of keys) {
     const base: UpstreamDescriptor = {
       provider, kind: byok.kind, npm: byok.npm, baseUrl,
       ...(headers ? { headers } : {}),
       ...(bedrockRegion ? { region: bedrockRegion } : {}),
+      ...(principal.dataBoundary ? { dataBoundary: principal.dataBoundary } : {}),
       apiKey: value, credentialRef: identifier,
       ...(pooled ? { poolSecretId: identifier } : {}),
       billingMode: 'none', markup: 0, resolvedModel: invokeModelId,
@@ -343,14 +376,23 @@ async function byokDescriptors(context: Context, provider: string,
     };
     // An OpenCode Console login ("Sign in with OpenCode") stored in place of
     // the API key: its token only works on the inference endpoints.
+    const loginRow = {
+      storage: pooled ? 'account_resource' as const : 'project' as const, accountId: principal.accountId,
+      projectId: principal.projectId!, secretId, value,
+      sessionId: principal.sessionId ?? null, actorUserId: principal.userId,
+    };
+    // A Google AI Ultra plan login stored in place of the Gemini API key: its
+    // access token is the bearer on the same Gemini endpoint.
+    if (provider === 'google' && parseGooglePlanLogin(value)) {
+      const login = await resolveGooglePlanLogin(loginRow).catch(() => null);
+      if (!login) { expiredLogin = { name: 'Google AI Ultra', signIn: 'Google' }; continue; }
+      descriptors.push({ ...base, apiKey: login.access, credentialRef: secretId, refreshableCredential: true });
+      continue;
+    }
     const loginBase = byok.kind === 'bedrock' ? null : opencodeInferenceBaseUrl(provider, byok.kind, byok.npm);
     if (loginBase && parseOpencodeLogin(value)) {
-      const login = await resolveOpencodeLogin({
-        storage: pooled ? 'account_resource' : 'project', accountId: principal.accountId,
-        projectId: principal.projectId!, secretId, value,
-        sessionId: principal.sessionId ?? null, actorUserId: principal.userId,
-      }).catch(() => null);
-      if (!login) { expiredLogin = true; continue; }
+      const login = await resolveOpencodeLogin(loginRow).catch(() => null);
+      if (!login) { expiredLogin = { name: 'OpenCode', signIn: 'OpenCode' }; continue; }
       descriptors.push({
         ...base, baseUrl: loginBase, apiKey: login.access, credentialRef: secretId, refreshableCredential: true,
         headers: { ...opencodeHeaders(loginBase, principal), ...(login.orgId ? { 'x-opencode-org-id': login.orgId } : {}) },
@@ -360,7 +402,7 @@ async function byokDescriptors(context: Context, provider: string,
     descriptors.push(base);
   }
   if (!descriptors.length && expiredLogin) throw new GatewayResolutionError('provider_reauth_required',
-    'Your OpenCode login has expired or was revoked.', 'Sign in with OpenCode again in project settings, then retry.');
+    `Your ${expiredLogin.name} login has expired or was revoked.`, `Sign in with ${expiredLogin.signIn} again in project settings, then retry.`);
   return descriptors;
 }
 
@@ -394,7 +436,7 @@ async function resolveByokCandidates(context: Context, provider: string,
   const pool = await selectedPool(context, provider, byok.envVar);
   if (pool?.configured) {
     const keys = readableAccountKeys(pool.secrets);
-    if (!keys.length) throw new GatewayResolutionError(
+    if (!keys.length) throw accountsHeldError(`All selected ${provider} keys`, pool) ?? new GatewayResolutionError(
       pool.coolingDown ? 'provider_pool_rate_limited' : 'provider_not_connected',
       pool.coolingDown ? `All selected ${provider} keys are cooling down after rate limits.` :
         `No usable ${provider} key is selected for this session.`,
@@ -404,11 +446,13 @@ async function resolveByokCandidates(context: Context, provider: string,
   }
   const shared = await resolveGatewayKeyValues({
     ...keyScope(context), providerId: provider, name: byok.envVar,
-    sessionId: principal.sessionId, probe: context.options?.probe,
+    sessionId: sharedKeySessionId(context), probe: context.options?.probe,
   });
   // Never append a Kortix-managed fallback to BYOK keys: a failed BYOK key must
   // fail as BYOK, not silently become a Kortix credit charge.
   if (shared.keys.length) return byokDescriptors(context, provider, byok, shared.keys, shared.store === 'named');
+  const held = accountsHeldError(`All ${provider} keys this request may use`, shared);
+  if (held) throw held;
   if (shared.coolingDown) throw new GatewayResolutionError('provider_pool_rate_limited',
     `All ${provider} keys this request may use are cooling down after rate limits.`,
     'Retry after the provider cooldown, or add another key in Models.', shared.retryAfterSeconds);
@@ -445,7 +489,7 @@ async function resolveCustomCandidates(context: Context, provider: CustomLlmProv
   // Like a BYOK key with no session selection; the first usable key serves.
   const { keys: [key] } = await resolveGatewayKeyValues({
     ...keyScope(context), providerId: provider.id, name: customProviderSecretName(provider.id),
-    sessionId: principal.sessionId, probe: context.options?.probe,
+    sessionId: sharedKeySessionId(context), probe: context.options?.probe,
   });
   return [customProviderDescriptor(provider, modelId, key ? { value: key.value, secretId: key.secretId } : null)];
 }
@@ -458,10 +502,16 @@ async function resolveCustomCandidates(context: Context, provider: CustomLlmProv
  * A managed audio model (the gateway's `/audio/*` routes) takes the same gates.
  */
 async function resolveManagedCandidates(principal: AuthedPrincipal, effectiveModel: string,
-  access: Awaited<ReturnType<typeof getProjectModelAccess>>): Promise<UpstreamDescriptor[]> {
+  access: Awaited<ReturnType<typeof getProjectModelAccess>>, restrictedModels: readonly string[]): Promise<UpstreamDescriptor[]> {
   const managed = getRuntimeManagedModel(effectiveModel)
     ?? (isManagedAudioModelId(effectiveModel) ? { id: effectiveModel } : undefined);
   if (!managed || !config.KORTIX_MANAGED_PROVIDER_ENABLED) return [];
+  // Restricted (restricted-models.ts): a project an operator did not turn it on
+  // for is answered as for a model that does not exist, before any plan gate.
+  if (isRestrictedManagedModelId(effectiveModel) && !restrictedModels.includes(effectiveModel)) {
+    throw new GatewayResolutionError('model_not_found', `"${effectiveModel}" is not a recognized model.`,
+      'Check the model id, or choose a different model.');
+  }
   if (access.disabledProviders.includes('kortix')) throw new GatewayResolutionError('provider_disabled',
     'Kortix Managed Models are disabled for this project.',
     'Choose a model from an enabled provider, or enable Kortix Managed Models in Models.');
@@ -494,6 +544,19 @@ function noManagedModelsError(model: string, tierIsPaid: boolean): GatewayResolu
 }
 
 /**
+ * The principal with its account's data boundary. Authentication attaches it
+ * (hooks.ts withResolvedTier); a principal built anywhere else (the
+ * playground, the routing preview, a key check) has none, and an unread
+ * boundary must never read as "none". The boundary refuses no model: it goes
+ * on a Bedrock descriptor, so an `eu-*` key never falls back to a `global.`
+ * profile (dispatch.ts bedrockProfilePrefixes).
+ */
+async function withDataBoundary(principal: AuthedPrincipal): Promise<AuthedPrincipal> {
+  if (principal.dataBoundary !== undefined) return principal;
+  return { ...principal, dataBoundary: await accountDataBoundary(principal.accountId) };
+}
+
+/**
  * `resolveCandidates` throws a `GatewayResolutionError` (never returns an
  * empty array) whenever it can pin down WHY there's no upstream — the
  * generic-return-[] shape can't carry a reason, and handler.ts's dispatch
@@ -504,10 +567,11 @@ function noManagedModelsError(model: string, tierIsPaid: boolean): GatewayResolu
  * fits-all "No upstream configured for model X".
  */
 export async function resolveCandidates(
-  principal: AuthedPrincipal,
+  caller: AuthedPrincipal,
   model: string,
   options?: { providerSecretPools?: Record<string, string[]>; probe?: boolean },
 ): Promise<UpstreamDescriptor[]> {
+  const principal = await withDataBoundary(caller);
   const effectiveModel = toWireModel(model);
   // Whose PERSONAL keys apply (spec 2026-09-22 §2.3): absent = the token user
   // (legacy); null = none (agent-principal session with no on-behalf-of human).
@@ -551,7 +615,7 @@ export async function resolveCandidates(
       byokMiss = resolved;
     }
   }
-  const candidates = await resolveManagedCandidates(principal, effectiveModel, access);
+  const candidates = await resolveManagedCandidates(principal, effectiveModel, access, resolution?.restrictedModels ?? []);
   if (candidates.length) return candidates;
 
   // A BYOK-recognized provider with no usable key wins over the generic

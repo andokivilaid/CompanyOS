@@ -18,6 +18,7 @@ import { join, resolve } from 'node:path';
 import { auditEventTitle } from '../commands/audit-render.ts';
 import { trim } from '../style.ts';
 import { buildAuditQuery, resolveInstant } from '../commands/audit.ts';
+import { cliCommand } from './support/cli-command.ts';
 
 const NOW = new Date('2026-08-05T12:00:00.000Z');
 
@@ -128,7 +129,7 @@ describe('buildAuditQuery', () => {
 
 describe('audit CLI process', () => {
   test('publishes account, project, session, and resumable export commands', async () => {
-    const process = Bun.spawn(['bun', 'run', 'src/index.ts', 'audit', '--help'], {
+    const process = Bun.spawn([...cliCommand, 'audit', '--help'], {
       cwd: new URL('../..', import.meta.url).pathname,
       stdout: 'pipe',
       stderr: 'pipe',

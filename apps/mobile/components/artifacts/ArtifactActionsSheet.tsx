@@ -3,8 +3,9 @@
  * long press on an Artifacts row open it.
  *
  * Layout = the session actions sheet (board 11b): the title row titled with the
- * artifact, one untitled group of Share link · Open in browser · Reload (viewer
- * only) · Pin or Unpin · Rename (`can_manage`), then Stop sharing alone in its
+ * artifact, one untitled group of Ask AI (when the caller can start a chat) ·
+ * Share link · Open in browser · Reload (viewer only) · Pin or Unpin · Rename
+ * (`can_manage`), then Stop sharing alone in its
  * own group, destructive (`can_manage`). Rename pushes in place of the options
  * (`sheet-push`). Stop sharing confirms in a dialog that opens only after this
  * sheet has closed — never two overlays at once.
@@ -13,6 +14,15 @@
  * (`artifactShareUrl`), never the signed `view_url`. Open in browser opens the
  * signed page itself in the in-app browser: the app link there would ask the
  * viewer to sign in again, because the browser does not share the app's login.
+ *
+ * Move to folder (`can_manage`, the workspace has folders) pushes a folder
+ * picker one level at a time, as web's submenus do: No folder and the root
+ * folders; a folder with subfolders opens its level (the folder itself first,
+ * then its subfolders); a folder without picks it. Back goes up one level. The
+ * current folder carries the check.
+ *
+ * Ask AI is web's Ask AI: it closes this sheet, then the caller opens a new
+ * chat with the artifact attached (`stores/artifact-chat-store.ts`).
  *
  * Stop sharing is web's "remove": the artifact leaves Artifacts and its links
  * stop working; its files stay in Files.
@@ -27,8 +37,9 @@ import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import type { Artifact, ArtifactDetail } from '@kortix/sdk';
-import { useArtifactMutations } from '@kortix/sdk/react';
+import { useArtifactFolders, useArtifactMutations } from '@kortix/sdk/react';
 
+import { ArtifactFolderGlyph, folderChildren } from '@/components/artifacts/artifact-folders';
 import { useConfirmDialog } from '@/components/kortix/confirm-dialog';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
 import { KortixBottomSheetModal, useCloseThen } from '@/components/kortix/sheet';
@@ -37,15 +48,19 @@ import { SheetTextInput } from '@/components/kortix/SheetInput';
 import { useToast } from '@/components/kortix/toast-provider';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { artifactShareUrl } from '@/lib/artifacts/artifacts';
+import { artifactDownloadUrl, artifactShareUrl } from '@/lib/artifacts/artifacts';
 import { haptics } from '@/lib/haptics';
 import {
   ArrowClockwiseIcon,
   ArrowSquareOutIcon,
+  DownloadSimpleIcon,
+  FolderIcon,
+  FolderSimpleDashedIcon,
   PencilSimpleIcon,
   PushPinIcon,
   PushPinSlashIcon,
   ShareNetworkIcon,
+  SparkleIcon,
   XCircleIcon,
 } from '@/lib/icons';
 import { log } from '@/lib/logger';
@@ -66,12 +81,14 @@ interface ArtifactActionsSheetProps {
   onRemoved?: (artifactId: string) => void;
   /** Open over another sheet (the viewer), so the viewer stays under it. */
   pushed?: boolean;
+  /** Shows Ask AI: start a new chat with this artifact attached. Runs after this sheet closes. */
+  onAskAi?: (artifact: Artifact | ArtifactDetail) => void;
 }
 
-type SheetView = 'options' | 'rename';
+type SheetView = 'options' | 'rename' | 'move';
 
 export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, ArtifactActionsSheetProps>(
-  function ArtifactActionsSheet({ projectId, onReload, onRemoved, pushed = false }, ref) {
+  function ArtifactActionsSheet({ projectId, onReload, onRemoved, pushed = false, onAskAi }, ref) {
     const { t } = useTranslation();
     const toast = useToast();
     const insets = useSafeAreaInsets();
@@ -85,6 +102,12 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
     const [returning, setReturning] = React.useState(false);
     const [name, setName] = React.useState('');
     const [open, setOpen] = React.useState(false);
+    // The Move picker's open level: null is the root (No folder + root folders).
+    const [moveLevel, setMoveLevel] = React.useState<string | null>(null);
+    // Read only while the sheet is open: the list page mounts this sheet even
+    // where Artifacts are unavailable, and must not ask for folders there.
+    const folders = useArtifactFolders(open ? projectId : null);
+    const allFolders = folders.data ?? [];
 
     React.useImperativeHandle(
       ref,
@@ -118,6 +141,23 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
       setView('options');
       sheetRef.current?.snapToIndex(0);
     }, []);
+    const openMove = React.useCallback(() => {
+      haptics.tap();
+      setReturning(false);
+      setMoveLevel(null);
+      setView('move');
+    }, []);
+    const moveLevelFolder = moveLevel ? allFolders.find((folder) => folder.folder_id === moveLevel) : undefined;
+    // Back in the picker: up one level, then to the options.
+    const moveBack = React.useCallback(() => {
+      if (moveLevel === null) {
+        backToOptions();
+        return;
+      }
+      haptics.tap();
+      setReturning(true);
+      setMoveLevel(moveLevelFolder?.parent_folder_id ?? null);
+    }, [backToOptions, moveLevel, moveLevelFolder]);
 
     // Android back: Rename goes back to the options, the options close the
     // sheet. Registered while open, so it runs before the viewer's and the
@@ -126,11 +166,12 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
       if (Platform.OS !== 'android' || !open) return undefined;
       const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
         if (view === 'rename') backToOptions();
+        else if (view === 'move') moveBack();
         else closeSheet();
         return true;
       });
       return () => subscription.remove();
-    }, [backToOptions, closeSheet, open, view]);
+    }, [backToOptions, closeSheet, moveBack, open, view]);
     const closeThen = React.useCallback(
       (next: () => void) => {
         deferAfterClose(next);
@@ -150,13 +191,17 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
       });
     }, [artifact, closeThen]);
 
+    // A file artifact (.pptx, .xlsx, .pdf) downloads as the file it is; a page opens in the browser.
+    const downloadUrl = artifact
+      ? artifactDownloadUrl('version' in artifact ? { ...artifact, view_url: artifact.version.view_url } : artifact)
+      : null;
     const openInBrowser = React.useCallback(() => {
       if (!artifact) return;
-      const url = resolveLocalUrl('version' in artifact ? artifact.version.view_url : artifact.view_url);
+      const url = resolveLocalUrl(downloadUrl ?? ('version' in artifact ? artifact.version.view_url : artifact.view_url));
       closeThen(() => {
         openLink(url).catch(() => toast.error(t('artifacts.openError')));
       });
-    }, [artifact, closeThen, t, toast]);
+    }, [artifact, downloadUrl, closeThen, t, toast]);
 
     const togglePin = React.useCallback(() => {
       if (!artifact) return;
@@ -205,13 +250,36 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
       );
     }, [artifact, closeSheet, mutations.update, name, t, toast]);
 
+    const moveTo = React.useCallback(
+      (target: string | null) => {
+        if (!artifact) return;
+        closeSheet();
+        if (target === (artifact.folder_id ?? null)) return;
+        const name = target ? allFolders.find((folder) => folder.folder_id === target)?.name : t('artifacts.title');
+        mutations.update.mutate(
+          { artifactId: artifact.artifact_id, folder_id: target },
+          {
+            onSuccess: () => {
+              haptics.success();
+              toast.success(t('artifacts.movedToFolder', { name: name ?? t('artifacts.title') }));
+            },
+            onError: () => {
+              haptics.warning();
+              toast.error(t('artifacts.moveFailed'));
+            },
+          },
+        );
+      },
+      [allFolders, artifact, closeSheet, mutations.update, t, toast],
+    );
+
     const stopSharing = React.useCallback(() => {
       if (!artifact) return;
       const target = artifact;
       haptics.warning();
       closeThen(() =>
         confirm({
-          title: t('artifacts.removeTitle'),
+          title: t('artifacts.removeTitle', { name: target.title }),
           description: t('artifacts.removeHint'),
           confirmLabel: t('artifacts.remove'),
           cancelLabel: t('artifacts.cancel'),
@@ -232,6 +300,13 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
       );
     }, [artifact, closeThen, confirm, mutations.remove, onRemoved, t, toast]);
 
+    const askAi = React.useCallback(() => {
+      if (!artifact || !onAskAi) return;
+      haptics.tap();
+      const target = artifact;
+      closeThen(() => onAskAi(target));
+    }, [artifact, closeThen, onAskAi]);
+
     const reload = React.useCallback(() => {
       if (!onReload) return;
       haptics.tap();
@@ -242,10 +317,18 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
       <>
         <KortixBottomSheetModal
           ref={sheetRef}
-          title={view === 'rename' ? t('artifacts.rename') : (artifact?.title ?? t('artifacts.title'))}
+          title={
+            view === 'rename'
+              ? t('artifacts.rename')
+              : view === 'move'
+                ? (moveLevelFolder?.name ?? t('artifacts.moveToFolder'))
+                : (artifact?.title ?? t('artifacts.title'))
+          }
           titleLeading={
             view === 'rename' ? (
               <SheetBackButton onPress={backToOptions} />
+            ) : view === 'move' ? (
+              <SheetBackButton onPress={moveBack} />
             ) : undefined
           }
           {...(pushed ? { stackBehavior: 'push' as const } : null)}
@@ -266,10 +349,13 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
               <Animated.View key="options" entering={returning ? POP_IN : undefined}>
                 <View className="px-4" style={{ gap: 18 }}>
                   <SettingsGroup>
+                    {onAskAi ? (
+                      <SettingsRow icon={SparkleIcon} label={t('artifacts.askAgent')} right={null} onPress={askAi} />
+                    ) : null}
                     <SettingsRow icon={ShareNetworkIcon} label={t('artifacts.shareLink')} right={null} onPress={share} />
                     <SettingsRow
-                      icon={ArrowSquareOutIcon}
-                      label={t('artifacts.openInBrowser')}
+                      icon={downloadUrl ? DownloadSimpleIcon : ArrowSquareOutIcon}
+                      label={t(downloadUrl ? 'artifacts.download' : 'artifacts.openInBrowser')}
                       right={null}
                       onPress={openInBrowser}
                     />
@@ -285,6 +371,9 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
                     {artifact.can_manage ? (
                       <SettingsRow icon={PencilSimpleIcon} label={t('artifacts.rename')} onPress={startRename} />
                     ) : null}
+                    {artifact.can_manage && allFolders.length ? (
+                      <SettingsRow icon={FolderIcon} label={t('artifacts.moveToFolder')} onPress={openMove} />
+                    ) : null}
                   </SettingsGroup>
                   {artifact.can_manage ? (
                     <SettingsGroup>
@@ -295,6 +384,56 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
                         right={null}
                         onPress={stopSharing}
                       />
+                    </SettingsGroup>
+                  ) : null}
+                </View>
+              </Animated.View>
+            ) : view === 'move' ? (
+              <Animated.View key={`move-${moveLevel ?? 'root'}`} entering={returning ? POP_IN : PUSH_IN}>
+                <View className="px-4" style={{ gap: 18 }}>
+                  <SettingsGroup>
+                    {moveLevel === null ? (
+                      <SettingsRow
+                        icon={FolderSimpleDashedIcon}
+                        label={t('artifacts.folderRoot')}
+                        checked={!artifact.folder_id}
+                        right={null}
+                        onPress={() => moveTo(null)}
+                      />
+                    ) : moveLevelFolder ? (
+                      // The open level's own folder first: pick it to move there.
+                      <SettingsRow
+                        leading={<ArtifactFolderGlyph folder={moveLevelFolder} />}
+                        label={moveLevelFolder.name}
+                        checked={artifact.folder_id === moveLevelFolder.folder_id}
+                        right={null}
+                        onPress={() => moveTo(moveLevelFolder.folder_id)}
+                      />
+                    ) : null}
+                  </SettingsGroup>
+                  {folderChildren(allFolders, moveLevel).length ? (
+                    <SettingsGroup>
+                      {folderChildren(allFolders, moveLevel).map((folder) => {
+                        const deeper = folderChildren(allFolders, folder.folder_id).length > 0;
+                        return (
+                          <SettingsRow
+                            key={folder.folder_id}
+                            leading={<ArtifactFolderGlyph folder={folder} />}
+                            label={folder.name}
+                            checked={!deeper && artifact.folder_id === folder.folder_id}
+                            right={deeper ? undefined : null}
+                            onPress={() => {
+                              if (!deeper) {
+                                moveTo(folder.folder_id);
+                                return;
+                              }
+                              haptics.tap();
+                              setReturning(false);
+                              setMoveLevel(folder.folder_id);
+                            }}
+                          />
+                        );
+                      })}
                     </SettingsGroup>
                   ) : null}
                 </View>

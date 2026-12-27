@@ -1,13 +1,14 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
-import { createElement, StrictMode, useState } from 'react';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { Activity, StrictMode, createElement, useState } from 'react';
+import { type ReactTestRenderer, act, create } from 'react-test-renderer';
+import { jsx } from 'react/jsx-runtime';
 import { configureKortix } from '../core/http/config';
 import { usePromptAttachments } from './use-prompt-attachments';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let renderer: ReactTestRenderer | undefined;
 afterEach(async () => {
-  if (renderer) await act(async () => renderer!.unmount());
+  await act(async () => renderer?.unmount());
   renderer = undefined;
 });
 const metadata = {
@@ -41,8 +42,8 @@ function createRenderer(element: Parameters<typeof create>[0]): ReactTestRendere
 }
 
 test('hook survives StrictMode, waits for readiness, and forget avoids upload on submit', async () => {
-  let chunks = 0,
-    deletes = 0;
+  let chunks = 0;
+  let deletes = 0;
   configureKortix({
     backendUrl: 'https://api.test',
     getToken: async () => 'token',
@@ -67,7 +68,9 @@ test('hook survives StrictMode, waits for readiness, and forget avoids upload on
   let parts: Awaited<ReturnType<typeof current.whenReady>> | undefined;
   await act(async () => {
     id = current.add(new File(['abc'], 'a.txt'));
-    const ready = current.whenReady([id]).then((value) => (parts = value));
+    const ready = current.whenReady([id]).then((value) => {
+      parts = value;
+    });
     expect(parts).toBeUndefined();
     await ready;
   });
@@ -76,6 +79,55 @@ test('hook survives StrictMode, waits for readiness, and forget avoids upload on
   await act(async () => current.forget());
   expect(current.attachments).toHaveLength(0);
   expect({ chunks, deletes }).toEqual({ chunks: 1, deletes: 0 });
+});
+
+test('returning to a hidden chat preserves its draft image and can attach another', async () => {
+  const deleted: string[] = [];
+  configureKortix({
+    backendUrl: 'https://api.test',
+    getToken: async () => 'token',
+    fetch: async (url, init) => {
+      const target = String(url);
+      if (init?.method === 'DELETE') {
+        deleted.push(target);
+        return new Response(null, { status: 204 });
+      }
+      if (init?.method === 'PUT') return Response.json({ received_bytes: 3, size: 3 });
+      const complete = /\/attachments\/([^/]+)\/complete$/.exec(target);
+      if (complete) return Response.json({ ...metadata, attachment_id: complete[1] });
+      const { filename } = JSON.parse(String(init?.body)) as { filename: string };
+      return Response.json({
+        ...metadata,
+        filename,
+        mime: 'image/png',
+        attachment_id: `server-${filename}`,
+        upload: { kind: 'chunked', chunk_size: 65536 },
+      });
+    },
+  });
+  const chat = (mode: 'visible' | 'hidden') =>
+    jsx(Activity, { mode, children: createElement(Composer, { projectId: 'p' }) });
+  await act(async () => {
+    renderer = createRenderer(chat('visible'));
+  });
+  let first = '';
+  await act(async () => {
+    first = current.add(new File(['abc'], 'first.png', { type: 'image/png' }));
+    await current.whenReady([first]);
+  });
+  const mounted = renderer;
+  if (!mounted) throw new Error('Chat did not mount');
+  await act(async () => mounted.update(chat('hidden')));
+  await act(async () => mounted.update(chat('visible')));
+  await act(async () => {
+    const second = current.add(new File(['abc'], 'second.png', { type: 'image/png' }));
+    const parts = await current.whenReady([first, second]);
+    expect(parts.map((part) => part.attachment_id)).toEqual([
+      'server-first.png',
+      'server-second.png',
+    ]);
+  });
+  expect(deleted).toEqual([]);
 });
 
 test('hook result identity is stable across an unrelated re-render', async () => {
@@ -99,7 +151,8 @@ test('hook result identity is stable across an unrelated re-render', async () =>
   await act(async () => rerender());
   expect(seen.length).toBeGreaterThan(before);
   expect(seen.at(-1)).toBe(seen[before - 1]);
-  const result = seen.at(-1)!;
+  const result = seen.at(-1);
+  if (!result) throw new Error('Composer did not render');
   // A host cannot brick the memoized controller or bypass the reactive snapshot.
   expect('dispose' in result).toBe(false);
   expect('subscribe' in result).toBe(false);
@@ -126,10 +179,12 @@ test('project switch aborts old pending work and cannot publish stale success', 
     current.add(new File(['abc'], 'a.txt'));
   });
   await act(async () => {
-    renderer!.update(createElement(Composer, { projectId: 'new' }));
+    renderer?.update(createElement(Composer, { projectId: 'new' }));
   });
   expect(signal?.aborted).toBe(true);
-  await act(async () => finish(Response.json({ ...metadata, upload: { kind: 'chunked', chunk_size: 65536 } })));
+  await act(async () =>
+    finish(Response.json({ ...metadata, upload: { kind: 'chunked', chunk_size: 65536 } })),
+  );
   expect(current.attachments).toHaveLength(0);
 });
 
@@ -165,7 +220,7 @@ test('unmount deletes a listed completed upload and keeps the one a send holds',
   await act(async () => {
     current.submit([sent]);
   });
-  await act(async () => renderer!.unmount());
+  await act(async () => renderer?.unmount());
   renderer = undefined;
   // The hook disposes one microtask after unmount; the DELETE follows.
   await new Promise((resolve) => setTimeout(resolve, 10));

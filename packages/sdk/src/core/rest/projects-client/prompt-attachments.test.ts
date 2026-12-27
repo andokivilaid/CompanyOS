@@ -233,6 +233,40 @@ test('a rejected direct token re-signs once; an already stored object goes strai
   ]);
 });
 
+test('a conditional S3 duplicate verifies the file digest and resumes completion without a second PUT', async () => {
+  const bodies: unknown[] = [];
+  let puts = 0;
+  let resume: PromptAttachmentUpload | undefined;
+  configureKortix({
+    backendUrl: 'https://api.test',
+    getToken: async () => 'token',
+    fetch: async (url, init) => {
+      if (String(url) === signedUrl) {
+        puts++;
+        return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 });
+      }
+      if (String(url).endsWith('/complete')) {
+        bodies.push(JSON.parse(String(init?.body)));
+        if (bodies.length === 1) return Response.json({ code: 'attachment_invalid' }, { status: 409 });
+        return Response.json({ ...metadata, size: 3 });
+      }
+      return Response.json({
+        ...metadata,
+        size: 3,
+        upload: { ...direct(), headers: { 'if-none-match': '*' } },
+      });
+    },
+  });
+  const file = new File(['abc'], 'a.bin');
+  await expect(uploadPromptAttachment('p', file, { onUpload: (u) => { resume = u; } })).rejects.toMatchObject({
+    status: 409,
+  });
+  await uploadPromptAttachment('p', file, { resume });
+  expect(puts).toBe(1);
+  const expected = { expected_sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' };
+  expect(bodies).toEqual([expected, expected]);
+});
+
 test('direct PUT retries 503 and a network TypeError with the same URL and bytes', async () => {
   const puts: string[] = [];
   configureKortix({

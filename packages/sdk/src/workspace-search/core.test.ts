@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   mergeWorkspaceSearchEntries,
   normalizeWorkspacePath,
+  normalizeSearchQuery,
   searchIndexedWorkspaceEntries,
   toWorkspaceSearchEntry,
 } from './core';
@@ -115,4 +116,10 @@ test('runtime-files policy preserves raw paths and legacy ranking without changi
   assert.equal(workspaceEntryMatchesQuery(entry('anything'), ' ', policy), true);
   assert.equal(workspaceEntryMatchesQuery(toWorkspaceSearchEntry('src/a-p-p.ts'), 'app'), true);
   assert.equal(rankWorkspaceSearchEntry(toWorkspaceSearchEntry('app'), 'app'), 0.001);
+});
+
+ test('query normalization preserves roots and trims repeated trailing separators', () => {
+  for (const [input, expected] of [['', ''], ['/', '/workspace'], ['////', '/workspace'], ['workspace/', '/workspace'], ['/workspace///', '/workspace'], ['src///', 'src'], ['src' + '/'.repeat(100000), 'src']]) {
+    assert.equal(normalizeSearchQuery(input), expected);
+  }
 });

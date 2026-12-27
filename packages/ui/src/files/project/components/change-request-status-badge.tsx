@@ -5,10 +5,13 @@ import { useTranslations } from '../../../i18n';
 import { translateUiCatalogText } from '../../../i18n/ui-catalog/localize-ui-catalog';
 import { REMAINING_UI_TRANSLATION_KEYS } from '../../../i18n/ui-catalog/remaining-ui-translation-keys.generated';
 import { Badge } from '../../../primitives/badge';
+import { changeRequestOutcome } from '../../../internal/lib/change-request-outcome';
 
 /**
- * The word for what happened to a finished change request. An open one shows
- * nothing: its state is the two buttons at the bottom of the dialog.
+ * The word for what happened to a finished change request: "Applied", or
+ * "Merged automatically" when auto-merge merged it, or "Reverted" once its
+ * merge was undone. An open one shows nothing (its state is the two buttons at
+ * the bottom of the dialog), except "Checking" while an auto-merge run checks it.
  *
  * A request an agent replaced (closed, with a later request on the same
  * branch) names its replacement, and opens it when the host can (KRTX-3031).
@@ -21,20 +24,43 @@ export function ChangeRequestStatusBadge({
   onOpenChangeRequest?: (crId: string) => void;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const t = useTranslations('sessionUi.changeRequest');
+  const outcome = changeRequestOutcome(cr);
+  if (outcome.kind === 'checking') {
+    return (
+      <Badge variant="secondary" className="mt-0.5 shrink-0">
+        {t('checking')}
+      </Badge>
+    );
+  }
   if (cr.status === 'open') return null;
+  if (outcome.kind === 'reverted') {
+    return (
+      <Badge variant="secondary" className="mt-0.5 shrink-0">
+        {t('reverted')}
+      </Badge>
+    );
+  }
+  if (outcome.kind === 'merged' && outcome.auto) {
+    return (
+      <Badge variant="badgeSuccess" className="mt-0.5 shrink-0">
+        {t('mergedAutomatically')}
+      </Badge>
+    );
+  }
 
   const replacement = cr.status === 'closed' ? (cr.superseded_by ?? null) : null;
   if (replacement) {
     const label = tI18nComplete('textddcd87c21894', { number: replacement.number });
     if (!onOpenChangeRequest) {
       return (
-        <Badge variant="secondary" size="sm" className="mt-0.5 shrink-0">
+        <Badge variant="secondary" className="mt-0.5 shrink-0">
           {label}
         </Badge>
       );
     }
     return (
-      <Badge asChild variant="secondary" size="sm" className="mt-0.5 shrink-0 cursor-pointer hover:underline">
+      <Badge asChild variant="secondary" className="mt-0.5 shrink-0 cursor-pointer hover:underline">
         <button type="button" onClick={() => onOpenChangeRequest(replacement.cr_id)}>
           {label}
         </button>
@@ -43,7 +69,7 @@ export function ChangeRequestStatusBadge({
   }
 
   return (
-    <Badge variant={cr.status === 'merged' ? 'badgeSuccess' : 'secondary'} size="sm" className="mt-0.5 shrink-0">
+    <Badge variant={cr.status === 'merged' ? 'badgeSuccess' : 'secondary'} className="mt-0.5 shrink-0">
       {translateUiCatalogText(
         cr.status === 'merged' ? 'Applied' : 'Dismissed',
         tI18nComplete,

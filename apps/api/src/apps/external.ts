@@ -2,7 +2,9 @@
  * External Apps: an App hosted elsewhere that Kortix lists and frames by URL
  * (`apps.external_url`). Kortix never deploys, wakes or bills it.
  */
+import { readCapped } from '../shared/html-link-meta';
 import { safeEgressFetch } from '../shared/ssrf-guard';
+import { externalIconUrl } from './site-icon';
 
 /** `source` (a CSP host source such as `https://*.kortix.com`) matches `origin`. */
 function sourceMatches(source: string, origin: URL): boolean {
@@ -37,19 +39,46 @@ export function allowsFraming(headers: Headers, frameOrigin: string): boolean {
   return xfo !== 'deny' && xfo !== 'sameorigin';
 }
 
+/** How much of an external App's page is read for its icon link: the link is in the head. */
+const EXTERNAL_PAGE_MAX_BYTES = 256 * 1024;
+
 /**
- * Read whether `frameOrigin` (the web app) may frame `url`. One GET, 5 s, through the SSRF
- * guard. A site the API cannot reach (a private address, a timeout) counts as
- * frameable: the viewer's browser may reach what the API cannot, and the App
- * view keeps an "open in a new tab" control for the frame that stays blank.
+ * Read whether `frameOrigin` (the web app) may frame `url`, and the page's
+ * icon (`externalIconUrl`). One GET, 5 s, through the SSRF guard; at most
+ * 256 KB of an HTML body is read. A site the API cannot reach (a private
+ * address, a timeout) counts as frameable: the viewer's browser may reach
+ * what the API cannot, and the App view keeps an "open in a new tab" control
+ * for the frame that stays blank. It then has no icon: an icon URL is kept
+ * only on the origin the guard reached.
  */
-export async function probeFrameable(url: string, frameOrigin: string): Promise<boolean> {
+export async function probeExternalSite(
+  url: string,
+  frameOrigin: string,
+  fetchSafe: typeof safeEgressFetch = safeEgressFetch,
+): Promise<{ frameable: boolean; iconUrl: string | null }> {
+  // The guard pins the resolved address, so `response.url` names an IP, not
+  // the page: the last URL the guard checked is the page (a redirect included).
+  let pageUrl = url;
   try {
-    const response = await safeEgressFetch(url, { signal: AbortSignal.timeout(5_000), headers: { accept: 'text/html' } });
-    await response.body?.cancel();
-    return allowsFraming(response.headers, frameOrigin);
+    const response = await fetchSafe(url, {
+      signal: AbortSignal.timeout(5_000),
+      headers: { accept: 'text/html' },
+      checkUrl: (next) => {
+        pageUrl = next.href;
+      },
+    });
+    const frameable = allowsFraming(response.headers, frameOrigin);
+    let html: string | null = null;
+    if (response.ok && (response.headers.get('content-type') ?? '').toLowerCase().includes('text/html')) {
+      html = new TextDecoder().decode(await readCapped(response, EXTERNAL_PAGE_MAX_BYTES).catch(() => new Uint8Array()));
+    } else {
+      await response.body?.cancel().catch(() => undefined);
+    }
+    return { frameable, iconUrl: externalIconUrl(html, pageUrl) };
   } catch {
-    return true;
+    // The guard refused the address, or the page did not answer: no icon names
+    // a host the API did not reach, so the App keeps its glyph.
+    return { frameable: true, iconUrl: null };
   }
 }
 
@@ -58,7 +87,7 @@ export async function probeFrameable(url: string, frameOrigin: string): Promise<
  * One HEAD through the SSRF guard (`safeEgressFetch`: public addresses only,
  * every redirect re-checked, at most 3), then one GET when the HEAD fails or
  * answers 4xx/5xx (many sites refuse HEAD). 5 s per request. Unlike
- * `probeFrameable`, a page the API cannot reach (a private address, a timeout,
+ * `probeExternalSite`, a page the API cannot reach (a private address, a timeout,
  * an error status) counts as NOT embeddable: the tab then shows a link card,
  * which works for any page, instead of a frame that may stay blank.
  */

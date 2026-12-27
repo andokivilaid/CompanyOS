@@ -40,6 +40,7 @@ const RUNTIME = ['node:*', 'node:*/**', 'bun:jsc', ...pkg('bun', 'zod', 'tar')]
  */
 export const SERVICES = [
   'chrome',
+  'computer-link',
   'config-provider',
   'drive-sync',
   'egress-shim',
@@ -51,6 +52,8 @@ export const SERVICES = [
   'skills',
   'static-web',
   'tools',
+  'workspace-tree',
+  'workspace-view',
 ]
 // The wire contract is shared with apps/api through a tsconfig path (see
 // tsconfig.json). An aliased file outside the plugin root arrives as an
@@ -61,6 +64,9 @@ const API_CONTRACT = [`${apiContract}/**`, at('../../packages/api-contract/src/*
 // The SDK's import-free message-id codec, reached the same way (pi and the session-log boot mint ids with it).
 const SDK_WIRE_MESSAGE_ID_FILE = 'packages/sdk/src/core/session/wire-message-id.ts'
 const SDK_WIRE_MESSAGE_ID = [resolve(import.meta.dirname, '../..', SDK_WIRE_MESSAGE_ID_FILE).split(sep).join('/'), at(`../../${SDK_WIRE_MESSAGE_ID_FILE}`)]
+// The session tree's contract, API client and sync, which the `kortix` CLI runs too.
+const WORKSPACE_TREE_FILES = ['workspace-tree', 'workspace-tree-client', 'workspace-tree-fs'].map((name) => `packages/shared/src/${name}.ts`)
+const WORKSPACE_TREE = WORKSPACE_TREE_FILES.flatMap((file) => [resolve(import.meta.dirname, '../..', file).split(sep).join('/'), at(`../../${file}`)])
 // The import-free prompt envelope of a cross-session message (pi reads a turn's origin from it).
 const PROMPT_ENVELOPE_FILES = ['packages/shared/src/peer-message-prompt.ts']
 const PROMPT_ENVELOPES = PROMPT_ENVELOPE_FILES.flatMap((file) => [resolve(import.meta.dirname, '../..', file).split(sep).join('/'), at(`../../${file}`)])
@@ -70,13 +76,29 @@ const VOICE = [`${resolve(import.meta.dirname, '../../packages/voice/src').split
 const SERVICE_EXTERNALS = {
   // How the compiled agent config is carried in env (`@kortix/api-contract/compiled-agent-config-env`).
   'config-provider': API_CONTRACT,
+  // Project env delivery withholds values the process environment cannot carry.
+  'sandbox-env': [
+    `${apiContract}/secret-env-value.ts`,
+    at('../../packages/api-contract/src/secret-env-value.ts'),
+  ],
   'egress-shim': [...pkg('node-forge'), ...API_CONTRACT],
+  // The Chrome bridge consumes only its shared WebSocket contract.
+  chrome: [
+    `${apiContract}/websocket-auth.ts`,
+    at('../../packages/api-contract/src/websocket-auth.ts'),
+  ],
+  // The computer link wire (`@kortix/api-contract/computer-link`).
+  'computer-link': API_CONTRACT,
   // MONITOR_INGEST_MAX_EVENTS and the ingest body.
   monitor: API_CONTRACT,
   // The image-baked paths (`@kortix/api-contract/sandbox-layout`).
   'runtime-assets': API_CONTRACT,
   // The agent env file a tool's `context.env` reads (`@kortix/api-contract/sandbox-layout`).
   tools: API_CONTRACT,
+  // The view's path and the API's folder list (`@kortix/api-contract/sandbox-layout`).
+  'workspace-view': API_CONTRACT,
+  // The sync, and the API's folder list.
+  'workspace-tree': [...API_CONTRACT, ...WORKSPACE_TREE],
 }
 /** Harness adapters and the packages only they may load. @type {Record<string, string[]>} */
 export const ADAPTERS = {
@@ -96,6 +118,9 @@ export const ADAPTERS = {
     ...SDK_WIRE_MESSAGE_ID,
     ...PROMPT_ENVELOPES,
     ...VOICE,
+    // Whether a person's prompt asks for a website (`@kortix/api-contract/browser-intent`): the browser warm.
+    `${apiContract}/browser-intent.ts`,
+    at('../../packages/api-contract/src/browser-intent.ts'),
   ],
 }
 
@@ -132,6 +157,7 @@ const independentModules = createIndependentModules({
     baseUrl: '.',
     paths: {
       '@/*': [at('src/*')],
+      ...Object.fromEntries(WORKSPACE_TREE_FILES.map((file) => [`@kortix/shared/${file.slice('packages/shared/src/'.length, -3)}`, [at(`../../${file}`)]])),
       '@kortix/shared/ssrf-guard': [at('../../packages/shared/src/ssrf-guard.ts')],
       '@kortix/api-contract/*': [at('../../packages/api-contract/src/*')],
       '@kortix/sdk/wire-message-id': [at(`../../${SDK_WIRE_MESSAGE_ID_FILE}`)],

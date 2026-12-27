@@ -37,6 +37,7 @@ import { readJsonObject } from '../../shared/http-body';
 import { uniqueComputerLabel } from '../../connectors/computers';
 import { bearerToken } from '../../shared/bearer-token';
 import { unpairMachine } from '../registrations';
+import { setupTokenExpired } from '../machine-credential';
 import { changeComputerAccess, computerAccessView, parseAccessChange } from '../access-control';
 import { isTunnelCapability } from 'agent-tunnel';
 import { effectiveRegisteredCapabilities } from '../relay-persistence';
@@ -67,15 +68,17 @@ const SAFE_CONNECTION_COLUMNS = {
   updatedAt: tunnelConnections.updatedAt,
 };
 
-function serializeConnection(conn: Omit<typeof tunnelConnections.$inferSelect, 'setupTokenHash'>) {
+function serializeConnection(conn: Omit<typeof tunnelConnections.$inferSelect, 'setupTokenHash' | 'setupTokenLastUsedAt'>) {
   const isLive = isTunnelConnectionLive(conn);
+  const access = computerAccessView(conn.machineInfo);
   return {
     ...conn,
     approvedCapabilities: Array.isArray(conn.capabilities) ? conn.capabilities : [],
     capabilities: effectiveMachineCapabilities(conn),
     status: isLive ? 'online' : 'offline',
     isLive,
-    access: computerAccessView(conn.machineInfo),
+    // An offline machine has no live links, whatever it reported last.
+    access: access && !isLive ? { ...access, links: undefined } : access,
   };
 }
 
@@ -117,6 +120,9 @@ export function createConnectionsRouter() {
     createRoute({
       method: 'get',
       path: '/',
+      operationId: 'tunnel.connections.list',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['tunnel'],
       summary: "List the caller's paired machines",
       description:
@@ -146,6 +152,9 @@ export function createConnectionsRouter() {
     createRoute({
       method: 'get',
       path: '/{tunnelId}',
+      operationId: 'tunnel.connections.get',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['tunnel'],
       summary: 'Get a single tunnel connection',
       security: [{ bearerAuth: [] }],
@@ -176,6 +185,9 @@ export function createConnectionsRouter() {
     createRoute({
       method: 'patch',
       path: '/{tunnelId}',
+      operationId: 'tunnel.connections.update',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['tunnel'],
       summary: 'Rename a paired machine, or change what Kortix may use on it',
       description:
@@ -252,6 +264,9 @@ export function createConnectionsRouter() {
     createRoute({
       method: 'post',
       path: '/{tunnelId}/rotate-token',
+      operationId: 'tunnel.connections.rotate_token',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['tunnel'],
       summary: 'Rotate the setup token for a tunnel connection',
       security: [{ bearerAuth: [] }],
@@ -282,7 +297,7 @@ export function createConnectionsRouter() {
 
       const [rotated] = await db
         .update(tunnelConnections)
-        .set({ setupTokenHash: newTokenHash, updatedAt: new Date() })
+        .set({ setupTokenHash: newTokenHash, setupTokenLastUsedAt: new Date(), updatedAt: new Date() })
         .where(and(eq(tunnelConnections.tunnelId, tunnelId), ownerClause))
         .returning({ tunnelId: tunnelConnections.tunnelId });
       if (!rotated) return c.json({ error: 'Tunnel connection not found' }, 404);
@@ -300,6 +315,9 @@ export function createConnectionsRouter() {
     createRoute({
       method: 'post',
       path: '/{tunnelId}/access',
+      operationId: 'tunnel.connections.access.set',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['tunnel'],
       summary: 'Change when Kortix may use a paired machine',
       description:
@@ -345,6 +363,9 @@ export function createConnectionsRouter() {
     createRoute({
       method: 'delete',
       path: '/{tunnelId}',
+      operationId: 'tunnel.connections.delete',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['tunnel'],
       summary: 'Unpair a machine: delete it and revoke its computer accounts',
       security: [{ bearerAuth: [] }],
@@ -382,11 +403,14 @@ export function createTunnelSelfRouter() {
     createRoute({
       method: 'delete',
       path: '/',
+      operationId: 'tunnel.self.delete',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'local',
       tags: ['tunnel'],
       security: [{ bearerAuth: [] }],
       summary: 'A machine unpairs itself with its own credential',
       description:
-        "Deletes the calling machine and revokes its computer accounts, exactly like `DELETE /v1/tunnel/connections/{tunnelId}`. Authenticated only by the machine's setup token (`Authorization: Bearer kortix_tnl_…`) and `X-Tunnel-Id`. Rate-limited per client.",
+        "Deletes the calling machine and revokes its computer accounts, exactly like `DELETE /v1/tunnel/connections/{tunnelId}`. Authenticated only by the machine's setup token (`Authorization: Bearer kortix_tnl_…`) and `X-Tunnel-Id`. A setup token not used for 90 days is refused (`401`, `code: credential_expired`). Rate-limited per client.",
       request: {
         headers: z.object({ 'x-tunnel-id': z.string().uuid() }),
       },
@@ -407,13 +431,21 @@ export function createTunnelSelfRouter() {
       // Look the machine up before the costly verifier, as the WS handshake does.
       const [machine] = isTunnelToken(token)
         ? await db
-            .select({ setupTokenHash: tunnelConnections.setupTokenHash })
+            .select({
+              setupTokenHash: tunnelConnections.setupTokenHash,
+              setupTokenLastUsedAt: tunnelConnections.setupTokenLastUsedAt,
+            })
             .from(tunnelConnections)
             .where(eq(tunnelConnections.tunnelId, tunnelId))
             .limit(1)
         : [];
       if (!machine?.setupTokenHash || !verifySecretKey(token, machine.setupTokenHash)) {
         return c.json({ error: 'Invalid machine credential' }, 401);
+      }
+      // An expired token is refused here too. The agent's logout still clears
+      // its local credential; the person removes the computer in settings.
+      if (setupTokenExpired(machine)) {
+        return c.json({ error: 'This computer was not used for 90 days; connect it again', code: 'credential_expired' }, 401);
       }
       // A token rotated after the check above no longer matches this hash.
       const unpaired = await unpairMachine(

@@ -138,6 +138,12 @@ describe('SessionThread without a side panel', () => {
     expect(m.useKortixComputerStore.getState().pendingQuickView).toBeNull();
   });
 
+  test('an Agent browser intent opens the Agent browser, not Files', async () => {
+    await mount(<m.SessionThread session={session} />);
+    await m.act(async () => m.openSessionQuickView('cloud-browser', 'chat'));
+    expect(await waitFor('[data-slot="cloud-browser-screen"]')).not.toBeNull();
+  });
+
   test('with a side panel mounted, the panel stays the one destination', async () => {
     await mount(<m.SessionThread session={session} />);
     await m.act(async () => m.useSessionBrowserStore.getState().setActiveSessionId('ses_1'));

@@ -33,11 +33,14 @@ export function PlaceRow({ place, onSelect, compact = false }: { place: MapPlace
   const { t } = useTranslation();
   const facts = placeFacts(place);
   const image = safeUrl(place.image);
+  const actions = 1 + (safeUrl(place.href) ? 1 : 0) + (telLink(place.phone) ? 1 : 0);
   const action = (kind: PlaceAction, label: string) => (
     <Button
       size="sm"
-      variant={kind === 'directions' ? 'default' : 'secondary'}
-      className="flex-1 rounded-full"
+      // The panel shows one place, so Directions is its main action. In a list every row has it: a column of filled
+      // buttons would outweigh the places.
+      variant={kind === 'directions' && compact ? 'default' : 'secondary'}
+      className={`rounded-full ${actions > 1 || compact ? 'flex-1' : ''}`}
       accessibilityLabel={`${label}: ${place.label}`}
       onPress={() => openPlaceAction(place, kind)}
     >

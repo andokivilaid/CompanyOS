@@ -12,7 +12,7 @@ import {
   ModalHeader,
   ModalTitle,
 } from '../../../primitives/modal';
-import { errorToast, successToast } from '../../../primitives/toast';
+import { successToast } from '../../../primitives/toast';
 import {
   SharingPicker,
   intentToSelection,
@@ -21,17 +21,19 @@ import {
   type SharingCopy,
   type SharingSelection,
 } from '../../../access/sharing-picker';
+import { TriggerReadersNote } from '../../../access/trigger-readers-note';
 import type { UiTranslator } from '../../../i18n';
 import { useTranslations } from '../../../i18n';
 import { useUiHostConfig } from '../../../providers/ui-provider';
-import { getSessionOversight, setProjectSessionSharing, type ProjectSession } from '@kortix/sdk';
+import { ApiError, getSessionOversight, setProjectSessionSharing, type ProjectSession } from '@kortix/sdk';
 import { sessionOversightQueryKey } from '../../../access/iam/session-oversight-card';
 import { ShieldCheckIcon } from '@phosphor-icons/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { sessionAccessSummary, sessionAccessView } from './share-session-access';
+import { sessionAccessSummary, sessionAccessView } from '@kortix/shared/session-access';
 import { refreshAfterShare } from './share-session-cache';
-import { SessionPeoplePicker } from './session-people-picker';
+
+type SharingTranslator = ReturnType<typeof useTranslations<'accessSharing'>>;
 
 /**
  * The three options, worded from the EDITOR's seat.
@@ -42,16 +44,18 @@ import { SessionPeoplePicker } from './session-people-picker';
  * did — they lost the session. A non-owner therefore gets the honest label
  * below, disabled, instead of a second-person one that lies.
  */
-const SESSION_SHARING_COPY: SharingCopy = {
-  heading: 'Who can open this session',
-  project: { label: 'Whole workspace', desc: 'Every member of this workspace.' },
-  private: { label: 'Only you', desc: 'Nobody else can open this session.' },
-  members: { label: 'Specific people', desc: 'Only the members and groups you choose.' },
-};
-
-function delegateCopy(ownerLabel: string, tI18nComplete: UiTranslator): SharingCopy {
+function ownerCopy(tSharing: SharingTranslator): SharingCopy {
   return {
-    ...SESSION_SHARING_COPY,
+    heading: tSharing('whoCanOpenSession'),
+    private: { label: tSharing('onlyYou'), desc: tSharing('onlyYouOpenDescription') },
+    project: { label: tSharing('visibilityEveryone'), desc: tSharing('everyoneMeta') },
+    members: { label: tSharing('specificPeopleGroups'), desc: tSharing('specificPeopleGroupsDescription') },
+  };
+}
+
+function delegateCopy(ownerLabel: string, tI18nComplete: UiTranslator, tSharing: SharingTranslator): SharingCopy {
+  return {
+    ...ownerCopy(tSharing),
     private: {
       label: tI18nComplete('text0df9df285277', { value0: ownerLabel }),
       desc: tI18nComplete.raw('text38b08d83da73'),
@@ -75,6 +79,7 @@ export function ShareSessionModal({
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const tOversight = useTranslations('sessionOversight');
+  const tSharing = useTranslations('accessSharing');
   const [sharing, setSharing] = useState<SharingSelection>({
     mode: 'private',
     memberIds: [],
@@ -103,6 +108,11 @@ export function ShareSessionModal({
 
   const queryClient = useQueryClient();
   const save = useMutation({
+    // Never queue an access change for reconnect or replay an unconfirmed write.
+    networkMode: 'always',
+    retry: false,
+    // The dialog renders the error beside Save instead of the host's default toast.
+    onError: () => {},
     mutationFn: () => {
       if (!isSharingComplete(sharing)) {
         throw new Error('Pick at least one member, or choose another option.');
@@ -116,9 +126,16 @@ export function ShareSessionModal({
       onSaved?.();
       onOpenChange(false);
     },
-    onError: (err: Error) =>
-      errorToast(err.message || tI18nHardcoded.raw('i18nComplete.text68d66e06fd0f')),
   });
+  const { reset: resetSave } = save;
+  useEffect(() => {
+    if (!open) resetSave();
+  }, [open, resetSave]);
+
+  // A lost response or a gateway timeout doesn't tell us if the write landed.
+  const unconfirmed =
+    save.error instanceof ApiError &&
+    (save.error.code === 'TIMEOUT' || save.error.status === undefined || save.error.status >= 500);
 
   const view = session
     ? sessionAccessView(session)
@@ -138,7 +155,7 @@ export function ShareSessionModal({
       <ModalContent className="lg:max-w-md">
         <ModalHeader>
           <ModalTitle>
-            {tI18nHardcoded('autoFeaturesCoWorkerProjectSidebarModalShareSessionModalJsxc5c9cc41')}
+            {tSharing('whoCanOpenSession')}
           </ModalTitle>
           <ModalDescription>
             {view.role === 'owner'
@@ -157,21 +174,24 @@ export function ShareSessionModal({
           </ModalDescription>
         </ModalHeader>
         <ModalBody className="max-h-[60vh] space-y-5 overflow-y-auto">
+          {view.canEdit ? <TriggerReadersNote readers={session?.trigger_readers} saveReplaces /> : null}
           {view.canEdit ? (
-            <SharingPicker
-              projectId={projectId}
-              value={sharing}
-              onChange={setSharing}
-              copy={
-                view.role === 'owner'
-                  ? SESSION_SHARING_COPY
-                  : delegateCopy(view.ownerLabel, tI18nComplete)
-              }
-              disabledModes={view.disabledModes}
-              renderMembers={(selection, change) => (
-                <SessionPeoplePicker projectId={projectId} session={session} value={selection} onChange={change} />
-              )}
-            />
+            <fieldset disabled={save.isPending || unconfirmed} className="min-w-0">
+              <SharingPicker
+                projectId={projectId}
+                value={sharing}
+                onChange={setSharing}
+                copy={
+                  view.role === 'owner'
+                    ? ownerCopy(tSharing)
+                    : delegateCopy(view.ownerLabel, tI18nComplete, tSharing)
+                }
+                showHeading={false}
+                disabledModes={view.disabledModes}
+                // The owner always has it: never offered, never removed.
+                excludeUserIds={session?.created_by ? [session.created_by] : undefined}
+              />
+            </fieldset>
           ) : (
             // Read-only, not hidden: a person a session was shared with should
             // still be able to see who else is in it. Withholding that is what
@@ -185,11 +205,19 @@ export function ShareSessionModal({
               {tOversight.raw('shareDisclosure')}
             </BannerAlertDescription></BannerAlert>
           ) : null}
+          {save.error && (
+            <BannerAlert variant="destructive">
+              <BannerAlertDescription>
+                {unconfirmed
+                  ? tOversight.raw('shareSaveUnconfirmed')
+                  : save.error.message || tI18nHardcoded.raw('i18nComplete.text68d66e06fd0f')}
+              </BannerAlertDescription>
+            </BannerAlert>
+          )}
         </ModalBody>
-        <ModalFooter className="sm:justify-between">
+        <ModalFooter>
           <Button
-            variant="outline-ghost"
-            size="sm"
+            variant="outline"
             className="w-full sm:w-auto"
             onClick={() => onOpenChange(false)}
             disabled={save.isPending}
@@ -198,13 +226,12 @@ export function ShareSessionModal({
           </Button>
           {view.canEdit && (
             <Button
-              size="sm"
               onClick={() => save.mutate()}
-              disabled={save.isPending || !isSharingComplete(sharing) || blockedSelection}
+              disabled={!session || save.isPending || unconfirmed || !isSharingComplete(sharing) || blockedSelection}
               className="w-full sm:w-auto"
             >
               {save.isPending && <Loading />}
-              {tI18nHardcoded.raw('i18nComplete.text1509f561f241')}
+              {tI18nHardcoded.raw(save.isPending ? 'i18nComplete.text23e39291d613' : 'i18nComplete.text1509f561f241')}
             </Button>
           )}
         </ModalFooter>

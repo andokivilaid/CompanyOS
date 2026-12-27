@@ -25,6 +25,7 @@ import { Button } from '../../primitives/button';
 import Loading from '../../primitives/loading';
 import { errorToast, successToast } from '../../primitives/toast';
 import { useAgentConfig, useUpdateAgentConfig } from '../../internal/hooks/projects/use-agent-config';
+import { useHeldWriteToast } from '../../internal/lib/held-write-toast';
 import { PROJECT_ACTIONS } from '../../internal/lib/project-actions';
 import { useProjectPageCans } from '../../internal/lib/use-project-can';
 import { cn } from '../../lib/utils';
@@ -37,10 +38,11 @@ import {
 } from '@kortix/sdk/react';
 import {
   CaretDownIcon,
-  ShieldWarningIcon as ShieldAlert,
   ShieldCheckIcon as ShieldCheck,
 } from '@phosphor-icons/react';
 import { useSessionIds } from '../../providers/session-ids';
+import { HighlightedCode } from '../../markdown/code/code-block';
+import { NEEDS_INPUT_PRIMARY_BUTTON, NeedsInputStatus } from './needs-input-status';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 
 /**
@@ -90,6 +92,12 @@ function permissionDetail(p: PermissionRequest): string | null {
   return typeof title === 'string' ? title : null;
 }
 
+/** The grammar the detail is drawn in: a shell command reads as one; a path
+ *  or a URL pattern stays plain. */
+function permissionLanguage(p: PermissionRequest): string {
+  return p.permission === 'bash' ? 'bash' : 'text';
+}
+
 /** Wraps a permission detail: a real toggle when there is more to reveal,
  *  inert markup when the detail already fits on one line. */
 function DetailShell({
@@ -104,14 +112,14 @@ function DetailShell({
   children: ReactNode;
 }) {
   if (!expandable) {
-    return <div className="mt-0.5 flex w-full items-start gap-1 text-left">{children}</div>;
+    return <div className="flex w-full items-start gap-1 text-left">{children}</div>;
   }
   return (
     <button
       type="button"
       aria-expanded={expanded}
       onClick={onToggle}
-      className="mt-0.5 flex w-full cursor-pointer items-start gap-1 text-left"
+      className="flex w-full cursor-pointer items-start gap-1 text-left"
     >
       {children}
     </button>
@@ -147,7 +155,7 @@ function DecisionButton({
   ...props
 }: ComponentProps<typeof Button> & { pending: boolean }) {
   return (
-    <Button size="xs" {...props}>
+    <Button {...props}>
       <PendingLabel pending={pending}>{children}</PendingLabel>
     </Button>
   );
@@ -161,6 +169,7 @@ export function SessionPermissionPrompt({
   sessionControls = true,
 }: SessionPermissionPromptProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const heldToast = useHeldWriteToast();
   // Only the /workspaces/[id]/sessions/[sessionId] route has a project in scope —
   // on plain /sessions/[id], `id` IS the session, so no config surface.
   const ids = useSessionIds();
@@ -233,7 +242,7 @@ export function SessionPermissionPrompt({
     }
   }, [sessionId, setAutoApproveAll]);
 
-  /** Persist an allow into the session agent's permission rules (the agent
+  /** Persist an allow into the session agent's tool permissions (the agent
    * editor's surface), then release the pending asks it covers with `always`:
    * the running session keeps the config it started with. `type === '*'` =
    * always allow everything. */
@@ -243,26 +252,35 @@ export function SessionPermissionPrompt({
       setBusy(`config:${type}`);
       try {
         const { opencode: _legacyBehavior, ...block } = agentBlock;
-        const behavior = block.behavior ?? {};
-        const next = permissionRulesAllowing(behavior.permission, type);
-        await updateAgentConfig.mutateAsync({
-          ...block,
-          behavior: { ...behavior, permission: next },
-        });
+        // AD93: `permission` is the old name of `tool_permissions`; the save sends only the new one.
+        const { permission: oldRules, ...behavior } = block.behavior ?? {};
+        const next = permissionRulesAllowing(behavior.tool_permissions ?? oldRules, type);
+        // A person below manage on the agent's file (`path_access` on): the rule waits as a suggestion (202),
+        // and the asks it covers are still answered for this session, as "Always" answers them.
+        let held = false;
+        try {
+          await updateAgentConfig.mutateAsync({ ...block, behavior: { ...behavior, tool_permissions: next } });
+        } catch (e) {
+          const failed = e instanceof Error ? e.message : tI18nComplete.raw('text14085878939d');
+          if (heldToast.toastWriteFailure(e, failed) === 'failed') return;
+          held = true;
+        }
         const covered = permissions.filter((p) => type === '*' || p.permission === type);
         await Promise.all(covered.map((p) => onReply(p.id, 'always')));
-        successToast(
-          type === '*'
-            ? tI18nComplete.raw('texte5776302ca62')
-            : tI18nComplete('text51a4eefaba47', { value0: PERMISSION_LABELS[type] || type }),
-        );
+        if (!held) {
+          successToast(
+            type === '*'
+              ? tI18nComplete.raw('texte5776302ca62')
+              : tI18nComplete('text51a4eefaba47', { value0: PERMISSION_LABELS[type] || type }),
+          );
+        }
       } catch (e) {
         errorToast(e instanceof Error ? e.message : tI18nComplete.raw('text14085878939d'));
       } finally {
         setBusy(null);
       }
     },
-    [agentBlock, updateAgentConfig, permissions, tI18nComplete, onReply],
+    [agentBlock, updateAgentConfig, permissions, tI18nComplete, heldToast, onReply],
   );
 
   // Client-side backstop for "allow everything this session": auto-approve any
@@ -291,12 +309,12 @@ export function SessionPermissionPrompt({
 
   if (autoApprove) {
     return (
-      <div className="border-border bg-popover flex w-full items-center gap-2 rounded-md border px-3 py-2">
+      <div className="bg-background flex w-full items-center gap-2 rounded-xl border px-3 py-2">
         <ShieldCheck className="text-kortix-green size-4" />
         <span className="text-muted-foreground flex-1 text-xs">
           {tI18nComplete.raw('text60d3eb13fad7')}
         </span>
-        <Button size="xs" variant="ghost" onClick={() => void turnOffAutoApprove()}>
+        <Button variant="ghost" onClick={() => void turnOffAutoApprove()}>
           {tI18nComplete.raw('text06f0e210b27d')}
         </Button>
       </div>
@@ -305,116 +323,116 @@ export function SessionPermissionPrompt({
 
   if (permissions.length === 0) return null;
 
+  // One request: its decision buttons sit in the footer, under the thing they
+  // decide. Several: each row carries its own.
+  const single = permissions.length === 1;
+  const decisions = (p: PermissionRequest) => (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <DecisionButton
+        variant="outline"
+        disabled={!!busy}
+        onClick={() => void reply(p.id, 'reject')}
+        pending={busy === `${p.id}:reject`}
+      >
+        {tI18nComplete.raw('text05a2d7332eb9')}
+      </DecisionButton>
+      <DecisionButton
+        variant="secondary"
+        title={tI18nComplete.raw('text403595dd63ea')}
+        disabled={!!busy}
+        onClick={() => void reply(p.id, 'always')}
+        pending={busy === `${p.id}:always`}
+      >
+        {tI18nComplete.raw('textec9f8a9109ec')}
+      </DecisionButton>
+      <DecisionButton
+        variant="default"
+        className={NEEDS_INPUT_PRIMARY_BUTTON}
+        disabled={!!busy}
+        onClick={() => void reply(p.id, 'once')}
+        pending={busy === `${p.id}:once`}
+      >
+        {tI18nComplete.raw('text168511d24d9e')}
+      </DecisionButton>
+    </div>
+  );
+
   return (
-    // `w-full`: the composer strip is an `items-center` flex column, which
-    // sizes a child to its content unless it says otherwise (composer.tsx).
-    <div className="bg-popover border-kortix-orange/25 w-full overflow-hidden rounded-md border">
-      <div className="border-kortix-orange/20 flex items-center gap-2 border-b px-3 py-2">
-        <ShieldAlert className="text-kortix-orange size-4" />
-        <span className="text-foreground text-xs font-medium">
-          {permissions.length === 1
-            ? tI18nComplete.raw('text9ef61f308b40')
-            : tI18nComplete('textc49ce59d0871', { value0: permissions.length })}
-        </span>
-        {/* "Paused until you decide" is true only for a call that still waits live. */}
-        {sessionControls ? (
-          <span className="text-muted-foreground text-xs">
-            {tI18nComplete.raw('text9532a08e3f63')}
-          </span>
-        ) : null}
-      </div>
+    <>
+    {sessionControls ? <NeedsInputStatus ask="permission" /> : null}
+    <div className="bg-background w-full overflow-hidden rounded-xl border">
       <ul className="divide-border divide-y">
         {permissions.map((p) => {
           const detail = permissionDetail(p);
           const expandable = !!detail && detail.length > EXPANDABLE_DETAIL_LENGTH;
           const expanded = expandedRows.has(p.id);
           return (
-            <li key={p.id} className="flex items-start gap-2 px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-foreground text-xs font-medium">{permissionLabel(p)}</span>
-                </div>
-                {detail ? (
-                  // Only a detail that actually expands is a control. Rendering
-                  // the flat case as a `<button>` too put a dead stop in the tab
-                  // order of every permission row.
+            <li key={p.id}>
+              {/* The header band names the capability; the request itself sits under it. */}
+              <div className="bg-muted/50 border-border flex min-h-11 items-center gap-3 border-b py-1.5 pr-2 pl-4">
+                <p className="text-foreground min-w-0 flex-1 text-sm font-medium">{permissionLabel(p)}</p>
+                {single ? null : decisions(p)}
+              </div>
+              {detail ? (
+                <div className="px-4 py-3">
+                  {/* Only a detail that actually expands is a control: a flat
+                      one as a `<button>` put a dead stop in the tab order. */}
                   <DetailShell
                     expandable={expandable}
                     expanded={expanded}
                     onToggle={() => toggleExpanded(p.id)}
                   >
-                    <code
-                      title={expandable ? undefined : detail}
+                    <span
                       className={cn(
-                        'text-muted-foreground font-mono text-xs',
-                        expanded ? 'wrap-break-word whitespace-pre-wrap' : 'truncate',
+                        'text-foreground min-w-0 flex-1 font-mono text-xs leading-5',
+                        // Shiki's root `<code>` sets text-sm and whitespace-pre; the card keeps xs.
+                        '[&>code]:text-xs [&>code]:leading-5 [&>code]:tracking-normal',
+                        // A detail too short to expand wraps: a phone fits fewer
+                        // characters than the threshold, and a cut line could not be read.
+                        // Highlighted code nests a `<pre>`, whose own `white-space: pre` wins over the `<code>`'s.
+                        expanded || !expandable
+                          ? 'wrap-break-word [&>code]:whitespace-pre-wrap [&_pre]:whitespace-pre-wrap'
+                          : 'truncate [&>code]:whitespace-pre',
                       )}
                     >
-                      {detail}
-                    </code>
+                      <HighlightedCode code={detail} language={permissionLanguage(p)} />
+                    </span>
                     {expandable ? (
                       <CaretDownIcon
                         className={cn(
-                          'text-muted-foreground mt-0.5 size-3 shrink-0 transition-transform duration-150',
+                          'text-muted-foreground duration-fast mt-1 size-3 shrink-0 transition-transform',
                           expanded && 'rotate-180',
                         )}
                       />
                     ) : null}
                   </DetailShell>
-                ) : null}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <DecisionButton
-                  variant="outline"
-                  disabled={!!busy}
-                  onClick={() => void reply(p.id, 'reject')}
-                  pending={busy === `${p.id}:reject`}
-                >
-                    {tI18nComplete.raw('text05a2d7332eb9')}
-                </DecisionButton>
-                <DecisionButton
-                  variant="muted"
-                  title={tI18nComplete.raw('text403595dd63ea')}
-                  disabled={!!busy}
-                  onClick={() => void reply(p.id, 'always')}
-                  pending={busy === `${p.id}:always`}
-                >
-                    {tI18nComplete.raw('textec9f8a9109ec')}
-                </DecisionButton>
-                <DecisionButton
-                  variant="default"
-                  disabled={!!busy}
-                  onClick={() => void reply(p.id, 'once')}
-                  pending={busy === `${p.id}:once`}
-                >
-                    {tI18nComplete.raw('text168511d24d9e')}
-                </DecisionButton>
-              </div>
+                </div>
+              ) : null}
             </li>
           );
         })}
       </ul>
-      {sessionControls ? (
-      <div className="border-border flex items-center gap-2 border-t px-3 py-2">
-        <span className="text-muted-foreground text-xs">
-          {tI18nComplete.raw('text16324ed5894b')}
-        </span>
-        <DecisionButton
-          variant="ghost"
-          className="text-muted-foreground hover:text-foreground"
-          title={tI18nComplete.raw('text2c1a881dfca8')}
-          disabled={!!busy}
-          onClick={() => void allowAllForSession()}
-          pending={busy === 'session-all'}
-        >
-            {tI18nComplete.raw('text1f05c7f5b64d')}
-        </DecisionButton>
-      </div>
+      {single || sessionControls ? (
+        <div className="border-border flex flex-wrap items-center gap-2 border-t px-2 py-2">
+          {sessionControls ? (
+            <DecisionButton
+              variant="ghost"
+              className="text-muted-foreground hover:text-foreground"
+              title={tI18nComplete.raw('text2c1a881dfca8')}
+              disabled={!!busy}
+              onClick={() => void allowAllForSession()}
+              pending={busy === 'session-all'}
+            >
+              {tI18nComplete.raw('text1f05c7f5b64d')}
+            </DecisionButton>
+          ) : null}
+          {single ? <div className="ml-auto">{decisions(permissions[0])}</div> : null}
+        </div>
       ) : null}
       {sessionControls && canWriteConfig.allowed && agentBlock ? (
         // Deliberately set apart from the one-off buttons above: these WRITE the
         // project's permission config — every future session stops asking.
-        <div className="bg-muted/40 border-border flex flex-wrap items-center gap-2 border-t px-3 py-2">
+        <div className="border-border flex flex-wrap items-center gap-2 border-t px-3 py-2">
           <span className="text-muted-foreground text-xs">
             {tI18nComplete.raw('text689997c79ba6')}{' '}
             <span className="opacity-70">{tI18nComplete.raw('textea73705db65f')}</span>:
@@ -444,5 +462,6 @@ export function SessionPermissionPrompt({
         </div>
       ) : null}
     </div>
+    </>
   );
 }

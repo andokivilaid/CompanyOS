@@ -16,8 +16,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { SheetFlatList } from '@/components/kortix/sheet-parts';
+import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import { haptics } from '@/lib/haptics';
 import { parsePatchFile, type DiffRow } from '@/lib/diff/parse-patch';
 import { diffRowPalette, DiffRowView } from '@/components/diff/PatchDiffView';
 
@@ -29,9 +31,11 @@ interface ReviewFileDiffProps {
   isDark: boolean;
   /** Space under the last line: the home indicator. */
   bottomInset: number;
+  /** Loads the diff again after `isError`. */
+  onRetry?: () => void;
 }
 
-export function ReviewFileDiff({ patch, path, isLoading, isError, isDark, bottomInset }: ReviewFileDiffProps) {
+export function ReviewFileDiff({ patch, path, isLoading, isError, isDark, bottomInset, onRetry }: ReviewFileDiffProps) {
   const palette = React.useMemo(() => diffRowPalette(isDark), [isDark]);
   const parsed = React.useMemo(() => (patch ? parsePatchFile(patch, path) : null), [patch, path]);
   const renderItem = React.useCallback(
@@ -45,11 +49,25 @@ export function ReviewFileDiff({ patch, path, isLoading, isError, isDark, bottom
       <Skeleton className="h-4 w-4/5 rounded" />
       <Skeleton className="h-4 w-3/5 rounded" />
     </View>
+  ) : isError ? (
+    <View className="items-start gap-3 px-6 pt-2">
+      <Text variant="muted">The diff did not load.</Text>
+      {onRetry ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="rounded-full"
+          onPress={() => {
+            haptics.tap();
+            onRetry();
+          }}>
+          <Text>Try again</Text>
+        </Button>
+      ) : null}
+    </View>
   ) : (
     <Text variant="muted" className="px-6 pt-2">
-      {isError
-        ? 'The diff did not load.'
-        : parsed?.binary
+      {parsed?.binary
           ? 'Binary file — not shown.'
           : 'No line changes in this file.'}
     </Text>

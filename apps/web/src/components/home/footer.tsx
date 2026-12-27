@@ -2,6 +2,7 @@
 
 import { KortixLogo } from '@/components/sidebar/kortix-logo';
 import Link from '@/components/site-link';
+import { TrustBadges } from '@/features/marketing/kit/trust-badges';
 import { CtaSection, type CtaContent } from '@/features/marketing/landing/cta-section';
 import { FOOTER_TRANSLATION_KEYS } from '@/i18n/footer-translation-keys.generated';
 import { useTranslations } from '@/i18n/use-translations';
@@ -113,13 +114,16 @@ const Footer = ({ cta, linkOrigin = '', themeToggle = true, footerContent }: { c
       <footer id="site-footer" className="relative z-10">
         {footerContent ?? <div className="mx-auto grid max-w-7xl grid-cols-1 gap-12 px-6 pt-12 pb-16 lg:grid-cols-12">
           <div className="flex flex-col justify-between gap-12 lg:col-span-5">
-            <Link
-              href={linkOrigin || '/'}
-              aria-label="Kortix home"
-              className="text-foreground outline-ring w-fit rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2"
-            >
-              <KortixLogo size={22} variant="logomark" />
-            </Link>
+            <div className="flex flex-col items-start gap-4">
+              <Link
+                href={linkOrigin || '/'}
+                aria-label="Kortix home"
+                className="text-foreground outline-ring w-fit rounded-md focus-visible:outline-2 focus-visible:outline-offset-2"
+              >
+                <KortixLogo size={22} variant="logomark" />
+              </Link>
+              <TrustBadges linkOrigin={linkOrigin} diameter={56} />
+            </div>
 
             <div className="flex items-center gap-4">
               <small className="text-muted-foreground text-sm">

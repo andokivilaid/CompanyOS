@@ -10,6 +10,11 @@ export interface FileNode {
   absolute: string; // absolute filesystem path
   type: 'file' | 'directory';
   ignored: boolean;
+  /**
+   * Files with Drive-style access on ("Can list", AD82): the caller sees this
+   * item's name and opens none of its content. Opening it asks for access.
+   */
+  listOnly?: boolean;
 }
 
 /** GET /file/content?path=<path> response */
@@ -71,6 +76,8 @@ export interface GitCommit {
   author: string;
   /** Commit author email */
   authorEmail: string;
+  /** Who saved a config volume version: a person, an agent, or Kortix itself. Absent on a git commit. */
+  authorKind?: 'person' | 'agent' | 'system';
   /** Commit date as ISO string */
   date: string;
   /** Commit date as unix timestamp (ms) */

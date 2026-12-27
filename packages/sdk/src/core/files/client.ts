@@ -50,11 +50,17 @@ function unwrap<T>(result: { data?: T; error?: unknown }): T {
   return result.data as T;
 }
 
+/**
+ * The failure's sentence. The API's own refusals use the envelope
+ * `{ error: true, message }` (the proxy's 403 on a session the caller may not
+ * reach): `error` is then a flag, not text, and reading it printed "✗ true".
+ */
 async function errorMessage(res: Response): Promise<string> {
   const text = await res.text().catch(() => '');
-  let parsed: { error?: string } | null = null;
+  let parsed: { error?: unknown; message?: unknown } | null = null;
   try { parsed = JSON.parse(text); } catch { /* not JSON */ }
-  return parsed?.error || text || res.statusText || `HTTP ${res.status}`;
+  const sentence = [parsed?.error, parsed?.message].find((value): value is string => typeof value === 'string' && value !== '');
+  return sentence || text || res.statusText || `HTTP ${res.status}`;
 }
 
 /**
@@ -90,8 +96,8 @@ function requireBaseUrl(baseUrl?: string): string {
  * pass an explicit one (e.g. from `kortix.session(pid, sid).files`) to hit a
  * SPECIFIC session's own runtime instead.
  */
-async function fetchDaemonJson<T>(relUrl: string, baseUrl?: string): Promise<T> {
-  const response = await authenticatedFetch(`${requireBaseUrl(baseUrl)}${relUrl}`);
+async function fetchDaemonJson<T>(relUrl: string, baseUrl?: string, signal?: AbortSignal): Promise<T> {
+  const response = await authenticatedFetch(`${requireBaseUrl(baseUrl)}${relUrl}`, { signal });
   if (!response.ok) {
     throw new ApiError(await errorMessage(response), { status: response.status, response });
   }
@@ -177,16 +183,43 @@ export async function listFiles(dirPath: string, baseUrl?: string): Promise<File
 }
 
 /** Read a file's content (text, or base64 for binaries). Daemon `GET /file/content`. */
-export async function readFile(filePath: string, baseUrl?: string): Promise<FileContent> {
+export async function readFile(filePath: string, baseUrl?: string, signal?: AbortSignal): Promise<FileContent> {
   const daemonPath = toDaemonPath(filePath);
-  return fetchDaemonJson<FileContent>(`/file/content?path=${encodeURIComponent(daemonPath)}`, baseUrl);
+  return fetchDaemonJson<FileContent>(`/file/content?path=${encodeURIComponent(daemonPath)}`, baseUrl, signal);
+}
+
+/**
+ * The daemon address of a file's raw bytes, `GET /file/raw`. A `<video>` or
+ * `<audio>` plays it as a stream: the daemon answers a `Range` with 206, so
+ * playback and seeking never wait for the whole file.
+ */
+export function fileRawUrl(filePath: string, baseUrl?: string): string {
+  return `${requireBaseUrl(baseUrl)}/file/raw?path=${encodeURIComponent(toDaemonPath(filePath))}`;
+}
+
+/**
+ * The revision of a file, from `HEAD /file/raw`: the daemon's metadata `ETag`
+ * (inode, size, modification time), else size and `Last-Modified` from an older
+ * daemon. A streamed player reloads when it changes. Throws an `ApiError` with
+ * the status (404: the file is gone; 503: the computer is not ready).
+ */
+export async function fileRawRevision(filePath: string, baseUrl?: string, signal?: AbortSignal): Promise<string> {
+  const response = await authenticatedFetch(fileRawUrl(filePath, baseUrl), { method: 'HEAD', signal });
+  // A HEAD answer has no body to say "sandbox not ready": name the proxy's
+  // not-ready 503, so `isRuntimeStartingError` reads it as a computer waking.
+  if (!response.ok) {
+    const message = response.status === 503 ? 'sandbox not ready (HEAD 503)' : `File could not be read (${response.status})`;
+    throw new ApiError(message, { status: response.status, response });
+  }
+  return (
+    response.headers.get('etag') ??
+    `${response.headers.get('content-length') ?? ''} ${response.headers.get('last-modified') ?? ''}`
+  );
 }
 
 /** Raw byte read. Daemon `GET /file/raw`. Throws (so callers can fall back). */
-async function readFileRaw(filePath: string, fallbackMime?: string, baseUrl?: string): Promise<Blob> {
-  const base = requireBaseUrl(baseUrl);
-  const daemonPath = toDaemonPath(filePath);
-  const response = await authenticatedFetch(`${base}/file/raw?path=${encodeURIComponent(daemonPath)}`);
+async function readFileRaw(filePath: string, baseUrl: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await authenticatedFetch(fileRawUrl(filePath, baseUrl), { signal });
   if (!response.ok) {
     throw new ApiError(await errorMessage(response), { status: response.status, response });
   }
@@ -198,11 +231,7 @@ async function readFileRaw(filePath: string, fallbackMime?: string, baseUrl?: st
       code: 'INVALID_CONTENT_TYPE',
     });
   }
-  const blob = await response.blob();
-  if (fallbackMime && (!blob.type || blob.type === 'application/octet-stream')) {
-    return new Blob([blob], { type: fallbackMime });
-  }
-  return blob;
+  return response.blob();
 }
 
 // ─── Raw-read concurrency bound ─────────────────────────────────────────────
@@ -219,18 +248,35 @@ const MAX_CONCURRENT_RAW_READS = 8;
 let rawReadsActive = 0;
 const rawReadWaiters: Array<() => void> = [];
 
-async function acquireRawReadSlot(): Promise<void> {
+// A read the caller aborted leaves the queue, and an aborted fetch frees its
+// slot at once: the live stream's refetch cancels the previous read of every
+// open file, and a cancelled read that kept its slot until the whole file
+// arrived starved every other preview (KRTX-5752).
+async function acquireRawReadSlot(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   if (rawReadsActive < MAX_CONCURRENT_RAW_READS) {
     rawReadsActive++;
     return;
   }
-  await new Promise<void>((release) => rawReadWaiters.push(release));
-  rawReadsActive++;
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      rawReadWaiters.splice(rawReadWaiters.indexOf(waiter), 1);
+      reject(signal?.reason);
+    };
+    const waiter = () => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    rawReadWaiters.push(waiter);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
+/** The slot passes straight to the next queued read, so none can jump the queue. */
 function releaseRawReadSlot(): void {
-  rawReadsActive--;
-  rawReadWaiters.shift()?.();
+  const next = rawReadWaiters.shift();
+  if (next) next();
+  else rawReadsActive--;
 }
 
 /**
@@ -240,21 +286,24 @@ function releaseRawReadSlot(): void {
  * a `text/html` body for a non-HTML file as a failure (a misrouted SPA shell).
  */
 export function fileDownloadRequest(filePath: string, baseUrl?: string): Promise<AuthenticatedRequest> {
-  const base = requireBaseUrl(baseUrl);
-  return authenticatedRequest(`${base}/file/raw?path=${encodeURIComponent(toDaemonPath(filePath))}`);
+  return authenticatedRequest(fileRawUrl(filePath, baseUrl));
 }
 
-/** Read a file as a Blob — prefers `/file/raw`, falls back to base64 `/file/content`. */
-export async function readBlob(filePath: string, baseUrl?: string): Promise<Blob> {
-  await acquireRawReadSlot();
+/**
+ * Read a file as a Blob — prefers `/file/raw`, falls back to base64 `/file/content`.
+ * `signal` aborts the wait for a read slot and the download.
+ */
+export async function readBlob(filePath: string, baseUrl?: string, signal?: AbortSignal): Promise<Blob> {
+  await acquireRawReadSlot(signal);
   try {
     // Resolve BEFORE the try: an unresolved runtime must surface as
     // `RuntimeNotReadyError`, not be swallowed into the base64 fallback path.
     const base = requireBaseUrl(baseUrl);
     try {
-      return await readFileRaw(filePath, undefined, base);
+      return await readFileRaw(filePath, base, signal);
     } catch { /* fall back to JSON content endpoint */ }
-    const result = await readFile(filePath, base);
+    signal?.throwIfAborted();
+    const result = await readFile(filePath, base, signal);
     if (result.encoding === 'base64' && result.content) {
       const bytes = Uint8Array.from(atob(result.content), (c) => c.charCodeAt(0));
       return new Blob([bytes], { type: result.mimeType || 'application/octet-stream' });
@@ -386,10 +435,12 @@ export function uploadTimeoutMsForBytes(bytes?: number): number {
 }
 
 function uploadErrorMessage(res: Response, text: string): string {
-  let parsed: { error?: string; message?: string; data?: { message?: string } } | null = null;
+  let parsed: { error?: unknown; message?: unknown; data?: { message?: unknown } } | null = null;
   try { parsed = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
-  const jsonMessage = parsed?.error || parsed?.message || parsed?.data?.message;
-  if (typeof jsonMessage === 'string' && jsonMessage.trim()) return jsonMessage.trim();
+  // `{ error: true, message }` is the API's refusal envelope: the flag is not the sentence.
+  const jsonMessage = [parsed?.error, parsed?.message, parsed?.data?.message]
+    .find((value): value is string => typeof value === 'string' && value.trim() !== '');
+  if (jsonMessage) return jsonMessage.trim();
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('text/html') || /<html[\s>]/i.test(text)) {
     if (res.status === 502 || /bad gateway/i.test(text)) return 'Bad gateway while reaching the sandbox upload service. Please retry.';

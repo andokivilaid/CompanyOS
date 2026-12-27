@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { bundledCuaDriverPath, CuaDriver } from './cua-driver';
+import { bundledCuaDriverPath, CuaDriver, findCuaDriverBinary } from './cua-driver';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -17,7 +17,7 @@ function tempDir(): string {
 }
 
 /** A stand-in driver: logs each invocation, and `serve` creates its socket. */
-function fakeDriver(dir: string): { binary: string; log: string } {
+function fakeDriver(dir: string, callOutput = '{"ok":true}'): { binary: string; log: string } {
   const binary = join(dir, 'cua-driver');
   const log = join(dir, 'calls.log');
   writeFileSync(
@@ -38,7 +38,7 @@ case "$1" in
   status)
     # Like the real driver: running only while a daemon listens on the socket.
     if [ "$2" = "--socket" ] && [ ! -e "$3" ]; then echo "not running"; else echo "running"; fi ;;
-  call) echo '{"ok":true}' ;;
+  call) echo '${callOutput}' ;;
 esac
 `,
   );
@@ -64,12 +64,45 @@ describe('bundledCuaDriverPath', () => {
   });
 });
 
+describe('findCuaDriverBinary', () => {
+  test('an npm install never runs a driver installed elsewhere, nor one CUA_DRIVER_BIN names', () => {
+    const home = tempDir();
+    mkdirSync(join(home, '.local', 'bin'), { recursive: true });
+    const elsewhere = join(home, '.local', 'bin', 'cua-driver');
+    writeFileSync(elsewhere, '#!/bin/sh\n');
+    chmodSync(elsewhere, 0o755);
+    const previous = { HOME: process.env.HOME, CUA_DRIVER_BIN: process.env.CUA_DRIVER_BIN };
+    process.env.HOME = home;
+    process.env.CUA_DRIVER_BIN = elsewhere;
+    try {
+      expect(findCuaDriverBinary('/usr/local/lib/node_modules/@kortix/agent-tunnel/dist/agent-cli.js')).toBeNull();
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test('the desktop app bundle returns its own driver at the bundle path', () => {
+    const resources = join(tempDir(), 'Kortix.app', 'Contents', 'Resources');
+    mkdirSync(join(resources, 'agent-tunnel'), { recursive: true });
+    mkdirSync(join(resources, 'cua-driver'), { recursive: true });
+    const driver = join(resources, 'cua-driver', 'cua-driver');
+    writeFileSync(driver, '#!/bin/sh\n');
+    chmodSync(driver, 0o755);
+    expect(findCuaDriverBinary(join(resources, 'agent-tunnel', 'agent-cli.js'))).toBe(driver);
+    chmodSync(driver, 0o777);
+    expect(() => findCuaDriverBinary(join(resources, 'agent-tunnel', 'agent-cli.js'))).toThrow('must not be writable');
+  });
+});
+
 describe('embedded driver', () => {
   test('starts its own private daemon as a child, never through LaunchServices, and calls through it', async () => {
     const dir = tempDir();
     const { binary, log } = fakeDriver(dir);
     const socketPath = join(dir, 'cua.sock');
-    const driver = new CuaDriver({ binary, embedded: true, socketPath, hostBundleId: 'com.kortix.desktop' });
+    const driver = new CuaDriver({ binary, socketPath, hostBundleId: 'com.kortix.desktop' });
     try {
       expect(await driver.call('click', { pid: 1 })).toEqual({ ok: true });
       const calls = readFileSync(log, 'utf8').trim().split('\n');
@@ -90,7 +123,7 @@ describe('embedded driver', () => {
     const { binary, log } = fakeDriver(dir);
     const socketPath = join(dir, 'cua.sock');
     writeFileSync(socketPath, '');
-    const driver = new CuaDriver({ binary, embedded: true, socketPath });
+    const driver = new CuaDriver({ binary, socketPath });
     try {
       expect(await driver.call('health_report', {})).toEqual({ ok: true });
       const commands = readFileSync(log, 'utf8').trim().split('\n').map((line) => line.split(' ')[0]);
@@ -106,7 +139,7 @@ describe('embedded driver', () => {
     const log = join(dir, 'calls.log');
     writeFileSync(binary, `#!/bin/sh\necho "$1" >> "${log}"\n[ "$1" = serve ] && exit 1\necho '{"ok":true}'\n`);
     chmodSync(binary, 0o755);
-    const driver = new CuaDriver({ binary, embedded: true, socketPath: join(dir, 'cua.sock') });
+    const driver = new CuaDriver({ binary, socketPath: join(dir, 'cua.sock') });
     await expect(driver.call('get_screen_size', {})).rejects.toThrow('cua-driver did not start');
     await expect(driver.call('get_screen_size', {})).rejects.toThrow('cua-driver did not start');
     expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['serve', 'serve']);
@@ -114,17 +147,12 @@ describe('embedded driver', () => {
 
   test('missingPermissions names the macOS grants the driver reports missing', async () => {
     const dir = tempDir();
-    const binary = join(dir, 'cua-driver');
-    writeFileSync(binary, `#!/bin/sh\necho '{"accessibility":false,"screen_recording":true}'\n`);
-    chmodSync(binary, 0o755);
-    expect(await new CuaDriver({ binary }).missingPermissions()).toEqual(['Accessibility']);
-  });
-
-  test('a separately installed driver keeps its standalone mode, without telemetry', async () => {
-    const dir = tempDir();
-    const { binary, log } = fakeDriver(dir);
-    const driver = new CuaDriver({ binary });
-    expect(await driver.status()).toBe('running');
-    expect(readFileSync(log, 'utf8').trim()).toBe('status | embedded= telemetry=0 host=');
+    const { binary } = fakeDriver(dir, '{"accessibility":false,"screen_recording":true}');
+    const driver = new CuaDriver({ binary, socketPath: join(dir, 'cua.sock') });
+    try {
+      expect(await driver.missingPermissions()).toEqual(['Accessibility']);
+    } finally {
+      driver.stop();
+    }
   });
 });

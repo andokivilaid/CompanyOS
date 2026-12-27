@@ -16,7 +16,7 @@ import {
   isStandaloneActivityTool,
 } from './session-activity-groups';
 import { retriedAgentFailures } from './retried-agent-failures';
-import { partStartsConnectorSignIn } from './sign-in-call';
+import { partWaitsOnPerson } from './sign-in-call';
 
 export type Segment =
   | { kind: 'burst'; parts: Part[] }
@@ -45,7 +45,7 @@ function scriptChildIsListed(
     !isNoGroupActivityTool(part.tool) &&
     toolKind(part.tool) !== 'task' &&
     !opts.standaloneCallIds?.has(part.callID) &&
-    !partStartsConnectorSignIn(part)
+    !partWaitsOnPerson(part)
   );
 }
 
@@ -86,7 +86,7 @@ export function segmentTurn(parts: ReadonlyArray<Part>, opts: SegmentTurnOptions
       const standalone =
         isStandaloneActivityTool(part.tool) ||
         !!opts.standaloneCallIds?.has(part.callID) ||
-        partStartsConnectorSignIn(part);
+        partWaitsOnPerson(part);
       if (standalone) {
         flush();
         segments.push({ kind: 'standalone', part });

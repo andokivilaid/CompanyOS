@@ -334,9 +334,9 @@ withDb('storage billing on PostgreSQL', () => {
   test('a replayed tick moves no money; late growth charges only the difference', async () => {
     await setCursor(YESTERDAY);
     feed[YESTERDAY] = [receipt('volume', driveVol, 1000), receipt('volume', wsVol, 500)];
-    await syncStorageCharges(deps);
+    expect(await syncStorageCharges(deps)).toMatchObject({ charged: 2, chargedUsd: 0.123, waived: 0, unattributed: 0 });
     lookups = [];
-    await syncStorageCharges(deps);
+    expect(await syncStorageCharges(deps)).toMatchObject({ charged: 0, chargedUsd: 0, waived: 0, unattributed: 0 });
     expect(await ledger(paying)).toHaveLength(2);
     // The owner is remembered: no second Platinum lookup.
     expect(lookups).toEqual([]);

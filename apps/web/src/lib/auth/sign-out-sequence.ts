@@ -176,9 +176,10 @@ export function __resetSignOutLatchForTests(): void {
  *     never resolved.
  *     Unbounded, the user could not sign out at all and saw no error.
  *
- *     Bounding is safe for a reason specific to this sequence: everything
- *     identity-critical in `resetClientState()` is SYNCHRONOUS and complete
- *     before its one awaited call — the React Query cache, the persisted
+ *     Bounding is safe for a reason specific to this sequence: a signed-in
+ *     document already holds the reset's chunk (`signed-in-state.ts`), and
+ *     everything identity-critical in `resetClientState()` is SYNCHRONOUS and
+ *     complete before its one awaited call — the React Query cache, the persisted
  *     account selection and the per-user localStorage are already gone. Only
  *     the IndexedDB purge can be outrun, and each saved copy there names its
  *     user (`saved-copy-store.ts` refuses another user's copy), so the next

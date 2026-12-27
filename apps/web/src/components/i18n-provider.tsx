@@ -6,6 +6,7 @@ import { loadClientCatalog, type MessageTree } from '@/i18n/client-catalog';
 import { defaultLocale, locales, type Locale } from '@/i18n/config';
 import { getUserLocale, LOCALE_CHANGE_EVENT } from '@/i18n/locale';
 import { serverMessagesRegistry } from '@/i18n/server-registry';
+import { usePathname } from 'next/navigation';
 import { NextIntlClientProvider, type AbstractIntlMessages } from 'next-intl';
 import { ReactNode, Suspense, use, useCallback, useEffect, useRef, useState } from 'react';
 
@@ -60,48 +61,45 @@ export function I18nProvider({
   //
   // Inside the boundary the wait broke hydration. The providers above it
   // (`AuthProvider` publishing `isLoading: false`, next-themes the system
-  // theme, `LazyMotionProvider` its features) committed first and changed
-  // their context while the boundary still waited. React cannot hydrate a
-  // suspended boundary whose context changed: it deleted the server HTML and
-  // rendered the page again in the browser, blank until the catalog arrived
-  // (up to ~1 s on a cold load). Those providers now render before this wait
+  // theme) committed first and changed their context while the boundary still
+  // waited. React cannot hydrate a suspended boundary whose context changed: it
+  // deleted the server HTML and rendered the page again in the browser, blank
+  // until the catalog arrived (up to ~1 s on a cold load). Those providers now render before this wait
   // and start their requests during that render, beside the catalog download.
   //
-  // `CatalogProvider` reads the same promise, already fulfilled, and does not
-  // suspend. On the server the catalog is already loaded.
-  if (typeof window !== 'undefined') use(hydrationCatalog(initialLocale));
+  // English home already has its small catalog. A client navigation away
+  // resolves the full catalog here before rendering the destination.
+  const pathname = usePathname();
+  const home = initialLocale === 'en' && (pathname === '/' || pathname === '/en');
+  const catalog = typeof window === 'undefined'
+    ? serverCatalog(initialLocale)
+    : home && process.env.NEXT_PUBLIC_HOME_MESSAGES
+      ? homeMessages()
+      : use(hydrationCatalog(initialLocale));
   return (
     <Suspense fallback={null}>
-      <CatalogProvider initialLocale={initialLocale}>{children}</CatalogProvider>
+      <CatalogProvider initialLocale={initialLocale} initialCatalog={catalog}>{children}</CatalogProvider>
     </Suspense>
   );
+}
+
+let homeCache: MessageTree | undefined;
+function homeMessages(): MessageTree {
+  return homeCache ??= JSON.parse(process.env.NEXT_PUBLIC_HOME_MESSAGES ?? '{}');
 }
 
 function CatalogProvider({
   children,
   initialLocale,
+  initialCatalog,
 }: {
   children: ReactNode;
   initialLocale: Locale;
+  initialCatalog: MessageTree;
 }) {
-  // Always call `use` on the client. Never short-circuit it with a direct
-  // cache read of an already-loaded catalog.
-  //
-  // `I18nProvider` already waited for this promise, so `use` returns its value
-  // without suspending. If this component ever suspends here, React replays it
-  // with the rerender dispatcher (ReactFiberHooks `useThenable`). `use` switches
-  // the dispatcher back to mount/update when no hooks remain from the suspended
-  // attempt. A skipped `use` leaves the rerender dispatcher in place, so the
-  // first `useState` throws minified React error #467 ("Update hook called on
-  // initial render") during hydration.
-  const initialCatalog =
-    typeof window === 'undefined'
-      ? serverCatalog(initialLocale)
-      : use(hydrationCatalog(initialLocale));
-
   const { user } = useAuth();
   const [locale, setLocale] = useState<Locale>(initialLocale);
-  const [messages, setMessages] = useState<MessageTree>(initialCatalog);
+  const [override, setMessages] = useState<MessageTree>();
   const localeRef = useRef(locale);
 
   // Keep <html lang> in sync with the active locale. Chrome offers
@@ -150,7 +148,7 @@ function CatalogProvider({
   return (
     <NextIntlClientProvider
       locale={locale}
-      messages={messages as AbstractIntlMessages}
+      messages={(override ?? initialCatalog) as AbstractIntlMessages}
       timeZone="UTC"
     >
       <KortixUiProvider>{children}</KortixUiProvider>

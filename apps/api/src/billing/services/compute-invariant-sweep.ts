@@ -5,6 +5,7 @@
  */
 
 import {
+  browserAccountRuns,
   appRuntimes,
   projectMonitorBoxes,
   sandboxComputeSessions,
@@ -67,7 +68,9 @@ function nonSessionRuntimeBillingStatus(status: string | null): string | null {
  * Every compute window belongs to exactly one runtime model. Session windows
  * join through `session_sandboxes`; App windows join through `app_runtime_id`;
  * monitor windows join through `project_monitor_boxes.box_id`, which IS the
- * monitor window's `sandbox_id`. A leftover `backend` window (the retired
+ * monitor window's `sandbox_id`. Browser windows join through
+ * `browser_account_runs.run_id`, which IS the browser window's `sandbox_id`
+ * (an open run is an active browser). A leftover `backend` window (the retired
  * `convex` App machine) has no runtime row: it reads as `sandbox-row-missing`
  * and this sweep closes it. Keeping all three joins in one
  * bounded query preserves oldest-first sweep order.
@@ -100,6 +103,10 @@ function selectOpenComputeInvariantCandidates(limit = REAP_BATCH_SIZE) {
       monitorMetadata: projectMonitorBoxes.metadata,
       monitorProvider: projectMonitorBoxes.provider,
       monitorExternalId: projectMonitorBoxes.externalId,
+      browserRunId: browserAccountRuns.runId,
+      browserOpenedAt: browserAccountRuns.openedAt,
+      browserClosedAt: browserAccountRuns.closedAt,
+      browserSandboxId: browserAccountRuns.platinumSandboxId,
     })
     .from(sandboxComputeSessions)
     .leftJoin(sessionSandboxes, eq(sessionSandboxes.sandboxId, sandboxComputeSessions.sandboxId))
@@ -108,6 +115,7 @@ function selectOpenComputeInvariantCandidates(limit = REAP_BATCH_SIZE) {
       projectMonitorBoxes,
       eq(projectMonitorBoxes.boxId, sandboxComputeSessions.sandboxId),
     )
+    .leftJoin(browserAccountRuns, eq(browserAccountRuns.runId, sandboxComputeSessions.sandboxId))
     .where(eq(sandboxComputeSessions.state, 'active'))
     .orderBy(sql`${sandboxComputeSessions.startedAt} asc`)
     .limit(limit);
@@ -149,33 +157,48 @@ export async function reconcileOrphanComputeSessions(
     try {
       const isApp = row.workloadType === 'app';
       const isMonitor = row.workloadType === 'monitor';
+      // A Browser account's browser: its run is the runtime row. The browser
+      // sweep (connectors/kortix-agent/browser/sweep.ts) reads Platinum every
+      // minute and closes the run when the browser is gone, so this pass needs
+      // only the run.
+      const isBrowser = row.workloadType === 'browser';
       const runtimeStatus = isApp
         ? nonSessionRuntimeBillingStatus(row.appStatus)
         : isMonitor
           ? nonSessionRuntimeBillingStatus(row.monitorStatus)
-          : row.sbStatus;
+          : isBrowser
+            ? row.browserRunId ? (row.browserClosedAt ? 'stopped' : 'active') : null
+            : row.sbStatus;
       const runtimeUpdatedAt = isApp
         ? row.appUpdatedAt
         : isMonitor
           ? row.monitorUpdatedAt
-          : row.sbUpdatedAt;
+          : isBrowser
+            ? (row.browserClosedAt ?? row.browserOpenedAt)?.toISOString() ?? null
+            : row.sbUpdatedAt;
       const runtimeMetadata = (
         isApp
           ? row.appMetadata
           : isMonitor
             ? row.monitorMetadata
-            : row.sbMetadata
+            : isBrowser
+              ? null
+              : row.sbMetadata
       ) as Record<string, unknown> | null;
       const provider = isApp
         ? row.appProvider
         : isMonitor
           ? row.monitorProvider
-          : row.sessionProvider;
+          : isBrowser
+            ? row.browserRunId ? 'platinum' : null
+            : row.sessionProvider;
       const externalId = isApp
         ? row.appExternalId
         : isMonitor
           ? row.monitorExternalId
-          : row.sessionExternalId;
+          : isBrowser
+            ? row.browserSandboxId ?? row.browserRunId
+            : row.sessionExternalId;
       const startedAt = parseTimestamp(row.startedAt) ?? now;
       const openForMs = Math.max(0, now.getTime() - startedAt.getTime());
       const computeMetadata = (row.computeMetadata ?? {}) as Record<string, unknown>;
@@ -211,7 +234,7 @@ export async function reconcileOrphanComputeSessions(
       });
 
       let providerStatus: SandboxStatus | null = null;
-      if (!decision.reason && decision.needsProviderStatus) {
+      if (!decision.reason && decision.needsProviderStatus && !isBrowser) {
         // A legacy `e2b` row has no provider (E2B support is discontinued):
         // it stays unresolved, so the unresolved rule below closes its window.
         providerStatus = await (tryGetProvider(provider ?? '')
@@ -317,10 +340,14 @@ export async function countBillingInvariantViolations(): Promise<number> {
       projectMonitorBoxes,
       eq(projectMonitorBoxes.boxId, sandboxComputeSessions.sandboxId),
     )
+    .leftJoin(browserAccountRuns, eq(browserAccountRuns.runId, sandboxComputeSessions.sandboxId))
     .where(
       and(
         eq(sandboxComputeSessions.state, 'active'),
         sql`(
+        (${sandboxComputeSessions.workloadType} = 'browser' AND (
+          ${browserAccountRuns.runId} IS NULL OR ${browserAccountRuns.closedAt} IS NOT NULL
+        )) OR
         (${sandboxComputeSessions.workloadType} = 'app' AND (
           ${appRuntimes.runtimeId} IS NULL OR
           ${appRuntimes.status} NOT IN ('provisioning', 'starting', 'running')
@@ -329,7 +356,7 @@ export async function countBillingInvariantViolations(): Promise<number> {
           ${projectMonitorBoxes.boxId} IS NULL OR
           ${projectMonitorBoxes.status} NOT IN ('provisioning', 'starting', 'running')
         )) OR
-        (${sandboxComputeSessions.workloadType} NOT IN ('app', 'monitor') AND (
+        (${sandboxComputeSessions.workloadType} NOT IN ('app', 'monitor', 'browser') AND (
           ${sessionSandboxes.status} IS NULL OR ${sessionSandboxes.status} <> 'active'
         ))
       )`,
@@ -363,13 +390,15 @@ export async function countStaleLivenessWindows(now = new Date()): Promise<numbe
       projectMonitorBoxes,
       eq(projectMonitorBoxes.boxId, sandboxComputeSessions.sandboxId),
     )
+    .leftJoin(browserAccountRuns, eq(browserAccountRuns.runId, sandboxComputeSessions.sandboxId))
     .where(
       and(
         eq(sandboxComputeSessions.state, 'active'),
         sql`(
+        (${sandboxComputeSessions.workloadType} = 'browser' AND ${browserAccountRuns.runId} IS NOT NULL AND ${browserAccountRuns.closedAt} IS NULL) OR
         (${sandboxComputeSessions.workloadType} = 'app' AND ${appRuntimes.status} = 'running') OR
         (${sandboxComputeSessions.workloadType} = 'monitor' AND ${projectMonitorBoxes.status} = 'running') OR
-        (${sandboxComputeSessions.workloadType} NOT IN ('app', 'monitor') AND ${sessionSandboxes.status} = 'active')
+        (${sandboxComputeSessions.workloadType} NOT IN ('app', 'monitor', 'browser') AND ${sessionSandboxes.status} = 'active')
       )`,
         sql`coalesce(${sandboxComputeSessions.metadata}->>'lastAliveAt', ${sandboxComputeSessions.startedAt}::text) < ${cutoff}`,
       ),

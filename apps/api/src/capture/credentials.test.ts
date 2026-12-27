@@ -68,3 +68,45 @@ test('the session policy reaches exactly one device folder (read, write, delete,
   expect(flat).not.toContain('"s3:*"');
   expect(flat).not.toContain(`${PREFIX}/*`);
 });
+
+test('managed Platinum grants one device folder and requires both policy protections even when AWS settings are present', async () => {
+  const { config } = await import('../config');
+  const originalFetch = globalThis.fetch;
+  const original = {
+    KORTIX_CAPTURE_PLATINUM_VOLUME_ID: config.KORTIX_CAPTURE_PLATINUM_VOLUME_ID,
+    KORTIX_CAPTURE_PLATINUM_API_KEY: config.KORTIX_CAPTURE_PLATINUM_API_KEY,
+  };
+  const prefix = PREFIX.split('/projects/')[0]!;
+  const bucket = 'vol_' + 'A'.repeat(26);
+  const folder = `${prefix}/${DEVICE}/`;
+  const policies = [`${prefix}/policy.json`, `${folder}policy.json`];
+  let legacy = false;
+  try {
+    Object.assign(config, { KORTIX_CAPTURE_PLATINUM_VOLUME_ID: bucket, KORTIX_CAPTURE_PLATINUM_API_KEY: 'synthetic-issuer' });
+    globalThis.fetch = (async (url, init) => {
+      expect(String(url)).toBe('https://api.platinum.dev/v1/volumes/s3-credentials');
+      expect(init?.redirect).toBe('error');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-issuer');
+      const grant = JSON.parse(String(init?.body));
+      expect(grant).toEqual({ volume: bucket, prefix: folder, access: 'read-write', ttl_seconds: 3600, read_only_keys: policies });
+      return Response.json({
+        ...grant, volume_id: bucket,
+        access_key_id: legacy ? 'PTV1synthetic' : 'PTV2synthetic',
+        secret_access_key: 'synthetic-session',
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      });
+    }) as typeof fetch;
+    const issuer = captureCredentialIssuer()!;
+    const scope = { prefix, deviceId: DEVICE };
+    const result = await issuer.issue(scope);
+    expect(new Ajv2020({ strict: false }).compile(schema)(result)).toBe(true);
+    expect(result).toMatchObject({ endpoint: 'https://s3.platinum.dev', bucket, prefix, device_id: DEVICE, session_token: null, path_style: true });
+    expect(JSON.stringify(result)).not.toContain('synthetic-issuer');
+    legacy = true;
+    await expect(issuer.issue(scope)).rejects.toThrow('Scoped Capture credentials unavailable');
+    await expect(issuer.issue({ ...scope, deviceId: '../sibling' })).rejects.toThrow('Invalid Capture device scope');
+  } finally {
+    globalThis.fetch = originalFetch;
+    Object.assign(config, original);
+  }
+});

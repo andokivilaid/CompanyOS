@@ -31,9 +31,13 @@ import {
 } from '@kortix/sdk';
 import { useSession, useSessionLogThread, useSessionPrompts } from '@kortix/sdk/react';
 import type { BoxRenderable, MouseEvent } from '@opentui/core';
+import { ATTENTION_LINES, type SessionAttentionState, sessionAttention, useAttention } from '../../lib/attention.ts';
+import { useSessionComputer } from '@kortix/sdk/react';
+import { useRenderer } from '@opentui/react';
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ResolvedHost } from '../../auth/hosts.ts';
+import type { SessionActivity } from '../../lib/herdr-status.ts';
 import { printable } from '../../lib/printable.ts';
 import { hintFor } from '../../keymap.ts';
 import { kortix } from '../../kortix.ts';
@@ -41,9 +45,12 @@ import { extractUrls, extractUrlsFromScreen } from '../../lib/links.ts';
 import { clip } from '../../lib/text.ts';
 import { glyph, theme } from '../../theme.ts';
 import type { CommandContext, CommandName } from '../../commands/registry.ts';
+import type { StartPicks } from '../../commands/session-actions.ts';
 import { Panel, Splash, type SplashLine, type ToastKind } from '../../ui/index.ts';
 import { type LinkRow, sameLinks, withLinks } from '../links/index.ts';
 import { type UsePortsResult, detectForwardablePorts, usePorts } from '../ports/index.ts';
+import { type FullTerminalOutcome, runFullTerminal } from '../terminal/full-screen.ts';
+import { TERMINAL_PANEL_HINT } from '../terminal/keys.ts';
 import { TerminalPanel } from '../terminal/terminal-panel.tsx';
 import { INFO_PANEL_WIDTH, InfoPanel } from '../../layout/info-panel.tsx';
 import { Composer } from './composer/composer.tsx';
@@ -82,7 +89,7 @@ export type ComposerMetrics = PromptInputMetrics;
 
 /** Rows to keep clear under the transcript. Always ≥ what the composer draws. */
 export function composerReserve(metrics: ComposerMetrics): number {
-  return metrics.rows + COMPOSER_CHROME_ROWS + metrics.aboveRows;
+  return metrics.rows + COMPOSER_CHROME_ROWS + metrics.aboveRows + (metrics.belowRows ?? 0);
 }
 
 /** The transcript's height for a content box of `contentRows`. */
@@ -96,8 +103,9 @@ export function transcriptRows(
   return Math.max(contentRows - reserved, TRANSCRIPT_MIN_ROWS);
 }
 
-/** The status glyph for a session's lifecycle phase. */
-export function phaseGlyph(phase: string): string {
+/** The status glyph for a session's lifecycle phase. A parked box is stopped, not failed: a message wakes it. */
+export function phaseGlyph(phase: string, stage?: string | null): string {
+  if (stage === 'stopped') return glyph.stopped;
   if (phase === 'error') return glyph.failed;
   if (phase === 'ready') return glyph.running;
   return glyph.stopped;
@@ -112,7 +120,7 @@ export function focusHints(focus: SessionFocus | 'sidebar' | 'screen'): string {
     return `Enter send · Ctrl+J newline · / commands · ${hintFor('composer.model')} model`;
   }
   if (focus === 'transcript') return 'j/k scroll · Enter expand · G newest · Esc composer';
-  if (focus === 'terminal') return 'Alt+X close · Alt+Y copy · Ctrl+Q quit';
+  if (focus === 'terminal') return `${TERMINAL_PANEL_HINT} · Alt+Y copy · Ctrl+Q quit`;
   if (focus === 'sidebar') return 'Enter open · n new · d delete · / filter';
   return 'Esc back · ? help';
 }
@@ -121,6 +129,8 @@ export interface SessionViewProps {
   host: ResolvedHost;
   projectId: string;
   sessionId: string;
+  /** The model and effort picked in the draft that created this session. */
+  initialPicks?: StartPicks | null;
   /** Display name, resolved from the project's session list. */
   title?: string;
   /** The focused region, or null when focus is elsewhere (the sidebar). */
@@ -130,6 +140,15 @@ export interface SessionViewProps {
   /** Rows for that area, status bar excluded. */
   height: number;
   terminalOpen: boolean;
+  /**
+   * The app wants the session terminal full screen (`Alt+K`, `/terminal full`,
+   * `--terminal`). It starts once the runtime is ready, and `onFullTerminalEnd`
+   * reports how it ended. This view stays mounted underneath.
+   */
+  fullTerminal?: boolean;
+  onFullTerminalEnd?(outcome: FullTerminalOutcome): void;
+  /** Test seam for the full-screen run: production hands the tty to the shell. */
+  runFullTerminalImpl?: typeof runFullTerminal;
   /** True when there is room to show the terminal beside the session. */
   wide: boolean;
   onFocus(target: SessionFocus): void;
@@ -137,13 +156,19 @@ export interface SessionViewProps {
   /** What the composer can offer (minus this session's capabilities, read here). */
   context: Omit<CommandContext, 'capabilities' | 'hasSession'>;
   onCommand(command: CommandName, args: string): void;
+  /** The agent picker chose another agent: switch this session to it. */
+  onSwitchAgent?(agent: string, draft: string): void;
   onToast(message: string, kind?: ToastKind): void;
   /** The runtime's `/kortix/health` capabilities, hoisted for the app's commands. */
   onCapabilities?: (capabilities: readonly string[] | null) => void;
+  /** What the session is doing (busy, asking, failed), hoisted for the Herdr status report. Null on unmount. */
+  onActivity?: (activity: SessionActivity | null) => void;
   /** The composer metrics, hoisted so the app can stand down while the slash menu is open. */
   onComposerMetrics?: (metrics: ComposerMetrics) => void;
   /** A host panel above the input: `/sessions`, `/projects`, a confirm. */
   panel?: ReactNode;
+  /** False for a hint panel (the computer offer): the input keeps the keyboard. */
+  panelTakesKeyboard?: boolean;
   /** Replace the composer draft (e.g. `/rename <title>`). */
   seed?: { text: string; seq: number } | null;
   /** No frame: the sidebar is hidden and the session fills the screen. */
@@ -187,20 +212,27 @@ export function SessionView({
   host,
   projectId,
   sessionId,
+  initialPicks = null,
   title,
   focus,
   width,
   height,
   terminalOpen,
+  fullTerminal = false,
+  onFullTerminalEnd,
+  runFullTerminalImpl = runFullTerminal,
   wide,
   onFocus,
   onCloseTerminal,
   context,
   onCommand,
+  onSwitchAgent,
   onToast,
   onCapabilities,
+  onActivity,
   onComposerMetrics,
   panel = null,
+  panelTakesKeyboard = true,
   seed = null,
   borderless = false,
   overlay = null,
@@ -244,7 +276,88 @@ export function SessionView({
     onCapabilities?.(capabilities);
   }, [capabilities, onCapabilities]);
 
-  const ports = usePorts({ host, projectId, sessionId, onToast });
+  // What the session is doing, for the app's Herdr status report.
+  const asking =
+    session.questions.length > 0
+      ? 'question'
+      : session.permissions.length > 0
+        ? 'permission'
+        : null;
+  const failed = Boolean(session.startError);
+  useEffect(() => {
+    onActivity?.({ sessionId, busy: session.isBusy, asking, failed });
+  }, [onActivity, sessionId, session.isBusy, asking, failed]);
+  useEffect(() => () => onActivity?.(null), [onActivity]);
+
+  // A turn that ends, an ask, a failed start: the terminal's notification while
+  // the person looks elsewhere (`lib/attention.ts`, OpenCode's rule).
+  const notify = useAttention();
+  const attentionState = useRef<SessionAttentionState | null>(null);
+  useEffect(() => {
+    const next: SessionAttentionState = { busy: session.isBusy, asking, failed };
+    const change = sessionAttention(attentionState.current, next);
+    attentionState.current = next;
+    if (change) notify(title?.trim() || 'Kortix', ATTENTION_LINES[change]);
+  }, [session.isBusy, asking, failed, notify, title]);
+
+  // The full-screen terminal. It needs the runtime, so a request made while the
+  // session boots (`--terminal`) waits here and starts on the first ready
+  // render. One request is one run: `fullTerminal` stays set until the app
+  // hears the end, and this effect runs again on every dependency change in
+  // between, so the refs say what this request already did.
+  const renderer = useRenderer();
+  const runtimeUrl = session.switched ? session.runtimeUrl : null;
+  const fullTerminalStep = useRef<'idle' | 'waiting' | 'started'>('idle');
+  const fullTerminalLatest = useRef({ title, capabilities, onFullTerminalEnd, onToast });
+  fullTerminalLatest.current = { title, capabilities, onFullTerminalEnd, onToast };
+  useEffect(() => {
+    if (!fullTerminal) {
+      fullTerminalStep.current = 'idle';
+      return;
+    }
+    if (fullTerminalStep.current === 'started') return;
+    if (!runtimeUrl) {
+      if (session.phase === 'error') {
+        // The runtime will not come up. Give the request back: while it is
+        // set the panel is not mounted.
+        fullTerminalStep.current = 'started';
+        fullTerminalLatest.current.onFullTerminalEnd?.({
+          kind: 'failed',
+          message: 'the session did not start.',
+        });
+        return;
+      }
+      if (fullTerminalStep.current === 'idle') {
+        fullTerminalStep.current = 'waiting';
+        fullTerminalLatest.current.onToast('The terminal opens when the session is ready.');
+      }
+      return;
+    }
+    fullTerminalStep.current = 'started';
+    void runFullTerminalImpl({
+      renderer,
+      runtimeUrl,
+      projectId,
+      sessionId,
+      label: fullTerminalLatest.current.title?.trim() || sessionId.split('-')[0] || sessionId,
+      capabilities: fullTerminalLatest.current.capabilities,
+      readCapabilities: async () =>
+        (await readHealth(projectId, sessionId)).health?.capabilities ?? null,
+    }).then((outcome) => fullTerminalLatest.current.onFullTerminalEnd?.(outcome));
+  }, [
+    fullTerminal,
+    runtimeUrl,
+    session.phase,
+    projectId,
+    sessionId,
+    renderer,
+    readHealth,
+    runFullTerminalImpl,
+  ]);
+
+  // With this computer linked, the link already forwards every sandbox port.
+  const computerLink = useSessionComputer(projectId, sessionId);
+  const ports = usePorts({ host, projectId, sessionId, onToast, linkForwards: computerLink.status?.linked === true });
   useEffect(() => {
     onPortsApi?.(ports);
   }, [ports, onPortsApi]);
@@ -285,7 +398,9 @@ export function SessionView({
       setMetrics((current) =>
         current.rows === next.rows &&
         current.aboveRows === next.aboveRows &&
-        current.menuOpen === next.menuOpen
+        current.menuOpen === next.menuOpen &&
+        current.empty === next.empty &&
+        current.belowRows === next.belowRows
           ? current
           : next,
       );
@@ -380,8 +495,8 @@ export function SessionView({
             {showHeader ? (
               <box flexDirection="row" height={1} justifyContent="space-between">
                 <text fg={theme.fg} wrapMode="none">
-                  <span fg={session.phase === 'error' ? theme.danger : theme.accent}>
-                    {`${phaseGlyph(session.phase)} `}
+                  <span fg={session.phase === 'error' && session.stage !== 'stopped' ? theme.danger : theme.accent}>
+                    {`${phaseGlyph(session.phase, session.stage)} `}
                   </span>
                   {clip(printable(title ?? 'Session'), Math.max(innerWidth - 28, 8))}
                   <span fg={theme.faint}>{header ? `  ${header}` : ''}</span>
@@ -448,14 +563,17 @@ export function SessionView({
               session={session}
               projectId={projectId}
               sessionId={sessionId}
+              initialPicks={initialPicks}
               focused={focus === 'composer'}
               width={innerWidth}
               context={composerContext}
               onCommand={onCommand}
+              onSwitchAgent={onSwitchAgent}
               onToast={onToast}
               onRequestFocus={focusComposer}
               onMetrics={onMetrics}
               panel={panel}
+              panelTakesKeyboard={panelTakesKeyboard}
               seed={seed}
               trayLeft={trayLeft}
               messages={thread?.messages}

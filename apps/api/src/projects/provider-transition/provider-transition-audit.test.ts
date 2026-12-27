@@ -11,6 +11,8 @@ import { readFileSync } from 'node:fs';
 import type { AuditEventInput } from '../../shared/audit';
 import { auditProviderTransition, providerTransitionAuditEvent } from './provider-transition-audit';
 
+// The source is a project whose active routing still names a removed provider
+// (`daytona`, a historical row): the transition moves it onto Platinum.
 const ROW = {
   transitionId: '00000000-0000-4000-a000-000000000501',
   accountId: '00000000-0000-4000-a000-000000000101',

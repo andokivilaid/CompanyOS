@@ -1,5 +1,7 @@
+import { rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sh } from './exec';
+import { releaseMounts } from './mounts';
 
 export function repoRoot(): string {
   const r = sh(['git', 'rev-parse', '--show-toplevel']);
@@ -54,6 +56,18 @@ export function freshBase(root: string, from: string): string {
 export function removeWorktree(root: string, path: string, force: boolean): void {
   const r = sh(['git', '-C', root, 'worktree', 'remove', ...(force ? ['--force'] : []), path]);
   if (r.ok) return;
+  // git checks the tree, deletes it, and stops with EBUSY at a bind mount (a
+  // node_modules or .next placed on another disk). The check passed, so
+  // unmount and finish the delete.
+  if (/resource busy/i.test(`${r.stderr}${r.stdout}`)) {
+    const stuck = releaseMounts(path);
+    if (stuck.length === 0) {
+      rmSync(path, { recursive: true, force: true });
+      sh(['git', '-C', root, 'worktree', 'prune']);
+      return;
+    }
+    throw new Error(`git worktree remove failed: ${stuck.length} mount point(s) stay mounted under ${path} (${stuck[0]}) — unmount them, then retry`);
+  }
   const detail = (r.stderr || r.stdout).trim().split('\n')[0] || `exit code ${r.code}`;
   const remedy = force ? '' : ' — pass --force to discard the working tree';
   throw new Error(`git worktree remove failed: ${detail}${remedy}`);

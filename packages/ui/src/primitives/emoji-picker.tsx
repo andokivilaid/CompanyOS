@@ -22,7 +22,7 @@ export interface EmojiSelection {
  * cleared.
  */
 const EMOJI_BUTTON = cn(
-  'flex size-8 items-center justify-center rounded-md text-xl leading-none',
+  'flex size-8 items-center justify-center rounded-lg text-xl leading-none',
   'cursor-pointer select-none',
   'transition-[background-color,scale] duration-fast active:scale-[0.96]',
   'data-[active]:bg-foreground/8',
@@ -143,7 +143,7 @@ export function EmojiPicker({
           }
         </Frimousse.ActiveEmoji>
         <Hint label="Change skin tone" side="top">
-          <Frimousse.SkinToneSelector className="hover:bg-muted ml-auto flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-base transition-[background-color,scale] duration-fast active:scale-[0.96]" />
+          <Frimousse.SkinToneSelector className="hover:bg-muted ml-auto flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-base transition-[background-color,scale] duration-fast active:scale-[0.96]" />
         </Hint>
       </div>
     </Frimousse.Root>

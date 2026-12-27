@@ -42,6 +42,12 @@ export interface Capabilities {
    * staging and prod do. The local profile and a preview do not.
    */
   projectSnapshots: boolean;
+  /**
+   * The target serves config volumes that a flow may create and leave behind:
+   * the local profile's fake Platinum (`fake-platinum-server.ts`). Off on a
+   * deployed target, where a config volume is a real Platinum volume.
+   */
+  configVolume: boolean;
 }
 
 export interface Env {
@@ -166,6 +172,9 @@ export function loadEnv(): Env {
   const databaseUrl = pick('KE2E_DATABASE_URL', 'E2E_DATABASE_URL');
   const ownerEmail = pick('KE2E_OWNER_EMAIL', 'E2E_OWNER_EMAIL');
   const ownerPassword = pick('KE2E_OWNER_PASSWORD', 'E2E_OWNER_PASSWORD');
+  // A platform admin's Supabase access token from a session that passed TOTP
+  // (`aal2`). Admin routes refuse an aal1 token or a PAT with 403
+  // `admin_mfa_required` (ADM-27).
   const adminToken = pick('KE2E_ADMIN_TOKEN', 'E2E_ADMIN_TOKEN', 'ADMIN_TOKEN');
   const internalServiceKey = pick('KE2E_INTERNAL_SERVICE_KEY');
   const stripeSecretKey = pick('KE2E_STRIPE_SECRET_KEY');
@@ -186,6 +195,7 @@ export function loadEnv(): Env {
     funded: pick('KE2E_CAP_FUNDED') === '1',
     appHost: pick('KE2E_CAP_APP_HOST') === '1' || target === 'local',
     projectSnapshots: pick('KE2E_CAP_PROJECT_SNAPSHOTS') !== '0',
+    configVolume: pick('KE2E_CAP_CONFIG_VOLUME') === '1',
   };
 
   cached = {

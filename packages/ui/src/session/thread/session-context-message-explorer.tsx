@@ -119,7 +119,6 @@ export function CopyAllButton({
     <Button
       onClick={handleCopy}
       variant="outline"
-      size="sm"
       className="gap-1.5 transition-colors active:scale-[0.97]"
     >
       <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
@@ -139,7 +138,7 @@ function RawMessageJson({ value }: { value: unknown }) {
   const json = useMemo(() => JSON.stringify(value, null, 2), [value]);
   return (
     <div className="relative">
-      <pre className="bg-muted/40 max-h-[400px] overflow-x-auto overflow-y-auto rounded-md p-3 font-mono text-xs break-all whitespace-pre-wrap select-text">
+      <pre className="bg-muted/40 max-h-[400px] overflow-x-auto overflow-y-auto rounded-lg p-3 font-mono text-xs break-all whitespace-pre-wrap select-text">
         {json}
       </pre>
       <div className="absolute top-2 right-2">
@@ -161,7 +160,7 @@ const RawMessage = memo(function RawMessage({
       value={row.id}
       className="border-b-0 [contain-intrinsic-size:auto_37px] [content-visibility:auto]"
     >
-      <AccordionTrigger className="hover:bg-muted/40 rounded-md px-3 py-2 text-xs hover:no-underline">
+      <AccordionTrigger className="hover:bg-muted/40 rounded-lg px-3 py-2 text-xs hover:no-underline">
         <div className="flex w-full items-center justify-between gap-2 pr-2">
           <div className="min-w-0 truncate font-mono">
             <Badge
@@ -249,7 +248,7 @@ export function SessionContextMessageExplorer({
       >
         <DisclosureTrigger variant="outline">
           <Button
-            variant="popover"
+            variant="ghost"
             className="flex w-full items-center justify-between rounded-none px-4"
           >
             <span className="flex items-center gap-2">

@@ -1,12 +1,13 @@
 # {{projectName}}
 
-A Kortix workspace. Talk to **My Kortix** in the Kortix app. It routes each task
-to the right agent of this workspace and runs it with your permissions.
+A Kortix workspace. Talk to **My Kortix** in the Kortix app. It hands
+each task to the agent made for it and does the rest itself, with your
+permissions.
 
 This workspace starts with one agent, **Worker** (`agents.worker` in
 `kortix.yaml`, prompt in `agents/worker.md`). It does general-purpose work:
 coding, research, writing, ops and data work. Add specialist agents next to
-it; My Kortix routes each task to the agent that fits.
+it; My Kortix hands them the work that fits them.
 
 | Path | What it holds |
 | --- | --- |

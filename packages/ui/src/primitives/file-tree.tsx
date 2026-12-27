@@ -25,7 +25,6 @@ export function FileTree({ title, children, className }: FileTreeProps) {
       <DisclosureTrigger>
         <Button
           variant="ghost"
-          size="sm"
           className="flex w-full items-center justify-between gap-1.5"
         >
           {title}
@@ -73,7 +72,7 @@ export function FileTreeNav({ nodes, selectedPath, onSelect, label }: FileTreeNa
           // `sm` button's inset with an icon), so file names sit under the title.
           style={{ paddingLeft: `calc(var(--spacing) * 2.5 + ${node.depth * 12}px)` }}
           className={cn(
-            'block w-full truncate rounded-md py-1.5 pr-2 text-left text-xs transition-colors',
+            'block w-full truncate rounded-lg py-1.5 pr-2 text-left text-xs transition-colors',
             'focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none',
             node.path === selectedPath
               ? 'bg-primary/[0.06] text-foreground'

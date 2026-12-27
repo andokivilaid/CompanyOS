@@ -8,11 +8,12 @@ import { binaryBlobKeys } from '@kortix/sdk/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { Window } from 'happy-dom';
-import type { ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import type { ToolPart } from '../../../internal/session-types';
 import { IntlTestProvider } from '../../../test-utils/intl';
+import type { LastSaves } from '../../viewer/use-file-content-state';
 
 /** The sandbox's files: path → bytes. Every network read is logged. */
 const files = new Map<string, Uint8Array<ArrayBuffer>>();
@@ -126,7 +127,7 @@ const srcs = (root: ReactTestRenderer) => root.root.findAllByType('img').map((im
 
 let viewer: ReturnType<typeof useFileContentState> | undefined;
 function Probe({ path, onState }: { path: string; onState: (state: ReturnType<typeof useFileContentState>) => void }) {
-  onState(useFileContentState({ filePath: path, readOnly: true, markdownPreview: false }));
+  onState(useFileContentState({ filePath: path, readOnly: true, markdownPreview: false, lastSaves: useState<LastSaves>(new Map()) }));
   return null;
 }
 const Viewer = ({ path }: { path: string }) => (

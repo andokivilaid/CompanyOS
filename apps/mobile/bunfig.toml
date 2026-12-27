@@ -10,7 +10,10 @@
 # not a missing one.
 # `lib/testing/sdk-single-instance.ts`: `@kortix/sdk/react` shares this app's React and
 # React Query (the SDK package has its own copies; see the file).
-preload = ["./stores/in-memory-async-storage.ts", "./lib/testing/sdk-single-instance.ts"]
+# `lib/testing/in-memory-secure-store.ts`: one in-memory `expo-secure-store`.
+# `lib/testing/expo-image-mock.ts`: `expo-image` draws as a plain `image` host element.
+# `lib/testing/expo-video-mock.ts`: `expo-video` draws as a plain `video` host element.
+preload = ["./stores/in-memory-async-storage.ts", "./lib/testing/in-memory-secure-store.ts", "./lib/testing/sdk-single-instance.ts", "./lib/testing/expo-image-mock.ts", "./lib/testing/expo-video-mock.ts"]
 # The native trees hold no tests. Locally they hold Pods and build output
 # (thousands of directories), and in Bun 1.3.14 a discovery walk that large
 # leaves every later `Bun.spawn` child with a bad stdout: the spawned process

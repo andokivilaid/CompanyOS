@@ -37,7 +37,7 @@ export {
   reapAndReconcileSandboxes,
 } from './reaping/box-reaper';
 
-export { type OrphanReapResult, reapOrphanProviderBoxes } from './reaping/orphan-boxes';
+export { type OrphanReapResult, reapOrphanProviderBoxes, resetOrphanPassClockForTests } from './reaping/orphan-boxes';
 
 export { reconcileStuckActiveSessions } from './reaping/stuck-sessions';
 

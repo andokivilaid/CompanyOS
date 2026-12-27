@@ -13,5 +13,5 @@ export type SessionBindingContext = {
   model: SessionModel | undefined;
   agent: string | undefined;
   clearPersistedDefaults: () => void;
-  persistedPromptDefaults: () => Promise<{ model?: SessionModel; agent?: string }>;
+  persistedPromptDefaults: () => Promise<{ model?: SessionModel }>;
 };

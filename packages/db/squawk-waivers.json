@@ -46,6 +46,22 @@
       "unfixableBecause": "The file is merged and immutable, and squawk lints file text -- no follow-up migration can clear a finding in it.",
       "rootCauseFixed": "Not fixed. A pull request into dev runs no squawk job, and pnpm test does not run squawk-lint, so a red migration reaches dev unseen and surfaces first on the staging promotion. Run `pnpm migrate:lint:squawk` before merging a migration.",
       "realRisk": "None for old clients. The five tables ship with Capture in the same release (no migration for them exists on staging or prod), so no deployed reader assumes user_id is NOT NULL; the file's mixed-version-safe line records this. DROP NOT NULL is a catalog-only change with no rewrite or scan."
+    },
+    {
+      "file": "20261129135620829_session_message_reactions.sql",
+      "mergedIn": "#13289",
+      "reason": "Merged with the squawk check red. One finding: the drizzle-generated FK name session_message_reactions_session_id_project_sessions_session_id_fk is 66 bytes, so PostgreSQL truncates it to 63 bytes (identifier-too-long).",
+      "unfixableBecause": "The file is merged and immutable (applied on dev and staging), and squawk lints file text -- no follow-up migration can clear a finding in it.",
+      "rootCauseFixed": "Not fixed, same as 20261015003000003_capture_enrollment.sql: a pull request into dev runs no squawk job. Run `pnpm migrate:lint:squawk` before merging a migration.",
+      "realRisk": "Cosmetic. The constraint exists as session_message_reactions_session_id_project_sessions_session_i; no code references the name. A future DROP CONSTRAINT must use the truncated name. The table is new in v0.16.8 and has not run on prod."
+    },
+    {
+      "file": "20261205150000000_browser_account_runs_unique_browser.sql",
+      "mergedIn": "#13788",
+      "reason": "Merged with the squawk check red. Two findings: CREATE UNIQUE INDEX browser_account_runs_browser_uniq without CONCURRENTLY (require-concurrent-index-creation), and DROP INDEX browser_account_runs_browser_idx without CONCURRENTLY (require-concurrent-index-deletion).",
+      "unfixableBecause": "The file is merged and immutable (applied on dev), and squawk lints file text -- no follow-up migration can clear a finding in it.",
+      "rootCauseFixed": "Not fixed, same as 20261015003000003_capture_enrollment.sql: a pull request into dev runs no squawk job. Run `pnpm migrate:lint:squawk` before merging a migration.",
+      "realRisk": "None. kortix.browser_account_runs is created by 20261205112533837_browser_accounts.sql in the same release, so it does not exist on staging or prod before this file runs, and it stays empty until the browser_accounts flag is on: both index statements lock an empty table. The file sets lock_timeout 2s and statement_timeout 30s."
     }
   ]
 }

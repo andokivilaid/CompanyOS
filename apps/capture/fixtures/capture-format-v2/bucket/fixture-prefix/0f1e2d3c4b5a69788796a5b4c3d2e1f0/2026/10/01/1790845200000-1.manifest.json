@@ -10,16 +10,16 @@
   "objects": {
     "frames": {
       "key": "0f1e2d3c4b5a69788796a5b4c3d2e1f0/2026/10/01/1790845200000-1.frames.jsonl.zst",
-      "plain_sha256": "b93e3a08b0df3208dad2bede1a8c28547d7c9d4cc2e607126fed50585212ab48",
-      "plain_size": 529,
-      "sha256": "b93e3a08b0df3208dad2bede1a8c28547d7c9d4cc2e607126fed50585212ab48",
-      "size": 529
+      "plain_sha256": "67b14f69be4df8adb9abc18692105dcee5090734292f12acca9d3d36ac4857ec",
+      "plain_size": 533,
+      "sha256": "67b14f69be4df8adb9abc18692105dcee5090734292f12acca9d3d36ac4857ec",
+      "size": 533
     },
     "video": {
       "key": "0f1e2d3c4b5a69788796a5b4c3d2e1f0/2026/10/01/1790845200000-1.mp4",
-      "plain_sha256": "2d95307ff5cc685dce665dab7a0554a6604ee551acd03ddc5b14145b593048e7",
+      "plain_sha256": "205ef12e8128ee990dde4093699f1d80f4354f2c3d93ca1c98aba57e75a1ea46",
       "plain_size": 2048,
-      "sha256": "2d95307ff5cc685dce665dab7a0554a6604ee551acd03ddc5b14145b593048e7",
+      "sha256": "205ef12e8128ee990dde4093699f1d80f4354f2c3d93ca1c98aba57e75a1ea46",
       "size": 2048
     }
   },

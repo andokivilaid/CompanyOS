@@ -1,6 +1,6 @@
 ---
 name: kortix-chrome
-description: Drive the USER'S OWN Chrome (their real logged-in session) from a Kortix session, over CDP, through the Kortix Chrome extension. Load this when the task needs the user's logins or real browser state ("my browser", "my Chrome", "while I'm logged in", "check my inbox / dashboard / account", a site that needs the user's login, 2FA or cookies), or when a site blocks or captchas the sandbox's cloud browser. For public pages and anything that needs no login, use the sandbox browser (`agent-browser`) instead.
+description: "Load to use the user’s Chrome, logged-in browser state, or a site that blocks the sandbox browser."
 metadata:
   kortix-feature-flag: chrome
 ---
@@ -8,14 +8,10 @@ metadata:
 <skill name="kortix-chrome">
 
 <overview>
-The user installs the Kortix extension in Chrome once. `kortix chrome use`
-then attaches that Chrome to this session, and `agent-browser` drives it
-through a CDP endpoint on `127.0.0.1:9333`. It is the user's real chrome:
-their cookies, logins and extensions.
-
-Use the sandbox browser (`agent-browser` with no `--cdp`) when no login is
-needed. Use the user's browser when the user says "my browser" or "my Chrome",
-or the task needs their logged-in state.
+The extension exposes the user's real Chrome, cookies and logins through
+`kortix chrome use` and local CDP port `9333`. For public pages without login,
+use sandbox `agent-browser` instead. Browser transport never grants permission
+to act beyond the user's task.
 </overview>
 
 <flow>
@@ -86,12 +82,21 @@ asking*, *ask first* (your first `use` shows a prompt in Chrome and waits up to
   "Without asking" or "Ask first" in Kortix settings (Settings → Kortix in Chrome), then wait.
 - **Timeout** (`chrome_consent_timeout`): nobody answered the prompt in Chrome.
   Tell the user to look at Chrome, then run `kortix chrome use --ask` again.
+- **Update required** (`chrome_update_required`): the user's Kortix extension
+  is too old. Send ONE line: "Kortix in Chrome needs an update. Chrome updates
+  it within a few hours; to update now, open chrome://extensions, turn on
+  Developer mode and click Update. Tell me when it is done." Then wait.
 - **`chrome_dial_failed`**: Chrome did not connect. Ask the user to check that
   Chrome is open and the extension is signed in.
 - **agent-browser cannot reach `127.0.0.1:9333`** (`No browser attached`,
   `Auto-launch failed … No webSocketDebuggerUrl`): no browser is attached. It was
   released, the user pressed Stop, or Chrome closed. Run `kortix chrome use`;
   after a Stop it answers `chrome_denied`, so ask the user first.
+- **`Chrome does not let Kortix control this tab`**: Chrome blocks debugging
+  that one page, most often because another extension (a password manager)
+  shows its own frame in it. Your other tabs keep working: `tab <id>` another
+  one or `tab new`. Do not retry that tab. If the task needs that page, tell the
+  user in one line.
 - **`kortix chrome` is unknown, or `/kortix/chrome/*` answers 404**: this sandbox
   still runs an older Kortix runtime. It updates itself when the turn ends. Tell
   the user in one line to send the request again, then stop. Do not inspect or

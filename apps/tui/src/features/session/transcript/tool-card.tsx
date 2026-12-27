@@ -8,13 +8,15 @@
  *
  * Every card is: one status line (glyph + title), then at most a handful of
  * detail lines. A terminal row is expensive, so every body is bounded. A
- * `workflow` call that carries its run draws as `WorkflowCard` instead.
+ * `workflow` call that carries its run draws as `WorkflowCard` instead. A shell
+ * call is one closed row (`ShellRow`); the reader opens it (`Enter`/`Space` on
+ * the cursor row, or a click) to read its whole command and output.
  */
 
 import { type ToolView, type ToolViewModel, parseWorkflowRun, toolViewModel, parseKortixToolResult } from '@kortix/sdk';
 
-import { clip, headLines, tailLines, toUnifiedDiff } from '../../../lib/turn-layout.ts';
-import { theme } from '../../../theme.ts';
+import { clip, headLines, isShellRow, toUnifiedDiff } from '../../../lib/turn-layout.ts';
+import { glyph, theme } from '../../../theme.ts';
 import { Spinner } from '../../../ui/index.ts';
 import { transcriptSyntaxStyle } from './parts/text-part.tsx';
 import { AgentRow } from './agent-row.tsx';
@@ -22,16 +24,13 @@ import { ResultCard } from './result-card.tsx';
 import { ShowCard, isShowTool } from './show-card.tsx';
 import { WorkflowCard, isWorkflowCall } from './workflow-card.tsx';
 
-/** Shell stdout lines shown on a card. The command's tail is the part that
- *  says what happened; the head is usually a banner. */
-export const SHELL_TAIL_LINES = 8;
 /** Preview lines for a file read/write and for a generic tool's I/O. */
 export const PREVIEW_LINES = 6;
 /** Web-search results shown on a card. */
 export const WEB_RESULT_LINES = 5;
 
 function statusColor(status: ToolView['status']): string {
-  if (status === 'error') return theme.danger;
+  if (status === 'error') return theme.faint;
   if (status === 'done') return theme.ok;
   return theme.dim;
 }
@@ -65,28 +64,73 @@ function More({ hidden }: { hidden: number }) {
   return <Detail>{`  … ${hidden} more line${hidden === 1 ? '' : 's'}`}</Detail>;
 }
 
-function ShellBody({
+/**
+ * A shell call as a disclosure: closed, one row that keeps its status (spinner,
+ * `✓`, `✗` with the exit code), its first command line and how much output it
+ * holds; open, the whole command and the whole output, wrapped, never cut to a
+ * tail. Command output is the biggest thing a turn prints, and inline it buried
+ * the agent's own words between the calls.
+ */
+function ShellRow({
+  tool,
   model,
+  expanded,
+  cursor,
+  onToggle,
   width,
-}: { model: Extract<ToolViewModel, { kind: 'shell' }>; width: number }) {
-  const { lines, hidden } = tailLines(model.stdout ?? '', SHELL_TAIL_LINES);
-  const body = Math.max(width - 2, 10);
+}: {
+  tool: ToolView;
+  model: Extract<ToolViewModel, { kind: 'shell' }>;
+  expanded: boolean;
+  cursor: boolean;
+  onToggle?(): void;
+  width: number;
+}) {
+  const marker = cursor ? glyph.selected : ' ';
+  const arrow = expanded ? glyph.expanded : glyph.collapsed;
+  const commandLines = model.command.split('\n');
+  const outputLines = model.stdout ? model.stdout.split('\n').length : 0;
+  const failed = tool.status === 'error' || (model.exitCode !== undefined && model.exitCode !== 0);
+  const more = commandLines.length > 1 ? ` +${commandLines.length - 1}` : '';
+  const exit = failed && model.exitCode !== undefined ? ` · exit ${model.exitCode}` : '';
+  const size =
+    !expanded && outputLines > 0 ? ` · ${outputLines} line${outputLines === 1 ? '' : 's'}` : '';
+  // Only the command is cut: the exit code and the output size always show.
+  const suffix = `${more}${exit}${size}`;
+  const label = `${clip(
+    `${tool.title} · ${commandLines[0] ?? ''}`,
+    // The row spends 5 columns before the label: marker, arrow, space, glyph, space.
+    Math.max(width - 5 - suffix.length, 4),
+  )}${suffix}`;
+  const state = failed ? 'error' : tool.status;
+  const body = Math.max(width - 2, 8);
   return (
     <box flexDirection="column">
-      <text fg={theme.dim}>
-        <span fg={theme.dim}>{'  $ '}</span>
-        {clip(model.command, body - 4)}
-      </text>
-      <More hidden={hidden} />
-      {lines.map((line, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: output lines have no id
-        <Detail key={`out-${index}`}>{`  ${clip(line, body - 2)}`}</Detail>
-      ))}
-      {model.exitCode === undefined ? null : (
-        <text fg={model.exitCode === 0 ? theme.faint : theme.danger}>
-          {`  exit ${model.exitCode}`}
-        </text>
-      )}
+      <box flexDirection="row" onMouseDown={onToggle}>
+        {/* Never shrinks: a long label would eat the space after the arrow. */}
+        <text fg={theme.dim} flexShrink={0}>{`${marker}${arrow} `}</text>
+        {tool.status === 'running' ? (
+          <Spinner label={label} />
+        ) : (
+          <text fg={theme.dim}>
+            <span fg={statusColor(state)}>{statusGlyph(state)}</span>
+            {` ${label}`}
+          </text>
+        )}
+      </box>
+      {expanded ? (
+        <box flexDirection="column" paddingLeft={2}>
+          <text fg={theme.dim} wrapMode="char" width={body}>{`$ ${model.command}`}</text>
+          {model.stdout ? (
+            <text fg={theme.faint} wrapMode="char" width={body}>
+              {model.stdout}
+            </text>
+          ) : null}
+          {model.exitCode === undefined ? null : (
+            <text fg={theme.faint}>{`exit ${model.exitCode}`}</text>
+          )}
+        </box>
+      ) : null}
     </box>
   );
 }
@@ -191,7 +235,7 @@ function WebSearchBody({
   return (
     <box flexDirection="column">
       <Detail fg={theme.dim}>{`  “${clip(model.query, body)}”`}</Detail>
-      {model.error ? <Detail fg={theme.danger}>{`  ${clip(model.error, body)}`}</Detail> : null}
+      {model.error ? <Detail>{`  ${clip(model.error, body)}`}</Detail> : null}
       {results.map((result) => (
         <Detail
           key={result.url || result.title}
@@ -226,8 +270,9 @@ function GenericBody({
 
 function ToolBody({ model, width }: { model: ToolViewModel; width: number }) {
   switch (model.kind) {
+    // A shell call draws as `ShellRow`; one that answers with a Kortix card draws that card.
     case 'shell':
-      return <ShellBody model={model} width={width} />;
+      return null;
     case 'file-read':
     case 'file-write':
       return <FileBody path={model.path} preview={model.preview} width={width} />;
@@ -260,15 +305,38 @@ function ToolBody({ model, width }: { model: ToolViewModel; width: number }) {
 export interface ToolCardProps {
   tool: ToolView;
   width: number;
+  /** A shell call's row is open. Other cards ignore it. */
+  expanded?: boolean;
+  /** Draw the cursor marker on a shell call's row. */
+  cursor?: boolean;
+  /** The reader clicked a shell call's row. */
+  onToggle?(): void;
 }
 
-export function ToolCard({ tool, width }: ToolCardProps) {
+export function ToolCard({
+  tool,
+  width,
+  expanded = false,
+  cursor = false,
+  onToggle,
+}: ToolCardProps) {
   // A `show` hands something over: what it shows, its link, the key that reaches it.
   if (isShowTool(tool.name)) return <ShowCard tool={tool} width={width} />;
   // A workflow call whose metadata is a run draws as the run; any other stays the generic card.
   const run = isWorkflowCall(tool) ? parseWorkflowRun(tool.metadata) : null;
   if (run) return <WorkflowCard tool={tool} run={run} width={width} />;
   const model = toolViewModel(tool);
+  if (model.kind === 'shell' && isShellRow(tool))
+    return (
+      <ShellRow
+        tool={tool}
+        model={model}
+        expanded={expanded}
+        cursor={cursor}
+        onToggle={onToggle}
+        width={width}
+      />
+    );
   // An `agent` call is a live row (its child's last step, its report), not a card.
   if (model.kind === 'task') return <AgentRow tool={tool} model={model} width={width} />;
   // A Kortix platform tool answers with a card written for people: draw that, not its JSON.
@@ -278,8 +346,8 @@ export function ToolCard({ tool, width }: ToolCardProps) {
     <box flexDirection="column">
       <CardHeader tool={tool} width={width} />
       <ToolBody model={model} width={width} />
-      {tool.status === 'error' && tool.error ? (
-        <text fg={theme.danger}>{`  ${clip(tool.error, Math.max(width - 2, 8))}`}</text>
+      {tool.status === 'error' && tool.error && !('error' in model && model.error) ? (
+        <text fg={theme.faint}>{`  ${clip(tool.error, Math.max(width - 2, 8))}`}</text>
       ) : null}
     </box>
   );

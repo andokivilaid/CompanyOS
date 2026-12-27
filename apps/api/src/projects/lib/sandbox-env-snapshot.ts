@@ -1,3 +1,4 @@
+import { myKortixDeliversHandles } from '../../secrets/strategy';
 import { createHash } from 'node:crypto';
 import type { ProviderName } from '../../platform/providers';
 import {
@@ -7,6 +8,7 @@ import {
 } from '../secrets';
 import { sanitizeSandboxEnv } from './sandbox-env-names';
 import { loadSessionSecretContext, type SessionSecretContext } from './session-secret-context';
+import { sessionGrantWithOwnSecrets } from './session-own-secrets';
 import type { NetworkBoundarySecretBinding } from '../../secrets/network-boundary';
 
 /**
@@ -111,8 +113,8 @@ function rememberNetworkBoundaryArm(externalId: string, digest: string, secretId
  *
  * There is nothing to register with a provider any more. One mechanism serves
  * every provider: the guest holds a HANDLE, the broker route substitutes the real value
- * server-side on an approved host, and the value never enters the sandbox on
- * platinum or daytona alike. The Platinum credential edge is gone, so this
+ * server-side on an approved host, and the value never enters the sandbox.
+ * The Platinum credential edge is gone, so this
  * is bookkeeping — it keeps the digest/skip and revocation accounting the
  * callers below still read, and it is async because it is awaited as a promise
  * everywhere.
@@ -240,7 +242,11 @@ async function resolveOwnerRawEnv(
   // (buildSessionSandboxEnvVars). Without this, the first prompt's env sync (and
   // every secret-CRUD fan-out) would re-push the full agent-grant set into a
   // narrowed sandbox, silently widening it back. null allowlist → passthrough.
-  const grantEnvForSession = intersectSecretGrants(grantEnv, row.secretsAllowlist ?? null);
+  // AD97: the person's own secrets they named on top of the agent's (session-own-secrets.ts), as at boot.
+  const grantEnvForSession = intersectSecretGrants(
+    await sessionGrantWithOwnSecrets({ projectId, sessionId, grantEnv, allowlist: row.secretsAllowlist }),
+    row.secretsAllowlist ?? null,
+  );
   // Spec 2026-09-22 §2.3: the personal-override owner is the session's
   // on-behalf-of human in a private session under the agent-principal model
   // (null after a foreign prompt clears it); the creator otherwise (legacy).
@@ -252,6 +258,9 @@ async function resolveOwnerRawEnv(
     // Same session the boot path built for — boot and hot push must agree on
     // delivery or a prompt would re-push a value boot deliberately withheld.
     sessionId,
+    // My Kortix's `'all'` receives handles only when the session IS My Kortix
+    // and My Kortix runs this turn: the turn body alone cannot claim it.
+    { unscopedGrantDeliversHandles: myKortixDeliversHandles(row.agentName, requestedAgent ?? row.agentName) },
   );
   return {
     env: snapshot.env,

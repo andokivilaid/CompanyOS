@@ -57,6 +57,8 @@ import {
 export interface ArchiveStore {
   putLocked(input: { key: string; body: Buffer; contentType: string; retainUntil: Date; mode: ObjectLockMode }): Promise<'created' | 'exists'>;
   checksum(key: string): Promise<string | null>;
+  /** Throws unless the bucket that should hold `key` holds exactly these bytes (SHA-256, hex). */
+  verify?(key: string, sha256: string): Promise<void>;
 }
 
 type Db = Pick<Database, 'execute' | 'transaction'>;
@@ -420,7 +422,12 @@ export async function exportWeek(deps: ArchiveDeps, week: string, deadline = Num
     for (const r of listed) accountSet.add(r.account_id);
   }
   const accounts = [...accountSet].sort(accountOrder);
-  const progress = progressByAccount(await recordedParts(db, week));
+  const recorded = await recordedParts(db, week);
+  // A week is whole in one bucket. If its bucket changed since these parts were written, stop here:
+  // the manifest would list objects the bucket does not have.
+  const inOrder = [...recorded].sort((a, b) => accountOrder(a.account_id, b.account_id) || a.part - b.part);
+  for (const part of new Set([inOrder[0], inOrder.at(-1)])) if (part) await store.verify?.(part.key, part.sha256);
+  const progress = progressByAccount(recorded);
   const finished = [...progress.values()].filter((p) => p.done).length;
   deps.log?.(progress.size ? 'archive: resuming week' : 'archive: exporting week', {
     week, accounts: accounts.length, accountsDone: finished, tally: legacy ? (legacyShare.saved ? 'saved' : 'read') : 'none',

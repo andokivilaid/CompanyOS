@@ -72,7 +72,9 @@ export interface KortixPlatformConfig {
    * response of the REST client (`backendApi`), including `showErrors: false`
    * calls; the runtime proxy and the event stream do not call it. A browser also gets the
    * `kortix:sso-required` / `kortix:mfa-required` window event; a host without
-   * DOM events (React Native) uses this instead. No-op by default.
+   * DOM events (React Native) uses this instead. A platform-admin route's
+   * `admin_mfa_required` (this browser session did not pass TOTP) raises only
+   * the `kortix:mfa-required` window event, never this callback. No-op by default.
    */
   onAccessRemedy?: (code: 'sso_required' | 'account_mfa_required') => void;
   /** Default sandbox id for local/single-sandbox hosts (was `getEnv().SANDBOX_ID`). */

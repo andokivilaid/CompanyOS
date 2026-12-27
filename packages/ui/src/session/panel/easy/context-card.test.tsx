@@ -184,11 +184,29 @@ describe('ContextCard groups are rows, not pills (W1)', () => {
     expect(html).toContain('bg-kortix-red');
   });
 
-  test('the rows keep a stable order: web, then files, then tools', () => {
+  test('the rows keep a stable order: web, then files, then one aggregated Tools row', () => {
     const html = renderToStaticMarkup(<>{cardBody()}</>);
     expect(html).toContain('Web sources');
     expect(html.indexOf('Web sources')).toBeLessThan(html.indexOf('Files read'));
-    expect(html.indexOf('Files read')).toBeLessThan(html.indexOf('Terminal'));
+    expect(html.indexOf('Files read')).toBeLessThan(html.indexOf('Tools'));
+  });
+
+  test('many distinct tools collapse into a single Tools row with total call count', () => {
+    const manyTools: ContextItem[] = Array.from({ length: 12 }, (_, i) => ({
+      callID: `t${i}`,
+      label: `Tool ${i}`,
+      kind: 'tool',
+      calls: ([
+        { type: 'tool', tool: `tool_${i}`, callID: `t${i}a`, state: { status: 'completed' } },
+        { type: 'tool', tool: `tool_${i}`, callID: `t${i}b`, state: { status: 'completed' } },
+      ] as unknown as ToolPart[]).map(toolCallBlock),
+    }));
+    const rows = buttonsIn(cardBody(undefined, undefined, { files, web, tools: manyTools }));
+    expect(rows).toHaveLength(3);
+    const html = renderToStaticMarkup(<>{cardBody(undefined, undefined, { files, web, tools: manyTools })}</>);
+    expect(html).toContain('Tools');
+    expect(html).toContain('24');
+    expect(html).not.toContain('Tool 0');
   });
 
   test('a row opens that group in the detail layer', () => {
@@ -200,8 +218,8 @@ describe('ContextCard groups are rows, not pills (W1)', () => {
       (row.props as { onClick?: () => void }).onClick?.();
     }
 
-    expect(opened.map((d) => d.key)).toEqual(['web', 'files', 't1']);
-    expect(opened.map((d) => d.title)).toEqual(['Web sources', 'Files read', 'Terminal']);
+    expect(opened.map((d) => d.key)).toEqual(['web', 'files', 'tools']);
+    expect(opened.map((d) => d.title)).toEqual(['Web sources', 'Files read', 'Tools']);
   });
 });
 

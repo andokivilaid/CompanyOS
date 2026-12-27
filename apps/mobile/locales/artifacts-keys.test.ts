@@ -32,20 +32,32 @@ const KEYS = [
   'artifacts.cancel',
   'artifacts.shareLink',
   'artifacts.openInBrowser',
+  'artifacts.download',
+  'artifacts.fileNoPreview',
   'artifacts.reload',
   'artifacts.notFoundTitle',
   'artifacts.notFoundHint',
   'artifacts.openError',
   'artifacts.actionFailed',
   'artifacts.remove',
+  'artifacts.moveToFolder',
+  'artifacts.folderRoot',
+  'artifacts.movedToFolder',
+  'artifacts.moveFailed',
+  'artifacts.emptyFolder',
+  'artifacts.emptyUnfiled',
   'artifacts.removeTitle',
   'artifacts.removeHint',
   'artifacts.removed',
   'artifacts.more',
   'artifacts.unavailable',
+  'artifacts.askAgent',
+  'artifacts.askAgentRemove',
+  'artifacts.askAgentLoadError',
+  'artifacts.askAgentLoading',
 ];
-// "HTML" is the same word in every locale.
-const SAME_IN_EVERY_LOCALE = ['artifacts.type.html'];
+// "HTML" is the same word in every locale; Italian says "File" as English does.
+const SAME_IN_EVERY_LOCALE = ['artifacts.type.html', 'artifacts.type.file'];
 
 async function instanceFor(locale: string) {
   const i18n = i18next.createInstance();
@@ -70,6 +82,8 @@ describe('artifacts strings', () => {
     expect(en.t('artifacts.remove')).toBe('Stop sharing');
     expect(en.t('artifacts.removeHint')).toBe('It leaves Artifacts and its links stop working. Its files stay in Files.');
     expect(en.t('artifacts.shareLink')).toBe('Share link');
+    // Web's Ask AI (apps/web/translations `artifacts.askAgent`).
+    expect(en.t('artifacts.askAgent')).toBe('Ask AI');
   });
 
   for (const locale of SUPPORTED_LOCALES.filter((locale) => locale !== 'en')) {

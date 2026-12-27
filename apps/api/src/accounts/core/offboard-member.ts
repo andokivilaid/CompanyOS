@@ -7,19 +7,22 @@
  * Order:
  * 1. Grants, groups and notification rows, then the identity row. Grants
  *    first: a failure between the two leaves the person without access rather
- *    than with access and no identity.
+ *    than with access and no identity. Their own Files folder grant stays for
+ *    step 5 (`iam/own-folder-grant.ts`).
  * 2. Their tokens in the account, at once.
  * 3. What keeps acting on their identity: computer accounts that reach their
  *    machines, and reminders they set. One audit event records the counts.
  * 4. Their legacy gateway (YOLO) token in the account. Members are unlimited
  *    and free, so there is no seat to release.
- * 5. Their personal drives pass to an owner.
+ * 5. Their own Files folders pass to the earliest-joined other owner; the own
+ *    folder grant stays as the record of whose folder it is.
  */
 import { accountGroupMembers, accountMemberships } from '@kortix/db';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { revokeYoloTokenForMember } from '../../billing/services/yolo-tokens';
 import { revokeComputersOfDepartedOwner } from '../../connectors/computers';
 import { isAudienceObjectType } from '../../iam/audience-grants';
+import { isOwnFolderGrant } from '../../iam/own-folder-grant';
 import {
   SYSTEM_ACTOR,
   auditAssignmentRevoked,
@@ -32,7 +35,7 @@ import { invalidateIamCacheForUser } from '../../iam/cache-invalidation';
 import { accountGroupIds } from '../../iam/group-read';
 import { logger } from '../../lib/logger';
 import { deleteMemberNotificationData } from '../../notifications/cleanup';
-import { deleteMemberSessionStates } from '../../projects/surface';
+import { deleteMemberAgentListLayouts, deleteMemberSessionStates } from '../../projects/surface';
 import { revokeAllAccountTokensForUser } from '../../repositories/account-tokens';
 import { recordAuditEvent } from '../../shared/audit';
 import { db } from '../../shared/db';
@@ -62,6 +65,10 @@ export async function offboardMember(
   await deleteMemberNotificationData(accountId, userId);
   // KRTX-2418: and their pins and archive in the account's sessions.
   await deleteMemberSessionStates(accountId, userId);
+  // And their sections and pins of the Agents list.
+  await deleteMemberAgentListLayouts(accountId, userId);
+  // And the file scopes they saved per agent (drives/own-file-defaults.ts).
+  await import('../../drives/own-file-defaults').then(({ deleteMemberFileDefaults }) => deleteMemberFileDefaults(accountId, userId));
   await db
     .delete(accountMemberships)
     .where(and(eq(accountMemberships.accountId, accountId), eq(accountMemberships.userId, userId)));
@@ -118,13 +125,15 @@ export async function offboardMember(
  * each. The events are written before the delete, from rows read first, so
  * each names what was taken away. An audit failure never blocks the delete.
  * Audience grants stay: deleting a value's last one would share it with the
- * whole project (`iam/audience-grants.ts`).
+ * whole project (`iam/audience-grants.ts`). Their own Files folder grant
+ * stays: `releaseMemberDrives` hands the folder to an owner through it
+ * (`iam/own-folder-grant.ts`). A row that stays has no revoke event.
  */
 async function revokeAssignments(writer: Writer, accountId: string, userId: string): Promise<void> {
   try {
     const rows = await listAssignments({ accountId, principal: { type: 'user', id: userId }, liveOnly: false });
     for (const row of rows) {
-      if (!isAudienceObjectType(row.objectType)) await auditAssignmentRevoked(writer, accountId, row);
+      if (!isAudienceObjectType(row.objectType) && !isOwnFolderGrant(row)) await auditAssignmentRevoked(writer, accountId, row);
     }
   } catch (err) {
     logger.warn('[offboarding] assignment revoke audit failed', { accountId, userId, error: errorMessage(err) });

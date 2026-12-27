@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 import type { ProjectSummary } from '../api/types.ts';
 import {
@@ -9,8 +10,6 @@ import {
   parseGitCredentialRequest,
   resolveGitCredentialForProject,
 } from '../commands/git-credential.ts';
-
-const CLI_ENTRY = resolve(import.meta.dir, '..', 'index.ts');
 
 function project(overrides: Partial<ProjectSummary> = {}): ProjectSummary {
   return {
@@ -124,7 +123,7 @@ describe('Git credential protocol', () => {
       }),
     );
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI_ENTRY, 'git-credential', 'get'],
+      cmd: [...cliCommand, 'git-credential', 'get'],
       cwd,
       env: {
         ...process.env,
@@ -166,7 +165,7 @@ describe('Git credential protocol', () => {
       mkdirSync(join(cwd, '.kortix'));
       writeFileSync(join(cwd, '.kortix', 'link.json'), JSON.stringify({ project_id: 'proj_1', account_id: 'acct_1', host: 'cloud', host_url: `http://127.0.0.1:${server.port}/v1` }));
       const proc = Bun.spawn({
-        cmd: [process.execPath, CLI_ENTRY, 'git-credential', 'get'],
+        cmd: [...cliCommand, 'git-credential', 'get'],
         cwd,
         env: {
           ...process.env,

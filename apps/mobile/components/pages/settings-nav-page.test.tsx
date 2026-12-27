@@ -18,7 +18,10 @@ const Empty = () => null;
 type Can = { allowed: boolean; reason: string | null; isLoading: boolean; isError: boolean };
 const can = (allowed: boolean, isLoading = false): Can => ({ allowed, reason: null, isLoading, isError: false });
 let cans: Record<string, Can> = {};
+/** The workspace's `config_volume` flag (Versions row). */
+let configVolume = false;
 const probes: Array<{ target: unknown; actions: readonly string[] }> = [];
+const openedPages: string[] = [];
 let rows: Array<{ label?: string; onPress?: () => void }> = [];
 
 const project = {
@@ -31,8 +34,20 @@ const project = {
   effective_project_role: 'member',
 };
 
+/** The confirms the page asked for (`useConfirmDialog().confirm`). */
+let confirms: Array<{ title: string; description?: string; confirmLabel: string; cancelLabel?: string; destructive?: boolean; onConfirm: () => void }> = [];
+
 const fakes: Record<string, Record<string, unknown>> = {
   'react-native': { View: host('View') },
+  // The typed-name sheet renders its body; the close-then slot is the real one.
+  '@/components/kortix/sheet': {
+    KortixBottomSheetModal: host('Sheet'),
+    useCloseThen: require('../kortix/use-close-then').useCloseThen,
+  },
+  '@/components/kortix/sheet-parts': { SheetView: host('SheetView') },
+  '@/components/kortix/confirm-dialog': {
+    useConfirmDialog: () => ({ confirm: (request: (typeof confirms)[number]) => confirms.push(request), dialog: null }),
+  },
   nativewind: { useColorScheme: () => ({ colorScheme: 'light' }) },
   'expo-router': { useRouter: () => ({ replace() {} }) },
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
@@ -45,7 +60,9 @@ const fakes: Record<string, Record<string, unknown>> = {
       probes.push({ target, actions });
       return Object.fromEntries(actions.map((action) => [action, cans[action] ?? can(false, true)]));
     },
+    useFeatureFlag: (_projectId: string, key: string) => ({ enabled: key === 'config_volume' && configVolume, isLoading: false }),
   },
+  '@/components/accounts/account-management': { AccountManagement: ({ accountId, projectId, children }: { accountId: string; projectId: string; children?: React.ReactNode }) => React.createElement('Management', { accountId, projectId }, children) },
   '@/components/kortix/page-content': { PageContent: host('PageContent') },
   '@/components/kortix/page-list': { PageList: ({ children }: any) => children },
   '@/components/kortix/settings-list': {
@@ -113,13 +130,16 @@ function renderAs(next: Record<string, Can>) {
   cans = next;
   rows = [];
   act(() => {
-    tree = create(<SettingsNavPage page={{ id: 'page:settings', label: 'Settings' }} projectId="proj-1" onOpenPage={() => {}} />);
+    tree = create(<SettingsNavPage page={{ id: 'page:settings', label: 'Settings' }} projectId="proj-1" onOpenPage={(pageId) => openedPages.push(pageId)} />);
   });
 }
 afterEach(() => {
   act(() => tree?.unmount());
   tree = undefined;
   probes.length = 0;
+  openedPages.length = 0;
+  confirms = [];
+  configVolume = false;
 });
 
 const row = (label: string) => rows.find((r) => r.label === label);
@@ -148,6 +168,35 @@ describe('project Settings controls', () => {
     for (const label of EDIT_ROWS) expect(editable(label)).toBe(true);
     expect(row('Add collaborator')).toBeTruthy();
     expect(row('Delete workspace')).toBeTruthy();
+  });
+
+  test('Delete workspace: the typed name, then one confirm once the sheet has closed', () => {
+    renderAs(MANAGER);
+    const sheet = () => tree.root.find((node: any) => node.type === 'Sheet' && node.props.title === 'Delete workspace');
+    const nameField = () => tree.root.find((node: any) => node.props.accessibilityLabel === 'Type the workspace name to confirm');
+    const continueButton = () => tree.root.find((node: any) => node.props.variant === 'destructive' && 'disabled' in node.props);
+    // A close without Continue (a swipe, the close button) asks nothing.
+    act(() => sheet().props.onDismiss());
+    expect(confirms).toHaveLength(0);
+    expect(continueButton().props.disabled).toBe(true);
+    act(() => nameField().props.onChangeText('Apollo'));
+    expect(continueButton().props.disabled).toBe(false);
+    act(() => continueButton().props.onPress());
+    // Not while the sheet is still closing: iOS shows no alert over a closing sheet.
+    expect(confirms).toHaveLength(0);
+    act(() => sheet().props.onDismiss());
+    expect(confirms).toHaveLength(1);
+    expect(confirms[0]).toMatchObject({
+      title: 'Delete “Apollo”?',
+      description: "This can't be undone.",
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    // The next close asks nothing more, and the field is empty again.
+    act(() => sheet().props.onDismiss());
+    expect(confirms).toHaveLength(1);
+    expect(nameField().props.value).toBe('');
   });
 
   test('a built-in member reads every field and edits none', () => {
@@ -200,5 +249,51 @@ describe('Customize group follows the read leaf and a write leaf', () => {
     expect(row('Secrets')).toBeTruthy();
     expect(row('Trigger')).toBeUndefined();
     expect(row('More on kortix.com')).toBeTruthy();
+  });
+});
+
+
+describe('consolidated workspace management', () => {
+  test('project membership stays permission-gated under Management, not Customize', () => {
+    renderAs({ 'project.members.read': can(true) });
+    expect(row('Members')).toBeUndefined();
+    expect(row('Workspace access')).toBeDefined();
+    row('Workspace access')?.onPress?.();
+    expect(openedPages).toEqual(['page:members']);
+  });
+  test('a stale project response never exposes the prior workspace management', () => {
+    const original = project.project_id;
+    project.project_id = 'previous-workspace';
+    try {
+      renderAs(MANAGER);
+      expect(tree.root.findAllByType('Management')).toHaveLength(0);
+    } finally {
+      project.project_id = original;
+    }
+  });
+  test('binds management to the loaded project, not the active account', () => {
+    renderAs(MANAGER);
+    const management = tree.root.findByType('Management');
+    expect(management.props.accountId).toBe('acc-1');
+    expect(management.props.projectId).toBe('proj-1');
+  });
+});
+
+describe('Versions (Config Volume Plan P5.2)', () => {
+  test('with config_volume on, a viewer who may read files opens Versions from Details', () => {
+    configVolume = true;
+    renderAs({ 'project.file.read': can(true) });
+    expect(probes.at(-1)!.actions).toContain('project.file.read');
+    row('Versions')?.onPress?.();
+    expect(openedPages).toEqual(['page:versions']);
+  });
+  test('no Versions row while the workspace keeps its config in git, or for a viewer who may not read files', () => {
+    renderAs({ 'project.file.read': can(true) });
+    expect(row('Versions')).toBeUndefined();
+    configVolume = true;
+    renderAs({ 'project.file.read': can(false) });
+    expect(row('Versions')).toBeUndefined();
+    renderAs({});
+    expect(row('Versions')).toBeUndefined();
   });
 });

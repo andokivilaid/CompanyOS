@@ -3,6 +3,8 @@ import { dirname, resolve } from 'node:path';
 
 import { getStarterFiles, type StarterFile, type StarterTemplateId } from '@kortix/starter';
 
+import { insideFolder } from './inside-folder.ts';
+
 export interface ScaffoldInput {
   /** Absolute path of the destination directory. Must already exist. */
   repoRoot: string;
@@ -41,6 +43,9 @@ export function applyScaffold(input: ScaffoldInput): ScaffoldResult {
   const written: string[] = [];
   const skipped: string[] = [];
 
+  // A link in the checkout (a committed `kortix.yaml` or folder link) never leads a write out of it: every path is
+  // checked before the first write, so a refusal writes nothing (inside-folder.ts).
+  for (const file of files) insideFolder(input.repoRoot, resolve(input.repoRoot, file.path));
   for (const file of files) {
     const abs = resolve(input.repoRoot, file.path);
     if (input.preserveExisting && existsSync(abs)) {

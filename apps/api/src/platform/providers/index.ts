@@ -1,18 +1,22 @@
 import { config, KNOWN_PROVIDERS } from '../../config';
 import type { ProviderName, SandboxProvider } from './contract';
-import { DaytonaProvider } from './daytona';
 import { E2BProvider } from './e2b';
 import { PlatinumProvider } from './platinum';
+import { ManagedPiProvider } from './managed-pi/provider';
 
 export * from './contract';
 
 const providers = new Map<ProviderName, SandboxProvider>();
 
 /**
- * Narrows a stored provider string to a live provider name listed in
- * {@link KNOWN_PROVIDERS}.
+ * Narrows a stored provider string (the DB enum still holds `daytona`) to a
+ * live provider name. A row on a removed provider returns false.
  */
 export function isProviderName(name: string): name is ProviderName {
+  // `managed_pi` counts while Managed PI is configured (kill switch or not): its
+  // sessions can be read, stopped and removed. Unconfigured, a row on it is like
+  // a removed provider's: settled locally, with no provider to ask.
+  if (name === 'managed_pi') return config.isManagedPiConfigured();
   return (KNOWN_PROVIDERS as readonly string[]).includes(name);
 }
 
@@ -29,12 +33,13 @@ export function getProvider(name: ProviderName): SandboxProvider {
       }
       provider = new PlatinumProvider();
       break;
-    case 'daytona':
-      // Legacy fallback provider: removal scheduled, kept for existing sessions.
-      if (!config.DAYTONA_API_KEY) {
-        throw new Error('Daytona (legacy fallback) provider requires DAYTONA_API_KEY to be set.');
+    case 'managed_pi':
+      // Constructed whenever Managed PI is configured, the kill switch included:
+      // the switch stops new use (selection, runsProvider), not cleanup.
+      if (!config.isManagedPiConfigured()) {
+        throw new Error('Managed PI is not configured here: it needs MANAGED_PI_API_URL and MANAGED_PI_API_KEY, or PLATINUM_API_URL and PLATINUM_API_KEY.');
       }
-      provider = new DaytonaProvider();
+      provider = new ManagedPiProvider();
       break;
     case 'e2b':
       if (!config.E2B_API_KEY) {
@@ -56,7 +61,8 @@ export function getProvider(name: ProviderName): SandboxProvider {
  * Best-effort provider resolution for teardown paths. Returns null instead of
  * throwing when the provider cannot be constructed — its API key is unset
  * (the provider is disabled on this deployment) or the name is not a known
- * provider.
+ * provider (a legacy runtime deployed on a provider this API has since removed,
+ * such as a stored `daytona` row).
  *
  * Teardown code (App delete, stop, idle-reap, deploy supersede) must never fail
  * because a long-gone sandbox lived on a provider we can no longer reach: the

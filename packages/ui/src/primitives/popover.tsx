@@ -64,6 +64,20 @@ function Popover({ open, defaultOpen, onOpenChange, modal, children }: PopoverPr
   const dismiss = useDismissRoot(onOpenChange);
   const [anchor, setAnchor] = React.useState<Anchor>(null);
   const registry = dismiss.registry;
+  /** Opened by hover (`openOnHover`) and not clicked yet: the pointer leaving closes it, a click keeps it. */
+  const hovered = React.useRef(false);
+  const handleOpenChange = React.useCallback(
+    (next: boolean, details: PopoverPrimitive.Root.ChangeEventDetails) => {
+      if (next) hovered.current = details.reason === 'trigger-hover';
+      else if (details.reason === (hovered.current ? 'trigger-press' : 'trigger-hover')) {
+        hovered.current = false;
+        details.cancel();
+        return;
+      }
+      dismiss.onOpenChange(next, details);
+    },
+    [dismiss.onOpenChange],
+  );
   const anchorValue = React.useMemo(
     () => ({ anchor, setAnchor, dismiss: registry }),
     [anchor, registry],
@@ -74,7 +88,7 @@ function Popover({ open, defaultOpen, onOpenChange, modal, children }: PopoverPr
         data-slot="popover"
         open={open}
         defaultOpen={defaultOpen}
-        onOpenChange={dismiss.onOpenChange}
+        onOpenChange={handleOpenChange}
         modal={modal}
       >
         {children}
@@ -84,7 +98,13 @@ function Popover({ open, defaultOpen, onOpenChange, modal, children }: PopoverPr
 }
 
 type PopoverTriggerProps = Omit<React.ComponentProps<'button'>, 'size'> &
-  TriggerVariantProps & { asChild?: boolean };
+  TriggerVariantProps & {
+  asChild?: boolean;
+  /** Hover opens it too, after `delay` ms, and it closes `closeDelay` ms after the pointer leaves. A click keeps it open. */
+  openOnHover?: boolean;
+  delay?: number;
+  closeDelay?: number;
+};
 
 function PopoverTrigger({
   className,

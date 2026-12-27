@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate Daytona Windows resource-soak summary JSON files."""
+"""Validate Windows recorder resource-soak summary JSON files."""
 
 from __future__ import annotations
 

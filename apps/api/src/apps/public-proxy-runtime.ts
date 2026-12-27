@@ -11,6 +11,8 @@ import { logger } from '../lib/logger';
 import { releaseConfigOf, servingGroups } from './release-config';
 import { projectsView } from '../workspaces/rows';
 import { transitionAppRuntime } from './runtime-status';
+import { appHostLabel } from './hostnames';
+import { qualifiedColumn } from '../shared/sql-qualified-column';
 
 const WAKE_LEASE_MS = 2 * 60_000;
 
@@ -38,6 +40,43 @@ export class AppWakeInProgressError extends Error {
  * service; its process groups choose the machine. `service` is null when the
  * active release has no such service.
  */
+/**
+ * The host label of every App host this deployment serves, the names the
+ * on-demand TLS gate issues certificates for (edge.ts): for every App that
+ * loadPublicAppState finds (not deleted, in an active workspace), its own host
+ * under its current slug, and one per named service its active release
+ * declares. One known route key never stands for any other name. Each label
+ * comes with the account that owns its App: its new names spend that
+ * account's certificate budget (edge/certificate-names.ts).
+ */
+export async function listServedAppHosts(): Promise<Array<[label: string, accountId: string]>> {
+  const rows = await db
+    .select({
+      accountId: apps.accountId,
+      slug: apps.slug,
+      routeKey: apps.routeKey,
+      // The named services of the active release (a static App serves none).
+      services: sql<string[] | null>`(
+        select array_agg(service->>'name')
+        from jsonb_array_elements(case
+          when ${qualifiedColumn(appDeployments.hostingType)} <> 'static' and jsonb_typeof(${qualifiedColumn(appDeployments.config)}->'services') = 'array'
+          then ${qualifiedColumn(appDeployments.config)}->'services' else '[]'::jsonb end) as service
+      )`,
+    })
+    .from(apps)
+    .innerJoin(projectsView, eq(projectsView.projectId, apps.projectId))
+    .leftJoin(appDeployments, eq(appDeployments.deploymentId, apps.activeDeploymentId))
+    .where(and(isNull(apps.deletedAt), eq(projectsView.status, 'active')));
+  const hosts: Array<[string, string]> = [];
+  for (const row of rows) {
+    for (const service of new Set(['http', ...(row.services ?? [])])) {
+      const label = typeof service === 'string' ? appHostLabel(row, service) : null;
+      if (label) hosts.push([label, row.accountId]);
+    }
+  }
+  return hosts;
+}
+
 export async function loadPublicAppState(routeKey: string, serviceName = 'http') {
   const [loaded] = await db
     .select({ app: apps, active: appDeployments })
@@ -270,6 +309,22 @@ export async function ensureAppRuntimeRunning(
 
     return await publishWake(app, loaded, leased, owner, hosting);
   } catch (error) {
+    if (!(error instanceof Response)) {
+      logger.warn('[apps] App wake failed; queueing a replacement machine', {
+        appId: app.appId,
+        runtimeId: loaded.runtime.runtimeId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Loaded on demand: deployment-worker's import graph is large, and the
+      // proxy's narrow test stubs must not load it.
+      await import('./deployment-worker')
+        .then(({ enqueueCurrentAppRuntime }) =>
+          enqueueCurrentAppRuntime(app, loaded.deployment, new Date(), { replaceFailedMachine: true }))
+        .catch((queueErr) => logger.error('[apps] could not queue a replacement machine', {
+          appId: app.appId,
+          error: queueErr instanceof Error ? queueErr.message : String(queueErr),
+        }));
+    }
     const stoppedAt = await stopWakingRuntime(loaded.runtime.runtimeId, owner);
     await pauseComputeSession(loaded.runtime.runtimeId, stoppedAt).catch((pauseErr) =>
       // compute-invariant-sweep closes it later; until then the window bills.

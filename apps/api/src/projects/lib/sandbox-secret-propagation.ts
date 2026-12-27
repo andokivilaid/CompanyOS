@@ -15,6 +15,7 @@ import {
 } from './sandbox-env-snapshot';
 import { runBounded, FANOUT_CONCURRENCY } from './sandbox-env-push';
 import { SANDBOX_SERVICE_PORT, postEnvToDaemon } from './sandbox-env-transport';
+import { fenceEnvSyncRecord } from './env-sync-durable-state';
 import { errorMessage } from '../../shared/error-message';
 
 export interface ProjectSecretPropagationTarget {
@@ -175,6 +176,8 @@ async function runProjectSecretPropagation(
         // `status: 'failed'` row rather than a warning nobody reads.
         await syncProviderNetworkBoundary(providerName, row.externalId, networkBoundary);
         const { url, headers } = await resolveSandboxIngress(row.externalId, { port: SANDBOX_SERVICE_PORT, transport: 'http' });
+        // The next prompt pushes again whatever this push does (env-sync-durable-state.ts).
+        await fenceEnvSyncRecord(row.sessionId);
         const proof = await postEnvToDaemon({
           previewUrl: url,
           providerHeaders: headers,

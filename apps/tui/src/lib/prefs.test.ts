@@ -47,6 +47,16 @@ describe('tui.json', () => {
     expect(JSON.parse(readFileSync(path, 'utf8')).onboarded).toBe(true);
   });
 
+  test('the "Not now" count of the computer offer is kept per host, and survives other writes', () => {
+    const path = join(scratch(), 'tui.json');
+    expect(writePrefs({ computerOffer: { 'https://api.example.test': 1 } }, path)).toBe(true);
+    expect(writePrefs({ onboarded: true }, path)).toBe(true);
+    expect(readPrefs(path).computerOffer).toEqual({ 'https://api.example.test': 1 });
+    // Junk in the file is no count.
+    writeFileSync(path, '{"computerOffer": {"https://a.test": 2, "https://b.test": "x", "https://c.test": -1}}');
+    expect(readPrefs(path).computerOffer).toEqual({ 'https://a.test': 2 });
+  });
+
   test('the flag outranks the saved sidebar for one run', () => {
     const saved = {
       ui: { ...DEFAULT_UI, sidebar: { on: true, side: 'right' as const } },

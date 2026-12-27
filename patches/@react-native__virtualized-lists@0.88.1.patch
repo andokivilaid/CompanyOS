@@ -1,0 +1,74 @@
+diff --git a/Lists/ListMetricsAggregator.js b/Lists/ListMetricsAggregator.js
+index b0516e6f7af1cc2d1447d41a24d14b833ea34e9b..d3dca48647c54928732f0762a0606fbfd1d71a59 100644
+--- a/Lists/ListMetricsAggregator.js
++++ b/Lists/ListMetricsAggregator.js
+@@ -214,6 +214,19 @@ export default class ListMetricsAggregator {
+     }
+   }
+ 
++  /**
++   * Returns the last measured length of a cell, wherever it is in the list now,
++   * or the average length of the measured cells
++   */
++  getCellLengthApprox(index: number, props: CellMetricProps): number {
++    const {data, getItem} = props;
++    const keyExtractor = props.keyExtractor ?? defaultKeyExtractor;
++    const frame = this._cellMetrics.get(
++      keyExtractor(getItem(data, index), index),
++    );
++    return frame ? frame.length : this._averageCellLength;
++  }
++
+   /**
+    * Returns the exact metrics of a cell if it has already been laid out
+    */
+diff --git a/Lists/VirtualizedList.js b/Lists/VirtualizedList.js
+index 413d14d53d29e73cde6f00baf067052af190c03f..ad20fd4b93b8f2dc0ab277d1b92315ae1721fe20 100644
+--- a/Lists/VirtualizedList.js
++++ b/Lists/VirtualizedList.js
+@@ -1034,16 +1034,35 @@ class VirtualizedList extends StateSafePureComponent<
+               )
+             : section.last;
+ 
+-          const firstMetrics = this._listMetrics.getCellMetricsApprox(
+-            section.first,
+-            this.props,
+-          );
+-          const lastMetrics = this._listMetrics.getCellMetricsApprox(
+-            last,
+-            this.props,
+-          );
+-          const spacerSize =
+-            lastMetrics.offset + lastMetrics.length - firstMetrics.offset;
++          let spacerSize = 0;
++          if (this.props.getItemLayout) {
++            const firstMetrics = this._listMetrics.getCellMetricsApprox(
++              section.first,
++              this.props,
++            );
++            const lastMetrics = this._listMetrics.getCellMetricsApprox(
++              last,
++              this.props,
++            );
++            spacerSize =
++              lastMetrics.offset + lastMetrics.length - firstMetrics.offset;
++          } else {
++            // The spacer stands in for the cells it hides, so it is as long as
++            // they are. Not `last.offset - first.offset`: an unmounted cell's
++            // offset is stale once a cell above it resizes or the data shifts,
++            // and the content then moves by that error on every (un)mount.
++            const {gap = 0, rowGap = gap, columnGap = gap} =
++              StyleSheet.flatten(this.props.contentContainerStyle) ?? {};
++            for (let ii = section.first; ii <= last; ii++) {
++              spacerSize += this._listMetrics.getCellLengthApprox(
++                ii,
++                this.props,
++              );
++              if (ii > section.first) {
++                spacerSize += horizontal ? columnGap : rowGap;
++              }
++            }
++          }
+           cells.push(
+             <View
+               key={`$spacer-${section.first}`}

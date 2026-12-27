@@ -1,3 +1,4 @@
+import { pruneFrames } from '@kortix/ui/apps';
 import { clearDeviceCaches } from '@/lib/device-caches';
 import { getSharedQueryClient } from '@kortix/ui/internal/lib/query-client-singleton';
 import { clearUserLocalStorage } from '@/lib/utils/clear-local-storage';
@@ -84,6 +85,23 @@ export async function resetClientState({
     console.error('Failed to clear the device caches:', error);
   }
 
+  // The service worker's page cache (public/sw.js, `kortix-shell-*`) keeps the
+  // HTML of recently opened routes, whose URLs name this user's workspaces and
+  // sessions. Emptied here so the next person on this browser starts with none.
+  // Not awaited: a slow Cache Storage never holds up the sign-out.
+  try {
+    if (typeof caches !== 'undefined') {
+      void caches
+        .keys()
+        .then((names) => Promise.all(names.filter((name) => name.startsWith('kortix-shell-')).map((name) => caches.delete(name))))
+        .catch((error) => console.error('Failed to clear the page cache:', error));
+    }
+  } catch (error) {
+    console.error('Failed to clear the page cache:', error);
+  }
+
+  pruneFrames(new Set(), undefined, true);
+
   try {
     getSharedQueryClient()?.clear();
   } catch (error) {
@@ -114,11 +132,11 @@ export async function resetClientState({
 
   // Does NOT statically import the stores it resets. Each persisted store
   // registers its own reset at its OWN module scope (see
-  // `persisted-store-registry.ts`) so that `reset-client-state.ts` — reachable
-  // from every route through `AuthProvider` — cannot drag a feature-heavy
+  // `persisted-store-registry.ts`) so that `reset-client-state.ts` — loaded for
+  // every signed-in user (`signed-in-state.ts`) — cannot drag a feature-heavy
   // store's transitive imports (e.g. `session-browser-store.ts` →
   // `kortix-computer-store.ts` → the shiki-backed markdown renderer) into
-  // every route's initial JS chunk. `connectors-page.chunk.test.ts` is the
+  // that chunk. `connectors-page.chunk.test.ts` is the
   // regression this avoids; it was tripped once already during this change.
   //
   // NOT wrapped in try/catch, unlike every other step in this function — a

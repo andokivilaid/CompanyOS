@@ -139,7 +139,7 @@ function AlertDialogContent({
       <AlertDialogPrimitive.Popup
         data-slot="alert-dialog-content"
         className={cn(
-          'bg-sidebar border-muted/60 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 duration-moderate fixed top-[50%] left-[50%] grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 space-y-5 rounded-xl border p-5 shadow-lg sm:max-w-md',
+          'bg-sidebar border-muted/60 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 duration-moderate fixed top-[50%] left-[50%] grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 space-y-5 rounded-2xl border p-5 shadow-md sm:max-w-md',
           className,
         )}
         style={{ zIndex: dialogContentZ(depth), ...style }}
@@ -243,7 +243,7 @@ function AlertDialogAction({
 }) {
   return (
     <AlertDialogClose
-      className={cn(buttonVariants({ size: 'sm', variant }), className)}
+      className={cn(buttonVariants({ variant }), className)}
       {...props}
     />
   );
@@ -252,7 +252,7 @@ function AlertDialogAction({
 function AlertDialogCancel({ className, ...props }: ButtonLikeProps) {
   return (
     <AlertDialogClose
-      className={cn(buttonVariants({ variant: 'outline-ghost', size: 'sm' }), className)}
+      className={cn(buttonVariants({ variant: 'outline' }), className)}
       {...props}
     />
   );

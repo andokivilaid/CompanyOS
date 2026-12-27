@@ -9,13 +9,14 @@ export interface TriggerScheduleSpec {
   slug: string;
   /** `monitor` never schedules — `nextTriggerScheduleSlot` returns null for it,
    *  so the cron sweep's `trigger_type = 'cron'` claim can never see one. */
-  type: 'cron' | 'webhook' | 'event' | 'app' | 'change_request';
+  type: 'cron' | 'webhook' | 'event' | 'app' | 'change_request' | 'log';
   enabled: boolean;
   cron: string | null;
   runAt: string | null;
   timezone: string;
   agent: string;
   model: string | null;
+  capacityFallbackModels?: string[];
   promptTemplate: string;
   sessionMode: string;
   pinnedSessionId: string | null;
@@ -86,6 +87,7 @@ export function triggerScheduleRevision(spec: TriggerScheduleSpec): string {
     timezone: spec.timezone,
     agent: spec.agent,
     model: spec.model,
+    ...(spec.capacityFallbackModels ? { capacityFallbackModels: spec.capacityFallbackModels } : {}),
     promptTemplate: spec.promptTemplate,
     sessionMode: spec.sessionMode,
     pinnedSessionId: spec.pinnedSessionId,

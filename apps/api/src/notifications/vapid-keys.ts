@@ -10,6 +10,7 @@ import { createCipheriv, createDecipheriv, createPrivateKey, generateKeyPairSync
 import { eq } from 'drizzle-orm';
 import { platformSettings, type Database } from '@kortix/db';
 import { config } from '../config';
+import { masterKeysForReading, openWithMasterKeys } from '../shared/master-key';
 import { db as defaultDb } from '../shared/db';
 import type { VapidKeyPair } from './web-push';
 
@@ -21,8 +22,8 @@ interface StoredVapid {
   private_key_enc: string;
 }
 
-function sealingKey(): Buffer {
-  return Buffer.from(hkdfSync('sha256', config.API_KEY_SECRET, 'web-push', 'kortix-web-push-vapid-v1', 32));
+function sealingKey(masterKey: string = config.API_KEY_SECRET): Buffer {
+  return Buffer.from(hkdfSync('sha256', masterKey, 'web-push', 'kortix-web-push-vapid-v1', 32));
 }
 
 function seal(plain: string): string {
@@ -32,9 +33,25 @@ function seal(plain: string): string {
   return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64url');
 }
 
+/** Current master key first, then the previous one during a rotation (shared/master-key.ts). */
 function unseal(sealed: string): string {
+  return openWithMasterKeys((masterKey) => unsealWith(sealed, masterKey));
+}
+
+/** The private key re-sealed under the current master key when only the previous key opens it; null otherwise. */
+export function resealVapidPrivateKeyForCurrentKey(sealed: string): string | null {
+  const [current] = masterKeysForReading();
+  try {
+    unsealWith(sealed, current!);
+    return null;
+  } catch {
+    return seal(unseal(sealed));
+  }
+}
+
+function unsealWith(sealed: string, masterKey: string): string {
   const data = Buffer.from(sealed, 'base64url');
-  const decipher = createDecipheriv('aes-256-gcm', sealingKey(), data.subarray(0, 12));
+  const decipher = createDecipheriv('aes-256-gcm', sealingKey(masterKey), data.subarray(0, 12));
   decipher.setAuthTag(data.subarray(12, 28));
   return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString('utf8');
 }

@@ -111,7 +111,7 @@ beforeAll(async () => {
         projectId,
         slug: 'migration-test-shared',
         name: 'Migration Test Shared',
-        providerType: 'pipedream',
+        providerType: 'http',
         credentialMode: 'shared',
       },
       {
@@ -120,7 +120,7 @@ beforeAll(async () => {
         projectId,
         slug: 'migration-test-peruser-with-shared',
         name: 'Migration Test PerUser w/ shared',
-        providerType: 'pipedream',
+        providerType: 'http',
         credentialMode: 'per_user',
       },
       {
@@ -129,7 +129,7 @@ beforeAll(async () => {
         projectId,
         slug: 'migration-test-peruser-no-shared',
         name: 'Migration Test PerUser no shared',
-        providerType: 'pipedream',
+        providerType: 'http',
         credentialMode: 'per_user',
       },
     ]);

@@ -15,7 +15,7 @@
  *
  * THE MECHANISM. The control plane cannot ask the old daemon to replace
  * itself, so it goes through the PROVIDER's exec channel (Platinum `/exec`,
- * Daytona toolbox — `SandboxProvider.exec`), which is
+ * `SandboxProvider.exec`), which is
  * independent of the in-box daemon, and runs one idempotent script that:
  *   1. reads the box's own API URL + sandbox token from /etc/environment (no
  *      secret crosses the control plane; the box converges on the API it
@@ -28,8 +28,7 @@
  *      keeping `kortix-entrypoint.legacy`;
  *   4. relaunches the runtime. On Platinum pt-init runs the image entrypoint
  *      once and never respawns it, so the script stops the legacy chain and
- *      starts `/sbin/pt-app` detached. Daytona re-runs the entrypoint
- *      on every start, so staging alone converges them at the next wake.
+ *      starts `/sbin/pt-app` detached.
  * The new daemon then converges its CLI and skills by itself, and boots pi —
  * this module installs a supervisor and a current daemon, nothing else.
  *
@@ -377,22 +376,81 @@ export const DEAD_DAEMON_CONFIRM_MS = 5_000;
 /** The daemon as the box itself sees it — no provider ingress in the path. */
 const LOOPBACK_HEALTH_URL = 'http://127.0.0.1:8000/kortix/health';
 const LOOPBACK_PROBE_TIMEOUT_MS = 15_000;
+const LOOPBACK_PROBE_COMMAND = ['bash', '-c', `curl -fsS --max-time 3 -o /dev/null ${LOOPBACK_HEALTH_URL}`];
+
+/**
+ * TOOL RELIEF. Before a silent daemon is relaunched, stop the agent's tool
+ * commands (`tool-relief.sh`: every process group a `bash`/`sh` child of the
+ * daemon leads; Claude Code and every other daemon child are left alone).
+ *
+ * Prod 2026-11-28: one bash call started 40 CLI processes at once on a 4 GB
+ * box. RAM and swap filled, the daemon (in the same cgroup) stopped answering,
+ * and every exec-based relaunch timed out. The box's memory snapshot then
+ * brought the same 40 processes back on every wake, for 8 h of box time. One
+ * kill of that process group freed 2.5 GB, and the daemon answered within a
+ * minute with the turn intact. A relaunch would have killed the daemon too.
+ */
+let toolReliefScript: string | null = null;
+/** The exact argv of the relief exec (tests tell it apart from the relaunch script by it). */
+export function toolReliefCommand(): string[] {
+  toolReliefScript ??= readFileSync(fileURLToPath(new URL('./tool-relief.sh', import.meta.url)), 'utf8');
+  return ['bash', '-c', toolReliefScript];
+}
+/**
+ * A starved box runs exec slowly: provider exec lands in the same throttled
+ * cgroup. The script prints its report right after the kill, so a timeout past
+ * that point still returns it in the partial stdout.
+ */
+const TOOL_RELIEF_TIMEOUT_MS = 90_000;
+/** Loopback re-checks after a relief that stopped something, before the relaunch is the answer. */
+export const TOOL_RELIEF_RECHECKS = 4;
+const TOOL_RELIEF_RECHECK_GAP_MS = 10_000;
+
+export interface ToolReliefReport {
+  groups: number;
+  processes: number;
+  memAvailableMbBefore: number;
+  /** Null when the exec ended before the script measured it (its first report line). */
+  memAvailableMbAfter: number | null;
+  swapFreeMbAfter: number;
+}
+
+/**
+ * The relief script's LAST report line (the second one adds the memory
+ * measured after the kill), or null when the exec printed none.
+ */
+export function parseToolReliefReport(stdout: string): ToolReliefReport | null {
+  const line = stdout.split('\n').filter((l) => l.startsWith('{"relief":')).at(-1);
+  if (!line) return null;
+  try {
+    const r = JSON.parse(line) as Record<string, unknown>;
+    const n = (k: string) => (typeof r[k] === 'number' && Number.isFinite(r[k]) ? (r[k] as number) : 0);
+    const mb = (k: string) => Math.round(n(k) / 1024);
+    return {
+      groups: n('groups'),
+      processes: n('processes'),
+      memAvailableMbBefore: mb('mem_available_kb_before'),
+      memAvailableMbAfter: n('mem_available_kb_after') < 0 ? null : mb('mem_available_kb_after'),
+      swapFreeMbAfter: mb('swap_free_kb_after'),
+    };
+  } catch {
+    return null;
+  }
+}
 
 export type RelaunchStrategy = 'pt-app' | 'next-start';
 
 /**
  * How a provider re-runs the image entrypoint. Platinum's pt-init launches it
  * once and never again (the VM survives its exit), so the script must relaunch
- * in place. Daytona runs the entrypoint on every sandbox start.
+ * in place. E2B relaunches the entrypoint on start / connect, so staging alone
+ * converges it at the next wake. A removed provider (Daytona) has no strategy.
  */
 export function relaunchStrategyFor(provider: ProviderName | string): RelaunchStrategy | null {
   switch (provider) {
     case 'platinum':
       return 'pt-app';
-    case 'daytona':
     case 'e2b':
-      // Daytona and E2B re-run (or explicitly relaunch) the entrypoint on start /
-      // connect; staging alone converges them at the next wake.
       return 'next-start';
     default:
       return null;
@@ -412,8 +470,7 @@ export type DeadDaemonOpenAction = 'request' | 'wait' | 'park';
  * only freezes the corpse: every later open resumes the same snapshot with
  * nothing on :8000, forever (prod 2026-09-28: 18 h, every `/start` parked it
  * again). So ask for the relaunch once per unreachable spell, and park only
- * after it had its chance. Daytona reruns the entrypoint on its next
- * start, so parking IS its repair.
+ * after it had its chance.
  */
 export function decideDeadDaemonOnOpen(input: {
   provider: string;
@@ -588,6 +645,8 @@ export type LegacyBootstrapOutcome =
   | 'skipped-blocked'
   | 'staged'
   | 'converged'
+  /** The daemon answered again after the agent's tool commands were stopped (TOOL RELIEF); nothing relaunched. */
+  | 'relieved'
   | 'failed';
 
 export interface LegacyBootstrapInput {
@@ -799,7 +858,7 @@ export type LegacyBootstrapRetryStatus = 'idle' | 'running' | 'staged' | 'cooldo
 export interface LegacyBootstrapRetrySummary {
   /** `idle`: nothing recorded, or the record is settled and free to retry now.
    *  `running`: an attempt is currently in flight (this replica or another).
-   *  `staged`: converges at the provider's next start (Daytona); nothing to retry.
+   *  `staged`: a record from a provider that reran the entrypoint (Daytona, removed); nothing to retry.
    *  `cooldown`: a failed attempt is backing off; see `nextRetryAt`.
    *  `exhausted`: the attempt budget for this manifest build is spent; only a
    *  new build or an operator `--force` moves this forward — `nextRetryAt` is
@@ -860,6 +919,68 @@ export function describeLegacyBootstrapRetry(
  * `deps`; every side effect is injected so the policy is unit-testable and the
  * wiring (DB, provider, ingress, audit) lives in one place.
  */
+/**
+ * The daemon as the box itself sees it: `/kortix/health` on 127.0.0.1 over
+ * provider exec, no ingress in the path. False on any failure, an exec timeout
+ * included (a starved box answers exec late or never).
+ */
+export async function boxLoopbackAnswers(
+  exec: (command: string[], timeoutMs: number) => Promise<SandboxExecResult>,
+): Promise<boolean> {
+  const r = await exec([...LOOPBACK_PROBE_COMMAND], LOOPBACK_PROBE_TIMEOUT_MS).catch(() => null);
+  return r?.exitCode === 0;
+}
+
+function loopbackAnswers(deps: LegacyBootstrapDeps): Promise<boolean> {
+  return boxLoopbackAnswers(deps.exec);
+}
+
+/**
+ * TOOL RELIEF on a box whose daemon is silent on its own loopback: stop the
+ * agent's tool commands, then give the daemon `TOOL_RELIEF_RECHECKS` chances
+ * to answer. A daemon that answers keeps its turn and its memory, and nothing
+ * is relaunched. Null = no relief (nothing stopped, or the exec reported
+ * nothing): the caller relaunches as before.
+ */
+async function relieveToolCommands(
+  input: LegacyBootstrapInput,
+  deps: LegacyBootstrapDeps,
+): Promise<{ outcome: 'relieved'; detail: string } | null> {
+  const exec = await deps.exec(toolReliefCommand(), TOOL_RELIEF_TIMEOUT_MS).catch(() => null);
+  const report = exec ? parseToolReliefReport(exec.stdout) : null;
+  if (!report || report.groups === 0) {
+    deps.log('daemon silent on the box loopback; no tool command stopped', {
+      sandboxId: input.sandboxId,
+      externalId: input.externalId,
+      exitCode: exec?.exitCode ?? null,
+    });
+    return null;
+  }
+  let answered = false;
+  for (let i = 0; i < TOOL_RELIEF_RECHECKS && !answered; i++) {
+    await deps.sleep(TOOL_RELIEF_RECHECK_GAP_MS);
+    answered = await loopbackAnswers(deps);
+  }
+  const summary = { ...report, reason: input.reason, daemonAnswered: answered };
+  await deps.audit({
+    outcome: answered ? 'success' : 'failure',
+    phase: 'tool-relief',
+    summary,
+    ...(answered ? {} : { error: 'the daemon stayed silent after its tool commands were stopped' }),
+  });
+  deps.log(
+    answered
+      ? 'stopped the agent tool commands; the daemon answers again'
+      : 'stopped the agent tool commands; the daemon is still silent, relaunching',
+    { sandboxId: input.sandboxId, externalId: input.externalId, ...summary },
+  );
+  if (!answered) return null;
+  return {
+    outcome: 'relieved',
+    detail: `stopped ${report.processes} process(es) in ${report.groups} tool command(s); MemAvailable ${report.memAvailableMbBefore} -> ${report.memAvailableMbAfter ?? '?'} MB`,
+  };
+}
+
 export async function bootstrapLegacyRuntime(
   input: LegacyBootstrapInput,
   deps: LegacyBootstrapDeps,
@@ -1027,16 +1148,15 @@ async function probeRuntimeForBootstrap(
       // reads exactly like a corpse (prod 2026-09-29: ~18 min of edge timeouts
       // to a healthy daemon). The box's own loopback is the authority, asked
       // before any record, token or script touches the box.
-      const loopback = await deps
-        .exec(['bash', '-c', `curl -fsS --max-time 3 -o /dev/null ${LOOPBACK_HEALTH_URL}`], LOOPBACK_PROBE_TIMEOUT_MS)
-        .catch(() => null);
-      if (loopback?.exitCode === 0) {
+      if (await loopbackAnswers(deps)) {
         deps.log('daemon answers on the box loopback; the ingress was silent, nothing to repair', {
           sandboxId: input.sandboxId,
           externalId: input.externalId,
         });
         return { result: { outcome: 'not-legacy', detail: 'daemon alive in the box; the ingress was unreachable', classification } };
       }
+      const relief = await relieveToolCommands(input, deps);
+      if (relief) return { result: { ...relief, classification } };
       deadDaemonOnRunningBox = true;
       deps.log('daemon gone on a running box; relaunching the runtime chain', {
         sandboxId: input.sandboxId,
@@ -1135,7 +1255,8 @@ async function checkBootstrapBudget(
     }
   }
   if (record && sameBuild && record.state === 'staged' && !deadDaemonOnRunningBox) {
-    // Daytona: staged and waiting for the provider's next start. Nothing
+    // A record from a provider that reran the entrypoint on every start
+    // (Daytona, removed): staged and waiting for that start. Nothing
     // to redo until a current daemon proves it or the build moves on. A box
     // with no daemon is the exception: nothing will start it again, so
     // "converges at next start" is a promise that can never be kept.
@@ -1234,46 +1355,46 @@ async function runBootstrapScript(
       }),
     );
   };
-  // Token rotation only where the box's own environment is what the daemon
-  // boots from (Platinum: /etc/environment via pt-init). Daytona hands
-  // the daemon its env from the provider on every start, so a rotated secret
-  // in the box would diverge from what the daemon actually runs with.
-  const kortixToken =
-    strategy === 'pt-app' ? ((await deps.rotateKortixToken?.()) ?? undefined) : undefined;
-  const commitToken = async (rotatedOnBox: boolean | null) => {
-    if (!kortixToken) return;
-    await deps.commitKortixToken?.(kortixToken, rotatedOnBox);
-  };
   try {
-    execResult = await deps.exec(
-      bootstrapExecCommand(
-        renderLegacyBootstrapScript({
-          relaunch: strategy,
-          entrypointSource: deps.entrypointSource?.() ?? undefined,
-          kortixToken,
-          repairToken: repair?.secret,
-        }),
-      ),
-      LEGACY_BOOTSTRAP_EXEC_TIMEOUT_MS,
-    );
-  } catch (error) {
-    const message = errorMessage(error);
-    await commitToken(null);
-    await releaseRepair();
-    return {
-      result: await finishBootstrap(
-        attempt,
-        'failed',
-        { error: `exec: ${message}`.slice(0, 500) },
-        'failed',
-        'provider exec failed',
-      ),
+    // Token rotation only where the box's own environment is what the daemon
+    // boots from (Platinum: /etc/environment via pt-init).
+    const kortixToken =
+      strategy === 'pt-app' ? ((await deps.rotateKortixToken?.()) ?? undefined) : undefined;
+    const commitToken = async (rotatedOnBox: boolean | null) => {
+      if (!kortixToken) return;
+      await deps.commitKortixToken?.(kortixToken, rotatedOnBox);
     };
+    try {
+      execResult = await deps.exec(
+        bootstrapExecCommand(
+          renderLegacyBootstrapScript({
+            relaunch: strategy,
+            entrypointSource: deps.entrypointSource?.() ?? undefined,
+            kortixToken,
+            repairToken: repair?.secret,
+          }),
+        ),
+        LEGACY_BOOTSTRAP_EXEC_TIMEOUT_MS,
+      );
+    } catch (error) {
+      const message = errorMessage(error);
+      await commitToken(null);
+      return {
+        result: await finishBootstrap(
+          attempt,
+          'failed',
+          { error: `exec: ${message}`.slice(0, 500) },
+          'failed',
+          'provider exec failed',
+        ),
+      };
+    }
+    const report = parseScriptReport(execResult);
+    await commitToken(report ? report.token_rotated === true : null);
+    return { execResult, report };
+  } finally {
+    await releaseRepair();
   }
-  await releaseRepair();
-  const report = parseScriptReport(execResult);
-  await commitToken(report ? report.token_rotated === true : null);
-  return { execResult, report };
 }
 
 /** Act on the script's report: fail, defer, stage, or wait for the relaunched daemon to converge. */

@@ -8,6 +8,7 @@
  * passes a fake one — no module mock, no network.
  */
 
+import type { SessionPromptPart } from '@kortix/sdk';
 import type { kortix as kortixClient } from '../kortix.ts';
 
 export type Client = ReturnType<typeof kortixClient>;
@@ -120,16 +121,48 @@ export async function reloadSession(
 }
 
 /** `/new <prompt>` and the draft's first prompt. Titles are server-owned: none sent. */
+/** What a new session starts with. Each absent field is the workspace default. */
+export interface StartPicks {
+  /** The agent the session runs. A session never changes its agent. */
+  agent?: string | null;
+  model?: { providerID: string; modelID: string } | null;
+  /** The thinking effort: a variant id of that model. */
+  variant?: string | null;
+}
+
 export async function startSession(
   client: Client,
   projectId: string,
   prompt: string,
+  picks: StartPicks = {},
+  files: readonly SessionPromptPart[] = [],
 ): Promise<string> {
   const text = prompt.trim();
-  const created = await client.projects.createSession(
-    projectId,
-    text ? { initial_prompt: text } : {},
-  );
+  const agent = picks.agent ?? null;
+  // The create schema takes exactly these two fields; a picked `ModelKey` may carry more.
+  const model = picks.model ? { providerID: picks.model.providerID, modelID: picks.model.modelID } : null;
+  const variant = picks.variant ?? null;
+  // A model, an effort or a file rides on the first prompt as the web's
+  // new-session composer sends it: `pending_prompt` becomes the session's
+  // first inbox row with those overrides and parts. Otherwise `initial_prompt`
+  // is enough.
+  const attached =
+    files.length > 0
+      ? {
+          attachment_names: files.flatMap((part) => (part.type === 'file' && part.filename ? [part.filename] : [])),
+          parts: [{ type: 'text' as const, text }, ...files],
+        }
+      : {};
+  const first =
+    text && (model || variant || files.length > 0)
+      ? { pending_prompt: { text, agent, model, variant, ...attached } }
+      : text
+        ? { initial_prompt: text }
+        : {};
+  const created = await client.projects.createSession(projectId, {
+    ...first,
+    ...(agent ? { agent_name: agent } : {}),
+  });
   return created.session_id;
 }
 

@@ -10,7 +10,17 @@ mock.module('./manifest-mutation', () => ({
     return change.ok ? { ok: true } : change;
   },
 }));
-mock.module('../projects/surface', () => ({ withProjectGitAuth: async (row: unknown) => row }));
+// Not served from a config volume: the git path, which resolves the git credential.
+mock.module('../projects/surface', () => ({
+  servedConfigVolumeHead: async () => null,
+  withProjectGitAuth: async (row: unknown) => row,
+  // drives/project-folder.ts, drives/routes.ts and the project folder import load these; inert in this suite.
+  loadProjectFolderImport: async () => ({}),
+  projectCapabilityAllowed: async () => false,
+  refusesSelfMerge: () => false,
+  repositoryAccessFromSessionMetadata: () => true,
+  resolveChangeRequestBase: () => ({ ok: true, baseRef: 'main' }),
+}));
 mock.module('../shared/db', () => ({
   db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ projectId: 'p' }] }) }) }) },
 }));

@@ -1,5 +1,5 @@
 import { type AuthedPrincipal, GatewayResolutionError } from '@kortix/llm-gateway';
-import { connectedByokPickerModels } from '../models/picker-catalog';
+import { connectedByokPickerModels, providerFlagshipWhere } from '../models/picker-catalog';
 import { DEFAULT_AGENT_SENTINEL } from '../../projects/agents';
 import {
   type AccountModelDefaults,
@@ -18,9 +18,12 @@ import { resolveCandidates } from './resolve-candidates';
 import { checkClaudeAgentRef, isClaudeAgentModelRef } from './claude-agent';
 import { CLAUDE_AGENT_DEFAULT_MODEL, CLAUDE_AGENT_PROVIDER_ID } from '@kortix/api-contract/claude-agent';
 import { hasClaudeCredential } from '../../claude-subscription/accounts';
-import { defaultableGatewayKeyNames } from '../credentials/gateway-keys';
+import { defaultableGatewayKeyNames, firstGatewayKeyValue } from '../credentials/gateway-keys';
+import { dataBoundaryAllowsModel, isEuNativeBedrockId } from '../data-boundary';
+import { BEDROCK_PROVIDER_ID, BEDROCK_REGION_NAME } from '../../secrets/llm-credential-names';
 import { getProjectGatewayResolution } from '../../repositories/project-model-access';
 import { modelAccessAllows } from '../model-access';
+import { accountDataBoundary } from '../../accounts/data-boundary-core';
 import { runtimeModelCatalog } from '../models/runtime-catalog';
 
 // Resolves the account/agent/project-configured default model for a gateway
@@ -68,7 +71,7 @@ async function cachedAccountDefaults(accountId: string, projectId?: string): Pro
 // `chooseEffectiveAgent` precedence the channel-bindings/Slack surfaces
 // already use) so the pin applies to the sessions that actually run it, even
 // when the session row itself still says 'default'.
-async function cachedSessionAgent(sessionId: string): Promise<string | null> {
+export async function agentNameOfSession(sessionId: string): Promise<string | null> {
   const cached = sessionAgentCache.get(sessionId);
   if (cached && cached.expiresAt > Date.now()) return cached.agentName;
   const ctx = await getSessionAgentContext(sessionId);
@@ -117,13 +120,52 @@ async function connectedByokFallback(
   try {
     // A provider whose every key the provider refused is no default: a
     // session on it could only fail on the provider's 401.
-    const connected = await defaultableGatewayKeyNames({
+    const keyScope = {
       accountId: member?.accountId ?? '', projectId,
       // No member: no named key is reachable, as before.
       userId: member?.userId, grantUserId: member?.grantUserId ?? null,
       legacyPersonalUserId: principalUserId ?? null,
-    });
-    return connectedByokPickerModels(connected)[0]?.id ?? null;
+    };
+    return connectedByokPickerModels(await defaultableGatewayKeyNames(keyScope))[0]?.id ?? null;
+  } catch {
+    return null; // never let a secrets-read hiccup break default resolution
+  }
+}
+
+/**
+ * The default for a workspace with the EU data boundary on, in place of the
+ * platform default: the newest Bedrock model that stays in the EU on the
+ * workspace's own Bedrock key (an `eu-*` region, a bare or `eu.` model id).
+ * Null when the boundary is off or no such key is connected: the platform
+ * default applies. Every model stays allowed under the boundary
+ * (accounts/data-boundary.ts); this only makes the EU model the default when
+ * the workspace configured none, and a configured default always wins.
+ */
+async function euBoundaryDefault(
+  projectId: string | undefined,
+  member: KeyMember,
+  principalUserId?: string,
+  /** The boundary when the caller already read it (an authenticated principal); undefined: read it here. */
+  knownBoundary?: 'eu' | null,
+): Promise<string | null> {
+  if (!projectId || !member.accountId || knownBoundary === null) return null;
+  try {
+    if (knownBoundary === undefined && !(await accountDataBoundary(member.accountId))) return null;
+    const keyScope = {
+      accountId: member.accountId, projectId,
+      userId: member.userId, grantUserId: member.grantUserId ?? null,
+      legacyPersonalUserId: principalUserId ?? null,
+    };
+    const connected = connectedByokPickerModels(await defaultableGatewayKeyNames(keyScope));
+    if (!connected.some((model) => model.provider === BEDROCK_PROVIDER_ID)) return null;
+    const region = await firstGatewayKeyValue({ ...keyScope, providerId: BEDROCK_PROVIDER_ID, name: BEDROCK_REGION_NAME }).catch(() => null);
+    // The stored id itself names the EU (bare or `eu.`), and the gateway
+    // serves it inside the EU on this region (llm-gateway/data-boundary.ts).
+    const flagship = providerFlagshipWhere(
+      BEDROCK_PROVIDER_ID,
+      (modelId) => isEuNativeBedrockId(modelId) && dataBoundaryAllowsModel(`${BEDROCK_PROVIDER_ID}/${modelId}`, region),
+    );
+    return flagship ? `${BEDROCK_PROVIDER_ID}/${flagship}` : null;
   } catch {
     return null; // never let a secrets-read hiccup break default resolution
   }
@@ -193,20 +235,22 @@ export async function resolveDefaultModelForPrincipal(
       freeModelsOnly: principal.freeModelsOnly ?? false,
       model,
       sessionId: principal.sessionId,
+      ...(principal.personalUserId !== undefined ? { personalUserId: principal.personalUserId } : {}),
     });
   // Spec 2026-09-22 §2.3: personal overrides of the on-behalf-of human only.
   const personalUserId = (principal.personalUserId === undefined ? principal.userId : principal.personalUserId) ?? undefined;
   // A gateway API key acts for no member: keys shared with the whole project only.
   const member = { accountId: principal.accountId, userId: principal.userId, grantUserId: principal.keyId ? null : (personalUserId ?? null) };
   const platform = async () =>
-    principal.freeModelsOnly ? ((await ownModelDefault(probe, principal.projectId, personalUserId, undefined, member)) ?? undefined) : undefined;
+    (await euBoundaryDefault(principal.projectId, member, personalUserId, principal.dataBoundary))
+    ?? (principal.freeModelsOnly ? ((await ownModelDefault(probe, principal.projectId, personalUserId, undefined, member)) ?? undefined) : undefined);
   // Fast path: nothing configured for this account/project → the platform default
   // applies (no session read needed).
   if (!defaults.account && !hasAgentDefaults && !projectDefault) return platform();
 
   let agentName: string | null = null;
   if (hasAgentDefaults && principal.sessionId) {
-    agentName = await cachedSessionAgent(principal.sessionId);
+    agentName = await agentNameOfSession(principal.sessionId);
   }
 
   const chosen = chooseDefaultModel({
@@ -263,6 +307,12 @@ export async function isModelServableForAccount(params: {
   personalUserId?: string | null;
   /** `false`: a pool that is cooling down counts as unservable (a fallback asks "can it serve NOW?"). */
   restingIsServable?: boolean;
+  /**
+   * The live session that creates the session this check is for. A service
+   * account's child does not exist yet, so its caller shows that the account
+   * acts as its own agent and may use workspace-shared keys.
+   */
+  callerSessionId?: string;
 }): Promise<boolean> {
   if (params.model === 'auto' || params.model === 'kortix/auto') return false;
   // A Claude subscription model runs through Claude Code on a Claude account:
@@ -295,7 +345,11 @@ export async function isModelServableForAccount(params: {
         ...(params.personalUserId !== undefined ? { personalUserId: params.personalUserId } : {}),
       },
       wire,
-      { providerSecretPools: params.providerSecretPools, probe: true },
+      {
+        providerSecretPools: params.providerSecretPools,
+        probe: true,
+        ...(params.callerSessionId ? { callerSessionId: params.callerSessionId } : {}),
+      },
     );
     return candidates.length > 0;
   } catch (err) {
@@ -331,6 +385,8 @@ export async function resolveEffectiveModel(params: {
   sessionId?: string;
   providerSecretPools?: Record<string, string[]>;
   personalUserId?: string | null;
+  /** As in `isModelServableForAccount`: the live session that creates this one. */
+  callerSessionId?: string;
 }): Promise<{ model: string | null; source: ModelSource }> {
   if (params.explicit) {
     const servable = await isModelServableForAccount({
@@ -342,6 +398,7 @@ export async function resolveEffectiveModel(params: {
       sessionId: params.sessionId,
       providerSecretPools: params.providerSecretPools,
       ...(params.personalUserId !== undefined ? { personalUserId: params.personalUserId } : {}),
+      ...(params.callerSessionId ? { callerSessionId: params.callerSessionId } : {}),
     });
     if (servable) return { model: toWireModel(params.explicit), source: 'explicit' };
   }
@@ -369,6 +426,7 @@ export async function resolveEffectiveModel(params: {
       sessionId: params.sessionId,
       providerSecretPools: params.providerSecretPools,
       ...(params.personalUserId !== undefined ? { personalUserId: params.personalUserId } : {}),
+      ...(params.callerSessionId ? { callerSessionId: params.callerSessionId } : {}),
     });
   const personalUserId = params.personalUserId === undefined ? params.userId : params.personalUserId;
   const member = { accountId: params.accountId, userId: params.userId, grantUserId: personalUserId };
@@ -386,6 +444,8 @@ export async function resolveEffectiveModel(params: {
       ),
   );
   if (!kept) {
+    const eu = await euBoundaryDefault(params.projectId, member, personalUserId ?? undefined);
+    if (eu) return { model: eu, source: 'platform' };
     const own = params.freeModelsOnly
       ? await ownModelDefault(probe, params.projectId, personalUserId ?? undefined, () =>
           hasClaudeCredential({

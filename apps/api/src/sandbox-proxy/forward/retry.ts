@@ -1,5 +1,7 @@
 import { HTTPException } from 'hono/http-exception';
 import { logger } from '../../lib/logger';
+import { setContextField } from '../../lib/request-context';
+import { PlatinumHttpError } from '../../shared/platinum';
 import { ingressTargetUrl } from '../../platform/providers/ingress-url';
 import { DEAD_CREDENTIAL_BURST_SUPPRESSED } from '../../shared/dead-credential-log';
 import { logWindowDecision, logWindowWarnDecision } from '../../shared/log-window';
@@ -7,7 +9,6 @@ import { isPlatinumNotRunningVerdict } from '../../shared/platinum-not-running';
 import {
   buildSandboxUpstreamHeaders,
   invalidatePreviewLink,
-  markSandboxErrored,
   markSandboxUsed,
   resolveSandboxIngress,
   wakeSandbox,
@@ -31,7 +32,6 @@ import {
   isUploadRequest,
 } from '../preview-retry-budget';
 import { releasePromptDelivery } from '../prompt-dedupe';
-import { isProviderIngressAuthFailure } from '../provider-auth';
 import { portFailureHop } from '../proxy-hop';
 import { shouldBypassIngressCache } from '../sse-stall';
 import type { ForwardRequest, ForwardState } from './context';
@@ -72,15 +72,10 @@ export async function forwardWithRetry(
     // daemon's exact-message probe match the message that exists.
     effectiveMessageId: null,
     wakeTriggered: false,
-    // Only a CONFIRMED-dead provider signal (box stopped/archived) errors the row.
-    // A transient unreachable / RX stall must NEVER error a sandbox whose daemon
-    // health is green — that briefly flipped healthy boxes to 'error' (surfacing
-    // the chat as failed + lagging the session list, 2026-06-14). For microVM
-    // providers there is no such signal, so the preview proxy never errors the row;
-    // liveness is owned by the health-check loop + reconciler, not a port request.
-    sawDeadSignal: false,
-    // False until this request reaches the non-idempotent upstream fetch.
-    // Failures before it, such as env synchronization, are safe to retry.
+    // False until this request reaches the non-idempotent upstream fetch, and
+    // again once that attempt PROVED the box never saw the body: a later
+    // attempt that fails before its own fetch is then no ambiguous failure.
+    // Failures before the fetch, such as env synchronization, are safe to retry.
     promptDeliveryMayHaveReachedUpstream: false,
     // A blocking session-turn (`POST /session/:id/message`) whose single attempt
     // (it gets ~the whole remaining budget, see proxyAttemptTimeoutMs) still hit
@@ -100,7 +95,6 @@ export async function forwardWithRetry(
     // at all (out of budget on the first pass) is the provider-edge case too — we
     // have no evidence about the box.
     lastAttemptHop: 'provider_ingress',
-    providerCredentialsRefreshed: false,
   };
   // A file upload is non-replayable for the same reason a prompt delivery is,
   // and the consequence is worse. The daemon NEVER overwrites: it writes with
@@ -121,6 +115,7 @@ export async function forwardWithRetry(
   // Wall-clock budget so a cold/dead sandbox returns our friendly page BEFORE
   // the 60s ALB idle timeout severs the connection (→ Cloudflare's bare 502).
   const proxyStartedAt = Date.now();
+  setContextField('proxy_attempts', '0');
 
   // `isSseEventStreamRequest` is computed earlier now (see the R2 comment
   // above `prefetchedIngress`) — its streams still get a byte-counting
@@ -244,9 +239,11 @@ async function forwardAttempt(
   // (shouldFailFast renews the slot), so a revived box is served again.
   if (!plan.nonReplayableWrite && shouldFailFast(dialKey)) {
     state.lastAttemptHop = portFailureHop(upstreamPort);
+    setContextField('proxy_last_failure', 'dial_dead');
     reportDialDeadFastFail(sandboxId, port);
     return giveUpForward(req, state);
   }
+  setContextField('proxy_attempts', String(attempt + 1));
   state.lastAttemptHop = 'provider_ingress';
   if (req.isSseEventStreamRequest && attempt === 0 && shouldBypassIngressCache(plan.sseStallKey)) {
     console.warn(
@@ -308,6 +305,7 @@ async function forwardAttempt(
     userId,
     serviceKey,
     providerHeaders: ingress.headers,
+    adminMfaVerified: req.access.kind === 'principal' ? req.access.adminMfaVerified : undefined,
   });
 
   await placePromptWireId(req, state, previewUrl, authHeaders);
@@ -348,8 +346,8 @@ async function forwardAttempt(
 
 /**
  * The upstream statuses this proxy acts on instead of passing through: a
- * provider auth failure, a redirect, a rejected signed context, the daemon's
- * not-ready 503, a port-not-ready 502/503, and Daytona's stopped-box 400.
+ * redirect, a rejected signed context, the daemon's not-ready 503, a
+ * port-not-ready 502/503, and a definitive 400.
  * Returns the response to send, `'retry'` for another attempt, or null to
  * pass the upstream response through.
  */
@@ -363,26 +361,6 @@ async function handleUpstreamFailureStatus(
 ): Promise<Response | 'retry' | null> {
   const { sandboxId, port, method, remainingPath, origin, redirectPrefix, record, userId, serviceKey, promptDedupeKey, incomingHeaders, upstreamPort, ptl, turn } = req;
   const { nonReplayableWrite } = plan;
-  // A resumed Daytona sandbox can reject a cached preview token. Its edge
-  // answers either JSON 401 or a login redirect; neither is the daemon's
-  // signed-context refusal. Drop every transport's cached link for this
-  // port and refresh once for reads. Never replay a write here.
-  if (await isProviderIngressAuthFailure(record.provider, upstream)) {
-    await upstream.body?.cancel().catch(() => {});
-    invalidatePreviewLink(sandboxId, port);
-    if (!state.providerCredentialsRefreshed && (method === 'GET' || method === 'HEAD') && attempt < MAX_RETRIES) {
-      state.providerCredentialsRefreshed = true;
-      return 'retry';
-    }
-    await turn.abandon();
-    // The provider rejected authentication before the daemon received it.
-    if (promptDedupeKey) releasePromptDelivery(promptDedupeKey);
-    return jsonProxyError({
-      error: 'sandbox provider authentication unavailable',
-      code: 'sandbox_provider_auth_unavailable',
-      retry: true,
-    }, 503, origin);
-  }
 
   if (upstream.status >= 300 && upstream.status < 400) {
     await turn.abandon();
@@ -409,12 +387,9 @@ async function handleUpstreamFailureStatus(
     return jsonProxyError({ error: 'sandbox proxy authentication rejected' }, 502, origin);
   }
 
-  // Daytona returns various error codes when the sandbox isn't ready:
-  //   400 "no IP address found" — sandbox is stopped
-  //   400 "failed to get runner info" — sandbox is archived (no runner)
-  //   502 — container started but the port isn't listening yet
-  //   503 — sandbox service temporarily unavailable
-  // Retry with auto-wake so users don't see errors during the boot window.
+  // A sandbox that isn't ready answers 503 (the daemon's not-ready answer, or
+  // the service temporarily unavailable) or 502 (the box runs but the port
+  // isn't listening yet). Retry so users don't see errors during the boot window.
   if (upstream.status === 503) {
     const bodyText = await upstream
       .clone()
@@ -473,6 +448,7 @@ async function handleUpstreamFailureStatus(
       port,
       attempt: attempt + 1,
     });
+    state.promptDeliveryMayHaveReachedUpstream = false;
     invalidatePreviewLink(sandboxId, port);
     await upstream.body?.cancel().catch(() => {});
     await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
@@ -480,6 +456,7 @@ async function handleUpstreamFailureStatus(
   }
 
   if (upstream.status === 502 || upstream.status === 503) {
+    setContextField('proxy_last_failure', `upstream_${upstream.status}`);
     // A prompt-delivery or upload POST is NEVER retried on a 5xx: an upstream
     // 502 can mean the sandbox already accepted the body (the gateway just
     // dropped the response), so re-POSTing would enqueue the message twice or
@@ -516,6 +493,7 @@ async function handleUpstreamFailureStatus(
       logger.info(
         `[PREVIEW] Sandbox ${sandboxId}:${port} returned ${upstream.status} (port not ready, attempt ${attempt + 1}/${MAX_RETRIES + 1})`,
       );
+      state.promptDeliveryMayHaveReachedUpstream = false;
       invalidatePreviewLink(sandboxId, port);
       await upstream.body?.cancel().catch(() => {});
       await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
@@ -555,40 +533,8 @@ async function handleUpstreamFailureStatus(
 
   if (upstream.status === 400) {
     const bodyText = await upstream.text();
-    // legacy allowlist: Daytona's edge marks a stopped or archived box only
-    // with this 400 text, no code. Delete when Daytona types the answer.
-    const isSandboxDown =
-      bodyText.includes('no IP address found') ||
-      bodyText.includes('failed to get runner info');
-    // Daytona rejected this BEFORE the runtime — the box has no runner, so the
-    // prompt certainly was not enqueued. On the last attempt we stop
-    // retrying and pass the 400 through, and the dedupe claim must go with
-    // it: otherwise the client's retry under the same Idempotency-Key hits
-    // the bogus 200 "duplicate" and the message is lost. (Reviewer caught
-    // this: the retry guard used to be part of THIS condition, so the final
-    // attempt fell through holding the claim.)
-    if (isSandboxDown && attempt >= MAX_RETRIES && promptDedupeKey) {
-      releasePromptDelivery(promptDedupeKey);
-    }
-    if (isSandboxDown && attempt < MAX_RETRIES) {
-      state.sawDeadSignal = true; // confirmed-dead → erroring the row is justified
-      if (!state.wakeTriggered) {
-        console.warn(
-          `[PREVIEW] Sandbox ${sandboxId} is stopped/archived (Daytona: ${bodyText.slice(0, 120)}), triggering wake`,
-        );
-        await wakeSandbox(sandboxId);
-        state.wakeTriggered = true;
-      } else {
-        console.warn(
-          `[PREVIEW] Sandbox ${sandboxId} still booting (attempt ${attempt + 1}/${MAX_RETRIES + 1})`,
-        );
-      }
-      invalidatePreviewLink(sandboxId, port);
-      await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
-      return 'retry';
-    }
-    // Not a Daytona stopped error — a definitive 400, never enqueued. Pass it
-    // through and let a same-key retry deliver.
+    // A definitive 400, never enqueued. Pass it through and let a same-key
+    // retry deliver.
     await turn.abandon();
     if (promptDedupeKey) releasePromptDelivery(promptDedupeKey);
     const errHeaders = clientResponseHeaders(upstream.headers, origin);
@@ -614,6 +560,14 @@ async function recoverFromAttemptError(
   err: unknown,
 ): Promise<'stop' | 'next'> {
   const { sandboxId, port, method, remainingPath } = req;
+  // The completion line must distinguish a provider refusal, a dial timeout,
+  // and a skipped dial without retaining arbitrary provider/error content.
+  const failure = err instanceof PlatinumHttpError ? `provider_http_${err.status}`
+    : err instanceof DOMException && err.message === PROXY_CONNECT_TIMEOUT_MESSAGE ? 'connect_timeout'
+    : isConnectionRefusedError(err) ? 'connection_refused'
+    : err instanceof Error && err.name === 'TimeoutError' ? 'timeout'
+    : 'other';
+  setContextField('proxy_last_failure', failure);
   console.warn(
     `[PREVIEW] Attempt ${attempt + 1}/${MAX_RETRIES + 1} failed for ${sandboxId}:${port}: ${(err as Error).message || err}`,
   );
@@ -639,9 +593,7 @@ async function recoverFromAttemptError(
   // enqueue the message twice or write the file twice. Only retry when the
   // error PROVES nothing reached the box (the upstream refused the
   // connection). Any other error stops here and returns the friendly
-  // unreachable response below. (The Daytona "no IP / no runner" 400 branch —
-  // a rejection before the runtime — retries in the response path above, which
-  // is safe.)
+  // unreachable response below.
   if (
     state.promptDeliveryMayHaveReachedUpstream &&
     plan.nonReplayableWrite &&
@@ -652,6 +604,8 @@ async function recoverFromAttemptError(
     state.promptDeliveryMaybeAccepted = true;
     return 'stop';
   }
+  // Refused, or never dialled: the box does not hold the body.
+  state.promptDeliveryMayHaveReachedUpstream = false;
 
   // The proxy's own connect timer fired: the dial never reached the box.
   // A stale cached ingress times out exactly once and the retry below
@@ -661,17 +615,11 @@ async function recoverFromAttemptError(
     recordDialTimeout(plan.sseStallKey);
   }
 
-  // A provider control-plane not-running verdict (the typed 409
-  // `sandbox_not_running` the expose throws — matched by name, the contract
-  // its expose tests pin) is the provider CONFIRMING the box is dead: mark
-  // it, so the give-up below flips the row to 'error' and later requests
-  // fast-fail with a retryable `sandbox not ready` instead of every one of
-  // them burning the full 50 s retry budget against a confirmed-dead box
-  // (KRTX-4751) — the same confirmed-dead class as Daytona's "no IP address
-  // found" 400 in the response path. A bare 409 (empty body, a CP
-  // mid-degradation) is NOT this class — only the typed, body-confirmed
-  // signal counts.
-  if (isPlatinumNotRunningVerdict(err)) state.sawDeadSignal = true;
+  // A Platinum not-running verdict (the typed 409 `sandbox_not_running` the
+  // expose throws) is its routine answer for a STOPPED box, not a dead one;
+  // the box keeps its workspace volume and wakes again. Never flip the row to
+  // 'error' from a proxy request: liveness belongs to the reaper and the
+  // session-open path.
 
   // One wake per request — EXCEPT a not-running verdict, which is the one
   // error that changes the box's world: the provider itself just refused
@@ -697,14 +645,11 @@ async function giveUpForward(req: ForwardRequest, state: ForwardState): Promise<
     return longTurnTimeoutResponse(origin);
   }
 
-  // All retries exhausted. Only error the row when the provider CONFIRMED the
-  // sandbox is dead — never on a transient unreachable / RX stall, which would
-  // flip a health-green box to 'error' (the chat-failed + session-list-lag bug,
-  // 2026-06-14). When not confirmed-dead, fail just this request gracefully; the
-  // health-check loop owns liveness and will retry the box.
-  if (state.sawDeadSignal) {
-    await markSandboxErrored(sandboxId);
-  }
+  // All retries exhausted. The proxy never errors the row: a transient
+  // unreachable / RX stall would flip a health-green box to 'error' (the
+  // chat-failed + session-list-lag bug, 2026-06-14), and a provider not-running
+  // verdict is a stopped box, not a dead one. Fail just this request; the
+  // health-check loop and reaper own liveness and the open path resumes it.
   // The sandbox was never reachable. For a prompt delivery this path is only
   // taken after every attempt PROVED nothing was delivered (connection refused,
   // or out of budget before a second try) — an ambiguous 5xx/timeout/reset would

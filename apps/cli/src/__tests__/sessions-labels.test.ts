@@ -1,9 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
-const CLI_ENTRY = join(resolve(import.meta.dir, "..", ".."), "src", "index.ts");
 const PROJECT_ID = "00000000-0000-4000-a000-000000000111";
 const ACCOUNT_ID = "00000000-0000-4000-a000-000000000222";
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -19,7 +19,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   project_id: PROJECT_ID,
   branch_name: SESSION_ID,
   base_ref: "main",
-  sandbox_provider: "daytona",
+  sandbox_provider: "platinum",
   sandbox_id: SESSION_ID,
   sandbox_url: null,
   runtime_session_id: null,
@@ -47,7 +47,7 @@ async function runCli(args: string[], extraEnv: Record<string, string> = {}) {
   };
   for (const key of ["KORTIX_API_URL", "KORTIX_TOKEN", "KORTIX_PROJECT_ID", "KORTIX_SESSION_ID", "BASH_ENV"]) delete env[key];
   Object.assign(env, extraEnv);
-  const p = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd: root, env, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn({ cmd: [...cliCommand, ...args], cwd: root, env, stdout: "pipe", stderr: "pipe" });
   const [code, stdout, stderr] = await Promise.all([
     p.exited,
     new Response(p.stdout).text(),

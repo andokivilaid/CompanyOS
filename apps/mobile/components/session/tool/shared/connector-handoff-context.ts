@@ -21,8 +21,13 @@ export interface ConnectorHandoffRequest {
   projectName?: string | null;
   logoUri?: string | null;
   /** The tool's own `connect_url` — a `/connect/<token>` public page, opened
-   *  only when the project-scoped Pipedream connect can't start. */
-  fallbackConnectUrl: string;
+   *  only when the project-scoped connect can't start. A connect card the agent
+   *  wrote (`ConnectApps`) has none: the connector's own web page is its fallback. */
+  fallbackConnectUrl?: string;
+  /** Whose account it becomes. Default: the person's own. */
+  owner?: 'me' | 'project';
+  /** The session to tell once the account is connected, so its agent continues. */
+  sessionId?: string | null;
   /**
    * Called after a connect attempt with whether the app is connected now. A
    * browser that closes without the redirect cannot say whether THIS attempt
@@ -33,6 +38,8 @@ export interface ConnectorHandoffRequest {
 
 export interface ConnectorHandoffApi {
   projectId: string | null;
+  /** The session whose transcript this is: a connect card names it when it starts a sign-in. */
+  sessionId?: string | null;
   requestConnect: (request: ConnectorHandoffRequest) => void;
 }
 

@@ -54,6 +54,14 @@ mock.module("../shared/db", () => ({
   hasDatabase: () => true,
 }));
 
+// The workspace event log (#13392) has its own tests; here an emitted event
+// touches no DB, so each DB queue below stays the route or consumer path.
+mock.module("../projects/events/emit", () => ({
+  emit: async () => [],
+  emitOne: async (_projectId: string, event: { id?: string; type: string }) => ({ event: { id: event.id ?? event.type }, runs: [] }),
+  reopenFailedRuns: async <T>(runs: T) => runs,
+}));
+
 // The inbox account (its webhook signing secret, own key, owner, sender
 // policy) has its own tests; here it is fixed so each DB queue below is only
 // the route or consumer path.
@@ -69,6 +77,21 @@ let inboxOwner: { ownerType: "project" | "member"; ownerId: string | null } = {
   ownerType: "project",
   ownerId: null,
 };
+// What the route charged a workspace: one entry per managed inbox email.
+let inboxManaged = true;
+let emailCharges: Array<{ projectId: string; inboxId: string; emailId: string; direction: string }> = [];
+const realEmailBilling = await import("../channels/email/billing");
+mock.module("../channels/email/billing", () => ({
+  ...realEmailBilling,
+  chargeReceivedInboxEmail: async (input: { projectId: string; inboxId: string; emailId: string }) => {
+    emailCharges.push({ ...input, direction: "received" });
+  },
+  // Whether the inbox itself sent it is read from Resend (billing.integration.test.ts).
+  chargeSentInboxEmail: async (input: { projectId: string; inboxId: string; threadId: string; emailId: string }) => {
+    emailCharges.push({ projectId: input.projectId, inboxId: input.inboxId, emailId: input.emailId, direction: "sent" });
+    return "charged";
+  },
+}));
 const realInstallStore = await import("../channels/install-store");
 mock.module("../channels/install-store", () => ({
   ...realInstallStore,
@@ -87,7 +110,7 @@ mock.module("../channels/install-store", () => ({
     displayName: null,
     label: "agent@example.com",
     isDefault: true,
-    managed: true,
+    managed: inboxManaged,
     createdByKortix: true,
     senderPolicy: inboxPolicy,
     agentName: null,
@@ -309,6 +332,9 @@ describe("Resend webhook verification", () => {
         body: rawBody,
       });
       expect(await off.json()).toEqual({ ok: true, ignored: true });
+      // Resend still billed Kortix for it: the managed inbox's workspace pays.
+      expect(emailCharges.map((c) => c.emailId)).toEqual(["eml-1"]);
+      emailCharges = [];
 
       dbResults = [[{ projectId: "proj-1" }], [CHANNEL_ON]];
       const invalid = await emailWebhookApp.request("/resend", {
@@ -357,13 +383,14 @@ describe("Resend webhook: store, then ack", () => {
     });
   };
 
-  test("an email Resend sends again is acked and stays stored once", async () => {
+  test("an email Resend sends again is acked as a duplicate and stays stored once", async () => {
     inboxWebhookSecret = SECRET;
-    // The insert conflicts with the stored email: no row comes back.
+    // The insert conflicts with the stored email: no row comes back. The ack
+    // stays 200 (Resend must not retry) and says nothing new was processed.
     dbResults = [[{ projectId: "proj-1" }], [CHANNEL_ON], []];
     const res = await post(event, "msg_again");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
+    expect(await res.json()).toEqual({ ok: true, duplicate: true });
     expect(dbResults).toHaveLength(0);
   });
 
@@ -411,6 +438,55 @@ describe("Resend webhook: store, then ack", () => {
     expect(await res.json()).toEqual({ ok: true, ignored: true });
     expect(dbResults).toHaveLength(1);
     expect(emailMessageEvent("proj-1", { ...event, data: { ...event.data, email_id: "" } })).toBeNull();
+  });
+
+  test("a managed inbox pays for each email it receives or sends; an own-key inbox pays nothing", async () => {
+    inboxWebhookSecret = SECRET;
+    inboxPolicy = { mode: "allow_all", allowedEmails: [], allowedDomains: [], allowedRegex: null };
+    emailCharges = [];
+    dbResults = [[{ projectId: "proj-1" }], [CHANNEL_ON], [{ jobId: "job-1" }]];
+    expect(await (await post(event, "msg_in")).json()).toEqual({ ok: true });
+    dbResults = [[{ projectId: "proj-1" }], [CHANNEL_ON]];
+    const sent = {
+      ...event,
+      type: "inbox.email.sent",
+      data: { ...event.data, email_id: "eml-2", email: { ...event.data.email, from: "Kortix Agent <Agent@example.com>", to: ["customer@example.com"] } },
+    };
+    expect(await (await post(sent, "msg_out")).json()).toEqual({ ok: true, ignored: true });
+    expect(emailCharges).toEqual([
+      { projectId: "proj-1", inboxId: "inb-1", emailId: "eml-1", direction: "received" },
+      { projectId: "proj-1", inboxId: "inb-1", emailId: "eml-2", direction: "sent" },
+    ]);
+
+    // Another event kind (a draft) is not an email Resend bills.
+    dbResults = [[{ projectId: "proj-1" }], [CHANNEL_ON]];
+    await post({ ...event, type: "inbox.draft.sent" }, "msg_draft");
+    // A sender the policy refuses was still received, so it is charged.
+    inboxPolicy = { mode: "restricted", allowedEmails: ["approved@example.com"], allowedDomains: [], allowedRegex: null };
+    dbResults = [[{ projectId: "proj-1" }], [CHANNEL_ON]];
+    const refused = { ...event, data: { ...event.data, email_id: "eml-3" } };
+    expect(await (await post(refused, "msg_refused")).json()).toEqual({ ok: true, ignored: true });
+    expect(emailCharges.map((c) => c.emailId)).toEqual(["eml-1", "eml-2", "eml-3"]);
+
+    // An unsigned event is never charged.
+    dbResults = [[{ projectId: "proj-1" }], [CHANNEL_ON]];
+    const forged = await emailWebhookApp.request("/resend", {
+      method: "POST",
+      headers: { "content-type": "application/json", "svix-id": "x", "svix-timestamp": "1", "svix-signature": "v1,nope" },
+      body: JSON.stringify({ ...event, data: { ...event.data, email_id: "eml-forged" } }),
+    });
+    expect(forged.status).toBe(401);
+    expect(emailCharges).toHaveLength(3);
+
+    inboxManaged = false;
+    try {
+      dbResults = [[{ projectId: "proj-1" }], [CHANNEL_ON]];
+      await post({ ...sent, data: { ...sent.data, email_id: "eml-own" } }, "msg_own");
+      expect(emailCharges).toHaveLength(3);
+    } finally {
+      inboxManaged = true;
+      inboxPolicy = { mode: "allow_all", allowedEmails: [], allowedDomains: [], allowedRegex: null };
+    }
   });
 
   test("the stored envelope holds the ids and headers, never a body", () => {
@@ -513,8 +589,9 @@ describe("Resend client", () => {
     }
   });
 
-  test("reuses the team webhook for this endpoint instead of creating another", async () => {
+  test("reuses the team webhook for this endpoint and adds inbox.email.sent to it in place", async () => {
     answer({
+      "PATCH /webhooks/wh-1": { body: { object: "webhook", id: "wh-1" } },
       "GET /webhooks": {
         body: {
           data: [
@@ -544,9 +621,36 @@ describe("Resend client", () => {
       signing_secret: "whsec_existing",
     });
     expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(calls.find((c) => c.method === "PATCH")).toEqual({
+      method: "PATCH",
+      path: "/webhooks/wh-1",
+      body: { events: ["inbox.email.received", "inbox.email.sent"] },
+    });
   });
 
-  test("creates the webhook for inbox.email.received when the endpoint has none", async () => {
+  test("leaves a webhook that already sends both events untouched", async () => {
+    answer({
+      "GET /webhooks": {
+        body: {
+          data: [
+            {
+              id: "wh-1",
+              endpoint: "https://api.test/v1/webhooks/email/resend",
+              events: ["inbox.email.received", "inbox.email.sent"],
+              signing_secret: "whsec_existing",
+            },
+          ],
+        },
+      },
+    });
+    expect(await ensureResendInboxWebhook("re_x", "https://api.test/v1/webhooks/email/resend")).toEqual({
+      id: "wh-1",
+      signing_secret: "whsec_existing",
+    });
+    expect(calls.map((c) => c.method)).toEqual(["GET"]);
+  });
+
+  test("creates the webhook for received and sent inbox email when the endpoint has none", async () => {
     answer({
       "GET /webhooks": {
         body: {
@@ -574,7 +678,7 @@ describe("Resend client", () => {
     });
     expect(calls.at(-1)?.body).toEqual({
       endpoint: "https://api.test/v1/webhooks/email/resend",
-      events: ["inbox.email.received"],
+      events: ["inbox.email.received", "inbox.email.sent"],
     });
   });
 
@@ -619,6 +723,17 @@ describe("handleEmailEvent", () => {
     [],
     [{ connectionId: "connection-email-1" }],
   ];
+
+  test("a refused create fails the consumer with a safe code instead of consuming the email", async () => {
+    setChannelLifecycleForTest({
+      createCommandStatus: async () => null,
+      resolveProjectAutomationActor: async () => 'user-1',
+      createSession: async () => ({ status: 'failed', error: { status: 403, body: { code: 'CONNECTOR_NOT_ASSIGNED', error: 'private manifest detail' } } }),
+    });
+    dbResults = [[CHANNEL_ON], [], [PROJECT_ROW], [{ agentName: 'dispatcher', sessionModel: null }], [{ eventId: 'email:threadcreate:inb-1:thr-1' }]];
+    await expect(handleEmailEvent(stored(), { finalAttempt: false })).rejects.toThrow('Email session creation failed: CONNECTOR_NOT_ASSIGNED');
+    expect(continueCalls).toHaveLength(0);
+  });
 
   test("first email reads its body and creates one project-visible session bound to the thread", async () => {
     dbResults = [

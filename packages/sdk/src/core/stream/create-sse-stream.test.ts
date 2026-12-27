@@ -52,6 +52,33 @@ describe('createSSEStream framing (04#10)', () => {
     expect(events).toEqual([['a', '1']]);
   });
 
+  test('a zero-byte chunk between CR and LF does not split CRLF into an empty line', async () => {
+    const encoder = new TextEncoder();
+    const rawChunks: Uint8Array[] = [
+      encoder.encode('event: a\r'),
+      new Uint8Array(0),
+      encoder.encode('\ndata: 1\r\n\r\n'),
+    ];
+    globalThis.fetch = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of rawChunks) controller.enqueue(chunk);
+            controller.close();
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream' } },
+      )) as unknown as typeof fetch;
+    const events: Array<[string, string]> = [];
+    const stream = createSSEStream({
+      url: 'http://x/y',
+      token: 't',
+      onEvent: (event, data) => events.push([event, data]),
+    });
+    await stream.connect();
+    expect(events).toEqual([['a', '1']]);
+  });
+
   test('a clean end of stream calls onClose, so "ended" is distinguishable from "idle"', async () => {
     const { closed } = await run(['data: 1\n\n']);
     expect(closed).toBe(true);

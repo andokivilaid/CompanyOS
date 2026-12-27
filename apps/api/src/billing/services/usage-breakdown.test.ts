@@ -69,6 +69,7 @@ describe('classifyLedgerKind covers every kind that is actually written', () => 
     ['compute_debit', 'compute'],
     ['storage_debit', 'storage'],
     ['proxy_debit', 'other'],
+    ['captcha_debit', 'other'],
     ['llm_debit', 'llm'],
     ['token_deduction', 'llm'],
     ['token_overage', 'llm'],

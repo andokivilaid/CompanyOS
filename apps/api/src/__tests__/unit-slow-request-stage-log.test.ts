@@ -143,6 +143,12 @@ describe('the completion log line of a slow request', () => {
     try {
       const app = new OpenAPIHono();
       installHttpMiddleware(app);
+      app.use('/v1/p/*', async (_c, next) => {
+        const { setContextField } = await import('../lib/request-context');
+        setContextField('proxy_attempts', '0');
+        setContextField('proxy_last_failure', 'dial_dead');
+        await next();
+      });
       app.post('/v1/p/:id/:port/kortix/env-rpc', (c) =>
         c.json({ error: 'synthetic-sensitive-body' }, 503, {
           'X-Kortix-Proxy-Hop': 'provider_ingress',
@@ -158,6 +164,8 @@ describe('the completion log line of a slow request', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]?.proxy_hop).toBe('provider_ingress');
     expect(lines[0]?.upstream_status).toBe('503');
+    expect(lines[0]?.proxy_attempts).toBe('0');
+    expect(lines[0]?.proxy_last_failure).toBe('dial_dead');
     expect(JSON.stringify(lines)).not.toContain('synthetic-sensitive-body');
   });
 });

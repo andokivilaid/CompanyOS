@@ -241,6 +241,9 @@ const NON_AGENT_RUNTIME_ARTIFACTS = [
   { label: 'kortix-machine-doc', path: MACHINE_DOC_PATH },
   { label: 'kortix-slack-cli', path: SLACK_CLI_SRC_PATH, excludeNames: FINGERPRINT_EXCLUDES },
   { label: 'kortix-starter', path: STARTER_ROOT, excludeNames: FINGERPRINT_EXCLUDES },
+  // Compile flags can change the CLI without changing its connector source.
+  // Agent-only swaps cannot update that binary, so the recipe is non-agent.
+  { label: 'kortix-cli-build', path: resolve(CLI_ROOT, 'scripts/build.sh') },
   // Only the in-sandbox `kortix connectors` closure (NOT the whole apps/cli/src) —
   // see CLI_CONNECTOR_RUNTIME_FILES in @kortix/shared. This artifact set also
   // includes @kortix/sdk because the compiled CLI owns the Connector client.

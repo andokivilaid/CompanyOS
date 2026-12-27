@@ -1,4 +1,4 @@
-import { FEATURE_DISABLED_CODE, WORKSPACE_DELETING_CODE } from '@kortix/sdk';
+import { FEATURE_DISABLED_CODE, WORKSPACE_DELETING_CODE, isDataBoundaryRefusal } from '@kortix/sdk';
 
 import { loadAuth, loadAuthForHost, loadEnvAuth, type Auth } from './api/auth.ts';
 import {
@@ -10,13 +10,33 @@ import {
   listHosts,
   markerActive,
 } from './api/config.ts';
-import { ApiError, clientFromAuth, type ApiClient } from './api/client.ts';
+import { ApiError, PendingApprovalError, clientFromAuth, type ApiClient } from './api/client.ts';
+import { sandboxEnvValue } from './api/sandbox-env.ts';
+
+/** Exit code of a call held for a person's approval. */
+export const EXIT_PENDING_APPROVAL = 3;
+
+// What this process's API calls ended in, for its exit code (`exitCodeFor`):
+// a command that loops over items folds each item's answer into one code.
+let heldCalls = 0;
+let failedCalls = 0;
+
+/**
+ * The process exit code for a command's own `code`: a 1 whose only trouble was
+ * calls held for a person's approval is 3, so a script tells "held, do not
+ * repeat" from "failed".
+ */
+export function exitCodeFor(code: number): number {
+  return code === 1 && heldCalls > 0 && failedCalls === 0 ? EXIT_PENDING_APPROVAL : code;
+}
 import { LINK_LOCATION, loadLink, resolveProjectId, resolveProjectRef } from './project-link.ts';
 import { ensureDefaultProjectBinding } from './project-bind.ts';
 import { NO_WORKSPACE_CODE, NO_WORKSPACE_LINE } from './api/no-workspace.ts';
 import { denialDetailFromBody, machineErrors, recordPermissionDenial, withIssues, writeMachineError } from './token-denial.ts';
-import { C, status } from './style.ts';
+import { C, severityLabel, status } from './style.ts';
+import { HeldChangeError, reportHeldChange } from './held-change.ts';
 import type { MeResponse, ProjectSession, ProjectSummary } from './api/types.ts';
+import { terminalName, terminalText } from './terminal-text.ts';
 
 interface ProjectContextOpts {
   /** Override project via --project flag or KORTIX_PROJECT_ID env. */
@@ -388,6 +408,22 @@ interface LocatedSession {
 }
 
 /**
+ * The box's own session (`KORTIX_SESSION_ID`) lives in the box's own workspace
+ * (`KORTIX_PROJECT_ID`) and answers to the injected token, whatever checkout
+ * the command runs in. A clone linked to another workspace would otherwise
+ * send the session token there, and the API refuses it as cross-project: an
+ * agent could not queue a prompt into its own session from that clone.
+ * `--project`, `--host` and an in-sandbox `hosts use` keep their meaning.
+ */
+export function ownSessionContext(sessionId: string, opts: ProjectContextOpts): ProjectContextOpts {
+  if (opts.projectArg || opts.hostArg || !hasEnvTokenHost() || markerActive()) return opts;
+  const ownSession = process.env.KORTIX_SESSION_ID?.trim();
+  const ownProject = sandboxEnvValue('KORTIX_PROJECT_ID');
+  if (!ownSession || !ownProject || sessionId !== ownSession) return opts;
+  return { ...opts, projectArg: ownProject, envPin: true };
+}
+
+/**
  * Resolve which project (and host) a session id lives in, and return the
  * already-fetched session row (no redundant re-fetch by the caller). Tries
  * the caller's normally-resolved context (--host/--project, link, or
@@ -405,6 +441,7 @@ export async function locateSessionAnywhere(
   opts: ProjectContextOpts,
   retryCommand: (hostName: string) => string,
 ): Promise<{ located: LocatedSession; switched: boolean } | null> {
+  opts = ownSessionContext(sessionId, opts);
   const projectPinned = Boolean(opts.projectArg);
   // A pinned host with literally no stored credentials can't be scanned
   // either — resolveProjectContext already explained that below.
@@ -456,6 +493,16 @@ export async function locateSessionAnywhere(
 
   if (projectPinned) {
     process.stderr.write(`${status.err(`Session ${sessionId} not found in this workspace.`)}\n`);
+    return null;
+  }
+  // Inside a sandbox the ambient session token is bound to this one workspace.
+  // No other host holds the session, and a login hint for one is noise an
+  // agent reads as the error (KRTX-1486: one principal per sandbox). An
+  // in-sandbox `hosts use` selection (`markerActive`) still scans.
+  if (!opts.hostArg && hasEnvTokenHost() && !markerActive()) {
+    process.stderr.write(
+      `${status.err(`Session ${sessionId} not found in this workspace, or you may not open it.`)}\n`,
+    );
     return null;
   }
 
@@ -716,6 +763,19 @@ async function probeConcurrently<Item, Result>(
  * structurally here, and the status is deliberately NOT checked, so a future
  * status carrying the same code still surfaces the same message.
  */
+/**
+ * The server's sentence when the account's EU data boundary refused the
+ * request (403 `data_boundary`, apps/api/src/accounts/data-boundary.ts), else
+ * null. It names the refused feature and who can change the boundary, so it is
+ * printed verbatim and never as a permission problem.
+ */
+export function dataBoundaryMessage(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null;
+  const body = err.body && typeof err.body === 'object' && !Array.isArray(err.body) ? (err.body as Record<string, unknown>) : null;
+  if (!isDataBoundaryRefusal(body)) return null;
+  return body.error || err.message;
+}
+
 export function featureDisabledMessage(err: unknown): string | null {
   if (!err || typeof err !== 'object') return null;
   const carrier = err as {
@@ -752,12 +812,45 @@ export function tokenRejectedLine(
   return `Token rejected${why}. ${remedy}`;
 }
 
-/** Print an HTTP error in a consistent style + return exit code 1. */
-/** The `issues` a refusal lists (`app_config_invalid`, …), one indented `path: message` line each. */
+/**
+ * The `issues` a refusal lists (`app_config_invalid`, the typed-route
+ * "Validation failed" 400, …), one indented `path: message` line each. A zod
+ * path is an array (`["models"]`), a kortix.yaml path a dotted string. An
+ * issue with a severity (a kortix.yaml issue: `error` or `warning`) starts with
+ * it, as `kortix validate` prints it. When the server kept fewer issues than it
+ * found, the last line says how many more.
+ */
 function issueLines(err: unknown): string {
-  const issues = (err as { details?: { issues?: unknown } } | null)?.details?.issues;
+  const details = (err as { details?: { issues?: unknown; issue_count?: unknown } } | null)?.details;
+  const issues = details?.issues;
   if (!Array.isArray(issues)) return '';
-  return issues.map((issue: { path?: string; message?: string }) => `    ${issue.path ? `${issue.path}: ` : ''}${issue.message ?? ''}\n`).join('');
+  const where = (path: unknown) =>
+    Array.isArray(path) ? path.join('.') : typeof path === 'string' ? path : '';
+  const lines = issues.map((issue: { path?: unknown; message?: string; severity?: unknown }) => {
+    const at = where(issue.path);
+    const severity = issue.severity === 'error' || issue.severity === 'warning' ? `${severityLabel(issue.severity)}  ` : '';
+    // A path and a message are anyone's words (a kortix.yaml key): one terminal-safe line each.
+    return `    ${severity}${at ? `${terminalName(at)}: ` : ''}${terminalName(String(issue.message ?? ''))}\n`;
+  });
+  const more = typeof details?.issue_count === 'number' ? details.issue_count - issues.length : 0;
+  if (more > 0) lines.push(`    … ${more} more\n`);
+  return lines.join('');
+}
+
+/** The most conflicting files a refusal prints before it says how many more. */
+const CONFLICT_LINE_LIMIT = 20;
+
+/**
+ * The files a 409 `MERGE_CONFLICT` lists (`conflicts`): one indented line each,
+ * at most `CONFLICT_LINE_LIMIT`, then how many more.
+ */
+export function conflictLines(err: unknown): string {
+  const conflicts = (err as { details?: { conflicts?: unknown } } | null)?.details?.conflicts;
+  if (!Array.isArray(conflicts)) return '';
+  const files = conflicts.filter((file): file is string => typeof file === 'string');
+  const lines = files.slice(0, CONFLICT_LINE_LIMIT).map((file) => `    ${terminalName(file)}\n`);
+  if (files.length > CONFLICT_LINE_LIMIT) lines.push(`    … ${files.length - CONFLICT_LINE_LIMIT} more\n`);
+  return lines.join('');
 }
 
 /** True when an API refusal carries `code`, from the CLI client (`.body`) or an SDK handle (`.code`). */
@@ -768,7 +861,7 @@ function hasApiErrorCode(err: unknown, code: string): boolean {
 }
 
 /** True for the API's 409 `repository_disconnected`. */
-function repositoryDisconnectedCode(err: unknown): boolean {
+export function repositoryDisconnectedCode(err: unknown): boolean {
   return hasApiErrorCode(err, 'repository_disconnected');
 }
 
@@ -794,12 +887,32 @@ export function noWorkspace(): number {
 }
 
 export function surfaceApiError(err: unknown): number {
+  // A config write the API held for a person: nothing was saved; the change
+  // request, exit 3. Held, not failed, as a call held for approval is.
+  if (err instanceof HeldChangeError) {
+    heldCalls += 1;
+    return reportHeldChange(err.answer);
+  }
+  // A write a rule held for a person: not a failure. Kortix runs it once after
+  // approval, so the caller must not run it again.
+  if (err instanceof PendingApprovalError) {
+    heldCalls += 1;
+    if (machineErrors()) {
+      writeMachineError({ kind: 'pending_approval', status: 202, message: err.message, execution_id: err.executionId, approval_url: err.approvalUrl });
+    } else {
+      // In a session the approval card is where the person decides; outside one, the link.
+      const where = process.env.KORTIX_SESSION_ID ? ' on the approval card in this session' : err.approvalUrl ? `: ${terminalName(err.approvalUrl)}` : '';
+      process.stderr.write(`${status.warn(terminalText(err.message))} Kortix runs it once a person approves${where}. Do not run it again.\n`);
+    }
+    return EXIT_PENDING_APPROVAL;
+  }
+  failedCalls += 1;
   // The person belongs to no workspace yet: name the two ways in.
   if (isNoWorkspaceError(err)) return noWorkspace();
   // The project's GitHub repository cannot be reached (KRTX-2955). The
   // server's sentence names the cause and who fixes it; add where to look.
   if (repositoryDisconnectedCode(err)) {
-    process.stderr.write(`${status.err((err as Error).message)}\n`);
+    process.stderr.write(`${status.err(terminalText((err as Error).message))}\n`);
     process.stderr.write(`  Run ${C.cyan}kortix workspaces info${C.reset} for the reconnect link.\n`);
     return 1;
   }
@@ -808,7 +921,13 @@ export function surfaceApiError(err: unknown): number {
   // user hunting for a role problem that does not exist.
   const featureDisabled = featureDisabledMessage(err);
   if (featureDisabled) {
-    process.stderr.write(`${status.err(featureDisabled)}\n`);
+    process.stderr.write(`${status.err(terminalText(featureDisabled))}\n`);
+    return 1;
+  }
+  // The EU data boundary refused it: not a role problem either.
+  const boundary = dataBoundaryMessage(err);
+  if (boundary) {
+    process.stderr.write(`${status.err(terminalText(boundary))}\n`);
     return 1;
   }
   if (err instanceof ApiError) {
@@ -825,33 +944,38 @@ export function surfaceApiError(err: unknown): number {
     if (err.status === 401) {
       // The server's reason names the credential ("project token <id> is
       // revoked") when it has one; the bare line otherwise.
-      process.stderr.write(`${status.err(tokenRejectedLine(err.message))}\n`);
+      process.stderr.write(`${status.err(tokenRejectedLine(terminalText(err.message)))}\n`);
     } else if (err.status === 403) {
       // Surface the server's specific reason when it has one (e.g. the
       // backend-only secrets 403 tells you to use an API key or PAT);
       // fall back to the generic role message otherwise.
       process.stderr.write(
-        `${status.err(err.message || 'Forbidden — you may not have permission in this workspace.')}\n`,
+        `${status.err(terminalText(err.message) || 'Forbidden — you may not have permission in this workspace.')}\n`,
       );
     } else if (err.status === 404) {
-      process.stderr.write(`${status.err(err.message || 'Not found.')}\n`);
+      process.stderr.write(`${status.err(terminalText(err.message) || 'Not found.')}\n`);
     } else if (isWorkspaceDeletingError(err)) {
       // The workspace is closed and inside its restore window: a default or
       // link that still names it fails every command until it points elsewhere.
-      process.stderr.write(`${status.err(err.message)}\n  ${PICK_DEFAULT_LINE}\n`);
+      process.stderr.write(`${status.err(terminalText(err.message))}\n  ${PICK_DEFAULT_LINE}\n`);
     } else {
-      process.stderr.write(`${status.err(`HTTP ${err.status}: ${err.message}`)}\n`);
+      process.stderr.write(`${status.err(`HTTP ${err.status}: ${terminalText(err.message)}`)}\n`);
+      // A typed route's 400 says only "Validation failed": the issues name
+      // the field and the rule (`models: Too big: expected array to have <=50 items`).
+      process.stderr.write(issueLines(err));
+      // A 409 MERGE_CONFLICT names the files to resolve.
+      process.stderr.write(conflictLines(err));
       // A remediation-bearing body (the webhook-secret 409s, e.g.) names the
       // fix — print it, or the status line is all the reader gets and the
       // actual command hides in `--help` prose.
       const remediation = (err.body as { remediation?: unknown } | null)?.remediation;
       if (typeof remediation === 'string' && remediation) {
-        process.stderr.write(`  ${C.dim}${remediation}${C.reset}\n`);
+        process.stderr.write(`  ${C.dim}${terminalText(remediation)}${C.reset}\n`);
       }
     }
     return 1;
   }
-  process.stderr.write(`${status.err((err as Error).message)}\n${issueLines(err)}`);
+  process.stderr.write(`${status.err(terminalText((err as Error).message))}\n${issueLines(err)}`);
   return 1;
 }
 

@@ -20,6 +20,14 @@ mock.module('react-native', () => ({
   View: host('view'),
   Text: host('rntext'),
   ScrollView: host('scroll'),
+  FlatList: ({ data = [], renderItem, keyExtractor, ...props }: { data?: unknown[]; renderItem?: (info: { item: unknown; index: number }) => React.ReactNode; keyExtractor?: (item: unknown, index: number) => string; [key: string]: unknown }) =>
+    React.createElement(
+      'flatlist',
+      props,
+      data.map((item, index) =>
+        React.createElement(React.Fragment, { key: keyExtractor ? keyExtractor(item, index) : String(index) }, renderItem?.({ item, index }))
+      )
+    ),
   Pressable: host('pressable'),
   Modal: host('modal'),
   Platform: { OS: 'ios', select: (o: Record<string, unknown>) => o.ios },
@@ -95,12 +103,12 @@ const DATA = {
 };
 const closed: number[] = [];
 
-/** The WebView and the panel's ScrollView as refs: they record what native asks of them. */
+/** The WebView and the panel's FlatList as refs: they record what native asks of them. */
 const createNodeMock = (element: { type: unknown }) =>
   element.type === 'webview'
     ? { injectJavaScript: (code: string) => injected.push(code) }
-    : element.type === 'scroll'
-      ? { scrollTo: (to: unknown) => scrolled.push(to) }
+    : element.type === 'flatlist'
+      ? { scrollToOffset: (to: unknown) => scrolled.push(to) }
       : null;
 
 async function open(Sheet: typeof MapSheet = MapSheet) {
@@ -250,7 +258,7 @@ describe('MapSheet', () => {
     const root = await open();
     // A pin tap opens its popup: the page reports the place.
     send(root, { type: 'select', index: 1 });
-    expect(scrolled).toEqual([{ x: 1 * (Math.min(390 - 32 - 24, 320) + 12), animated: true }]);
+    expect(scrolled).toEqual([{ offset: 1 * (Math.min(390 - 32 - 24, 320) + 12), animated: true }]);
     press(button(root, 'Show all places'));
     expect(injected).toEqual(['window.kxOverview && window.kxOverview(); true;']);
     expect(closed).toEqual([]);

@@ -1,4 +1,4 @@
-import { isUnderSandboxRoot } from '@kortix/sdk';
+import { isUnderSandboxRoot, toSandboxAbsolutePath } from '@kortix/sdk';
 
 import type { MdNode } from './setup-link-blocks';
 
@@ -92,6 +92,25 @@ export function workspaceFileLinkPath(url: string | undefined, baseDir?: string)
   // An encoded `..` (`%2F..%2F`) only shows after decoding.
   if (path.startsWith('/drives/') && !isFilePreviewPath(path)) return null;
   return path || null;
+}
+
+/**
+ * An agent's file link (`sandbox:`, `file:` or `computer:`) to an absolute path
+ * the file preview can open. A relative one would open beside the document
+ * (`documentFileLinkPath`), not where it claims, so it is no link.
+ */
+export function isFileSchemeLink(href: string): boolean {
+  if (!FILE_SCHEME.test(href.trim())) return false;
+  const path = workspaceFileLinkPath(href);
+  const resolved = path?.startsWith('/') ? resolveDocumentRelative('', path) : null;
+  return !!resolved && isFilePreviewPath(resolved);
+}
+
+/** The workspace file a link in the Markdown file at `documentPath` points at (relative to its directory), or null. */
+export function documentFileLinkPath(href: string, documentPath: string): string | null {
+  const file = toSandboxAbsolutePath(documentPath);
+  const cut = file.lastIndexOf('/');
+  return workspaceFileLinkPath(href, cut > 0 ? file.slice(0, cut) : undefined);
 }
 
 export function parseFileLinkHref(href: string | undefined, document = false): string | null {

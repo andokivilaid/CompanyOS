@@ -82,7 +82,7 @@ test('buildMobileDeepLink keeps the auth code, state, and registration marker', 
   );
 });
 
-test('buildMobileBounceHtml keeps a state-validated callback safe without an automatic custom-scheme redirect', () => {
+test('buildMobileBounceHtml keeps a state-validated callback safe without a script or custom-scheme navigation', () => {
   const sp = new URLSearchParams();
   sp.set('mobile_callback', '1');
   sp.set('code', 'abc123');
@@ -93,12 +93,43 @@ test('buildMobileBounceHtml keeps a state-validated callback safe without an aut
 
   assert.equal((html.match(/<script/gi) ?? []).length, 0);
   assert.equal((html.match(/<\/script>/gi) ?? []).length, 0);
+  assert.ok(!/location\.(replace|assign)|location\.href\s*=/.test(html), 'no automatic custom-scheme navigation');
   assert.ok(
     html.includes(
       'kortix://auth/callback?mobile_callback=1&amp;code=abc123&amp;state=native-state',
     ),
   );
   assert.ok(html.includes('Open Kortix'));
+});
+
+// KRTX-6025: session tokens are dropped from the deep link, never moved around.
+test('buildMobileDeepLink drops session tokens from the query', () => {
+  const sp = new URLSearchParams();
+  sp.set('mobile_callback', '1');
+  sp.set('state', 'native-state');
+  sp.set('access_token', 'at 1');
+  sp.set('refresh_token', 'rt1');
+  sp.set('handoff_code', 'one-time-code');
+
+  const link = buildMobileDeepLink(sp);
+
+  assert.equal(link, 'kortix://auth/callback?mobile_callback=1&state=native-state&handoff_code=one-time-code');
+  assert.equal(new URL(link).hash, '');
+});
+
+test('buildMobileBounceHtml never renders session tokens it was given', () => {
+  const sp = new URLSearchParams();
+  sp.set('mobile_callback', '1');
+  sp.set('state', 'native-state');
+  sp.set('access_token', 'at1');
+  sp.set('refresh_token', 'rt1');
+  sp.set('handoff_code', 'one-time-code');
+
+  const html = buildMobileBounceHtml(sp);
+
+  assert.ok(html.includes('kortix://auth/callback?mobile_callback=1&amp;state=native-state&amp;handoff_code=one-time-code'));
+  assert.ok(!html.includes('access_token'));
+  assert.ok(!html.includes('refresh_token'));
 });
 
 // ── buildDesktopBounceHtml: end-to-end, with a malicious payload ────────────
@@ -131,4 +162,28 @@ test('buildDesktopBounceHtml renders a normal deep link cleanly', () => {
   assert.ok(html.includes('window.location.replace('));
   assert.ok(html.includes('kortix://auth/callback?code=abc123'));
   assert.equal((html.match(/<\/script>/gi) ?? []).length, 1);
+});
+
+
+// KRTX-6025: no session token ever rides a custom-scheme deep link.
+test('a ban on session tokens holds for both deep link builders', () => {
+  const sp = new URLSearchParams();
+  sp.set('mobile_callback', '1');
+  sp.set('state', 'native-state');
+  sp.set('access_token', 'at-secret');
+  sp.set('refresh_token', 'rt-secret');
+  for (const link of [buildMobileDeepLink(sp), buildDesktopDeepLink(sp)]) {
+    assert.ok(!link.includes('access_token'), 'no access token in the link');
+    assert.ok(!link.includes('refresh_token'), 'no refresh token in the link');
+    assert.ok(!link.includes('at-secret'));
+    assert.ok(!link.includes('rt-secret'));
+  }
+});
+
+// A fragment is never forwarded: it may hold credentials from a legacy link.
+test('bounce pages do not copy a page fragment into a custom-scheme link', () => {
+  const desktop = buildDesktopBounceHtml(new URLSearchParams({ desktop: 'true', code: 'abc123' }));
+  const mobile = buildMobileBounceHtml(new URLSearchParams({ mobile_callback: '1', state: 's' }));
+  assert.ok(!desktop.includes('location.hash'));
+  assert.ok(!mobile.includes('location.hash'));
 });

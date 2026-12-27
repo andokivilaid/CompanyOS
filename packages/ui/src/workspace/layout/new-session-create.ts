@@ -10,6 +10,11 @@ export interface NewSessionCreateInput {
   connector_bindings?: SessionConnectorBindingsInput;
   inherit_unbound?: boolean;
   provider_secret_pools?: Record<string, string[]>;
+  /**
+   * Which of the person's own files the session sees (flag `path_access`):
+   * `null` all, `[]` none, else the picked paths. Absent: their saved default.
+   */
+  file_scope?: string[] | null;
 }
 
 /**
@@ -29,6 +34,8 @@ export interface NewSessionCreateInput {
 export function buildNewSessionCreateInput(
   options: Pick<ComposerOptions, 'agent' | 'model' | 'scope' | 'providerSecretPools'> & {
     sandbox_slug?: string;
+    /** The Your files choice; `undefined`: none made, so the key stays out. */
+    file_scope?: string[] | null;
     } = {},
 ): NewSessionCreateInput | undefined {
   const input: NewSessionCreateInput = {};
@@ -66,5 +73,7 @@ export function buildNewSessionCreateInput(
     );
     input.inherit_unbound = false;
   }
+  // Only a choice the person made: without the key the API applies their saved default.
+  if (options.file_scope !== undefined) input.file_scope = options.file_scope;
   return Object.keys(input).length > 0 ? input : undefined;
 }

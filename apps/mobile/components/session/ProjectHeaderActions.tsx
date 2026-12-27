@@ -20,12 +20,21 @@
  * hamburger across the row (`MenuButton glass`; Jay, 2026-10-20), and drops the
  * `-mr-2.5` pull so the visible circle sits on the padding edge. Android and
  * older iOS keep the plain ghost button.
+ *
+ * iOS with the native menu module (owner, 2026-12-08): the `···` is a system pull-down menu (`NativeMenuButton`) on the same
+ * glass circle, not the sheet. Its items are the session menu
+ * (`sessionMenuSections`: Pin · Rename · Share · Archive, the thread's work,
+ * Restart · Stop, then Delete alone in red), read from ProjectScreen's
+ * `SessionActionsProvider` for the open thread's row. Outside that provider,
+ * on Android, and on a binary without `ExpoUI`, `onOpenMore` opens the sheet.
  */
 import * as React from 'react';
 import { Keyboard, View } from 'react-native';
 
 import { HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
 import { GlassButtons, LIQUID_GLASS_AVAILABLE } from '@/components/kortix/liquid-glass';
+import { NATIVE_MENU_AVAILABLE, NativeMenuButton, type NativeMenuItem, type SFSymbol } from '@/components/kortix/native-menu-button';
+import { useSessionActionsContext, useSessionMenuSnapshot } from '@/components/session/use-session-actions';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { DotsThreeIcon } from '@/lib/icons';
@@ -38,10 +47,18 @@ interface ProjectHeaderActionsProps {
 }
 
 export function ProjectHeaderActions({ onOpenMore, children }: ProjectHeaderActionsProps) {
+  const nativeItems = useNativeSessionMenu(!!onOpenMore);
   return (
     <View className="shrink flex-row items-center">
       {children}
-      {onOpenMore ? (
+      {nativeItems ? (
+        // One glass capsule around the 44pt menu glyph: a circle.
+        <View className={LIQUID_GLASS_AVAILABLE ? undefined : '-mr-2.5'}>
+          <GlassButtons shared>
+            <NativeMenuButton systemImage="ellipsis" accessibilityLabel="Session actions" items={nativeItems} />
+          </GlassButtons>
+        </View>
+      ) : onOpenMore ? (
         <GlassButtons>
           <Button
             variant="ghost"
@@ -59,4 +76,35 @@ export function ProjectHeaderActions({ onOpenMore, children }: ProjectHeaderActi
       ) : null}
     </View>
   );
+}
+
+/** The open thread's session menu as `NativeMenuButton` sections; `null` keeps the sheet. */
+function useNativeSessionMenu(enabled: boolean): NativeMenuItem[] | null {
+  const ctx = useSessionActionsContext();
+  // The header shows the open thread: it follows every change of its state.
+  const snapshot = useSessionMenuSnapshot(ctx);
+  const session = snapshot?.activeSession ?? null;
+  const live = snapshot?.live ?? null;
+  const menuFor = ctx?.menuFor;
+  const run = ctx?.run;
+  return React.useMemo(() => {
+    if (!enabled || !NATIVE_MENU_AVAILABLE || !session || !menuFor || !run) return null;
+    return menuFor(session, live).map((section) => ({
+      type: 'section' as const,
+      items: section.map((item) => ({
+        type: 'action' as const,
+        title: item.title,
+        // A file count, or why the row is disabled ("No changes", "Working").
+        subtitle: item.subtitle,
+        // `sessionMenuSections` names SF Symbols as plain strings.
+        systemImage: item.systemImage as SFSymbol,
+        destructive: item.destructive,
+        disabled: item.disabled,
+        onPress: () => {
+          Keyboard.dismiss();
+          run(session, item.id);
+        },
+      })),
+    }));
+  }, [enabled, session, live, menuFor, run]);
 }

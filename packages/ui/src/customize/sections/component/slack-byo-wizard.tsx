@@ -188,7 +188,7 @@ export function SlackByoWizard({
         <>
           {/* [secondary] … [the step's one action]. */}
             {step === 1 ? (
-              <Button size="sm" variant="outline" className="gap-1.5" asChild>
+              <Button variant="outline" className="gap-1.5" asChild>
                 <Link href={SLACK_NEW_APP_URL} target="_blank" rel="noopener noreferrer">
                   {tI18nComplete.raw('text4ddf02a36df5')}
                   <ExternalLinkIcon className="size-3.5 shrink-0" />
@@ -197,7 +197,6 @@ export function SlackByoWizard({
             ) : (
               <Button
                 type="button"
-                size="sm"
                 variant="ghost"
                 onClick={() => setStep(step === 3 ? 2 : 1)}
               >
@@ -206,19 +205,18 @@ export function SlackByoWizard({
             )}
 
             {step === 1 ? (
-              <Button type="button" size="sm" onClick={() => setStep(2)}>
+              <Button type="button" onClick={() => setStep(2)}>
                 {tI18nComplete.raw('textbf16dc964c99')}
               </Button>
             ) : null}
             {step === 2 ? (
-              <Button type="button" size="sm" onClick={() => setStep(3)}>
+              <Button type="button" onClick={() => setStep(3)}>
                 {tI18nComplete.raw('texta695ac413d60')}
               </Button>
             ) : null}
             {step === 3 ? (
               <Button
                 type="button"
-                size="sm"
                 onClick={submit}
                 disabled={connect.isPending || !credentialsFilled}
               >

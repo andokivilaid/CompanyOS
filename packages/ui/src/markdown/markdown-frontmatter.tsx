@@ -61,6 +61,18 @@ function nestedEntry(line: string): [string, string] | null {
   return [key, after];
 }
 
+/** A leading `---` … `---` block, with the line break that closes it. */
+const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * Splits a Markdown file into its frontmatter (`head`, exact bytes, '' when
+ * there is none) and the Markdown body. `head + body` is always the input.
+ */
+export function splitFrontmatter(text: string): { head: string; body: string } {
+  const match = text.match(FRONTMATTER);
+  return match ? { head: match[0], body: text.slice(match[0].length) } : { head: '', body: text };
+}
+
 export function parseFrontmatter(content: string): ParsedMarkdown {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) return { frontmatter: null, body: content };
@@ -192,8 +204,8 @@ function FrontmatterValueBody({ value }: { value: FrontmatterValue }) {
           onClick={() => setExpanded((v) => !v)}
           className={cn(
             'text-muted-foreground hover:text-foreground mt-1 inline-flex cursor-pointer items-center',
-            'origin-left text-xs font-medium transition-[color,transform] duration-150 ease-out active:scale-[0.96]',
-            'focus-visible:ring-ring/50 rounded-sm focus-visible:ring-2 focus-visible:outline-none',
+            'origin-left text-xs font-medium transition-[color,transform] duration-normal ease-out active:scale-[0.96]',
+            'focus-visible:ring-ring/50 rounded-md focus-visible:ring-2 focus-visible:outline-none',
           )}
         >
           {expanded ? tI18nComplete.raw('text94ea9b1d33a0') : tI18nComplete.raw('textf5c9bd131486')}
@@ -240,7 +252,7 @@ export function MarkdownFrontmatterCard({
   return (
     <div
       className={cn(
-        'not-prose border-border bg-sidebar mb-6 rounded-md border px-4 py-3',
+        'not-prose border-border bg-sidebar mb-6 rounded-lg border px-4 py-3',
         className,
       )}
     >

@@ -56,7 +56,7 @@ export function ProjectRepositoryDisconnectedAlertView({
       </SidebarAlertBody>
       <SidebarAlertActions>
         <ReconnectGitHubButton projectId={projectId} className="w-full" />
-        <Button asChild size="sm" variant="ghost" className="w-full">
+        <Button asChild variant="ghost" className="w-full">
           <Link href={adminPath(projectId, 'git')}>{t('openSettings')}</Link>
         </Button>
       </SidebarAlertActions>

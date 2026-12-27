@@ -2,14 +2,13 @@
 // provider org — HTTP 401 `Invalid credentials`, org `Out of credits`) used to
 // surface only as per-target warn lines that page nobody. The factory watchdog
 // reads Better Stack error groups (Sentry); warn logs never reach that product,
-// so the 2026-11 Daytona outage ran for days before a person saw it. The fix
-// escalates: the first auth-classified failure captures ONE error to Sentry
-// (an error group the watchdog pages on) plus ONE error-level log line naming
-// THAT provider's remediation, rate-limited to one per 15 min per process.
-// The call sites are provider-agnostic (an App can host on either provider),
-// so the escalation is provider-neutral: the caller passes the provider the
-// failing call targeted, and a Platinum 401 never pages the Daytona
-// remediation (the G9 review's repro on PR #12557).
+// so the 2026-11 provider outage (Daytona, since removed) ran for days before a
+// person saw it. The fix escalates: the first auth-classified failure captures
+// ONE error to Sentry (an error group the watchdog pages on) plus ONE
+// error-level log line naming THAT provider's remediation, rate-limited to one
+// per 15 min per provider per process. The call sites are provider-agnostic:
+// the caller passes the provider the failing call targeted, and the page names
+// that provider's remediation (the G9 review's repro on PR #12557).
 //
 // Run: pnpm --filter kortix-api test src/apps/remove-app-runtime-auth-outage.test.ts
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
@@ -58,7 +57,7 @@ function providerStub(io: {
     throw new Error('not used in this test');
   };
   return {
-    name: 'daytona',
+    name: 'platinum',
     provisioning: { async: false, stages: [] },
     create: unused,
     ensureAppRuntimeStarted: unused,
@@ -77,10 +76,10 @@ function providerStub(io: {
 
 const status = (value: SandboxStatus): SandboxProvider['getStatus'] => async () => value;
 
-/** The SDK's real 401 shape: DaytonaAuthenticationError carries statusCode (#12549's probe). */
-function daytona401(): Error {
+/** An SDK-style 401: the status sits on `.statusCode`, not `.status` (#12549's probe). */
+function sdk401(): Error {
   return Object.assign(new Error('Invalid credentials'), {
-    name: 'DaytonaAuthenticationError',
+    name: 'ProviderAuthenticationError',
     statusCode: 401,
   });
 }
@@ -124,22 +123,7 @@ describe('escalateProviderAuthOutage', () => {
   // least one window past it for the first call to escalate.
   const T0 = 1_700_000_000_000;
 
-  test('the first auth-classified failure captures one error and logs one error line', () => {
-    const escalated = escalateProviderAuthOutage('daytona', 'app runtime removal', daytona401(), T0);
-    expect(escalated).toBe(true);
-    expect(captured.length).toBe(1);
-    const event = captured[0];
-    if (!event) throw new Error('expected one captured event');
-    const message = event.error instanceof Error ? event.error.message : '';
-    expect(message).toContain('DAYTONA_API_KEY');
-    expect(event.context).toMatchObject({ action: 'app runtime removal' });
-    expect(errorLogs.length).toBe(1);
-    const log = errorLogs[0];
-    if (!log) throw new Error('expected one error log line');
-    expect(log.message).toContain('DAYTONA_API_KEY');
-  });
-
-  test("a Platinum 401 pages the PLATINUM remediation, never the Daytona one (the G9 review's repro)", () => {
+  test('a Platinum 401 captures one error and logs one error line, both naming the Platinum remediation', () => {
     const escalated = escalateProviderAuthOutage('platinum', 'app runtime removal', platinum401(), T0);
     expect(escalated).toBe(true);
     expect(captured.length).toBe(1);
@@ -148,57 +132,53 @@ describe('escalateProviderAuthOutage', () => {
     const message = event.error instanceof Error ? event.error.message : '';
     expect(message).toContain('[platinum] API rejects every call');
     expect(message).toContain('PLATINUM_API_KEY');
-    expect(message).not.toContain('DAYTONA_API_KEY');
-    expect(message).not.toContain('Daytona org');
+    expect(event.context).toMatchObject({ action: 'app runtime removal', status: 401 });
+    expect(errorLogs.length).toBe(1);
     const log = errorLogs[0];
     if (!log) throw new Error('expected one error log line');
     expect(log.message).toContain('PLATINUM_API_KEY');
-    expect(log.message).not.toContain('DAYTONA_API_KEY');
+  });
+
+  test('an SDK-style 401 (status on .statusCode) is an auth failure too', () => {
+    const escalated = escalateProviderAuthOutage('platinum', 'app runtime removal', sdk401(), T0);
+    expect(escalated).toBe(true);
+    expect(captured.length).toBe(1);
+    expect(captured[0]?.context).toMatchObject({ errorName: 'ProviderAuthenticationError', status: 401 });
   });
 
   test('a failure inside the 15 min window does not escalate that provider again', () => {
-    expect(escalateProviderAuthOutage('daytona', 'app runtime removal', daytona401(), T0)).toBe(true);
-    expect(escalateProviderAuthOutage('daytona', 'app runtime removal', daytona401(), T0 + 15 * 60_000 - 1)).toBe(false);
+    expect(escalateProviderAuthOutage('platinum', 'app runtime removal', platinum401(), T0)).toBe(true);
+    expect(escalateProviderAuthOutage('platinum', 'app runtime removal', platinum401(), T0 + 15 * 60_000 - 1)).toBe(false);
     expect(captured.length).toBe(1);
   });
 
-  test("one provider's window never suppresses the other provider's page (per-provider rate limit)", () => {
-    expect(escalateProviderAuthOutage('daytona', 'app runtime removal', daytona401(), T0)).toBe(true);
+  test("one provider's window never suppresses another provider's page (per-provider rate limit)", () => {
+    // A provider string comes from a stored row, so the window is keyed per
+    // provider: an unmapped name's page never consumes Platinum's window.
+    expect(escalateProviderAuthOutage('exotic', 'orphan-box reaper list', sdk401(), T0)).toBe(true);
     expect(escalateProviderAuthOutage('platinum', 'app runtime removal', platinum401(), T0 + 15 * 60_000 - 1)).toBe(true);
     expect(captured.length).toBe(2);
-  });
-
-  test("a provider that fails on every loop pass never starves the quieter provider's page (the G9 ordered-repeat probe)", () => {
-    // Daytona fails on every ~5-min maintenance pass, so it re-escalates first
-    // each window. Under the old shared timestamp that consumption suppressed
-    // Platinum's first page forever (reviewer probe: Platinum alerts: 0).
-    let escalations = 0;
-    for (let t = T0; t <= T0 + 45 * 60_000; t += 15 * 60_000) {
-      if (escalateProviderAuthOutage('daytona', 'orphan-box reaper list', daytona401(), t)) escalations++;
-    }
-    expect(escalations).toBe(4);
-    expect(escalateProviderAuthOutage('platinum', 'app runtime removal', platinum401(), T0 + 20 * 60_000)).toBe(true);
     const platinumPages = captured.filter((c) =>
       c.error instanceof Error && c.error.message.includes('PLATINUM_API_KEY'));
     expect(platinumPages.length).toBe(1);
   });
 
   test('a failure after the window escalates again', () => {
-    expect(escalateProviderAuthOutage('daytona', 'app runtime removal', daytona401(), T0)).toBe(true);
-    expect(escalateProviderAuthOutage('daytona', 'app runtime removal', daytona401(), T0 + 15 * 60_000)).toBe(true);
+    expect(escalateProviderAuthOutage('platinum', 'app runtime removal', platinum401(), T0)).toBe(true);
+    expect(escalateProviderAuthOutage('platinum', 'app runtime removal', platinum401(), T0 + 15 * 60_000)).toBe(true);
     expect(captured.length).toBe(2);
   });
 
   test('a transient provider failure (502, timeout) never escalates', () => {
-    expect(escalateProviderAuthOutage('daytona', 'app runtime removal', new Error('delete -> 502'), T0)).toBe(false);
-    expect(escalateProviderAuthOutage('daytona', 'app runtime removal', new Error('Daytona get(x) timed out'), T0)).toBe(false);
+    expect(escalateProviderAuthOutage('platinum', 'app runtime removal', new Error('delete -> 502'), T0)).toBe(false);
+    expect(escalateProviderAuthOutage('platinum', 'app runtime removal', new Error('platinum get(x) timed out'), T0)).toBe(false);
     expect(captured.length).toBe(0);
     expect(errorLogs.length).toBe(0);
   });
 
-  test("Daytona's org out-of-credits response is an auth outage (the 2026-11 incident's first, key-valid phase)", () => {
+  test("an org out-of-credits response is an auth outage without a 401 (the 2026-11 incident's first, key-valid phase)", () => {
     const err = new Error('Out of credits. Pick a plan or top up to continue.');
-    expect(escalateProviderAuthOutage('daytona', 'snapshot quota GC', err, T0)).toBe(true);
+    expect(escalateProviderAuthOutage('platinum', 'snapshot quota GC', err, T0)).toBe(true);
     expect(captured.length).toBe(1);
   });
 
@@ -222,7 +202,7 @@ describe('escalateProviderAuthOutage', () => {
 
   test('the org out-of-credits escalation is classified from the message but never copies it', () => {
     const escalated = escalateProviderAuthOutage(
-      'daytona',
+      'platinum',
       'snapshot quota GC',
       new Error('Out of credits for org org-leaky-4321. Pick a plan or top up to continue.'),
       T0,
@@ -239,37 +219,34 @@ describe('escalateProviderAuthOutage', () => {
   });
 
   test('an error that merely mentions credentials without an auth status never escalates', () => {
-    expect(escalateProviderAuthOutage('daytona', 'app runtime removal', new Error('cache: Invalid credentials entry'), T0)).toBe(false);
+    expect(escalateProviderAuthOutage('platinum', 'app runtime removal', new Error('cache: Invalid credentials entry'), T0)).toBe(false);
     expect(captured.length).toBe(0);
   });
 
   test('a provider outside the remediation map still escalates with a neutral line', () => {
-    const escalated = escalateProviderAuthOutage('exotic', 'app runtime removal', daytona401(), T0);
+    const escalated = escalateProviderAuthOutage('exotic', 'app runtime removal', sdk401(), T0);
     expect(escalated).toBe(true);
     const event = captured[0];
     if (!event) throw new Error('expected one captured event');
     const message = event.error instanceof Error ? event.error.message : '';
     expect(message).toContain('[exotic] API rejects every call');
     expect(message).toContain('check the exotic provider credential');
+    expect(message).not.toContain('PLATINUM_API_KEY');
   });
 });
 
 describe('removeAppRuntime escalation wire-up', () => {
-  test('a Daytona 401 during App runtime teardown escalates the outage', async () => {
+  test('a runtime on a removed provider (a stored daytona row) counts as gone and never escalates', async () => {
+    // The default resolver is getProvider, which throws for a removed provider:
+    // nothing here can reach that box, so the row must not hold its image.
     const runtime = { runtimeId: 'rt-1', provider: 'daytona', externalId: 'box-1' };
-    const gone = await removeAppRuntime(runtime, () => providerStub({
-      remove: async () => { throw daytona401(); },
-      getStatus: async () => { throw daytona401(); },
-    }));
-    expect(gone).toBe(false);
-    expect(captured.length).toBe(1);
-    const event = captured[0];
-    if (!event) throw new Error('expected one captured event');
-    const message = event.error instanceof Error ? event.error.message : '';
-    expect(message).toContain('DAYTONA_API_KEY');
+    const gone = await removeAppRuntime(runtime);
+    expect(gone).toBe(true);
+    expect(captured.length).toBe(0);
+    expect(errorLogs.length).toBe(0);
   });
 
-  test('a Platinum 401 at the same provider-agnostic call site pages the PLATINUM remediation', async () => {
+  test('a Platinum 401 during App runtime teardown pages the Platinum remediation', async () => {
     const runtime = { runtimeId: 'rt-2', provider: 'platinum', externalId: 'vm-1' };
     const gone = await removeAppRuntime(runtime, () => providerStub({
       remove: async () => { throw platinum401(); },
@@ -281,13 +258,12 @@ describe('removeAppRuntime escalation wire-up', () => {
     if (!event) throw new Error('expected one captured event');
     const message = event.error instanceof Error ? event.error.message : '';
     expect(message).toContain('PLATINUM_API_KEY');
-    expect(message).not.toContain('DAYTONA_API_KEY');
   });
 
   test('a removal that proves the runtime gone never escalates', async () => {
-    const runtime = { runtimeId: 'rt-3', provider: 'daytona', externalId: 'box-2' };
+    const runtime = { runtimeId: 'rt-3', provider: 'platinum', externalId: 'box-2' };
     const gone = await removeAppRuntime(runtime, () => providerStub({
-      remove: async () => { throw daytona401(); },
+      remove: async () => { throw platinum401(); },
       getStatus: status('removed'),
     }));
     expect(gone).toBe(true);
@@ -295,7 +271,7 @@ describe('removeAppRuntime escalation wire-up', () => {
   });
 
   test('a plain provider 502 keeps the old behavior and never escalates', async () => {
-    const runtime = { runtimeId: 'rt-4', provider: 'daytona', externalId: 'box-3' };
+    const runtime = { runtimeId: 'rt-4', provider: 'platinum', externalId: 'box-3' };
     const gone = await removeAppRuntime(runtime, () => providerStub({
       remove: async () => { throw new Error('DELETE -> 502'); },
       getStatus: status('running'),

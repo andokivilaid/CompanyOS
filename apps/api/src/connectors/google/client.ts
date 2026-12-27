@@ -24,6 +24,8 @@ export interface GoogleRequest {
 export interface GoogleClient {
   /** A JSON answer; `null` for an empty 204. */
   json<T = Record<string, unknown>>(request: GoogleRequest): Promise<T>;
+  /** Initiate a resumable upload and send its media to Google's session URL. */
+  upload<T>(request: GoogleRequest, media: { contentType: string; data: Uint8Array }): Promise<T>;
   /** The raw bytes and media type of the answer (downloads, exports). */
   bytes(request: GoogleRequest): Promise<{ data: Uint8Array; contentType: string }>;
   /** The full answer for the `request` tool: status, headers and parsed body. */
@@ -150,6 +152,19 @@ export function createGoogleClient(opts: {
       const text = await response.text();
       if (!text) return null as T;
       return JSON.parse(text) as T;
+    },
+    async upload<T>(request: GoogleRequest, media: { contentType: string; data: Uint8Array }): Promise<T> {
+      const response = await send({
+        ...request,
+        query: { ...request.query, uploadType: 'resumable' },
+        headers: { ...request.headers, 'X-Upload-Content-Type': media.contentType, 'X-Upload-Content-Length': String(media.data.byteLength) },
+      });
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (!location) throw new GoogleApiError(502, 'Google upload initiation returned no session URL', 'missingUploadLocation');
+      // send validates the session host before attaching the connection token.
+      const uploaded = await send({ method: 'PUT', url: location, rawBody: media });
+      return JSON.parse(await uploaded.text()) as T;
     },
     async bytes(request) {
       const response = await send(request);

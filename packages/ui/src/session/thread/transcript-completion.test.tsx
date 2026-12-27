@@ -45,35 +45,36 @@ function render(working: boolean) {
 }
 
 const findBurst = () => mounted!.root.find(node => typeof node.type === 'function' && node.type.name === 'ActivityBurstImpl');
-const workRow = () => mounted!.root.find(node => node.type === 'button' && node.props['aria-expanded'] !== undefined && String(node.props.children?.[0]?.props?.children ?? '').startsWith('Worked'));
-/** The keyed wrapper around a segment: its `hidden` is the fold. */
-const wrapperOf = (node: ReturnType<typeof findBurst>) => {
+/** A row over the whole turn ("Working", "Worked for 30s"): Claude.ai draws none, nor does the turn (KRTX-5238). */
+const turnRows = () => mounted!.root.findAll(node => node.type === 'button' && node.props['aria-expanded'] !== undefined && /^Work/.test(String(node.props.children?.[0]?.props?.children ?? '')));
+/** A hidden ancestor of the node, or null: a step in view has none. */
+const hiddenAncestor = (node: ReturnType<typeof findBurst>) => {
   let current = node.parent;
-  while (current && !(current.type === 'div' && 'hidden' in current.props)) current = current.parent;
-  if (!current) throw new Error('Missing segment wrapper');
+  while (current && !(current.type === 'div' && current.props.hidden)) current = current.parent;
   return current;
 };
 
-test('an untouched live turn folds closed at completion, without a remount', async () => {
+test('a live turn shows its run of steps in place and open, and folds it at completion without remounting it (KRTX-5238)', async () => {
+  // Open while the agent works, so its steps show as they happen: a closed "Thinking" line over
+  // running commands read as nothing happening. Folded once settled, so the answer leads.
   await act(async () => { mounted = create(render(true)); });
   const burst = findBurst();
-  expect(wrapperOf(burst).props.hidden).toBe(false);
+  expect(turnRows()).toHaveLength(0);
+  expect(hiddenAncestor(burst)).toBeNull();
+  expect(burst.findAllByType(Disclosure)[0].props.open).toBe(true);
   await act(async () => mounted?.update(render(false)));
   expect(findBurst()).toBe(burst);
-  expect(workRow().props['aria-expanded']).toBe(false);
-  expect(wrapperOf(burst).props.hidden).toBe(true);
-  // The burst closed again when the turn stopped: an opened row reads as one line per burst.
+  expect(turnRows()).toHaveLength(0);
+  expect(hiddenAncestor(burst)).toBeNull();
   expect(burst.findAllByType(Disclosure)[0].props.open).toBe(false);
 });
 
-test('a turn the reader touched while live settles open, its tree as the reader left it', async () => {
+test('a run of steps the reader opened while live stays open at completion, its tree as they left it (KRTX-5238)', async () => {
   await act(async () => { mounted = create(render(true)); });
   const burst = findBurst();
   await act(async () => burst.findAllByType(Disclosure)[0].props.onOpenChange(true));
   await act(async () => mounted?.update(render(false)));
   expect(findBurst()).toBe(burst);
-  expect(workRow().props['aria-expanded']).toBe(true);
-  expect(wrapperOf(burst).props.hidden).toBe(false);
   expect(burst.findAllByType(Disclosure)[0].props.open).toBe(true);
 });
 
@@ -86,13 +87,12 @@ test('a manually collapsed burst stays collapsed after completion', async () => 
   expect(burst.findAllByType(Disclosure)[0].props.open).toBe(false);
 });
 
-test('reloaded history paints the closed row and mounts its work on the first open', async () => {
+test('reloaded history paints its run of steps in place, closed until the reader opens it', async () => {
   await act(async () => { mounted = create(render(false)); });
-  expect(workRow().props['aria-expanded']).toBe(false);
-  expect(mounted!.root.findAll(node => typeof node.type === 'function' && node.type.name === 'ActivityBurstImpl')).toHaveLength(0);
-  await act(async () => workRow().props.onClick());
-  expect(workRow().props['aria-expanded']).toBe(true);
-  expect(wrapperOf(findBurst()).props.hidden).toBe(false);
-  await act(async () => workRow().props.onClick());
-  expect(wrapperOf(findBurst()).props.hidden).toBe(true);
+  expect(turnRows()).toHaveLength(0);
+  const burst = findBurst();
+  expect(hiddenAncestor(burst)).toBeNull();
+  expect(burst.findAllByType(Disclosure)[0].props.open).toBe(false);
+  await act(async () => burst.findAllByType(Disclosure)[0].props.onOpenChange(true));
+  expect(findBurst().findAllByType(Disclosure)[0].props.open).toBe(true);
 });

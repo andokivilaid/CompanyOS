@@ -19,6 +19,7 @@ import {
 import type { SessionLogPage } from "../../core/session-log/source";
 import {
 	EMPTY_SESSION_LOG_STATE,
+	applyLogDelta,
 	applySessionLogEvent,
 	applySessionLogPage,
 	type SessionLogEventInput,
@@ -29,7 +30,7 @@ import { ascendingId } from "./sync-store/ascending-id";
 import { Binary } from "./sync-store/binary";
 import { DELTA_EVENT_TAIL_LIMIT } from "./sync-store/delta-event-window";
 import { reconcileHydratedParts } from "./sync-store/reconcile-parts";
-import { keepUnchanged } from "./sync-store/keep-unchanged";
+import { keepUnchanged, sameValue } from "./sync-store/keep-unchanged";
 import type {
 	FileDiff,
 	MessageError,
@@ -290,8 +291,8 @@ interface SyncState {
 	 * session) calls `applySessionLogEvent`.
 	 */
 	applyEvent: (event: RuntimeEvent) => void;
-	/** Merge one page of the session log (`GET …/log`) into session `sessionId`'s log. `beforeSeq`: the page's `before_seq` (an older page). */
-	applySessionLogPage: (sessionId: string, page: SessionLogPage, beforeSeq?: number) => void;
+	/** Merge one page of the session log (`GET …/log`) into session `sessionId`'s log. `beforeSeq`: the page's `before_seq` (an older page). `options.box`: the box's own page (`source: 'box'` of `GET …/log?live=1`), which answers for the tail. */
+	applySessionLogPage: (sessionId: string, page: SessionLogPage, beforeSeq?: number, options?: { box?: boolean }) => void;
 	/** Apply one `log.*` frame to session `sessionId`'s log, creating it when absent. */
 	applySessionLogEvent: (sessionId: string, event: SessionLogEventInput) => void;
 	/** Forget session `sessionId`'s log: its v1 hooks read the v1 store again. */
@@ -1078,6 +1079,24 @@ const detachedSessions = new Set<string>();
  */
 const evictedSessions = new Set<string>();
 
+/** Retire one optimistic bubble without overwriting the echo's own parts. */
+function retireOptimisticEcho(s: SyncState, sessionID: string, live: string, echoID: string, next: Message[]) {
+	// A `session.error` stub keyed to the bubble follows it onto the
+	// real id, or its error detaches from the turn — same rule as the
+	// SSE swap above.
+	next = rekeyStubParent(sessionID, next, live, echoID);
+	const newParts = { ...s.parts };
+	const bridge = newParts[live];
+	delete newParts[live];
+	// Bridge the typed text until the server's own part frame lands, so
+	// the bubble never blinks empty across the swap.
+	if (bridge?.length && !newParts[echoID]?.length) {
+		newParts[echoID] = bridge;
+		scratchOf(sessionID).bridgedPartIds.add(echoID);
+	}
+	return { messages: { ...s.messages, [sessionID]: next }, parts: newParts };
+}
+
 type SyncData = Pick<
 	SyncState,
 	"messages" | "parts" | "sessionStatus" | "diffs" | "todos"
@@ -1250,6 +1269,60 @@ function takeDeltaEventId(sessionID: string, tailKey: string, id: string): boole
 }
 
 /**
+ * The optimistic stubs of this tab's sends that `log` holds, under the stub's own id or under
+ * the id the control plane re-minted it to (`optimisticEchoes`). Only threads with a stub in
+ * flight are read, so a frame with no send pending costs one map lookup per thread.
+ */
+function loggedSends(log: SessionLogState): Array<{ thread: string; stub: string; logged: string }> {
+	const out: Array<{ thread: string; stub: string; logged: string }> = [];
+	for (const [thread, list] of Object.entries(log.messages)) {
+		const marks = sessionScratch.get(thread);
+		if (!marks?.optimisticIds.size) continue;
+		const held = new Set(list.filter((m) => m.role === "user").map((m) => m.message_id));
+		for (const stub of marks.optimisticIds) {
+			const echo = marks.optimisticEchoes.get(stub);
+			const logged = held.has(stub) ? stub : echo !== undefined && held.has(echo) ? echo : undefined;
+			if (logged !== undefined) out.push({ thread, stub, logged });
+		}
+	}
+	return out;
+}
+
+/**
+ * KRTX-4973. Once the session log holds a send, the log is its record and the stub leaves the
+ * v1 store. Kept, the stub was hidden only while the log held its id (`heldByLog`): a log
+ * rebuilt without that message (a re-open whose newest page starts after it) painted the stub
+ * again, untimed so below every reply, and without its own replies. The person saw their old
+ * messages piled up at the bottom of the chat until a hard refresh.
+ */
+function withoutLoggedSends(s: SyncState, log: SessionLogState): Pick<SyncState, "messages" | "parts"> | null {
+	const released = loggedSends(log);
+	if (!released.length) return null;
+	let { messages, parts } = s;
+	for (const { thread, stub, logged } of released) {
+		releaseConfirmedOptimisticId(thread, stub, logged);
+		const list = messages[thread];
+		const kept = list?.filter((m) => m.id !== stub);
+		if (list && kept && kept.length !== list.length) messages = { ...messages, [thread]: kept };
+		if (stub in parts) {
+			const { [stub]: _released, ...rest } = parts;
+			parts = rest;
+		}
+	}
+	return { messages, parts };
+}
+
+function sameLogBlock(wire: SessionLogEventInput[]): wire is (SessionLogEventInput & { properties: { delta: string } })[] {
+	const first = wire[0]?.properties as Record<string, unknown> | null;
+	if (!first) return false;
+	return wire.every((frame) => {
+		const p = frame.properties as Record<string, unknown> | null;
+		return frame.type === "log.block.delta" && typeof p?.delta === "string" &&
+			p.thread_id === first.thread_id && p.message_id === first.message_id && p.block_id === first.block_id;
+	});
+}
+
+/**
  * One `log.*` frame into `sessionId`'s log. `log.block.delta` shares the v1
  * delta path's duplicate-delivery check (keyed by thread, the runtime session
  * id) and counts as runtime activity, as `message.part.delta` does.
@@ -1257,25 +1330,50 @@ function takeDeltaEventId(sessionID: string, tailKey: string, id: string): boole
 function applySessionLogFrame(sessionId: string, event: SessionLogEventInput): void {
 	const state = useSyncStore.getState();
 	const current = state.sessionLogs[sessionId] ?? EMPTY_SESSION_LOG_STATE;
-	// A coalesced `log.block.delta` (`core/stream/event-attempt.ts`) lists the wire frames it
-	// replaced: each one is applied and deduped by its own id, as if it came alone, and the
-	// run lands in one store update.
-	const wire = event.type === "log.block.delta" ? ((event as { coalesced?: SessionLogEventInput[] }).coalesced ?? [event]) : [event];
-	let next = current;
+	// The stream combines consecutive deltas for one block. Deduplicate their
+	// wire ids in order, then copy the transcript only once for the whole run.
+	const wire = event.type === "log.block.delta" ? (event as { coalesced?: SessionLogEventInput[] }).coalesced : undefined;
 	let delta: { thread_id: string } | undefined;
-	for (const frame of wire) {
-		const applied = applySessionLogEvent(next, frame);
-		if (applied === next) continue;
-		if (frame.type === "log.block.delta") {
-			const p = frame.properties as { thread_id: string; message_id: string; block_id: string };
-			if (frame.id && !takeDeltaEventId(p.thread_id, `${p.message_id}:${p.block_id}:log`, frame.id)) continue;
-			delta = p;
+	let next = current;
+	if (wire && wire.length > 1 && sameLogBlock(wire)) {
+		next = applyLogDelta(current, wire[0]?.properties, (thread, message, block) => {
+			const key = `${message}:${block}:log`;
+			let text: string | undefined;
+			for (const frame of wire) {
+				if (frame.id && !takeDeltaEventId(thread, key, frame.id)) continue;
+				text = (text ?? "") + frame.properties.delta;
+			}
+			delta = { thread_id: thread };
+			return text;
+		});
+	} else {
+		// Single frames and any non-uniform input retain per-frame semantics.
+		for (const frame of wire ?? [event]) {
+			const applied = applySessionLogEvent(next, frame);
+			if (applied === next) continue;
+			if (frame.type === "log.block.delta") {
+				const p = frame.properties as { thread_id: string; message_id: string; block_id: string };
+				if (frame.id && !takeDeltaEventId(p.thread_id, `${p.message_id}:${p.block_id}:log`, frame.id)) continue;
+				delta = p;
+			}
+			next = applied;
 		}
-		next = applied;
 	}
 	if (next === current) return;
-	if (delta) state.noteSessionActivity(delta.thread_id);
-	useSyncStore.setState((s) => ({ sessionLogs: { ...s.sessionLogs, [sessionId]: next } }));
+	useSyncStore.setState((s) => {
+		const activityUpdate = (() => {
+			if (!delta?.thread_id) return null;
+			const now = Date.now();
+			const previous = s.sessionActivityAt[delta.thread_id];
+			if (previous !== undefined && now - previous < ACTIVITY_STAMP_RESOLUTION_MS) return null;
+			return { sessionActivityAt: { ...s.sessionActivityAt, [delta.thread_id]: now } };
+		})();
+		return {
+			sessionLogs: { ...s.sessionLogs, [sessionId]: next },
+			...activityUpdate,
+			...(event.type === "log.message" ? withoutLoggedSends(s, next) : null),
+		};
+	});
 }
 
 /**
@@ -1379,7 +1477,7 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 	upsertMessage: (sessionID, message) =>
 		set((s) => {
 			// The runtime's own record of the message (a stub has no `time`): no longer a fragment.
-			if (message.time) sessionScratch.get(sessionID)?.fragments.delete(message.id);
+			if (message.time && sessionScratch.get(sessionID)?.fragments.delete(message.id)) message = { ...message };
 			const list = s.messages[sessionID] ?? [];
 			const index = indexOfId(list, message.id, (m) => m.id);
 			if (index !== -1) {
@@ -1488,6 +1586,13 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 						next[result.index] = prev;
 						return { parts: { ...s.parts, [messageID]: next } };
 					}
+				}
+				// Clearing a fragment changes what the transcript can render, even when the bytes match.
+				if (!bridgeCleared && !sessionScratch.get(partSessionID)?.fragments.has(part.id) && sameValue(prev, part)) {
+					if (partSessionID && isTextLikePart(part)) {
+						setDeltaOffset(partSessionID, `${messageID}:${part.id}:text`, part.text.length);
+					}
+					return s;
 				}
 			}
 			// The stream's own frame: its next delta continues this text.
@@ -1768,21 +1873,8 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 			if (!list.some((m) => m.id === live)) return s;
 			// The echo keeps its own place: it was inserted by time, and the
 			// bubble it replaces carried no server position to inherit.
-			let next = list.filter((m) => m.id !== live);
-			// A `session.error` stub keyed to the bubble follows it onto the
-			// real id, or its error detaches from the turn — same rule as the
-			// SSE swap above.
-			next = rekeyStubParent(sessionID, next, live, echoID);
-			const newParts = { ...s.parts };
-			const bridge = newParts[live];
-			delete newParts[live];
-			// Bridge the typed text until the server's own part frame lands, so
-			// the bubble never blinks empty across the swap.
-			if (bridge?.length && !newParts[echoID]?.length) {
-				newParts[echoID] = bridge;
-				scratchOf(sessionID).bridgedPartIds.add(echoID);
-			}
-			return { messages: { ...s.messages, [sessionID]: next }, parts: newParts };
+			const next = list.filter((m) => m.id !== live);
+			return retireOptimisticEcho(s, sessionID, live, echoID, next);
 		});
 	},
 
@@ -2203,7 +2295,6 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 			// Optimistic messages go at the end to avoid clock-skew sorting issues;
 			// non-optimistic ones are inserted at their sorted position.
 			const deferredOptimistic: typeof existing = [];
-			const supersededOptimistic: string[] = [];
 			/** optimistic id → the incoming message that superseded it. */
 			const supersededBy = new Map<string, string>();
 			const unmatchedOptimisticUsers: typeof existing = [];
@@ -2225,7 +2316,6 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 							.map((p) => echoByPartId.get(p.id))
 							.find((id): id is string => !!id);
 						if (echoId) {
-							supersededOptimistic.push(m.id);
 							supersededBy.set(m.id, echoId);
 							unclaimedEchoes.delete(echoId);
 						} else {
@@ -2251,7 +2341,6 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 				const alias = sessionScratch.get(sessionID)?.optimisticEchoes.get(m.id);
 				if (alias && unclaimedEchoes.has(alias) && !claimed.has(alias)) {
 					claimed.add(alias);
-					supersededOptimistic.push(m.id);
 					supersededBy.set(m.id, alias);
 				}
 			}
@@ -2272,7 +2361,6 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 						: undefined;
 				if (echo) {
 					next += 1;
-					supersededOptimistic.push(m.id);
 					supersededBy.set(m.id, echo.id);
 				} else {
 					deferredOptimistic.push(m);
@@ -2281,14 +2369,9 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 
 			// Clean up superseded optimistic IDs, remembering which runtime id
 			// each one became.
-			for (const id of supersededOptimistic) {
-				const echoId = supersededBy.get(id);
-				if (echoId) {
-					releaseConfirmedOptimisticId(sessionID, id, echoId);
-					recordOptimisticEcho(sessionID, id, echoId);
-				} else {
-					releaseOptimisticId(sessionID, id);
-				}
+			for (const [id, echoId] of supersededBy) {
+				releaseConfirmedOptimisticId(sessionID, id, echoId);
+				recordOptimisticEcho(sessionID, id, echoId);
 			}
 			// Append surviving optimistic messages at the end
 			for (const m of deferredOptimistic) {
@@ -2366,11 +2449,10 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 			// first-match version could graft one message's text onto another's
 			// bubble; `supersededBy` names the exact echo each optimistic message
 			// lost to.
-			for (const id of supersededOptimistic) {
-				const echoId = supersededBy.get(id);
+			for (const [id, echoId] of supersededBy) {
 				const bridge = newParts[id];
 				delete newParts[id];
-				if (!echoId || !bridge?.length) continue;
+				if (!bridge?.length) continue;
 				const echoEntry = msgs.find((m) => m.info.id === echoId);
 				const serverHasParts = (echoEntry?.parts?.length ?? 0) > 0;
 				if (serverHasParts || newParts[echoId]?.length) continue;
@@ -2387,9 +2469,41 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 			// A re-read of unchanged content keeps the store's objects, so the
 			// rows over them are reused and nothing redraws.
 			const kept = keepUnchanged(s.messages[sessionID], merged, s.parts, newParts);
+			// Only runtime snapshots certify fragments. Disk repaints and parts retained
+			// over a stale snapshot still lack that evidence. Visibility is row data:
+			// replace its part array even when keepUnchanged reused equal content.
+			if (!fromCache && marks?.fragments.size) {
+				for (const { info, parts } of msgs) {
+					if (!info?.id || tombstones?.has(info.id) || isOptimistic(sessionID, info.id)) continue;
+					let revealed = !!info.time && marks.fragments.delete(info.id);
+					for (const part of parts) {
+						if (marks.fragments.has(part.id) && newParts[info.id]?.some((p) => p.id === part.id && sameValue(p, part))) {
+							marks.fragments.delete(part.id);
+							revealed = true;
+						}
+					}
+					if (revealed) newParts[info.id] = [...(newParts[info.id] ?? [])];
+				}
+			}
+			const messagesChanged = kept !== s.messages[sessionID];
+			let partsChanged = false;
+			const prevPartKeys = Object.keys(s.parts);
+			const nextPartKeys = Object.keys(newParts);
+			if (prevPartKeys.length !== nextPartKeys.length) {
+				partsChanged = true;
+			} else {
+				for (let i = 0; i < nextPartKeys.length; i++) {
+					const k = nextPartKeys[i]!;
+					if (newParts[k] !== s.parts[k]) {
+						partsChanged = true;
+						break;
+					}
+				}
+			}
+			if (!messagesChanged && !partsChanged) return s;
 			return {
-				messages: kept === s.messages[sessionID] ? s.messages : { ...s.messages, [sessionID]: kept },
-				parts: newParts,
+				...(messagesChanged ? { messages: { ...s.messages, [sessionID]: kept } } : null),
+				...(partsChanged ? { parts: newParts } : null),
 			};
 		});
 		// Outside the updater: `noteSessionActivity` runs its own set(), and the
@@ -2423,12 +2537,12 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 		});
 	},
 
-	applySessionLogPage: (sessionId, page, beforeSeq) =>
+	applySessionLogPage: (sessionId, page, beforeSeq, options) =>
 		set((s) => {
 			const current = s.sessionLogs[sessionId] ?? EMPTY_SESSION_LOG_STATE;
 			// A page's session record is a patch; the id it was read for is its `session_id`.
-			const next = applySessionLogPage(current, { ...page, session: { session_id: sessionId, ...page.session } }, beforeSeq);
-			return next === current ? s : { sessionLogs: { ...s.sessionLogs, [sessionId]: next } };
+			const next = applySessionLogPage(current, { ...page, session: { session_id: sessionId, ...page.session } }, beforeSeq, options);
+			return next === current ? s : { sessionLogs: { ...s.sessionLogs, [sessionId]: next }, ...withoutLoggedSends(s, next) };
 		}),
 
 	applySessionLogEvent: (sessionId, event) => applySessionLogFrame(sessionId, event),
@@ -2582,25 +2696,22 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 						);
 						const matched =
 							byPartId ?? byAlias ?? (eligible.length === 1 ? eligible[0] : undefined);
-						const optIds = matched ? [matched.id] : [];
-						if (optIds.length > 0) {
+						if (matched) {
 							// Clean up optimistic tracking, remembering the runtime id
 							// each superseded message became.
-							for (const id of optIds) {
-								releaseConfirmedOptimisticId(info.sessionID, id, info.id);
-								recordOptimisticEcho(info.sessionID, id, info.id);
-							}
+							releaseConfirmedOptimisticId(info.sessionID, matched.id, info.id);
+							recordOptimisticEcho(info.sessionID, matched.id, info.id);
 							// Atomic: remove optimistic + insert real in one set()
 							set((s) => {
 								const list = s.messages[info.sessionID] ?? [];
 								// Remove all optimistic user messages
-								const without = list.filter((m) => !optIds.includes(m.id));
+								const without = list.filter((m) => m.id !== matched.id);
 								// Place the real message. Linear on a miss, then by TIME: a
 								// false miss spliced a SECOND copy of a message already in
 								// the transcript, at a binary index that means nothing on a
 								// list the server never ordered by id.
 								const at = indexOfId(without, info.id, (m) => m.id);
-								let next = [...without];
+								const next = [...without];
 								if (at !== -1) {
 									next[at] = info;
 								} else {
@@ -2610,28 +2721,10 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 								// has a `session.error` stub keyed to the optimistic id
 								// being retired here. Re-key it, or its error detaches
 								// from the turn and drifts to the bottom of the thread.
-								for (const id of optIds) {
-									next = rekeyStubParent(info.sessionID, next, id, info.id);
-								}
 								// Bridge optimistic parts to the real message ID so
 								// the user bubble never flickers empty while waiting
 								// for real parts to arrive via message.part.updated.
-								const newParts = { ...s.parts };
-								let bridge: Part[] | undefined;
-								for (const id of optIds) {
-									if (!bridge && newParts[id]?.length) {
-										bridge = newParts[id];
-									}
-									delete newParts[id];
-								}
-								if (bridge && !newParts[info.id]?.length) {
-									newParts[info.id] = bridge;
-									scratchOf(info.sessionID).bridgedPartIds.add(info.id);
-								}
-								return {
-									messages: { ...s.messages, [info.sessionID]: next },
-									parts: newParts,
-								};
+								return retireOptimisticEcho(s, info.sessionID, matched.id, info.id, next);
 							});
 							return;
 						}

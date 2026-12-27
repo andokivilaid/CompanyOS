@@ -111,7 +111,7 @@ export function SessionSpawnTool({ call, forceOpen }: ToolProps) {
           )}
         </button>
         {childHref && (
-          <Button asChild variant="ghost" size="xs" className="h-6 shrink-0 gap-1 px-1.5 text-xs">
+          <Button asChild variant="ghost" className="h-6 shrink-0 gap-1 px-1.5 text-xs">
             {/* An anchor, not a button: the child session href is known at render
                 time, so Next prefetches it and the click never runs a cold RSC
                 fetch that could degrade into a full page load. */}

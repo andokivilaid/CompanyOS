@@ -49,20 +49,15 @@ export const heroEyebrow = {
 export const cta = {
   title: 'Own your company’s AI.',
   subtitle: 'Start today, in our cloud or yours.',
-  ctaPrimary: 'Start for free',
+  ctaPrimary: 'Sign up',
   ctaSecondary: 'Talk to sales',
-  trust: 'Open source · SOC 2 Type I · SAML SSO and SCIM · Any model, your keys',
+  trust: 'Open source · SOC 2 Type II verified · SOC 2 Type I · SAML SSO and SCIM · Any model, your keys',
 } as const;
 
 /**
  * Trust / security block.
  *
- * ACCURACY GATE: SOC 2 Type I is held — its badge renders bare (no state), like
- * GDPR, which is a compliance posture the company holds. SOC 2 Type II is NOT
- * held and carries an explicit "In progress" state. Never write "compliant",
- * "certified", or "we are SOC 2" here — the `kortix-brand` skill forbids claiming a
- * certification we do not hold. Adding a badge without holding it, or clearing
- * a SOC 2 `state` before the report lands, is a copy bug.
+ * SOC 2 Type II verified. GDPR is a posture, not a certification.
  */
 export const trust = {
   eyebrow: 'Security & trust',
@@ -83,12 +78,6 @@ export const trust = {
   sub: 'Every session runs on its own isolated machine, with credentials it never sees, and lands nothing without a person approving it.',
   ctaLabel: 'How Kortix is secured',
   ctaHref: '/enterprise',
-  /** Exactly three. No HIPAA, no ISO — we do not hold them. */
-  badges: [
-    { id: 'soc2-type-1', line1: 'SOC 2', line2: 'TYPE I', state: '' },
-    { id: 'soc2-type-2', line1: 'SOC 2', line2: 'TYPE II', state: 'In progress' },
-    { id: 'gdpr', line1: 'GDPR', line2: '', state: '' },
-  ],
   columns: [
     {
       id: 'approve',
@@ -287,7 +276,7 @@ export const useCases = {
       role: 'Marketing',
       tag: 'Marketing',
       headline: 'An SEO and GEO program that runs itself.',
-      body: 'It tracks the queries you care about in search and in AI answers, finds the pages losing ground and rewrites them against the brief. Then it measures what moved, learns from it, and runs the loop again every week.',
+      body: 'It tracks the queries you care about in search and in AI answers, finds the pages losing ground and rewrites them against the brief. Then it measures what moved, learns from it, and runs again every week.',
       artifact: {
         kind: 'sheet',
         file: 'marketing/seo-weekly.xlsx',

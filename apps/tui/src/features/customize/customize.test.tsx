@@ -815,7 +815,7 @@ describe('<ConnectorsTabView/>', () => {
     {
       slug: 'gmail',
       name: 'Gmail',
-      provider: 'pipedream',
+      provider: 'mcp',
       setup: 'Needs setup',
       toolCount: 17,
       sensitive: true,
@@ -842,7 +842,7 @@ describe('<ConnectorsTabView/>', () => {
     const frame = captureCharFrame();
     expect(frame).toContain('✓ Slack · 42 tools · composio');
     expect(frame).toContain('Connected');
-    expect(frame).toContain('○ Gmail · 17 tools · pipedream');
+    expect(frame).toContain('○ Gmail · 17 tools · mcp');
     expect(frame).toContain('Needs setup');
     renderer.destroy();
   });

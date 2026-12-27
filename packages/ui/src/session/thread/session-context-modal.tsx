@@ -36,6 +36,8 @@ import { getSessionContextMetrics, sessionStartedAt } from './session-context-me
 import type { ServedModelNotice } from '../turn/served-model';
 import { SubSessionSection } from './session-context-sub-sessions';
 import { SpawnedSessionSection } from './session-context-spawned-sessions';
+import { detectSkillEnvelope } from './detect-command';
+import { isRecord } from '@kortix/shared/guards';
 
 // ============================================================================
 // Context breakdown estimation
@@ -97,14 +99,8 @@ function toolCallChars(call: ToolCallBlock): number {
   return chars;
 }
 
-/** Pure context-breakdown estimation — exported for characterization tests. */
-export function estimateBreakdown(
-  messages: SessionLogMessage[],
-  input: number,
-  systemPrompt?: string,
-): BreakdownSegment[] {
-  if (!input) return [];
-
+/** What each role put in context, in estimated tokens, before any scaling to the reported input. */
+function rawTokens(messages: SessionLogMessage[], systemPrompt?: string) {
   const counts = messages.reduce(
     (acc, msg) => {
       if (msg.role === 'user') {
@@ -127,12 +123,23 @@ export function estimateBreakdown(
     { system: systemPrompt?.length ?? 0, user: 0, assistant: 0, tool: 0 },
   );
 
-  const tokens = {
+  return {
     system: estimateTokens(counts.system),
     user: estimateTokens(counts.user),
     assistant: estimateTokens(counts.assistant),
     tool: estimateTokens(counts.tool),
   };
+}
+
+/** Pure context-breakdown estimation — exported for characterization tests. */
+export function estimateBreakdown(
+  messages: SessionLogMessage[],
+  input: number,
+  systemPrompt?: string,
+): BreakdownSegment[] {
+  if (!input) return [];
+
+  const tokens = rawTokens(messages, systemPrompt);
   const estimated = tokens.system + tokens.user + tokens.assistant + tokens.tool;
 
   const buildSegments = (t: Record<string, number>, inp: number) => {
@@ -156,6 +163,63 @@ export function estimateBreakdown(
   };
   const total = scaled.system + scaled.user + scaled.assistant + scaled.tool;
   return buildSegments({ ...scaled, other: Math.max(0, input - total) }, input);
+}
+
+/** The first non-empty string among `keys` of a tool call's input object. */
+function inputString(input: unknown, keys: readonly string[]): string | undefined {
+  if (!isRecord(input)) return undefined;
+  for (const key of keys) {
+    const value = input[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+/** `<dir>/SKILL.md` names the skill `<dir>`. */
+const SKILL_FILE = /(?:^|[/\\])([^/\\]+)[/\\]SKILL\.md$/;
+
+/**
+ * The skill a block loaded into context: a `skill` tool call (OpenCode), a read
+ * of a `SKILL.md` (pi loads a skill as a file) or pi's `/skill` user message.
+ * A skill loaded another way (a shell `cat`, a sub-agent) is not attributed.
+ */
+function skillOf(role: SessionLogMessage['role'], b: SessionLogBlock): string | undefined {
+  if (b.type === 'text') return role === 'user' ? detectSkillEnvelope(b.text)?.name : undefined;
+  // A call that failed loaded nothing.
+  if (b.type !== 'tool_call' || b.status === 'error') return undefined;
+  if (b.name === 'skill') return inputString(b.input, ['name']);
+  if (b.kind !== 'read') return undefined;
+  return SKILL_FILE.exec(inputString(b.input, ['filePath', 'file_path', 'path']) ?? '')?.[1];
+}
+
+/**
+ * The skills a session loaded and what each one put in context, largest first.
+ * With the reported `input`, tokens scale down like the breakdown's rows, so a
+ * skill never shows more of the context than its row holds.
+ */
+export function estimateSkills(
+  messages: SessionLogMessage[],
+  input?: number,
+): { name: string; tokens: number; uses: number; percent?: number }[] {
+  const chars = new Map<string, { chars: number; uses: number }>();
+  for (const msg of messages) {
+    for (const b of msg.blocks) {
+      const name = skillOf(msg.role, b);
+      if (!name) continue;
+      const size = b.type === 'tool_call' ? toolCallChars(b) : b.type === 'text' ? textChars(b) : 0;
+      const prev = chars.get(name) ?? { chars: 0, uses: 0 };
+      chars.set(name, { chars: prev.chars + size, uses: prev.uses + 1 });
+    }
+  }
+  const raw = rawTokens(messages);
+  const estimated = raw.system + raw.user + raw.assistant + raw.tool;
+  const scale = input && estimated > input ? input / estimated : 1;
+  return [...chars]
+    .map(([name, s]) => {
+      const tokens = Math.floor(estimateTokens(s.chars) * scale);
+      return { name, tokens, uses: s.uses, percent: input ? Math.round((tokens / input) * 1000) / 10 : undefined };
+    })
+    .sort((a, b) => b.tokens - a.tokens);
 }
 
 // ============================================================================
@@ -296,6 +360,7 @@ function SessionContextModalBody({
   const counts = metrics.messages;
 
   const breakdown = useMemo(() => (ctx?.input ? estimateBreakdown(log, ctx.input) : []), [ctx, log]);
+  const skills = useMemo(() => estimateSkills(log, ctx?.input), [ctx, log]);
 
   const usageFraction = ctx?.limit ? Math.min(1, ctx.total / ctx.limit) : null;
 
@@ -420,7 +485,7 @@ function SessionContextModalBody({
                   <li key={segment.key} className="flex items-center gap-2 text-xs">
                     <span
                       className={cn(
-                        'size-2 shrink-0 rounded-sm',
+                        'size-2 shrink-0 rounded-md',
                         BREAKDOWN_SEGMENT_CLASS[segment.key],
                       )}
                     />
@@ -434,11 +499,32 @@ function SessionContextModalBody({
                 ))}
               </ul>
             )}
+            {/* The skills behind those tokens: what each SKILL.md the agent
+                loaded put in context, estimated the same way as the rows above. */}
+            {skills.length > 0 && (
+              <div className="space-y-2 border-t pt-3">
+                <span className="text-foreground text-xs font-medium">{t.raw('skillsUsedLabel')}</span>
+                <ul className="space-y-2">
+                  {skills.map((skill) => (
+                    <li key={skill.name} className="flex items-center gap-2 text-xs">
+                      <span className="text-foreground min-w-0 truncate">{skill.name}</span>
+                      {skill.uses > 1 && (
+                        <span className="text-muted-foreground shrink-0 tabular-nums">×{skill.uses}</span>
+                      )}
+                      <span className="text-muted-foreground ml-auto shrink-0 tabular-nums">
+                        {fmt.number(skill.tokens)}
+                        {skill.percent === undefined ? '' : ` · ${skill.percent}%`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </section>
 
           <section className="space-y-3">
             <span className="text-foreground text-sm font-medium">{t.raw('detailsLabel')}</span>
-            <dl className="divide-border/60 divide-y">
+            <dl className="divide-border divide-y">
               {[
                 { label: t.raw('detailInput'), value: fmt.number(ctx?.input) },
                 { label: t.raw('detailOutput'), value: fmt.number(ctx?.output) },

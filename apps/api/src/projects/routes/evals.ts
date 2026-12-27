@@ -49,13 +49,17 @@ import { workspaceIdParam } from '../../shared/route-params';
 import { isUuid } from '../../shared/validate';
 import type { AppEnv } from '../../types';
 import { EvalConfigError } from '../evals/config';
-import { serializeJob, serializeTrial } from '../evals/serialize';
+import { jobAsSeen, jobsSeen, trialAsSeen, trialsAsSeen, type CallerScope, type HidesPath } from '../evals/caller-view';
 import * as evals from '../evals/service';
 import { readEvalFile, trialFolder } from '../evals/storage';
 import { countJobs, getJob, listJobs, listTrials, type EvalJobFilters } from '../evals/store';
 import { listEvalDatasets } from '../evals/task-source';
 import { assertProjectCapability, loadProjectForUser, projectCapabilityAllowed } from '../lib/access';
 import { projectsApp } from '../lib/app';
+import { assertMayRunAgent } from '../lib/agent-access';
+import { resolveFeatureFlag } from '../../feature-flags/registry';
+import { projectReadView } from '../lib/project-read-view';
+import { hiddenResourcesForRequest, resourceDenierAtRef, resourceDeniersAtRefs } from '../lib/project-resources';
 
 type EvalContextC = Context<AppEnv>;
 const projectParams = z.object({ workspaceId: z.string() });
@@ -87,6 +91,57 @@ async function scopeOf(c: EvalContextC, need: 'read' | 'repo' | 'run' | 'admin' 
     await assertProjectCapability(c, loaded.userId, loaded.row.accountId, loaded.row.projectId, action);
   }
   return loaded;
+}
+
+/** May the caller open `ref` (`refsVisible`)? A branch of a session they may not open reads as a missing ref. */
+const refVisibleTo = (c: EvalContextC, loaded: Loaded) => async (ref: string) => (await projectReadView(c, loaded)).refsVisible(ref);
+
+/** The versions one page of jobs is judged at: a page of the web. A job past them shows no config of its suite (`config_withheld`). */
+const JOB_VERSIONS_MAX = 100;
+
+/**
+ * What the caller may run and read. `mayRun`: the session create's own gates
+ * for a named agent (it may be run, and the role reads agents), asked for
+ * each agent a job runs. `hides`: the scope of the repository file
+ * routes, as a caller who reads files by role meets it. One who does not
+ * reads by their level alone (`ReadScope.file`; `unlists`: `ReadScope.entry`), as in the Files tree: a
+ * trial's session holds the files of its task. With `path_access` off no
+ * level decides, and such a caller starts a job on any task.
+ */
+function callerScope(c: EvalContextC, loaded: Loaded): CallerScope {
+  const { projectId, accountId } = loaded.row;
+  const ctx = { actor: loaded.actor, projectId, row: loaded.row };
+  const test = async (commit: string, level: 'file' | 'entry'): Promise<HidesPath> => {
+    if (await canReadRepo(c, loaded)) {
+      const denier = await resourceDenierAtRef(ctx, commit);
+      return (path) => denier?.containsDenied(path) ?? false;
+    }
+    const hidden = await hiddenResourcesForRequest({ ...ctx, fileRead: false });
+    return (path) => hidden?.[level](path) ?? false;
+  };
+  return {
+    mayRun: async (name) => {
+      await assertMayRunAgent(c, accountId, projectId, name, PROJECT_ACTIONS.PROJECT_SESSION_START);
+      await assertProjectCapability(c, loaded.userId, accountId, projectId, PROJECT_ACTIONS.PROJECT_AGENT_READ, { type: 'agent', id: name });
+    },
+    hides: (commit) => test(commit, 'file'),
+    unlists: (commit) => test(commit, 'entry'),
+    readAt: async (commits) => {
+      if (await canReadRepo(c, loaded)) {
+        const denierAt = await resourceDeniersAtRefs(ctx, commits, JOB_VERSIONS_MAX);
+        return (commit) => {
+          const denier = denierAt(commit);
+          const denied: HidesPath = (path) => denier?.containsDenied(path) ?? false;
+          return { hides: denied, unlists: denied, whole: denier === null };
+        };
+      }
+      const hidden = await hiddenResourcesForRequest({ ...ctx, fileRead: false });
+      // With `path_access` off no level decides, and such a caller reads every job whole, as before.
+      const whole = hidden === null || !resolveFeatureFlag(loaded.row.metadata, 'path_access');
+      const levels = { hides: (path: string) => hidden?.file(path) ?? false, unlists: (path: string) => hidden?.entry(path) ?? false, whole };
+      return () => levels;
+    },
+  };
 }
 
 const canReadRepo = (c: EvalContextC, loaded: Loaded) =>
@@ -158,6 +213,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals',
+      operationId: 'evals.suites.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'List the eval suites of a project',
       description: 'The suites of `evals:` in kortix.yaml at `ref` (default: the default branch), each resolved to its job config, with its latest job. A suite that does not resolve carries `error`. Flag `evals`.',
@@ -169,7 +227,8 @@ export function registerEvalRoutes(): void {
       const loaded = await scopeOf(c);
       if (loaded instanceof Response) return loaded;
       try {
-        return c.json({ suites: await evals.listSuites(loaded.row, c.req.query('ref')) }, 200);
+        await evals.refuseHiddenRef(loaded.row, c.req.query('ref'), refVisibleTo(c, loaded));
+        return c.json({ suites: await evals.listSuites(loaded.row, callerScope(c, loaded), c.req.query('ref')) }, 200);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -180,6 +239,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/tasks',
+      operationId: 'evals.tasks.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_FILE_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'List the tasks of a suite, a path or a dataset',
       description: 'The Harbor-format tasks a suite selects (`suite`), the tasks under a repository path (`path`), or the tasks of a dataset by name (`dataset`, `version`: built-in `kortix/…` or the Harbor registry), parsed at `ref`, with the dataset README. A task Kortix cannot run carries `unsupported`. Flag `evals`.',
@@ -195,7 +257,8 @@ export function registerEvalRoutes(): void {
       const dataset = c.req.query('dataset');
       if (!suite && !path && !dataset) return c.json({ error: 'eval_invalid' as const, message: 'Pass `suite`, `path` or `dataset`.' }, 422);
       try {
-        return c.json(await evals.listTasks(loaded.row, { suite, path, dataset, version: c.req.query('version'), ref: c.req.query('ref') }), 200);
+        await evals.refuseHiddenRef(loaded.row, c.req.query('ref'), refVisibleTo(c, loaded));
+        return c.json(await evals.listTasks(loaded.row, callerScope(c, loaded), { suite, path, dataset, version: c.req.query('version'), ref: c.req.query('ref') }), 200);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -206,6 +269,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/datasets',
+      operationId: 'evals.datasets.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'List the datasets a job can name',
       description:
@@ -227,6 +293,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/tasks/{taskId}',
+      operationId: 'evals.tasks.get',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_FILE_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Get one task',
       description: 'A task by its `task_id` (as a task list or a trial returns it): the parsed task, its README, task.toml and every file of its folder with its size. Needs `project.file.read`. Flag `evals`.',
@@ -238,7 +307,7 @@ export function registerEvalRoutes(): void {
       const loaded = await scopeOf(c, 'repo');
       if (loaded instanceof Response) return loaded;
       try {
-        return c.json(await evals.taskDetail(loaded.row, c.req.param('taskId') ?? ''), 200);
+        return c.json(await evals.taskDetail(loaded.row, callerScope(c, loaded), c.req.param('taskId') ?? ''), 200);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -249,6 +318,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/tasks/{taskId}/file',
+      operationId: 'evals.tasks.files.get',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_FILE_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Read one file of a task',
       description: 'The text of a file the task detail lists, by its `path`, as `text/plain` (the first 1 MB). Needs `project.file.read`. Flag `evals`.',
@@ -260,7 +332,7 @@ export function registerEvalRoutes(): void {
       const loaded = await scopeOf(c, 'repo');
       if (loaded instanceof Response) return loaded;
       try {
-        return textFile(await evals.taskFile(loaded.row, c.req.param('taskId') ?? '', c.req.query('path') ?? ''), 300);
+        return textFile(await evals.taskFile(loaded.row, callerScope(c, loaded), c.req.param('taskId') ?? '', c.req.query('path') ?? ''), 300);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -271,6 +343,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/tasks/{taskId}/results',
+      operationId: 'evals.tasks.results.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_FILE_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Results of one task across jobs',
       description:
@@ -284,7 +359,7 @@ export function registerEvalRoutes(): void {
       const loaded = await scopeOf(c, 'repo');
       if (loaded instanceof Response) return loaded;
       try {
-        return c.json(await evals.taskResults(loaded.row, c.req.param('taskId') ?? ''), 200);
+        return c.json(await evals.taskResults(loaded.row, callerScope(c, loaded), c.req.param('taskId') ?? ''), 200);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -295,6 +370,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/compare',
+      operationId: 'evals.jobs.compare',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Compare eval jobs task by task',
       description:
@@ -311,7 +389,7 @@ export function registerEvalRoutes(): void {
       if (by !== undefined && by !== 'task' && by !== 'task_agent_model') return invalid(c, '`by` is `task` or `task_agent_model`.');
       const ids = (c.req.query('jobs') ?? '').split(',').map((id) => id.trim()).filter(Boolean);
       try {
-        return c.json(await evals.compareJobs(loaded.row, ids, by), 200);
+        return c.json(await evals.compareJobs(loaded.row, callerScope(c, loaded), ids, by), 200);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -322,6 +400,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/jobs',
+      operationId: 'evals.jobs.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'List eval jobs',
       description:
@@ -369,7 +450,7 @@ export function registerEvalRoutes(): void {
       const [rows, total] = await Promise.all([listJobs(loaded.row.projectId, { ...filters, limit: limit + 1, after }), countJobs(loaded.row.projectId, filters)]);
       const page = rows.slice(0, limit);
       const next = rows.length > limit ? Buffer.from(page[page.length - 1]!.jobId).toString('base64url') : null;
-      return c.json({ jobs: page.map(serializeJob), next_cursor: next, total }, 200);
+      return c.json({ jobs: await jobsSeen(loaded.row, callerScope(c, loaded), page), next_cursor: next, total }, 200);
     }),
   );
 
@@ -377,12 +458,15 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/evals/jobs',
+      operationId: 'evals.jobs.create',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_START,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Start an eval job',
       description:
         'Plans tasks × agents × attempts at `ref` and queues one trial for each. `suite` names a suite of `evals:`; `config` overrides its fields, or is the whole job config when no suite is named. ' +
         'Each trial runs in its own session and sandbox, as the caller: the agent gets the task\'s instruction, then `tests/test.sh` runs and writes the reward. ' +
-        '`dry_run: true` answers `200` with what would run and creates nothing. `warnings` names what the config reader ignored. An `Idempotency-Key` replay answers `200` with the first job. Needs `project.session.start`. Flag `evals`.',
+        '`dry_run: true` answers `200` with what would run and creates nothing. `warnings` names what the config reader ignored. An `Idempotency-Key` replay answers `200` with the first job. Needs `project.session.start`, and the caller must be allowed to run every agent of the job, its oracle included: else 403. Flag `evals`.',
       ...auth,
       request: { params: projectParams, body: { content: { 'application/json': { schema: lenientBody(CreateEvalJobRequestSchema.shape) } } } },
       responses: {
@@ -400,12 +484,13 @@ export function registerEvalRoutes(): void {
       if (body instanceof Response) return body;
       if (!body.suite && !body.config) return invalid(c, 'Pass `suite`, `config`, or both.');
       try {
-        if (body.dry_run) return c.json(await evals.planJob(loaded.row, body), 200);
+        await evals.refuseHiddenRef(loaded.row, body.ref, refVisibleTo(c, loaded));
+        if (body.dry_run) return c.json(await evals.planJob(loaded.row, callerScope(c, loaded), body), 200);
         if (!driveStorageAvailable()) return c.json({ error: 'eval_unavailable' as const, message: 'Evals keep their results in Files, and this deployment has no Files storage.' }, 503);
         const key = idempotencyKeyOf(c);
         if (key instanceof Response) return key;
-        const created = await evals.createJob(loaded.row, await requesterOf(c, loaded, key), body);
-        return c.json({ job: serializeJob(created.job), warnings: created.warnings }, created.replayed ? 200 : 201);
+        const created = await evals.createJob(loaded.row, callerScope(c, loaded), await requesterOf(c, loaded, key), body);
+        return c.json({ job: await jobAsSeen(loaded.row, callerScope(c, loaded), created.job), warnings: created.warnings }, created.replayed ? 200 : 201);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -416,9 +501,12 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/jobs/{jobId}',
+      operationId: 'evals.jobs.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Get an eval job',
-      description: 'The job with its config and its stats: counts per trial status, and per agent and model the metrics over the valid rewards. Flag `evals`.',
+      description: 'The job with its config and its stats: counts per trial status, and per agent and model the metrics over the valid rewards. `config_withheld` is true when the config leaves out what is in a file that is not shared with the caller. Flag `evals`.',
       ...auth,
       request: { params: jobParams },
       responses: { 200: json(EvalJobResponseSchema, 'The job'), ...errors(400), ...EVAL_ERRORS },
@@ -427,7 +515,7 @@ export function registerEvalRoutes(): void {
       const loaded = await scopeOf(c);
       if (loaded instanceof Response) return loaded;
       const job = await jobOf(c, loaded);
-      return job ? c.json({ job: serializeJob(job) }, 200) : notFound(c);
+      return job ? c.json({ job: await jobAsSeen(loaded.row, callerScope(c, loaded), job) }, 200) : notFound(c);
     }),
   );
 
@@ -435,9 +523,12 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/jobs/{jobId}/trials',
+      operationId: 'evals.jobs.trials.list',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'List the trials of an eval job',
-      description: 'Every trial of the job, by task, agent and attempt. A retry of an attempt is its own trial with `retry` above 0. Flag `evals`.',
+      description: 'Every trial of the job, by task, agent and attempt. A retry of an attempt is its own trial with `retry` above 0. A task in a folder hidden from the caller is left out. Flag `evals`.',
       ...auth,
       request: { params: jobParams },
       responses: { 200: json(EvalTrialListResponseSchema, 'The trials'), ...errors(400), ...EVAL_ERRORS },
@@ -447,7 +538,7 @@ export function registerEvalRoutes(): void {
       if (loaded instanceof Response) return loaded;
       const job = await jobOf(c, loaded);
       if (!job) return notFound(c);
-      return c.json({ trials: (await listTrials(job.jobId)).map((trial) => serializeTrial(job, trial)) }, 200);
+      return c.json({ trials: await trialsAsSeen(loaded.row, callerScope(c, loaded), job, await listTrials(job.jobId)) }, 200);
     }),
   );
 
@@ -455,9 +546,12 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/jobs/{jobId}/trials/{trialId}',
+      operationId: 'evals.jobs.trials.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Get one trial',
-      description: 'The trial, the instruction its agent got (null without `project.file.read`: it is repository content), and the files of its folder (`result.json`, `verifier/test-stdout.txt`, …). Flag `evals`.',
+      description: 'The trial, the instruction its agent got (null without `project.file.read`: it is repository content), and the files of its folder (`result.json`, `verifier/test-stdout.txt`, …). With `path_access` on, both need the task\u2019s folder shared with the caller, and a trial of a hidden task answers 404. Flag `evals`.',
       ...auth,
       request: { params: trialParams },
       responses: { 200: json(EvalTrialDetailResponseSchema, 'The trial'), ...errors(400), ...EVAL_ERRORS },
@@ -466,7 +560,7 @@ export function registerEvalRoutes(): void {
       const loaded = await scopeOf(c);
       if (loaded instanceof Response) return loaded;
       try {
-        return c.json(await evals.trialDetail(loaded.row, c.req.param('jobId') ?? '', c.req.param('trialId') ?? '', await canReadRepo(c, loaded)), 200);
+        return c.json(await evals.trialDetail(loaded.row, callerScope(c, loaded), c.req.param('jobId') ?? '', c.req.param('trialId') ?? '', await canReadRepo(c, loaded)), 200);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -477,6 +571,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/evals/jobs/{jobId}/trials/{trialId}/file',
+      operationId: 'evals.jobs.trials.files.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Read one file of a trial folder',
       description: 'A file the trial detail lists, by its `path`, as `text/plain` exactly as written (the first 1 MB): a `reward.json` that does not parse reads back as it is. Flag `evals`.',
@@ -487,7 +584,7 @@ export function registerEvalRoutes(): void {
     handler(async (c) => {
       const loaded = await scopeOf(c);
       if (loaded instanceof Response) return loaded;
-      const found = await evals.trialOf(loaded.row, c.req.param('jobId') ?? '', c.req.param('trialId') ?? '');
+      const found = await evals.trialOf(loaded.row, callerScope(c, loaded), c.req.param('jobId') ?? '', c.req.param('trialId') ?? '');
       const path = c.req.query('path') ?? '';
       if (!found || !path || path.startsWith('/') || path.split('/').includes('..')) return notFound(c);
       const file = await readEvalFile(found.job.driveId, `${trialFolder(found.job.folder, found.trial.trialName)}/${path}`);
@@ -501,6 +598,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/evals/jobs/{jobId}/cancel',
+      operationId: 'evals.jobs.cancel',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_START,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Cancel an eval job',
       description: 'No queued trial starts, and every running trial ends `cancelled` with its sandbox stopped. A job that ended stays as it is. Needs `project.session.start`. Flag `evals`.',
@@ -512,7 +612,7 @@ export function registerEvalRoutes(): void {
       const loaded = await scopeOf(c, 'run');
       if (loaded instanceof Response) return loaded;
       try {
-        return c.json({ job: serializeJob(await evals.cancelJob(loaded.row, c.req.param('jobId') ?? '')) }, 200);
+        return c.json({ job: await jobAsSeen(loaded.row, callerScope(c, loaded), await evals.cancelJob(loaded.row, c.req.param('jobId') ?? '')) }, 200);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -523,6 +623,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/evals/jobs/{jobId}/rerun',
+      operationId: 'evals.jobs.rerun',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_START,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Run trials of a job again',
       description:
@@ -541,8 +644,8 @@ export function registerEvalRoutes(): void {
       const key = idempotencyKeyOf(c);
       if (key instanceof Response) return key;
       try {
-        const rerun = await evals.rerunJob(loaded.row, await requesterOf(c, loaded, key), c.req.param('jobId') ?? '', body);
-        return c.json({ job: serializeJob(rerun.job) }, rerun.replayed ? 200 : 201);
+        const rerun = await evals.rerunJob(loaded.row, callerScope(c, loaded), await requesterOf(c, loaded, key), c.req.param('jobId') ?? '', body);
+        return c.json({ job: await jobAsSeen(loaded.row, callerScope(c, loaded), rerun.job) }, rerun.replayed ? 200 : 201);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -553,6 +656,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/evals/jobs/{jobId}/trials/{trialId}/retry',
+      operationId: 'evals.jobs.trials.retry',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_START,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Run one trial again inside its job',
       description:
@@ -569,9 +675,9 @@ export function registerEvalRoutes(): void {
       if (key instanceof Response) return key;
       try {
         const jobId = c.req.param('jobId') ?? '';
-        const retried = await evals.retryTrial(loaded.row, jobId, c.req.param('trialId') ?? '', key);
+        const retried = await evals.retryTrial(loaded.row, callerScope(c, loaded), jobId, c.req.param('trialId') ?? '', key);
         const job = await getJob(loaded.row.projectId, jobId);
-        return c.json({ trial: serializeTrial(job!, retried.trial) }, retried.replayed ? 200 : 201);
+        return c.json({ trial: await trialAsSeen(loaded.row, callerScope(c, loaded), job!, retried.trial) }, retried.replayed ? 200 : 201);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -582,6 +688,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/evals/jobs/{jobId}/trials/{trialId}/cancel',
+      operationId: 'evals.jobs.trials.cancel',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_START,
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Cancel one trial',
       description: 'A queued or running trial ends `cancelled` and its sandbox stops; the rest of the job runs on. A trial that ended stays as it is. Needs `project.session.start`. Flag `evals`.',
@@ -594,9 +703,9 @@ export function registerEvalRoutes(): void {
       if (loaded instanceof Response) return loaded;
       try {
         const jobId = c.req.param('jobId') ?? '';
-        const trial = await evals.cancelOneTrial(loaded.row, jobId, c.req.param('trialId') ?? '');
+        const trial = await evals.cancelOneTrial(loaded.row, callerScope(c, loaded), jobId, c.req.param('trialId') ?? '');
         const job = await getJob(loaded.row.projectId, jobId);
-        return c.json({ trial: serializeTrial(job!, trial) }, 200);
+        return c.json({ trial: await trialAsSeen(loaded.row, callerScope(c, loaded), job!, trial) }, 200);
       } catch (error) {
         return errorResponse(c, error);
       }
@@ -607,6 +716,9 @@ export function registerEvalRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/evals/jobs/{jobId}',
+      operationId: 'evals.jobs.delete',
+      'x-kortix-action': 'project.write',
+      'x-kortix-exposure': 'agent',
       tags: ['evals'],
       summary: 'Delete an eval job',
       description: 'Deletes an ended job: its trials and its folder in Files. The sessions its trials ran in stay. A running job answers `409 eval_conflict`: cancel it first. Needs project write access. Flag `evals`.',

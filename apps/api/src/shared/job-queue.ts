@@ -27,6 +27,17 @@ import { trackDetached } from './drain';
 import { logger } from '../lib/logger';
 
 export type Job = typeof jobQueue.$inferSelect;
+/**
+ * Thrown by a handler whose job cannot run yet through no fault of its own (it
+ * waits for a place): the job goes back for `delayMs`, and this run counts as
+ * no attempt.
+ */
+export class JobDeferred extends Error {
+  constructor(readonly delayMs: number) {
+    super('the job waits for its turn');
+  }
+}
+
 export type JobHandler = (job: Job) => Promise<void>;
 
 type Handler = { run: JobHandler; visibilityMs: number; batch?: number; running: number };
@@ -36,6 +47,21 @@ const handlers = new Map<string, Handler>();
 // This replica's running jobs, and the queue the next claim visits first.
 let running = 0;
 let first = 0;
+
+/** Jobs one replica runs at once, across its queues (`replica/job-queue.ts` passes it to `runJobBatch`). */
+export const REPLICA_JOB_SLOTS = 4;
+// replica-local: a draining replica claims no new work through `runQueueNow` (`stopImmediateClaims`).
+let immediateClaimsStopped = false;
+
+/** The replica drains for shutdown: `runQueueNow`, and the drain after a settled job, claim nothing more. */
+export function stopImmediateClaims(): void {
+  immediateClaimsStopped = true;
+}
+
+/** The inverse of {@link stopImmediateClaims} (tests, a restart in one process). */
+export function resumeImmediateClaims(): void {
+  immediateClaimsStopped = false;
+}
 
 /**
  * Register the handler of one queue. `visibilityMs` must exceed the handler's
@@ -52,14 +78,14 @@ export interface JobOrder {
   seq: number;
 }
 
-/** Insert a job unless `(queue, key)` exists. True when this call inserted it. */
+/** Insert a job unless `(queue, key)` exists. True when this call inserted it. `executor`: a transaction, so the job commits with the state change that produced it. */
 export async function enqueueJob(
   queue: string,
   key: string,
   payload: Record<string, unknown> = {},
-  opts: { runAt?: Date; maxAttempts?: number; order?: JobOrder } = {},
+  opts: { runAt?: Date; maxAttempts?: number; order?: JobOrder; executor?: Pick<typeof db, 'insert'> } = {},
 ): Promise<boolean> {
-  const inserted = await db
+  const inserted = await (opts.executor ?? db)
     .insert(jobQueue)
     .values({
       queue,
@@ -169,6 +195,14 @@ export async function failJob(job: Job, error: unknown): Promise<void> {
   if (last) logger.error('[job-queue] job dead after max attempts', { queue: job.queue, key: job.jobKey, error: message });
 }
 
+/** Put a claimed job back for `delayMs`: the claim counts as no attempt. */
+async function deferJob(job: Job, delayMs: number): Promise<void> {
+  await db
+    .update(jobQueue)
+    .set({ attempts: job.attempts - 1, runAt: sql`now() + make_interval(secs => ${delayMs / 1000})`, lockedUntil: null, updatedAt: sql`now()` })
+    .where(ownClaim(job));
+}
+
 /** Delete done and dead jobs older than `days`. Bounds the table. */
 export async function pruneFinishedJobs(days = 7): Promise<void> {
   await db.execute(
@@ -216,6 +250,41 @@ export async function runJobBatch(
   return started.length;
 }
 
+/**
+ * Claim and start this queue's due jobs on this replica now, instead of after
+ * the loop's idle wait: a person waits on the job (an agent chat message).
+ * The same claim as the loop, so a job runs once whichever claims it first.
+ * Up to the queue's `batch` run at once, and never the replica's last slot
+ * ({@link REPLICA_JOB_SLOTS}). Each job that settles claims the next due one:
+ * a job no call could claim (no free slot) still runs on a replica whose loop
+ * is off. After {@link stopImmediateClaims} it claims nothing. Returns how
+ * many jobs started. Never throws.
+ */
+export async function runQueueNow(queue: string, limit = 1): Promise<number> {
+  const handler = handlers.get(queue);
+  if (!handler || immediateClaimsStopped) return 0;
+  // Its own batch, and never the replica's last slot: one stays for the other queues (as `runJobBatch`).
+  const free = Math.min(limit, (handler.batch ?? limit) - handler.running, REPLICA_JOB_SLOTS - 1 - running);
+  if (free < 1) return 0;
+  const jobs = await claimJobs([queue], free, handler.visibilityMs).catch((error: unknown) => {
+    logger.warn('[job-queue] immediate claim failed; the loop claims it', { queue, error: String(error) });
+    return [] as Job[];
+  });
+  for (const job of jobs) {
+    handler.running += 1;
+    running += 1;
+    trackDetached(
+      runJob(handler, job).finally(() => {
+        handler.running -= 1;
+        running -= 1;
+        // Drain: what waited for this slot runs now. A retry is not due yet, so the chain stops.
+        void runQueueNow(queue, 1);
+      }),
+    );
+  }
+  return jobs.length;
+}
+
 /** Run one claimed job and settle it. Never throws. */
 async function runJob(handler: Handler, job: Job): Promise<void> {
   const startedAt = Date.now();
@@ -231,6 +300,11 @@ async function runJob(handler: Handler, job: Job): Promise<void> {
     await handler.run(job);
     await completeJob(job);
   } catch (error) {
+    if (error instanceof JobDeferred) {
+      await deferJob(job, error.delayMs).catch((settleError) =>
+        logger.error('[job-queue] job not put back; its claim expires', { queue: job.queue, key: job.jobKey, error: String(settleError) }));
+      return;
+    }
     logger.warn('[job-queue] job failed', { queue: job.queue, key: job.jobKey, attempts: job.attempts, error: String(error) });
     await failJob(job, error).catch((settleError) =>
       logger.error('[job-queue] job not settled; its claim expires', { queue: job.queue, key: job.jobKey, error: String(settleError) }));

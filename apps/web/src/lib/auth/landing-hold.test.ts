@@ -13,16 +13,19 @@ import {
 } from './landing-hold';
 
 describe('LANDING_HOLD_COOKIE_PATTERN', () => {
-  test('matches the session cookie, its chunks, and the local-dev port name', () => {
-    expect(LANDING_HOLD_COOKIE_PATTERN.test('sb-kortix-auth-token=abc')).toBe(true);
-    expect(LANDING_HOLD_COOKIE_PATTERN.test('sb-kortix-auth-token.0=abc; other=x')).toBe(true);
-    expect(LANDING_HOLD_COOKIE_PATTERN.test('a=b; sb-kortix-auth-token-3000=abc')).toBe(true);
-    expect(LANDING_HOLD_COOKIE_PATTERN.test('sb-kortix-auth-token-3000.1=abc')).toBe(true);
+  test('matches the session presence hint and its local-dev port name', () => {
+    expect(LANDING_HOLD_COOKIE_PATTERN.test('kortix-session-present=1')).toBe(true);
+    expect(LANDING_HOLD_COOKIE_PATTERN.test('a=b; kortix-session-present-3000=1')).toBe(true);
+  });
+
+  test('never matches the HttpOnly session cookie name: a script cannot see it', () => {
+    expect(LANDING_HOLD_COOKIE_PATTERN.test('sb-kortix-auth-token=abc')).toBe(false);
+    expect(LANDING_HOLD_COOKIE_PATTERN.test('kortix-session-present=')).toBe(false);
   });
 
   test('never matches a foreign cookie or a name that only prefixes ours', () => {
     expect(LANDING_HOLD_COOKIE_PATTERN.test('kortix_last_project=x:y')).toBe(false);
-    expect(LANDING_HOLD_COOKIE_PATTERN.test('xsb-kortix-auth-token=abc')).toBe(false);
+    expect(LANDING_HOLD_COOKIE_PATTERN.test('xkortix-session-present=1')).toBe(false);
     expect(LANDING_HOLD_COOKIE_PATTERN.test('')).toBe(false);
   });
 });

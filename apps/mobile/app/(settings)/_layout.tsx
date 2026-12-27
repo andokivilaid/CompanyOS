@@ -69,13 +69,6 @@ export default function SettingsLayout() {
         }}
       />
       <Stack.Screen
-        name="instances"
-        options={{
-          header: () => <SettingsHeader title="Instances" />,
-          headerShown: true,
-        }}
-      />
-      <Stack.Screen
         name="account-deletion"
         options={{
           header: () => <SettingsHeader title={t('accountDeletion.title')} />,

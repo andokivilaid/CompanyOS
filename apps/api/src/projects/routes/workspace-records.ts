@@ -21,6 +21,7 @@ import {
   canonicalWorkspaceDecision,
   workspaceNotFound,
 } from '../../middleware/workspace-account';
+import { analyticsSource } from '../../middleware/analytics-source';
 import { isRevokedSession } from '../../middleware/session-gate';
 import { readJsonObject } from '../../shared/http-body';
 import { impersonatedAccountFor } from '../../shared/impersonation';
@@ -334,6 +335,41 @@ function nameError(body: Record<string, unknown>): string | null {
 }
 
 /**
+ * `POST /v1/workspaces/trial`: a person's first workspace on the signup
+ * trial (`../signup-trial-workspace.ts`). The account only, then its trial
+ * Checkout; the repository waits for `POST /v1/workspaces/{id}/setup` once
+ * the trial pays. `unavailable` tells the client to create the usual way.
+ */
+export async function startTrialWorkspaceRoute(c: Context<AppEnv>): Promise<Response> {
+  const body = await readJsonObject(c);
+  const invalidName = nameError(body);
+  if (invalidName) return c.json({ error: invalidName }, 400);
+  const successUrl = typeof body.success_url === 'string' ? body.success_url : '';
+  const cancelUrl = typeof body.cancel_url === 'string' ? body.cancel_url : '';
+  if (!successUrl || !cancelUrl) return c.json({ error: 'success_url and cancel_url are required' }, 400);
+  const { startTrialWorkspace } = await import('../signup-trial-workspace');
+  const result = await startTrialWorkspace({
+    caller: newWorkspaceCallerOf(c),
+    name: (body.name as string).trim(),
+    successUrl,
+    cancelUrl,
+    locale: typeof body.locale === 'string' ? body.locale : undefined,
+  });
+  if ('result' in result) return c.json(result.result.body as object, result.result.status, result.result.headers);
+  if (result.status === 'checkout_created') {
+    c.set('accountId', result.account_id);
+    const { captureProductEvent } = await import('../../shared/product-analytics');
+    captureProductEvent({
+      userId: c.get('userId'),
+      accountId: result.account_id,
+      event: 'checkout_started',
+      properties: { kind: 'signup_trial', tier: 'credits', source: analyticsSource(c) },
+    });
+  }
+  return c.json(result);
+}
+
+/**
  * `POST /v1/workspaces`: a new workspace. Always a new account; an
  * idempotent replay (same `idempotency_key`) answers the workspace it
  * created. `Accept: text/event-stream` streams the provision phases and ends
@@ -355,7 +391,7 @@ export async function createWorkspace(c: Context<AppEnv>): Promise<Response> {
   }
   const built = await buildNewWorkspaceProvisionContext({ ...body, name: (body.name as string).trim(), new_workspace: true }, caller);
   if ('result' in built) return c.json(built.result.body as object, built.result.status, built.result.headers);
-  const { ctx } = built;
+  const ctx = { ...built.ctx, source: analyticsSource(c) };
   c.set('accountId', ctx.scope.accountId);
   if (!(await authorize(await actorOf(c, ctx.scope.accountId), ACCOUNT_ACTIONS.PROJECT_CREATE)).allowed) {
     return c.json({ error: 'You cannot create a workspace' }, 403);

@@ -1,12 +1,22 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { generateKeyPairSync } from 'node:crypto';
 import { GatewayResolutionError } from '@kortix/llm-gateway';
 import * as realTiers from '../../billing/services/tiers';
 
 let modelAccess = { disabledProviders: [] as string[], disabledModels: [] as string[] };
+let restrictedModels: string[] = [];
+let customProviders: Array<{ id: string; name: string; baseUrl: string; models: Array<{ id: string }> }> = [];
 mock.module('../../repositories/project-model-access', () => ({
   getProjectModelAccess: async () => modelAccess,
-  getProjectGatewayResolution: async () => ({ access: modelAccess }),
+  getProjectGatewayResolution: async () => ({ access: modelAccess, restrictedModels, customProviders }),
 }));
+
+// The account's EU data boundary (accounts/data-boundary.ts), read only for a
+// principal that does not carry it.
+let boundaryByAccount: Record<string, 'eu'> = {};
+const accountDataBoundary = mock(async (accountId: string) => boundaryByAccount[accountId] ?? null);
+const boundaryCore = await import('../../accounts/data-boundary-core');
+mock.module('../../accounts/data-boundary-core', () => ({ ...boundaryCore, accountDataBoundary }));
 
 let tierByAccount: Record<string, string> = {};
 const getAccountTier = mock(async (accountId: string) => tierByAccount[accountId] ?? 'pro');
@@ -180,6 +190,10 @@ beforeEach(() => {
   resolveProjectSharedProviderSecrets.mockClear();
   tierByAccount = {};
   modelAccess = { disabledProviders: [], disabledModels: [] };
+  restrictedModels = [];
+  customProviders = [];
+  boundaryByAccount = {};
+  accountDataBoundary.mockClear();
   for (const key of Object.keys(config)) delete config[key];
   Object.assign(config, {
     KORTIX_MANAGED_PROVIDER_ENABLED: true,
@@ -529,6 +543,59 @@ describe('resolveCandidates — BYOK billing', () => {
     }
   });
 
+  // "Sign in with Google" stores a Google AI Ultra plan login as the Gemini key.
+  // A key and a login of one project are both Google candidates, on one endpoint.
+  const googleUpstream = { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', envVar: 'GOOGLE_GENERATIVE_AI_API_KEY', kind: 'openai-compat' as const };
+  const googleLogin = (expires: number) => JSON.stringify({
+    type: 'oauth', plan: 'google-ai-ultra', access: 'ya29.synthetic-access', refresh: '1//synthetic-refresh', expires,
+    dpop: { jwk: generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }) },
+  });
+
+  test('BYOK Google: the Gemini API key is sent as is and the Google AI Ultra login as its access token', async () => {
+    catalogUpstream = googleUpstream;
+    resolvedSecrets = [
+      { identifier: 'secret-key', secretId: 'secret-key', value: 'AIza-synthetic-key' } as { identifier: string; value: string },
+      { identifier: 'secret-ultra', secretId: 'secret-ultra', value: googleLogin(Date.now() + 30 * 60_000) } as { identifier: string; value: string },
+    ];
+    const p = principal({ sessionId: 'ses_1' });
+    tierByAccount[p.accountId] = 'pro';
+
+    const [key, login, ...rest] = await resolveCandidates(p, 'google/gemini-4-hydrogen');
+    resolvedSecrets = [];
+    expect(rest).toEqual([]);
+    expect(key).toMatchObject({ provider: 'google', baseUrl: googleUpstream.baseUrl, apiKey: 'AIza-synthetic-key', billingMode: 'none' });
+    expect(key?.refreshableCredential).toBeUndefined();
+    expect(login).toMatchObject({
+      provider: 'google', baseUrl: googleUpstream.baseUrl, apiKey: 'ya29.synthetic-access',
+      credentialRef: 'secret-ultra', refreshableCredential: true, billingMode: 'none', resolvedModel: 'gemini-4-hydrogen',
+    });
+  });
+
+  test('BYOK Google AI Ultra login that Google revoked asks for a new Google sign-in', async () => {
+    catalogUpstream = googleUpstream;
+    resolvedSecrets = [{ identifier: 'secret-ultra', secretId: 'secret-ultra', value: googleLogin(Date.now() - 1000) } as { identifier: string; value: string }];
+    // The deployment's Google client: without it the refresh never reaches Google.
+    Object.assign(config, { GOOGLE_AI_ULTRA_CLIENT_ID: 'synthetic-client', GOOGLE_AI_ULTRA_CLIENT_SECRET: 'synthetic-secret' });
+    const realFetch = globalThis.fetch;
+    const tokenCalls: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      tokenCalls.push(String(input));
+      return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+    }) as unknown as typeof fetch;
+    const p = principal({ sessionId: 'ses_1' });
+    tierByAccount[p.accountId] = 'pro';
+    try {
+      await expect(resolveCandidates(p, 'google/gemini-4-hydrogen')).rejects.toMatchObject({
+        code: 'provider_reauth_required', message: 'Your Google AI Ultra login has expired or was revoked.',
+      });
+      // Google itself refused the refresh, once: a revoked grant is final.
+      expect(tokenCalls).toEqual(['https://oauth2.googleapis.com/token']);
+    } finally {
+      globalThis.fetch = realFetch;
+      resolvedSecrets = [];
+    }
+  });
+
   test('BYOK providers other than OpenCode get no OpenCode headers', async () => {
     catalogUpstream = { baseUrl: 'https://api.groq.com/openai/v1', envVar: 'GROQ_API_KEY', kind: 'openai-compat' };
     resolvedSecret = 'sk-groq';
@@ -811,6 +878,22 @@ describe('resolveCandidates — managed model tier gating', () => {
       .rejects.toMatchObject({ code: 'plan_upgrade_required' });
     modelAccess = { disabledProviders: ['kortix'], disabledModels: [] };
     await expect(resolveCandidates(p, 'stt-private')).rejects.toMatchObject({ code: 'provider_disabled' });
+  });
+
+  test('a restricted model resolves only for a project an operator turned it on for', async () => {
+    runtimeManagedModel = { id: 'kimi-k3.1-pro-abliterated', private: true };
+    knownManagedModelId = 'kimi-k3.1-pro-abliterated';
+    const p = principal();
+    await expect(resolveCandidates(p, 'kimi-k3.1-pro-abliterated')).rejects.toMatchObject({ code: 'model_not_found' });
+    // Another restricted id turned on does not open this one.
+    restrictedModels = ['deepseek-v4.1-flash-abliterated'];
+    await expect(resolveCandidates(p, 'kimi-k3.1-pro-abliterated')).rejects.toMatchObject({ code: 'model_not_found' });
+    restrictedModels = ['kimi-k3.1-pro-abliterated'];
+    expect((await resolveCandidates(p, 'kimi-k3.1-pro-abliterated'))[0])
+      .toMatchObject({ provider: 'kortix-managed', resolvedModel: 'kimi-k3.1-pro-abliterated' });
+    // Turned on, it still takes the managed-model plan gate.
+    await expect(resolveCandidates(principal({ freeModelsOnly: true }), 'kimi-k3.1-pro-abliterated'))
+      .rejects.toMatchObject({ code: 'plan_upgrade_required' });
   });
 
   test('a known managed model with the provider disabled throws model_disabled_on_deployment', async () => {
@@ -1310,4 +1393,67 @@ describe('Claude subscription models require session execution', () => {
       });
     }
   }
+});
+
+describe('resolveCandidates — EU data boundary', () => {
+  // Decision 2026-12-03: the boundary refuses no model or provider. Where the
+  // data goes depends on the provider and its setup; the status `models` part
+  // says so. The gateway carries the boundary to dispatch, where a bare id on
+  // an eu-* Bedrock key derives only eu. profiles (dispatch.test.ts).
+  const eu = (overrides: Record<string, unknown> = {}) => principal({ dataBoundary: 'eu', ...overrides });
+  const bedrock = (region: string | null) => {
+    catalogUpstream = { envVar: 'AWS_BEARER_TOKEN_BEDROCK', kind: 'bedrock' };
+    secretsByName = { AWS_BEARER_TOKEN_BEDROCK: 'bedrock-bearer-key', AWS_REGION: region };
+  };
+
+  test('a Kortix-managed model, a custom provider and an own key outside the EU all resolve', async () => {
+    runtimeManagedModel = { id: 'glm-5.3-flash' };
+    expect((await resolveCandidates(eu(), 'glm-5.3-flash')).length).toBeGreaterThan(0);
+
+    customProviders = [{ id: 'acme', name: 'Acme', baseUrl: 'https://llm.acme.test/v1', models: [{ id: 'm1' }] }];
+    expect((await resolveCandidates(eu(), 'acme/m1'))[0]).toMatchObject({ provider: 'acme', resolvedModel: 'm1' });
+
+    catalogUpstream = { baseUrl: 'https://api.openai.com/v1', envVar: 'OPENAI_API_KEY', kind: 'openai-compat' };
+    resolvedSecret = 'sk-own';
+    expect((await resolveCandidates(eu(), 'openai/gpt-6.1'))[0]).toMatchObject({ apiKey: 'sk-own', dataBoundary: 'eu' });
+  });
+
+  test('own Bedrock key on an eu-* endpoint, bare id: served, carrying the boundary for dispatch', async () => {
+    bedrock('eu-central-1');
+    const [candidate] = await resolveCandidates(eu(), 'amazon-bedrock/anthropic.claude-opus-4-8');
+    expect(candidate).toMatchObject({
+      provider: 'amazon-bedrock', kind: 'bedrock', region: 'eu-central-1', dataBoundary: 'eu',
+      baseUrl: 'https://bedrock-runtime.eu-central-1.amazonaws.com', resolvedModel: 'anthropic.claude-opus-4-8',
+    });
+  });
+
+  test('own Bedrock key on an eu-* endpoint: a us. Anthropic profile is rewritten to eu. and served', async () => {
+    bedrock('eu-west-1');
+    const [candidate] = await resolveCandidates(eu(), 'amazon-bedrock/us.anthropic.claude-opus-4-8');
+    expect(candidate).toMatchObject({ resolvedModel: 'eu.anthropic.claude-opus-4-8', dataBoundary: 'eu' });
+  });
+
+  test('own Bedrock key: a global. profile or a US region is the customer\'s choice and is served as set up', async () => {
+    bedrock('eu-central-1');
+    expect((await resolveCandidates(eu(), 'amazon-bedrock/global.anthropic.claude-opus-4-8'))[0]).toMatchObject({ resolvedModel: 'global.anthropic.claude-opus-4-8' });
+    bedrock('us-east-1');
+    expect((await resolveCandidates(eu(), 'amazon-bedrock/anthropic.claude-opus-4-8'))[0]).toMatchObject({ region: 'us-east-1', dataBoundary: 'eu' });
+  });
+
+  test('a principal that does not carry the boundary has it read from the account', async () => {
+    bedrock('eu-central-1');
+    const p = principal();
+    boundaryByAccount[p.accountId] = 'eu';
+    expect((await resolveCandidates(p, 'amazon-bedrock/anthropic.claude-opus-4-8'))[0]).toMatchObject({ dataBoundary: 'eu' });
+    expect(accountDataBoundary).toHaveBeenCalledWith(p.accountId);
+  });
+
+  test('a principal that carries no boundary (null) is not read again and resolves as before', async () => {
+    bedrock('us-east-1');
+    const p = principal({ dataBoundary: null });
+    const [candidate] = await resolveCandidates(p, 'amazon-bedrock/anthropic.claude-opus-4-8');
+    expect(candidate).toMatchObject({ region: 'us-east-1' });
+    expect(candidate.dataBoundary).toBeUndefined();
+    expect(accountDataBoundary).not.toHaveBeenCalled();
+  });
 });

@@ -17,18 +17,18 @@ export const BODY_CLASS = {
   taskItem:
     'flex items-start gap-2 text-base leading-relaxed [&_input]:accent-foreground [&>label]:mt-1.5 [&>label]:flex [&>label]:shrink-0 [&>div]:min-w-0 [&>div]:flex-1',
   blockquote: 'text-muted-foreground flex flex-col gap-4 border-l-2 pl-4',
-  codeBlock: 'bg-muted overflow-x-auto rounded-md p-3 font-mono text-xs',
+  codeBlock: 'bg-muted overflow-x-auto rounded-lg p-3 font-mono text-xs',
   horizontalRule: 'border-border my-2',
   table: 'w-full border-collapse text-sm',
   tableCell: 'border-border border px-3 py-1.5 text-left align-top',
   tableHeader: 'border-border border px-3 py-1.5 text-left align-top font-semibold',
-  code: 'bg-muted rounded-sm px-1 font-mono',
+  code: 'bg-muted rounded-md px-1 font-mono',
   bold: 'font-semibold',
   italic: 'italic',
   strike: 'line-through',
   link: 'underline underline-offset-2 cursor-pointer',
   /** `SourceMark`'s classes, without its hover. */
-  source: 'text-foreground -mx-0.5 -my-1 rounded-sm px-0.5 py-1',
+  source: 'text-foreground -mx-0.5 -my-1 rounded-md px-0.5 py-1',
 } as const;
 
 interface MemorySourceOptions {

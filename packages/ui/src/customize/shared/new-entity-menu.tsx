@@ -7,6 +7,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../../primitives/dropdown-menu';
+import Hint from '../../primitives/hint';
 import Loading from '../../primitives/loading';
 import { useTranslations as useI18nTranslations } from '../../i18n';
 import { CaretDownIcon, ChatCircleIcon, GearSixIcon, PlusIcon } from '@phosphor-icons/react';
@@ -61,22 +62,18 @@ export function RichRowBody({
  */
 export function NewEntityMenu({
   label = 'New',
-  // `default` is `h-9`, the height of the `size="sm"` search input every
-  // Customize header puts beside it. `sm` (`h-8`) left the pair 4px apart.
-  size = 'default',
-  variant = 'secondary',
   caret = true,
+  iconOnly = false,
   pending = false,
   onChat,
   manual,
   quick,
 }: {
   label?: string;
-  size?: 'sm' | 'default';
-  /** `default` is the filled primary, for a page whose create action is its one primary (Triggers). */
-  variant?: 'secondary' | 'default';
   /** The ⌄ after the label. Off inside a toolbar group (Triggers), where the menu still opens. */
   caret?: boolean;
+  /** Only the plus, its label as the hint: a narrow panel's toolbar. */
+  iconOnly?: boolean;
   /** A configure session is being created — the trigger shows a spinner. */
   pending?: boolean;
   onChat: () => void;
@@ -103,9 +100,11 @@ export function NewEntityMenu({
     },
     [],
   );
+  // The page header's create action: `secondary`, no size (33px), the height of
+  // the `size="sm"` search and the select every admin header puts beside it.
   if (!manual) {
     return (
-      <Button variant={variant} size={size} className="gap-1.5" disabled={pending} onClick={onChat}>
+      <Button variant="secondary" className="gap-1.5" disabled={pending} onClick={onChat}>
         {pending ? <Loading className="size-4 shrink-0" /> : <PlusIcon className="size-4" />}
         {label}
       </Button>
@@ -141,15 +140,31 @@ export function NewEntityMenu({
   const manualBody = (
     <RichRowBody icon={GearSixIcon} title={manualLabel} description={manual.description} />
   );
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger ref={triggerRef} asChild>
-        <Button variant={variant} size={size} className="gap-1.5" disabled={pending}>
-          {pending ? <Loading className="size-4 shrink-0" /> : <PlusIcon className="size-4" />}
+  const glyph = pending ? <Loading className="size-4 shrink-0" /> : <PlusIcon className="size-4" />;
+  const trigger = (
+    <DropdownMenuTrigger ref={triggerRef} asChild>
+      {iconOnly ? (
+        <Button variant="ghost" size="icon" aria-label={label} disabled={pending} className="text-muted-foreground hover:text-foreground">
+          {glyph}
+        </Button>
+      ) : (
+        <Button variant="secondary" className="gap-1.5" disabled={pending}>
+          {glyph}
           {label}
           {caret ? <CaretDownIcon className="text-muted-foreground size-3.5 shrink-0" /> : null}
         </Button>
-      </DropdownMenuTrigger>
+      )}
+    </DropdownMenuTrigger>
+  );
+  return (
+    <DropdownMenu>
+      {iconOnly ? (
+        <Hint side="bottom" label={label}>
+          {trigger}
+        </Hint>
+      ) : (
+        trigger
+      )}
       <DropdownMenuContent align="end" className="w-76" onCloseAutoFocus={onCloseAutoFocus}>
         {quick ? (
           <DropdownMenuItem className={RICH_ROW_CLASS} onSelect={() => afterClose(quick.onSelect)}>

@@ -15,8 +15,13 @@ export enum FilePreviewType {
   MERMAID = 'mermaid',
   CSV = 'csv',
   XLSX = 'xlsx',
+  PPTX = 'pptx',
   DOCX = 'docx',
   HTML = 'html',
+  ZIP = 'zip',
+  SQLITE = 'sqlite',
+  VIDEO = 'video',
+  AUDIO = 'audio',
   JSON = 'json',
   CODE = 'code',
   TEXT = 'text',
@@ -28,13 +33,18 @@ export enum FilePreviewType {
 export function getFilePreviewType(filename: string): FilePreviewType {
   const ext = filename.split('.').pop()?.toLowerCase() || '';
 
-  const imageExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'heic', 'heif', 'tiff'];
+  const imageExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico', 'heic', 'heif', 'tiff', 'tif', 'avif'];
   const documentExtensions = ['pdf'];
   const markdownExtensions = ['md', 'markdown', 'mdx'];
   const csvExtensions = ['csv', 'tsv'];
   const xlsxExtensions = ['xlsx', 'xls'];
+  const pptxExtensions = ['pptx', 'ppt'];
   const docxExtensions = ['docx'];
   const htmlExtensions = ['html', 'htm'];
+  // Web's lists (`getFileCategory`, packages/ui): a format the device cannot
+  // decode still reaches the player, which shows its own failure.
+  const videoExtensions = ['mp4', 'webm', 'mov', 'avi', 'mkv', 'm4v', 'ogv'];
+  const audioExtensions = ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'opus', 'wma'];
   const jsonExtensions = ['json', 'jsonc', 'json5'];
   const codeExtensions = [
     'js', 'jsx', 'ts', 'tsx', 'py', 'pyi', 'pyx', 'pyw',
@@ -54,7 +64,10 @@ export function getFilePreviewType(filename: string): FilePreviewType {
     'env', 'gitignore', 'editorconfig',
   ];
   const textExtensions = ['txt', 'log', 'rtf', 'tex', 'rst', 'org', 'nfo', 'info'];
-  const binaryExtensions = ['zip', 'tar', 'gz', 'rar', '7z', 'exe', 'dmg', 'pkg', 'deb', 'rpm'];
+  // Web's zip containers and SQLite files (`getFileCategory`). `.tar.gz` is not zip.
+  const zipExtensions = ['zip', 'jar', 'war', 'whl', 'vsix', 'nupkg', 'xpi', 'apk'];
+  const sqliteExtensions = ['db', 'sqlite', 'sqlite3', 'db3', 'sdb', 's3db'];
+  const binaryExtensions = ['tar', 'gz', 'rar', '7z', 'exe', 'dmg', 'pkg', 'deb', 'rpm'];
 
   // SVG is never drawn on mobile (Jay, 2026-09-22, `lib/files/svg-policy`):
   // it reads as its markup, so Copy works, and Download hands the real file to
@@ -66,8 +79,13 @@ export function getFilePreviewType(filename: string): FilePreviewType {
   if (markdownExtensions.includes(ext)) return FilePreviewType.MARKDOWN;
   if (csvExtensions.includes(ext)) return FilePreviewType.CSV;
   if (xlsxExtensions.includes(ext)) return FilePreviewType.XLSX;
+  if (pptxExtensions.includes(ext)) return FilePreviewType.PPTX;
   if (docxExtensions.includes(ext)) return FilePreviewType.DOCX;
   if (htmlExtensions.includes(ext)) return FilePreviewType.HTML;
+  if (zipExtensions.includes(ext)) return FilePreviewType.ZIP;
+  if (sqliteExtensions.includes(ext)) return FilePreviewType.SQLITE;
+  if (videoExtensions.includes(ext)) return FilePreviewType.VIDEO;
+  if (audioExtensions.includes(ext)) return FilePreviewType.AUDIO;
   if (jsonExtensions.includes(ext)) return FilePreviewType.JSON;
   if (codeExtensions.includes(ext)) return FilePreviewType.CODE;
   if (textExtensions.includes(ext)) return FilePreviewType.TEXT;
@@ -125,19 +143,67 @@ export function getLanguageFromFilename(filename: string): string {
 }
 /**
  * How a preview's content reaches the renderer: as text (the hook fetches and
- * the renderer truncates), as a base64 blob (image / PDF / DOCX), or not at
- * all — spreadsheets and unknown binaries download instead of loading.
+ * the renderer truncates), as a blob (image / PDF / Office / archive /
+ * database / video / audio), or not at all — other binaries download instead
+ * of loading.
  */
 export function previewFetchKind(previewType: FilePreviewType): 'text' | 'blob' | 'none' {
   switch (previewType) {
     case FilePreviewType.IMAGE:
     case FilePreviewType.PDF:
     case FilePreviewType.DOCX:
-      return 'blob';
     case FilePreviewType.XLSX:
+    case FilePreviewType.PPTX:
+    case FilePreviewType.ZIP:
+    case FilePreviewType.SQLITE:
+    case FilePreviewType.VIDEO:
+    case FilePreviewType.AUDIO:
+      return 'blob';
     case FilePreviewType.BINARY:
       return 'none';
     default:
       return 'text';
   }
+}
+
+/**
+ * A blob preview that renders from a file on disk instead of a base64 data
+ * URL: the bytes stream to the cache natively and never enter the JS heap.
+ * An image and media draw from `file://` on both platforms, and a PDF on iOS
+ * (the native WebView). Android's PDF (pdf.js) and DOCX (mammoth.js) on both
+ * platforms read the bytes inside a WebView HTML page, so they keep the data
+ * URL.
+ */
+export function previewReadsFromFile(previewType: FilePreviewType, os: string): boolean {
+  if (isMediaPreview(previewType)) return true;
+  if (previewType === FilePreviewType.IMAGE) return true;
+  if (previewType === FilePreviewType.PDF) return os === 'ios';
+  return false;
+}
+
+/**
+ * Video and audio play only from the cache file (`previewReadsFromFile`): a
+ * failed download is the preview's error, never a fall back to a data URL,
+ * which would hold the whole recording in JS.
+ */
+export function isMediaPreview(previewType: FilePreviewType): boolean {
+  return previewType === FilePreviewType.VIDEO || previewType === FilePreviewType.AUDIO;
+}
+
+/** The files a WebView page opens from their bytes with a cdnjs library (`file-preview-scripted-html`). */
+export type ScriptedPreviewType =
+  | FilePreviewType.XLSX
+  | FilePreviewType.PPTX
+  | FilePreviewType.ZIP
+  | FilePreviewType.SQLITE;
+
+export function isScriptedPreview(
+  previewType: FilePreviewType,
+): previewType is ScriptedPreviewType {
+  return (
+    previewType === FilePreviewType.XLSX ||
+    previewType === FilePreviewType.PPTX ||
+    previewType === FilePreviewType.ZIP ||
+    previewType === FilePreviewType.SQLITE
+  );
 }

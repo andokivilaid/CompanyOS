@@ -135,6 +135,8 @@ for (const file of sourceFiles(SRC)) {
     const where = `${relative(SRC, file)}:${index + 1}`;
     const template = /\baction:\s*`([^`$]*)/.exec(line);
     if (template && !families.has(template[1] ?? '')) templatedActions.push(`${where}: ${line.trim()}`);
+    // OpenAPI exposure metadata is an IAM permission, not an emitted event.
+    if (/['"]x-kortix-action['"]\s*:/.test(line)) continue;
     if (!writer || !/\baction\b|_ACTION\s*=/.test(line)) continue;
     for (const match of line.matchAll(ACTION_LITERAL_RE)) {
       if (match[1] && !writerActions.has(match[1])) writerActions.set(match[1], where);

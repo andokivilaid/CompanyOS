@@ -95,6 +95,46 @@ describe('gateway.messages (Anthropic Messages ingress)', () => {
     });
   });
 
+  test('a fallback answer keeps the model and fallback headers on the Anthropic envelope', async () => {
+    const primaryUpstream: UpstreamDescriptor = { ...managed, provider: 'provider-a', baseUrl: 'https://primary.test/v1' };
+    const fallbackUpstream: UpstreamDescriptor = { ...managed, provider: 'provider-b', baseUrl: 'https://fallback.test/v1' };
+    let calls = 0;
+    const fetchImpl: FetchImpl = async (url) => {
+      calls += 1;
+      if (String(url).startsWith(primaryUpstream.baseUrl)) return new Response('down', { status: 503 });
+      return new Response(JSON.stringify({
+        id: 'chatcmpl-1',
+        model: 'fallback-model',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const res = await createGateway(makeHooks({
+      resolveRoute: async () => ({
+        policyId: 'project:default',
+        primaryModel: 'primary-model',
+        fallbackModels: ['fallback-model'],
+        fallbackOn: 'any-error',
+      }),
+      resolveUpstream: async (_principal, model) => [model === 'primary-model' ? primaryUpstream : fallbackUpstream],
+    }), { fetchImpl }).messages({
+      authorization: 'Bearer good',
+      rawBody: JSON.stringify({
+        model: 'primary-model',
+        max_tokens: 8,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    expect(calls).toBe(2);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-kortix-requested-model')).toBe('primary-model');
+    expect(res.headers.get('x-kortix-model')).toBe('fallback-model');
+    expect(res.headers.get('x-kortix-fallback-from')).toBe('primary-model');
+    expect(res.headers.get('x-kortix-fallback-reason')).toBe('upstream_unavailable');
+    expect(res.headers.get('x-kortix-fallback-detail')).toBe('down');
+    expect((await res.json()) as Record<string, unknown>).toMatchObject({ model: 'fallback-model' });
+  });
+
   test('streaming: relays an Anthropic SSE event stream translated live from the upstream OpenAI chunks', async () => {
     const sseBody =
       `data: ${JSON.stringify({ id: 'c1', model: 'x', choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })}\n\n` +

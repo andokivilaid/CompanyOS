@@ -43,7 +43,7 @@ let pathname = '/';
 let stars: number | null = 4321;
 
 const translate = Object.assign((key: string) => key, { raw: (key: string) => key });
-mock.module('@/i18n/use-translations', () => ({ useTranslations: () => translate }));
+mock.module('@/i18n/use-translations', () => ({ useLocale: () => pathname.split('/')[1] === 'de' ? 'de' : 'en', useTranslations: () => translate }));
 mock.module('next/navigation', () => ({
   useRouter: () => ({ push: () => undefined, replace: () => undefined }),
   usePathname: () => pathname,
@@ -60,9 +60,6 @@ mock.module('@/hooks/use-github-stars', () => ({
   useGitHubStars: () => ({ stars, formattedStars: stars === null ? null : '4,321', loading: false }),
 }));
 mock.module('@/lib/analytics/gtm', () => ({ trackCtaSignup: () => undefined }));
-mock.module('@/features/contact/request-demo-provider', () => ({
-  useRequestDemo: () => () => undefined,
-}));
 
 /** Renders the marker the drawer docs-row test asserts the absence of: a plain
  * anchor (the static Astro docs) must not be a soft link (KRTX-1592). */
@@ -73,6 +70,21 @@ mock.module('next/link', () => ({
       Object.entries(props).filter(([key]) => !routerOnly.includes(key)),
     );
     return React.createElement('a', { 'data-next-link': 'true', ...anchorProps });
+  },
+}));
+
+const brandMenuAt: Array<{ x: number; y: number }> = [];
+mock.module('@/components/home/brand-menu', () => ({
+  BrandMenu: ({ at }: { at: { x: number; y: number } }) => {
+    if (brandMenuAt.at(-1) !== at) brandMenuAt.push(at);
+    return React.createElement('div', { 'data-brand-menu': '' });
+  },
+}));
+mock.module('next/dynamic', () => ({
+  default: (load: () => Promise<React.ComponentType<object>>) => {
+    const Loaded = React.lazy(async () => ({ default: await load() }));
+    return (props: object) =>
+      React.createElement(React.Suspense, { fallback: null }, React.createElement(Loaded, props));
   },
 }));
 
@@ -138,18 +150,43 @@ test('the bar renders the brand, the desktop nav and a GitHub stars chip', async
   expect(html).toContain('href="/pricing"');
 });
 
-test('the GitHub link shows at every width, with or without a star count', async () => {
+test('the desktop GitHub shortcut falls back to a named link without a star count', async () => {
   await mountNavbar();
   const link = () => header()!.querySelector('[data-github-link]');
   expect(link()!.getAttribute('href')).toBe('https://github.com/kortix-ai/CompanyOS');
-  // No breakpoint hides it: it is the bar's one always-on social proof.
-  expect(link()!.className.split(' ').some((c) => c === 'hidden' || c.endsWith(':hidden'))).toBe(false);
+  expect(link()!.classList.contains('xl:flex')).toBe(true);
   expect(link()!.textContent).toContain('4,321');
 
   stars = null;
   await act(async () => root!.render(React.createElement(Navbar)));
   expect(link()).not.toBeNull();
-  expect(link()!.textContent).toBe('GitHub');
+  expect(link()!.getAttribute('aria-label')).toBe('GitHub');
+});
+
+test('desktop and mobile expose the platform taxonomy and primary sales route', async () => {
+  const drawer = await openDrawer();
+  expect([...header()!.querySelectorAll('button[aria-controls]')].map((button) => button.getAttribute('aria-controls'))).toEqual(['mega-platform', 'mega-solutions', 'mega-resources']);
+  for (const surface of [header(), drawer]) {
+    expect(surface?.querySelector('a[href="/working-session"][data-variant]')?.getAttribute('data-variant')).toBe('primary');
+    expect(surface?.querySelector('a[href="/auth"]')).not.toBeNull();
+    expect(surface?.querySelector('a[href="/signup"]')).not.toBeNull();
+  }
+});
+
+test('desktop and mobile booking links keep the German route', async () => {
+  pathname = '/de';
+  const drawer = await openDrawer();
+  for (const surface of [header(), drawer]) {
+    expect(surface?.querySelector('a[href="/de/working-session"][data-variant]')).not.toBeNull();
+  }
+});
+
+test('the booking CTA stays hidden on the localized SSR path', async () => {
+  pathname = '/en/working-session';
+  const drawer = await openDrawer();
+  for (const surface of [header(), drawer]) {
+    expect(surface?.querySelector('a[href="/working-session"][data-variant]')).toBeNull();
+  }
 });
 
 test('the mobile drawer locks body scroll while open and unlocks on close', async () => {
@@ -273,7 +310,12 @@ test('a signed-in visitor sees the projects button; a signed-out one sees Get St
   container?.remove();
   authUser = null;
   await mountNavbar();
-  expect(container!.innerHTML).toContain('href="/auth"');
+  // Sign in goes straight to /auth; Get started opens the /signup explanation first.
+  const links = [...header()!.querySelectorAll<HTMLAnchorElement>('a')];
+  const signIn = links.filter((a) => a.getAttribute('href') === '/auth');
+  const getStarted = links.filter((a) => a.textContent === 'componentsHomeNavbar.line312JsxTextGetStarted');
+  expect(signIn).toHaveLength(1);
+  expect(getStarted.map((a) => a.getAttribute('href'))).toEqual(['/signup']);
 });
 
 test('mobile tap targets: the brand links span the 64px bar and the menu toggles are 44px ghost buttons', async () => {
@@ -309,7 +351,7 @@ test('mobile tap targets: the Get started CTA extends its hit area to the 44px f
   // visitor sees, so its tap target extends through the shared hit-area
   // pseudo-element instead (36px box + 3*spacing each side ≈ 58px).
   await mountNavbar();
-  const cta = [...header()!.querySelectorAll<HTMLAnchorElement>('a[href="/auth"]')].find(
+  const cta = [...header()!.querySelectorAll<HTMLAnchorElement>('a[href="/signup"]')].find(
     (a) => a.textContent === 'componentsHomeNavbar.line312JsxTextGetStarted',
   );
   expect(cta).toBeDefined();
@@ -323,18 +365,18 @@ const panel = (id: string) => container!.querySelector<HTMLElement>(`#mega-${id}
 
 test('a mega-menu trigger click opens its panel, a second click closes it', async () => {
   await mountNavbar();
-  expect(trigger('product').getAttribute('aria-expanded')).toBe('false');
-  expect(panel('product').hasAttribute('inert')).toBe(true);
+  expect(trigger('platform').getAttribute('aria-expanded')).toBe('false');
+  expect(panel('platform').hasAttribute('inert')).toBe(true);
   await act(async () => {
-    lib.click(trigger('product'));
+    lib.click(trigger('platform'));
   });
-  expect(trigger('product').getAttribute('aria-expanded')).toBe('true');
-  expect(panel('product').hasAttribute('inert')).toBe(false);
+  expect(trigger('platform').getAttribute('aria-expanded')).toBe('true');
+  expect(panel('platform').hasAttribute('inert')).toBe(false);
   // Switching menus swaps the open panel in place.
   await act(async () => {
     lib.click(trigger('resources'));
   });
-  expect(trigger('product').getAttribute('aria-expanded')).toBe('false');
+  expect(trigger('platform').getAttribute('aria-expanded')).toBe('false');
   expect(panel('resources').hasAttribute('inert')).toBe(false);
   await act(async () => {
     lib.click(trigger('resources'));
@@ -360,14 +402,14 @@ test('Escape closes the open mega menu and returns focus to its trigger', async 
 test('every mega-menu link points at a route, and a panel link click closes the menu', async () => {
   await mountNavbar();
   await act(async () => {
-    lib.click(trigger('product'));
+    lib.click(trigger('platform'));
   });
-  const links = [...panel('product').querySelectorAll<HTMLAnchorElement>('a[href]')];
+  const links = [...panel('platform').querySelectorAll<HTMLAnchorElement>('a[href]')];
   expect(links.map((a) => a.getAttribute('href'))).toContain('/security');
   await act(async () => {
     lib.click(links[0]!);
   });
-  expect(trigger('product').getAttribute('aria-expanded')).toBe('false');
+  expect(trigger('platform').getAttribute('aria-expanded')).toBe('false');
 });
 
 test('the drawer docs row stays a plain anchor: the tap marks it pending and leaves the document load to the browser', async () => {
@@ -395,4 +437,51 @@ test('the drawer docs row stays a plain anchor: the tap marks it pending and lea
   expect(drawer()).not.toBeNull();
   expect(drawer()!.innerHTML).toContain('animate-spinner');
   expect(win.document.body.style.overflow).toBe('hidden');
+});
+
+/** Fires a DOM event of the page's own realm on the logo, and lets the menu's chunk load. */
+async function onLogo(type: string, init: object, waitMs = 0) {
+  const logo = header()!.querySelector('a[href="/"]')!;
+  const event = Object.assign(new win.Event(type, { bubbles: true, cancelable: true }), init) as unknown as Event;
+  await act(async () => {
+    logo.dispatchEvent(event);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  });
+  await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
+  return { logo, event };
+}
+const brandMenu = () => container!.querySelector('[data-brand-menu]');
+
+test('a right-click on the logo loads the brand menu at the pointer and keeps the same link', async () => {
+  brandMenuAt.length = 0;
+  await mountNavbar();
+  expect(brandMenu()).toBeNull();
+
+  const { logo, event } = await onLogo('contextmenu', { clientX: 120, clientY: 30 });
+  expect(event.defaultPrevented).toBe(true);
+  expect(brandMenu()).not.toBeNull();
+  expect(header()!.querySelector('a[href="/"]')).toBe(logo);
+
+  await onLogo('contextmenu', { clientX: 90, clientY: 20 });
+  expect(brandMenuAt).toEqual([
+    { x: 120, y: 30 },
+    { x: 90, y: 20 },
+  ]);
+});
+
+test('a long press opens the brand menu, also under a drifting finger; a tap or a scroll does not', async () => {
+  brandMenuAt.length = 0;
+  await mountNavbar();
+  const touches = [{ clientX: 40, clientY: 24 }];
+
+  await onLogo('touchstart', { touches });
+  await onLogo('touchend', { touches: [] }, 550);
+  await onLogo('touchstart', { touches });
+  await onLogo('touchmove', { touches: [{ clientX: 40, clientY: 44 }] }, 550);
+  expect(brandMenu()).toBeNull();
+
+  await onLogo('touchstart', { touches });
+  await onLogo('touchmove', { touches: [{ clientX: 43, clientY: 22 }] }, 550);
+  expect(brandMenu()).not.toBeNull();
+  expect(brandMenuAt).toEqual([{ x: 40, y: 24 }]);
 });

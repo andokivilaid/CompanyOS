@@ -8,6 +8,7 @@
  * receive, and Approve / Deny / Reply… buttons. Every decision goes through
  * `decideConnectorApproval` — the same implementation as the web cards.
  */
+import { APPROVAL_THREAD_LEAD } from '@kortix/shared';
 import { holdsSlackWorkspace } from './link';
 import {
   type ApprovalDecision,
@@ -341,7 +342,7 @@ async function applySlackApprovalDecision(input: SlackDecisionInput): Promise<vo
     note: input.note,
     // The card's thread can be a follow-up thread, not the session's first
     // one: an approved held call's resume answers here, where it was decided.
-    replyTo: `This session may serve several threads. Answer in the Slack thread where the approval was decided:\n${slackReplyCommand(input.channelId, input.threadTs)}`,
+    replyTo: `${APPROVAL_THREAD_LEAD} Answer in the Slack thread where the approval was decided:\n${slackReplyCommand(input.channelId, input.threadTs)}`,
   });
   if ('refusal' in result) {
     await input.respond(result.refusal);
@@ -355,7 +356,7 @@ async function applySlackApprovalDecision(input: SlackDecisionInput): Promise<vo
     type: 'message',
     user: input.slackUserId,
     channel: input.channelId,
-    text: approvalResumeText(result.row.actionPath, input.decision, input.note),
+    text: approvalResumeText(result.row, input.decision, input.note),
     ts: input.messageTs,
     thread_ts: input.threadTs,
     team: input.teamId,

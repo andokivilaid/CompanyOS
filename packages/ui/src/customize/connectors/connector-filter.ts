@@ -42,8 +42,28 @@ export function connectorNeedsAttention(c: AdminConnector): boolean {
  * the only field guaranteed to be present and non-empty.
  */
 import { connectorDisplayName } from '@kortix/sdk';
+import { useCallback } from 'react';
+import { useTranslations } from '../../i18n';
 
 export { connectorDisplayName };
+
+/** The built-in browser connector's slug and the name the API shows for it (`KORTIX_AGENT_TITLES.browser`). */
+const AGENT_BROWSER = { slug: 'kortix-browser', name: 'Agent browser' };
+
+/**
+ * `connectorDisplayName` in the person's language: the built-in Agent browser's own name is
+ * translated (the session panel's title, the same words); a name a person gave it is not.
+ */
+export function useConnectorDisplayName(): (connector: Pick<AdminConnector, 'name' | 'slug'>) => string {
+  const t = useTranslations('sessionCloudBrowser');
+  return useCallback(
+    (connector) => {
+      const name = connectorDisplayName(connector);
+      return connector.slug === AGENT_BROWSER.slug && name === AGENT_BROWSER.name ? t('title') : name;
+    },
+    [t],
+  );
+}
 
 /**
  * A connector card's one-line description: `12 tools · MCP`.

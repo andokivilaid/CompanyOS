@@ -45,9 +45,10 @@ describe('Caddyfile wildcard blocks — exact render characterization (KRTX-1341
     const bodyOf = (text: string, marker: string) => {
       const start = text.indexOf(marker);
       expect(start).toBeGreaterThan(0);
-      // From the site address line to the file's end (each block is appended
-      // last, so its body runs to the end of the rendered file).
-      return text.slice(text.indexOf('\n', start) + 1);
+      // From the site address line to the block's closing brace (the Apps
+      // block is followed by the custom-domain block).
+      const body = text.slice(text.indexOf('\n', start) + 1);
+      return body.slice(0, body.indexOf('\n}\n') + 3);
     };
     const appsBody = bodyOf(apps, '*.{$KORTIX_APPS_BASE_DOMAIN} {');
     const previewBody = bodyOf(preview, '*.{$KORTIX_PREVIEW_BASE_DOMAIN} {');
@@ -56,5 +57,8 @@ describe('Caddyfile wildcard blocks — exact render characterization (KRTX-1341
     // The only differences live in the site address and the comment above it.
     expect(apps).toContain('*.{$KORTIX_APPS_BASE_DOMAIN} {');
     expect(preview).toContain('*.{$KORTIX_PREVIEW_BASE_DOMAIN} {');
+    // The custom-domain catch-all shares the body too, and comes only with Apps.
+    expect(bodyOf(apps, 'https:// {')).toBe(appsBody);
+    expect(preview).not.toContain('https:// {');
   });
 });

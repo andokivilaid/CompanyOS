@@ -56,6 +56,16 @@ export function resetSlackSessionLifecycleForTest() {
   slackSessionLifecycle = defaultSlackSessionLifecycle;
 }
 
+/**
+ * Who a Slack sender is to the workspace. With SLACK_REQUIRE_USER_IDENTITY
+ * every sender was resolved to a linked member before the message got here
+ * (slack/dispatch.ts); without it the agent runs as the owner stand-in for
+ * anyone in the Slack workspace, and the session is untrusted.
+ */
+export function slackSenderTrust(): 'principal' | 'untrusted' {
+  return config.SLACK_REQUIRE_USER_IDENTITY ? 'principal' : 'untrusted';
+}
+
 /** One Slack message, whichever events (message, app_mention) carry it. */
 export function slackFollowUpKey(teamId: string, event: SlackEvent): string {
   return `slack:${teamId}:${event.channel ?? ''}:${event.ts}`;
@@ -71,6 +81,7 @@ export async function deliverSlackFollowUpToSession(input: {
 }) {
   return slackSessionLifecycle.deliverFollowUp({
     source: 'slack',
+    senderTrust: slackSenderTrust(),
     idempotencyKey: input.idempotencyKey,
     sessionId: input.sessionId,
     text: input.text,
@@ -270,6 +281,7 @@ async function launchSlackSession(
     visibility: slackSessionIsPersonal(event) ? 'private' : conversationPolicy === 'project_open' ? 'project' : 'restricted',
     metadata: {
       source: 'slack',
+      ...(slackSenderTrust() === 'untrusted' ? { trust: 'untrusted', trust_reason: 'slack' } : {}),
       slack: {
         team_id: teamId,
         channel: event.channel,
@@ -436,11 +448,12 @@ export const TURN_INSTRUCTIONS = [
   '  conclude "file upload isn\'t supported", do NOT look for `$SLACK_BOT_TOKEN`, and do',
   '  NOT build an upload workaround (connector/MCP, manual files.getUploadURLExternal, an',
   '  HTTP link host) — `slack send --file <path> --channel ... --thread ...` just works.',
-  '- As you go, post a short progress checkpoint before each major step:',
+  '- **Send Slack replies explicitly with `slack send`.** Your final session text is',
+  '  never posted to Slack automatically, including for follow-up and background turns.',
+  '- Show progress with `slack step`, never with messages. A step edits one live',
+  '  plan in place and notifies nobody:',
   '    slack step "Reading the incident logs"',
-  '  Keep them human and brief — a few per task, not one per command — but DO post',
-  '  one right before anything slow (installs, builds, long searches, big edits) so',
-  '  the thread always shows fresh, lively progress and never sits silent.',
+  '  3-6 per task, at real phase changes and before anything slow. Not one per command.',
   '- Attach inline context with mrkdwn links:',
   '    slack step "Reading the logs" --detail "Pulling from <https://datadog.example.com|Datadog>"',
   '  `--detail` is the subtitle under the new step. `<url|label>` becomes a real link.',
@@ -454,12 +467,21 @@ export const TURN_INSTRUCTIONS = [
   '- Use `slack send` for a question only when it is genuinely open-ended prose with',
   '  nothing to pick from. A numbered list of choices in a message is the wrong shape —',
   '  the user cannot click it. Never sit waiting for an answer inside a turn.',
-  '- Deliver the answer as a rich Block Kit message whenever the response',
-  '  benefits from structure (headers, sections, lists, links, bullets):',
-  '    slack send --text "fallback summary" --blocks-file /tmp/answer.json',
-  '  The `blocks` JSON follows the Block Kit schema (header, section with mrkdwn,',
-  '  divider, context, image, actions). Plain text via `slack send "..."` is fine',
-  '  for one-liners, but prefer blocks when there\'s real structure to convey.',
+  '- Write like a busy senior teammate in Slack. Lead with the answer in 1-2',
+  '  sentences; most replies are 1-3 short sentences or a short list. No preamble,',
+  '  no recap of the question, no sign-off.',
+  '- Every message costs the reader a notification. Post when you have a result,',
+  '  hit a failure, or need a decision. Never post "still working", "checking X",',
+  '  "nothing new" or a restatement of an earlier message.',
+  '- Keep your machinery out of the thread: no talk of sessions, workers, subagents,',
+  '  pauses, ownership or tool calls unless the person asked. Say what changed for them.',
+  '- Ask a question once. Do not repeat it in later messages; the person can scroll.',
+  '- A report from another session or a subagent reaches only you. Post about it',
+  '  in Slack with `slack send` only when the work finished, failed, or needs the person.',
+  '- Write the `slack send` answer in normal Markdown. It renders as native Block Kit:',
+  '  headings, lists, one table, code, quotes and dividers. Never hand-build Block Kit',
+  '  for prose. Use `slack send --text "<the answer in one line>" --blocks-file f.json`',
+  '  only for cards, carousels, charts, data tables and buttons (see the skill).',
   '- One `slack send` per turn. It finalizes the live stream and can\'t be undone.',
   '- In a channel thread, the person who started it reaches you with a plain reply;',
   '  anyone else @mentions you. When you ask someone else an open-ended question with',

@@ -9,6 +9,7 @@ import {
   parseGitAccount,
   repositoryAction,
   selectedGitAccount,
+  showGitAccountChoice,
   withGitAccount,
   withRepositoryAction,
 } from './repository-options';
@@ -156,5 +157,19 @@ describe('personal GitHub accounts: create asks for authorization', () => {
 
     const importing = withRepositoryAction(creatingInOrg, 'import');
     expect(withGitAccount(importing, personal).source).toBe('github-import');
+  });
+});
+
+describe('showGitAccountChoice: managed git makes the create one decision', () => {
+  test('hidden while the managed backend read is in flight, so nothing paints and vanishes', () => {
+    expect(showGitAccountChoice({ loading: true, configured: false })).toBe(false);
+  });
+
+  test('hidden where managed git exists: every create is Kortix managed', () => {
+    expect(showGitAccountChoice({ loading: false, configured: true })).toBe(false);
+  });
+
+  test('shown where managed git is missing: GitHub is the only way to create there', () => {
+    expect(showGitAccountChoice({ loading: false, configured: false })).toBe(true);
   });
 });

@@ -123,7 +123,6 @@ export function ToneBadge({
       variant="secondary"
       style={{
         backgroundColor: withAlpha(palette[spec.fill], spec.fillAlpha),
-        borderWidth: 0,
         borderRadius: 5,
         paddingHorizontal: webSpace(1.5),
         paddingVertical: 1.6,

@@ -13,6 +13,42 @@
 // of only behind the routes that also import the module.
 import './subagent-notice';
 
+// The config store seam (Config Volume Plan): the one way to read and write a
+// workspace's config (kortix.yaml and what it imports). Outside projects/, read it
+// through these names, never through the git readers (lint: kortix-api/git-config-read).
+export {
+  ConfigPathInvalidError,
+  ConfigVersionInvalidError,
+  // A config volume read a retry can outlast: every route answers it 503 (http-errors.ts).
+  ConfigVolumeUnavailableError,
+  configVolumeUnavailableBody,
+  rethrowConfigVolumeUnavailable,
+  volumeReadUnavailable,
+  configReaderAt,
+  configSourceFor,
+  configWriterFor,
+  type ConfigGitRefresh,
+  type ConfigManifestAtOptions,
+  type ConfigManifestFile,
+  type ConfigManifestLegacy,
+  type ConfigManifestReadOptions,
+  type ConfigRefReader,
+  type ConfigSource,
+  type ConfigStoreProject,
+  type ConfigWrite,
+  type ConfigWriteResult,
+  type ConfigWriter,
+} from './config-source';
+export { configOneTreeFlag } from './config-source';
+
+// Whether a sandbox credential acts on a session (consumed by config-releases/sandbox-session).
+export { sandboxTokenMayActOnSession } from './lib/sandbox-token-session';
+
+// A config volume at one version (consumed by config-releases: the release of a volume version).
+export { VOLUME_VERSION_ID } from './config-source/volume';
+// `whileIndexPending`: a read right after a commit, again while storage builds its file index.
+export { CONFIG_LIST_PAGE_ENTRIES, CONFIG_LISTING_TOO_LARGE_CODE, configFileChanges, findConfigVolume, isVersionNotInVolume, readConfigFileBytes, readConfigHead, readConfigTree, whileIndexPending } from './config-volume';
+
 // Git-proxy public API (consumed by ../git-proxy).
 export {
   withProjectGitAuth,
@@ -22,35 +58,188 @@ export {
   type GitProxyAuth,
 } from './lib/git';
 
+// Auto-merge after a session's push, the tip a session's own accepted push
+// records, and the mark a push by anyone else to a session's branch leaves
+// (consumed by ../git-proxy).
+export { autoMergeAfterPush } from './change-request-automerge';
+export { markForeignSessionBranchPush, recordSessionBranchMove } from './lib/session-foreign-push';
+
+// The 7-day expiry of change requests agent sessions opened (consumed by worker/jobs/change-request-expiry).
+export { recordChangeRequestLifecycleOn, runChangeRequestExpiryTick } from './change-request-expiry';
+
 // A My Kortix session's grant, with the list a person allowed a colleague (consumed by platform/services/session-sandbox).
 export { myKortixSessionGrant } from './lib/colleague-access';
+// The agents a write configures, for the agent boundary (consumed by middleware/agent-operation-gate).
+export { AGENT_BOUNDARY_OPERATIONS, AGENT_CALL_OPERATIONS, agentBoundaryKind, agentBoundaryTargets, configWriteAgents, type ConfigPathChange } from './lib/agent-boundary-targets';
+
+// A session's repository access, decided again from the current kortix.yaml (consumed by config-releases/routes).
+export { refreshSessionRepositoryAccess } from './lib/session-repository-access';
+
+// A session's stored repository access, as the Git proxy reads it (consumed by drives/project-folder).
+export { repositoryAccessFromSessionMetadata } from './lib/session-sandbox-metadata';
+
+// The change request routes' base and self-merge rules (consumed by drives/project-folder).
+export { refusesSelfMerge, resolveChangeRequestBase } from './change-request-policy';
+// The person whose own resources a session reaches (consumed by the Browser connector's create_account).
+export { resolveSessionPersonalOwner } from './lib/personal-resources';
+// A person's own secrets on top of the agent's in their private session (AD97).
+export { sessionGrantWithOwnSecrets } from './lib/session-own-secrets';
+// A session holding values only its person may use (consumed by the Slack thread admission).
+export { sessionHoldingPersonOnlySecretsIn } from './lib/secret-audience';
 
 // Idle sessions off a fallback model (consumed by worker/jobs/session-model-fallback).
 export { revertIdleSessionFallbacks } from './lib/session-model-fallback-revert';
 
 // Chat (`chat`): a thread's board of the chat's other threads (consumed by the turn-start path).
 export { chatThreadBoardTurn } from './lib/chat-threads';
+// Slack's "Switch agent" in a thread: the one session agent switch (KRTX-5912). The proxy loads a switched agent before a turn.
+export { loadSwitchedAgent, switchSessionAgentAs } from './lib/session-agent-switch';
 export { sessionWhereTurn } from './lib/session-where';
+// The phone channel binds a conversation's session to its number's account.
+export { ensureChannelAccountSessionBinding } from './lib/session-connector-bindings';
 export { messageAddressesOnlyPeople, notifyMessageMentions } from './lib/space-posts';
 export { runSpaceWatcherTick } from './lib/space-watch/wake';
+export { runSpaceMemoryTick } from './lib/space-memory-update/service';
 export { runGoalReconcilerTick } from './goals/reconcile';
 export { sessionSpaceAgents } from './lib/front-thread';
+// Reactions (`channels`): unseen reactions on a thread, for the agent's next turn.
+export { reactionsTurnContext } from './message-reactions/service';
+// Reactions as answers: the yes/no rule a Slack reaction applies to a posted question.
+export { answerIntent, chatReactionMayAnswer, optionForIntent, tappableQuestion } from './message-reactions/service';
 
 // The eval runner's tick (consumed by worker/jobs/eval-runner). Loaded on the
 // first tick, not at import: the runner reaches provisioning and account
 // deletion, and a static re-export put that whole graph into every module that
 // loads this surface (the sandbox-proxy boot order, session-sandbox).
+export async function runWorkspaceCacheBuilderTick(now?: Date): Promise<number> {
+  const { runWorkspaceCacheBuilderTick: tick } = await import('./workspace-cache/builder');
+  return tick(now);
+}
+
 export async function runEvalRunnerTick(now?: Date): Promise<number> {
   const { runEvalRunnerTick: tick } = await import('./evals/runner');
   return tick(now);
 }
 
+// The config git export's tick (consumed by worker/jobs/config-git-export).
+// Loaded on the first tick, as the eval runner: the export reaches the git
+// writer and the config volume, which no other surface reader needs.
+export async function runConfigGitExportTick(now?: Date): Promise<number> {
+  const { runConfigGitExportTick: tick } = await import('./config-git-export/export');
+  return tick(now);
+}
+
+// GitHub sync's tick (consumed by worker/jobs/repo-sync), loaded on the first one, as the export's.
+export async function runRepoSyncTick(): Promise<number> {
+  const { runRepoSyncTick: tick } = await import('./repo-sync/tick');
+  return tick();
+}
+/** Turn GitHub sync off: it works only on a workspace served from its config volume (consumed by feature-flags). */
+export async function turnRepoSyncOff(projectId: string): Promise<void> {
+  const { disableSyncLink } = await import('./repo-sync/store');
+  await disableSyncLink(projectId);
+}
+
+// The `config_volume` switch (projects/config-switch; consumed by feature-flags/write.ts, the two `features` routes and scripts/config-volume-import.ts).
+export type { ConfigSwitchReport } from './config-switch/switch';
+export type { ConfigSwitchOptions } from './config-switch/plan';
+export type { ConfigOffReport } from './config-switch/off';
+export function loadConfigSwitch(): Promise<typeof import('./config-switch/switch')> {
+  return import('./config-switch/switch');
+}
+export function loadConfigSwitchErrors(): Promise<typeof import('./config-switch/errors')> {
+  return import('./config-switch/errors');
+}
+export function loadConfigOff(): Promise<typeof import('./config-switch/off')> {
+  return import('./config-switch/off');
+}
+// On, the git export is due at once.
+export async function makeConfigExportDue(projectId: string): Promise<void> {
+  const { makeConfigExportDue: due } = await import('./config-git-export/export');
+  return due(projectId);
+}
+
+// The switch to `config_one_tree` moves `/Project` onto the config volume, and never goes back (One Tree Plan P5; consumed by feature-flags/write.ts and scripts/config-volume-import.ts).
+export type { OneTreeOptions, OneTreeReport } from './one-tree/move';
+export { destinationOf } from './one-tree/paths';
+export { RepoFileNotFoundError } from './git/files';
+export { ONE_TREE_ROUTE_LIMITS, OneTreeRefusedError, oneTreeHttpAnswer } from './one-tree/errors';
+export function loadOneTreeMove(): Promise<typeof import('./one-tree/move')> {
+  return import('./one-tree/move');
+}
+/** The job `one-tree-switch` (worker/jobs/one-tree-switch.ts). */
+export function loadOneTreeRecovery(): Promise<typeof import('./one-tree/recover')> {
+  return import('./one-tree/recover');
+}
+export async function switchToOneTree<T>(...args: [projectId: string, write: () => Promise<T>, opts?: import('./one-tree/move').OneTreeOptions]): Promise<import('./one-tree/move').OneTreeSwitch<T>> {
+  return (await loadOneTreeMove()).switchToOneTree(...args);
+}
+export { refuseOneTreeOff } from './one-tree/off';
+
+// The switch of `path_access` to on first moves every agent into its own file (Drive-style Access Plan A1.2;
+// consumed by feature-flags/write.ts and the two `features` routes, which answer `agentSplitHttpAnswer`).
+export async function splitAgentsForPathAccess(
+  ...args: Parameters<typeof import('./agent-split').splitAgentsForPathAccess>
+): ReturnType<typeof import('./agent-split').splitAgentsForPathAccess> {
+  const { splitAgentsForPathAccess: split } = await import('./agent-split');
+  return split(...args);
+}
+export function loadAgentSplit(): Promise<typeof import('./agent-split')> {
+  return import('./agent-split');
+}
+// The race guard of the flag write: the access rows still hash to what the split moved (M5, A1.5), and those of the agents' own sets take their new names.
+export async function settleMovedAgentAccess(
+  ...args: Parameters<typeof import('./agent-split').settleMovedAgentAccess>
+): ReturnType<typeof import('./agent-split').settleMovedAgentAccess> {
+  const { settleMovedAgentAccess: settle } = await import('./agent-split');
+  return settle(...args);
+}
+
+// The other one: the head is still the version the switch checked (A4.9).
+export async function refuseMovedConfigHead(
+  ...args: Parameters<typeof import('./agent-split').refuseMovedConfigHead>
+): ReturnType<typeof import('./agent-split').refuseMovedConfigHead> {
+  const { refuseMovedConfigHead: refuse } = await import('./agent-split');
+  return refuse(...args);
+}
+
+// Then each agent's live config rule becomes config grants (Drive-style Access Plan A2.3; consumed by
+// feature-flags/write.ts, whose refusal the two `features` routes answer with `agentSplitHttpAnswer`, and the operator script).
+export async function seedPathAccess(
+  ...args: Parameters<typeof import('./path-access-seed').seedPathAccess>
+): ReturnType<typeof import('./path-access-seed').seedPathAccess> {
+  const { seedPathAccess: seed } = await import('./path-access-seed');
+  return seed(...args);
+}
+export function loadPathAccessSeed(): Promise<typeof import('./path-access-seed')> {
+  return import('./path-access-seed');
+}
+
+// Every open session held change gets revision 1 when path_access turns on, so a merge has one to name
+// (Strix review 3; consumed by feature-flags/write.ts).
+export async function stampHeldRevisions(projectId: string): Promise<number> {
+  const { stampHeldRevisions: stamp } = await import('./held-changes');
+  return stamp(projectId);
+}
+
 // A person's pins and archive (consumed by account erasure and offboarding).
 export { deleteMemberSessionStates, deleteUserSessionStates } from './lib/session-user-state';
+// A person's sections and pins of the Agents list (consumed by the same two).
+export { deleteUserReviewSnoozes } from './review-snooze';
+export { deleteMemberAgentListLayouts, deleteUserAgentListLayouts } from './lib/agent-bots/layout';
+
+// Bots (`kortix_v2_ux`): a Bot's two memory layers (consumed by memory/layers.ts) a Bot turn's memory list (memory/turn-context.ts), and a Bot session's folder mount (drives/service.ts).
+export { botFolderGrantsFor, botMemoryLayer, botSessionFolder, botTurnMemory, parseBotMemoryLayerKey } from './lib/bots/memory';
+export { sweepStaleBotRuns } from './lib/bots/runs';
+export { sweepStaleAgentChatRuns } from './lib/agent-bots/runs';
+// Bots over iMessage (`kortix_v2_ux` + a configured provider): the gate, the `switch` list and the prompt the channel module (channels/imessage) calls per text.
+export { imessageBotGate, imessageSwitchBots, promptBotChatFromImessage } from './lib/bots/imessage';
+export type { ImessageBotGate, ImessagePromptInput, ImessagePromptResult } from './lib/bots/imessage';
 
 // Session helpers (consumed by channels and provisioning).
 export {
   buildSessionSandboxEnvVars,
+  sandboxCallbackUnreachableReason,
   createProjectSession,
   resolveSessionAgentName,
 } from './lib/sessions';
@@ -61,18 +250,25 @@ export {
   createSession,
   startSession,
   continueSession,
+  deleteSession,
   deliverThroughQueue,
   drainSessionLifecycleQueue,
+  enqueueContinueSessionCommand,
   resolveProjectAutomationActor,
 } from './session-lifecycle';
 export type { CreateSessionCommand } from './session-lifecycle';
 export type { PromptPartWire } from './session-lifecycle/prompt-payload';
 export { promptWireModel } from './lib/effort-default';
 export { continuationOverrides } from './session-lifecycle/queued-continue-delivery';
+export { isUnattendedSession } from './session-lifecycle/unattended-runtime-recovery';
 export { sessionIsTombstoned } from './lib/session-visibility';
+// The session metadata keys only the server writes (a connector's own key is checked against it at compile time).
+export { SERVER_MANAGED_SESSION_METADATA_KEYS } from './lib/session-metadata-keys';
 
 // The shutdown hand-back of lifecycle claims (consumed by bootstrap.ts).
 export { handBackClaims } from './session-lifecycle/claim-handover';
+// A box reported ready: a composer's first prompt it did not take goes to the drain now (boot-timeline route).
+export { recoverUnadmittedBootClaim, releaseBootHold } from './session-lifecycle/boot-claim';
 
 // Trigger + manifest helpers (consumed by channels and connectors).
 export {
@@ -80,20 +276,52 @@ export {
   runProjectTriggerSweep,
   schedulerSweepIsStale,
   loadManifestForEdit,
+  manifestReadRefusal,
   commitManifest,
 } from './lib/triggers';
+// The owner check of a private account in an agent's YAML (AD51; consumed by connectors/agent-access-yaml.ts).
+export { ungivablePrivateAccounts } from './config-source/account-owner';
+// A config volume version with no kortix.yaml (`loadManifestForEdit` throws it; readers of rules read it as no rule).
+export { ConfigVolumeNoManifestError } from './config-source/volume';
+export { synthesizeBlankManifest } from './manifest-io';
 
 // Every declared agent's grant (consumed by the connectors rules matrix).
 export { extractAgents, grantsByAgent, loadProjectAgents } from './agents';
 export { mentionTokens } from './lib/mentions';
 export { resolveAndAuthorizeAgentAs } from './lib/agent-access';
-export { isSpawnAncestor, loadVisibleSession } from './lib/session-visibility';
+export { isSpawnAncestor, loadVisibleSession, loadVisibleSessionsForList, sessionTokenMayMessage } from './lib/session-visibility';
+// The workspace gate of the session routes, for a service that acts on many
+// sessions at once (accounts/data-boundary-sessions.ts).
+export { authorizeProjectAccess, loadProjectRow } from './lib/project-access';
+// Sharing a config tree path from the Drive access routes (Drive-style Access Plan A2.5).
+export {
+  configGeneralRowById,
+  configGrantById,
+  configGranteeInWorkspace,
+  configShareView,
+  GENERAL_WORKSPACE_LABEL,
+  generalRoleIdOf,
+  generalRowLabels,
+  setGeneralAccess,
+  shareConfigPath,
+  unshareConfigGrant,
+} from './config-share';
+export { resolveHandlerAgent } from './lib/handler-agent';
+export { callerHasManagerStanding } from './lib/session-visibility';
 export { sessionHoldsLiveTurn } from './session-lifecycle/inbox-admission';
 // Does a sandbox's runtime keep a prompt's message id (consumed by the sandbox proxy's wire-id placement).
 export { sandboxKeepsMessageIds } from './session-lifecycle/inbox-admission';
 
 // Project access, the route app and the secret envelope.
-export { assertProjectCapability, loadProjectForUser, projectCapabilityAllowed } from './lib/access';
+export {
+  agentSessionWorkspaceAllowsRepository,
+  assertAgentSessionWorkspaceAllowsRepository,
+  assertProjectCapability,
+  CONFIG_VOLUME_ROUTE,
+  configTreeCallerOf,
+  loadProjectForUser,
+  projectCapabilityAllowed,
+} from './lib/access';
 
 // An App delete takes the triggers that name the App (consumed by ../apps routes and app-manifest).
 export { dropRetiredAppTriggers, runtimeTriggersNamingApp, withoutAppTriggers } from './lib/app-trigger-retire';
@@ -107,8 +335,15 @@ export { mayResolveApproval } from './lib/approval-authority';
 export { approvalCallerOf } from './lib/http-approval-caller';
 export { approvalTargetSession, expireDueApprovals } from './lib/connector-approval-decision';
 export { projectsApp } from './lib/app';
-export { decryptProjectSecret, encryptProjectSecret } from './secrets/envelope';
-export { listProjectSecretNamesForConsumer, listResolvedProjectSecrets, resolveProjectSecretForConsumer } from './secrets';
+export { decryptProjectSecret, encryptProjectSecret, rewriteProjectSecretForCurrentKey } from './secrets/envelope';
+export {
+  confineSharedProjectSecretToConnector,
+  listProjectSecretNamesForConsumer,
+  listResolvedProjectSecrets,
+  resolveProjectSecretForConsumer,
+  writeSharedProjectSecret,
+} from './secrets';
+export { browserLoginSavedPrompt, saveBrowserLoginsFromLink } from './lib/browser-logins';
 // App events (`type: app` triggers): apps/event-routes.ts appends through these.
 export {
   APP_EVENT_LOG_STATUSES,
@@ -174,8 +409,31 @@ export const loadEventPoller = async (): Promise<void> => {
   await import('./trigger-events/mcp-poll');
 };
 
+// A person's Slack channel message as a `slack.message` connector event (consumed by
+// channels/slack/dispatch.ts). Lazy for the same cycle as above.
+export const deliverSlackMessage = async (...args: Parameters<typeof import('./trigger-events/channel-source').slackMessageDeliveries>): Promise<void> => {
+  const [{ CHANNEL_SOURCE_ID, slackMessageDeliveries }, { deliverEvents }] = await Promise.all([
+    import('./trigger-events/channel-source'),
+    import('./trigger-events/deliver'),
+  ]);
+  const deliveries = slackMessageDeliveries(...args);
+  if (deliveries.length) await deliverEvents(CHANNEL_SOURCE_ID, deliveries);
+};
+
+// Emit a workspace event, best effort, with the handler runs it matches (consumed by channels/core/channel-event.ts).
+export const produceWorkspaceEvent: typeof import('./events/producers').produce =
+  async (...args) => (await import('./events/producers')).produce(...args);
+// Emit workspace events and their matched handler runs, throwing past the quota (consumed by connectors/app-connector-events.ts).
+export const emitWorkspaceEvents: typeof import('./events/emit').emit =
+  async (...args) => (await import('./events/emit')).emit(...args);
+// One segment of an event type (consumed by connectors/app-connector.ts).
+export { typeSegment } from './events/producers';
+// The enabled Event triggers of a workspace (consumed by connectors/app-connector-events.ts: which declared types anyone hears).
+export const loadEventTriggers: typeof import('./events/match').loadMatchedHandlers =
+  async (...args) => (await import('./events/match')).loadMatchedHandlers(...args);
+
 // Drive sync's last push before a synced box loses a writable folder (consumed by drives/service.ts).
-export { flushDriveSyncBeforeStop } from './reaping/stop-box';
+export { flushDriveSyncBeforeStop, stopBoxHoldingLostFolder } from './reaping/stop-box';
 
 // Close the stored copy of a question a client answered (consumed by ../sandbox-proxy).
 export { clearOpenQuestions } from './lib/pending-questions';
@@ -212,7 +470,7 @@ export { savedProjectConfig, scheduleConfigSummary } from './config-summary/serv
 // sandbox-proxy/forward/abort-authority.ts).
 export { readRunningTurn, sessionLifecycleStandingFor, turnPrompterOf } from './session-lifecycle/turn-stop-authority';
 // A chat's /stop and /new: the source of the running turn's prompt (consumed by channels/core/commands.ts).
-export { turnPromptSource } from './lib/notification-recipients';
+export { turnPromptSource, turnMatchesFollowUp } from './lib/notification-recipients';
 // Who may rewind a session (consumed by sandbox-proxy/forward/forward-to-sandbox.ts).
 export { mayRewindSession } from './session-lifecycle/rewind-authority';
 // Wakes the first prompts waiting on a box that went active on any replica (consumed by bootstrap.ts).
@@ -234,7 +492,7 @@ export { turnOnChannels } from './lib/project-spaces';
 export { recordChannelsReenabled } from './lib/channels-onboarding';
 
 // Author names written into memory files (consumed by ../memory/layers.ts).
-export { resolveUserIdentities } from './lib/user-identity';
+export { resolveSessionOwnerIdentities, resolveUserIdentities } from './lib/user-identity';
 export { readPublicResponse } from './lib/public-response';
 // Shutdown: the Claude sign-ins this task runs (bootstrap.ts).
 export { drainClaudeLogins } from './claude-subscription/flows';
@@ -244,11 +502,49 @@ export { missingClaudeSubscription, sessionModelPin } from './claude-subscriptio
 // The push gate's manifest check (consumed by the git proxy).
 export {
   MAX_CHECKED_PUSH_BYTES,
+  pushedChangedPathsByRef,
   pushedManifestRefusal,
   pushedManifestSyntaxError,
 } from './git/push-manifest-check';
 // A manifest write refused while the default branch's kortix.yaml is not YAML (consumed by the HTTP error handler).
-export { ManifestWriteRefusedError } from './manifest-io';
+export { CONFIG_VOLUME_SERVED_CODE, ConfigServedFromVolumeError, ManifestWriteRefusedError } from './manifest-io';
+export { defaultBranchUnread, levelReadRules, refusedServedConfigPaths, servedConfigVolumeHead, servedConfigWriteRule, volumeServedWriteRule } from './lib/config-volume-head';
+// Workspace content (`memory/`, `apps/<slug>/`): no config grant opens it (consumed by config-releases/view).
+export { isContentPath, isRuntimeConfigPath } from './config-source/config-paths';
+// The agent and skill read scope at one version (consumed by config-releases/view: an owner's view hides what IAM closes).
+export { buildResourceDenier, skillId } from './lib/project-resources';
+// The agents whose configuration a caller may not read (consumed by the connector access views).
+export { agentConfigNotShared, agentSeenBy } from './lib/agent-config-access';
+export { hiddenResourcesForRequest, unreadAgentConfigs, unreadConfigOf } from './lib/project-resources';
+export { declaredResourcesAt, type DeclaredResources } from './lib/resource-config-at';
+// The workspace-level part of a manifest, for a session that compiles no agent (consumed by config-releases/view-governance).
+export { observeWorkspaceManifest } from './lib/compile-agent-config';
+/** The file of a declared agent beside the root (`agents/<name>.yaml`): a view's issue cut asks whether its reader reads it. */
+export { agentFilePath } from './agent-files';
+// The config write gates with `path_access` on (Drive-style Access Plan PR4): the connector access route's.
+export { heldBodyOf, isVolumeVersion, routeRefusalOf, saveConfigChange, systemConfigWriter, type ConfigSaveResult, type ConfigWriterContext, type ConfigWriterRef } from './lib/config-save';
+export { HELD_CHANGE_RESPONSE } from './lib/held-change-response';
+export { bringOneTreeToRunningSessions, notifyConfigSourceSwitched, notifyConfigViewChanged } from './lib/config-convergence-triggers';
+export { noteOldDaemonView, scheduleViewPurgeReplacement } from './lib/view-purge-restart';
+// The config in the Files tree while `path_access` is on (Drive-style Access Plan A2.1; consumed by drives/routes.ts).
+export {
+  CONFIG_TREE_PATH_INVALID_CODE,
+  configTreeAccess,
+  configTreeListedFile,
+  configTreeShown,
+  configTreeTopEntries,
+  configTreeWriter,
+  listConfigTreeFolder,
+  loadConfigTree,
+  moveConfigTreePath,
+  readConfigTreeFile,
+  removeConfigTreePath,
+  writeConfigTreeFile,
+  type ConfigTree,
+  type ConfigTreeRequest,
+  type ConfigTreeWrite,
+  type ConfigTreeWriter,
+} from './config-tree';
 
 // The transfer engine and the workspace split's data movement (consumed by workspaces/split).
 export {
@@ -281,3 +577,48 @@ export { sessionSharedThroughSpace } from './lib/session-group-viewer';
 
 export { type ConnectorPolicyAction, type ConnectorPolicySpec, extractConnectors } from './connectors';
 export { type DefaultMode, type ProjectPolicySpec, extractProjectPolicies, projectPoliciesToManifestEntries, projectPolicySettingsToManifest } from './policies';
+
+// One QualiLoop test turn against the real agent (consumed by ../qualiloop).
+export { runQualiloopTurn, QualiloopTurnError } from './qualiloop/turn';
+
+// A session's box onto its agent environment's current `network` (consumed by config-releases/repoint).
+export { applySessionNetworkPolicy } from './lib/session-network-apply';
+
+// The write-time check for a value the sandbox environment cannot carry (consumed by setup-links/public-app).
+export { secretValueWriteRefusalFor } from './lib/secret-env-budget';
+
+// The config import of a workspace (Config Volume Plan P3.2; consumed by
+// admin/config-import-routes.ts and scripts/config-volume-import.ts). Loaded
+// on first use: it reaches the Platinum volume client and the git reader.
+export function loadConfigImport(): Promise<typeof import('./config-volume/import')> {
+  return import('./config-volume/import');
+}
+
+// The project folder import of a workspace (Config Volume Plan P6.1; consumed by
+// admin/project-folder-import-routes.ts and scripts/config-volume-import.ts).
+// Loaded on first use, like the config import it builds on.
+export function loadProjectFolderImport(): Promise<typeof import('./config-volume/project-folder-import')> {
+  return import('./config-volume/project-folder-import');
+}
+
+export { withProjectGitWrite, GitMigrationBusyError } from './lib/git-migration-lock';
+// Other people's private work in the workspace-wide logs (consumed by ../accounts/audit).
+export { auditSearchOpenToSql, redactPrivateAuditRows } from './lib/private-work';
+export { listEntitledConnectorConnectionsBatch } from './lib/session-connector-bindings';
+
+// Session speed records (projects/speed): the boot steps the provisioner and
+// the boot-timeline relay report, and the worker's sweep and retention.
+export {
+  deleteExpiredTimings,
+  emitDuePromptTimings,
+  emitDueStartTimings,
+  recordBootRelayTiming,
+  recordProvisionTiming,
+} from './speed/session-timings';
+
+// Review automation (flag `review_automation`): the reminder and dismiss passes (consumed by worker/jobs/review-*).
+export { runReviewRemindersTick, runReviewStaleDismissTick } from './review-waiting-tick';
+
+export { activeTurnAuthorityPredicate } from './reaping/box-queries';
+// Agent checks of submitted outputs that a restart cut off (consumed by worker/jobs/review-agent-checks).
+export { runReviewAgentChecksTick } from './review-automation';

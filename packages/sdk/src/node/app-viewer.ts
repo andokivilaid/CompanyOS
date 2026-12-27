@@ -25,8 +25,10 @@
  * does not sign. With no secret configured it returns `null` — an App never
  * trusts an unverified identity.
  */
+import { b64url, fromB64url } from './b64url';
 import { createScopedKortix } from './scoped-client';
 import type { Kortix } from '../core/client/kortix';
+import { agentActsForPerson, type KortixMemberAgent } from '../core/auth/kortix-member';
 
 export const APP_VIEWER_HEADER = 'x-kortix-app-viewer';
 export const APP_VIEWER_TOKEN_HEADER = 'x-kortix-app-viewer-token';
@@ -54,6 +56,25 @@ export interface KortixAppViewer {
   token: string | null;
   /** When the signed identity expires (the gate re-signs on every request). */
   expiresAt: Date;
+  /**
+   * The agent making the request. Absent on a person's own request. `userId`
+   * is the agent's service account (My Kortix: its person, `actsForPerson`);
+   * `agent.onBehalfOf` records who asked.
+   */
+  agent?: KortixMemberAgent;
+  /**
+   * Set on the run of an App action a person approved first (the agent's
+   * connector rule asked). Absent on every other request.
+   */
+  approval?: KortixAppApproval;
+}
+
+/** The approval behind an App action's run. */
+export interface KortixAppApproval {
+  /** The held call's execution id in Kortix. */
+  executionId: string;
+  /** The Kortix user who approved it. Null when Kortix did not record one. */
+  approvedBy: string | null;
 }
 
 export interface ReadAppViewerOptions {
@@ -64,20 +85,6 @@ export interface ReadAppViewerOptions {
 function envSecret(): string | undefined {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
   return env?.[APP_VIEWER_SECRET_ENV];
-}
-
-function fromB64url(value: string): Uint8Array {
-  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4);
-  const bin = atob(padded);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function b64url(bytes: Uint8Array): string {
-  let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 /** Length-independent compare — never returns early on the first differing byte. */
@@ -101,6 +108,8 @@ interface SignedPayload {
   projectId?: string | null;
   accountId: string;
   accessMode: string;
+  agent?: { serviceAccountId?: unknown; name?: unknown; sessionId?: unknown; onBehalfOfUserId?: unknown } | null;
+  approval?: { executionId?: unknown; approvedBy?: unknown } | null;
   iat: number;
   exp: number;
 }
@@ -164,6 +173,30 @@ export async function readAppViewer(
   for (const field of [payload.name, payload.picture, payload.role, payload.projectId]) {
     if (field !== undefined && field !== null && typeof field !== 'string') return null;
   }
+  let agent: KortixMemberAgent | null = null;
+  if (payload.agent !== undefined && payload.agent !== null) {
+    if (typeof payload.agent !== 'object' || Array.isArray(payload.agent)) return null;
+    const { serviceAccountId, name, sessionId, onBehalfOfUserId } = payload.agent;
+    for (const field of [serviceAccountId, name, sessionId, onBehalfOfUserId]) {
+      if (field !== undefined && field !== null && typeof field !== 'string') return null;
+    }
+    const serviceAccount = (serviceAccountId as string | null | undefined) ?? null;
+    agent = {
+      serviceAccountId: serviceAccount,
+      name: (name as string | null | undefined) ?? null,
+      sessionId: (sessionId as string | null | undefined) ?? null,
+      onBehalfOf: (onBehalfOfUserId as string | null | undefined) ?? null,
+      actsForPerson: agentActsForPerson(payload.userId, serviceAccount),
+    };
+  }
+  let approval: KortixAppApproval | null = null;
+  if (payload.approval !== undefined && payload.approval !== null) {
+    if (typeof payload.approval !== 'object' || Array.isArray(payload.approval)) return null;
+    const { executionId, approvedBy } = payload.approval;
+    if (typeof executionId !== 'string' || !executionId) return null;
+    if (approvedBy !== undefined && approvedBy !== null && typeof approvedBy !== 'string') return null;
+    approval = { executionId, approvedBy: (approvedBy as string | null | undefined) ?? null };
+  }
 
   return {
     userId: payload.userId,
@@ -179,6 +212,8 @@ export async function readAppViewer(
     accessMode: payload.accessMode,
     token: request.headers.get(APP_VIEWER_TOKEN_HEADER),
     expiresAt: new Date(payload.exp * 1000),
+    ...(agent ? { agent } : {}),
+    ...(approval ? { approval } : {}),
   };
 }
 

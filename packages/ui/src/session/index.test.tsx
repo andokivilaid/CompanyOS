@@ -55,6 +55,9 @@ describe('@kortix/ui/session in a plain host', () => {
     const booting = render(<SessionThread session={session as unknown as UseSessionResult} firstPrompt="Tighten the intro" />);
     expect(booting).toContain('Tighten the intro');
     expect(booting).toContain('data-turn-id="optimistic"');
+    expect(booting).toContain('Starting…');
+    const failed = render(<SessionThread session={{ ...session, stage: 'failed' } as unknown as UseSessionResult} firstPrompt="Tighten the intro" />);
+    expect(failed).not.toContain('Starting…');
     const blank = render(<SessionThread session={{ ...session, sessionId: 's3' } as unknown as UseSessionResult} />);
     expect(blank).not.toContain('data-turn-id="optimistic"');
   });

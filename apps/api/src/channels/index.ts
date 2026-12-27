@@ -6,6 +6,8 @@ export { teamsWebhookApp, registerTeamsWebhookRoutes } from "./teams-webhook";
 export { teamsIdentityApp } from "./teams/identity-routes";
 export { teamsOauthApp } from "./teams-oauth";
 export { emailWebhookApp, registerEmailWebhookRoutes } from "./email-webhook";
+export { phoneWebhookApp, registerPhoneWebhookRoutes } from "./phone/routes";
+export { imessageWebhookApp, registerImessageWebhookRoutes } from "./imessage/routes";
 export { telegramInbound } from "./telegram/inbound";
 export { discordInbound } from "./discord/inbound";
 export { discordOauthApp, registerDiscordOauthRoutes } from "./discord/oauth";

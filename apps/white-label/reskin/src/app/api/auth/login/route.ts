@@ -1,6 +1,7 @@
 /**
- * Wrapper-mode login: email + (any password, or `DEMO_PASSWORD` if set — see
- * `checkDemoCredentials`). No user directory; `userId` is just the email.
+ * Wrapper-mode login: email + `DEMO_PASSWORD` (see `checkDemoCredentials`).
+ * Refuses all logins when `DEMO_PASSWORD` is unset. No user directory;
+ * `userId` is just the email.
  *
  * Returns the signed session token in the JSON body (the client stores it and
  * sends it as `Authorization: Bearer …` for SDK calls) AND sets
@@ -37,6 +38,15 @@ function clientIp(req: NextRequest): string {
 export async function POST(req: NextRequest) {
   if (!process.env.KORTIX_API_KEY) {
     return Response.json({ error: 'Wrapper mode is not enabled on this server.' }, { status: 500 });
+  }
+  if (!process.env.DEMO_PASSWORD) {
+    return Response.json(
+      {
+        error:
+          'DEMO_PASSWORD is not set. Wrapper mode requires DEMO_PASSWORD to sign people in (see .env.example).',
+      },
+      { status: 500 },
+    );
   }
 
   // Keyed separately from the post-auth per-userId buckets (`login:` prefix)

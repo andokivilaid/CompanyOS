@@ -28,6 +28,7 @@ import { Textarea } from '../../../primitives/textarea';
 import { useTranslations as useI18nTranslations } from '../../../i18n';
 import { cn } from '../../../internal/lib/utils';
 import type { ProjectTriggerEventType } from '@kortix/sdk';
+import type { LogVariable } from './trigger-composer-logic';
 import { useProjectTriggerEventTypes } from '@kortix/sdk/react';
 import { CheckIcon, MagnifyingGlassIcon } from '@phosphor-icons/react';
 import { useMemo, useState } from 'react';
@@ -79,7 +80,7 @@ export function EventConfigForm({
         return (
           <div key={field.key} className="space-y-1.5">
             {field.kind === 'boolean' ? (
-              <div className="bg-card flex items-center justify-between gap-3 rounded-md border px-3 py-2.5">
+              <div className="bg-card flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
                 <Label htmlFor={id} className="text-sm font-normal">
                   {field.label}
                 </Label>
@@ -194,7 +195,7 @@ export function PromptVariableHints({
                 type="button"
                 aria-label={variable.token}
                 onClick={() => onInsert(variable.token)}
-                className="bg-muted text-muted-foreground hover:text-foreground hover:bg-accent duration-fast cursor-pointer rounded-sm px-1.5 py-0.5 text-xs transition-colors"
+                className="bg-muted text-muted-foreground hover:text-foreground hover:bg-accent duration-fast cursor-pointer rounded-md px-1.5 py-0.5 text-xs transition-colors"
               >
                 {variable.field}
               </button>
@@ -202,6 +203,56 @@ export function PromptVariableHints({
           ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The instruction's tokens for an event trigger (`type: log`): the type, the
+ * subject, and each field of `data` in a recent matching event. A chip
+ * inserts its token; its hint shows the value in that event.
+ */
+export function LogVariableHints({
+  variables,
+  onInsert,
+}: {
+  variables: readonly LogVariable[];
+  onInsert: (token: string) => void;
+}) {
+  const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
+  return (
+    <div className="space-y-1.5">
+      <p className="text-muted-foreground text-xs leading-relaxed text-pretty">
+        {tI18nComplete.rich('text126ba406a50a', {
+          token: '{{ event.data }}',
+          code: (chunks) => <code className="font-mono">{chunks}</code>,
+        })}
+      </p>
+      <div className="flex flex-wrap gap-1">
+        {variables.map((variable) => (
+          // The declared meaning first, then the value a recent event carried.
+          <Hint
+            key={variable.field}
+            label={
+              variable.description
+                ? variable.example
+                  ? `${variable.description} (${variable.example})`
+                  : variable.description
+                : (variable.example ?? variable.token)
+            }
+            side="top"
+          >
+            <button
+              type="button"
+              aria-label={variable.token}
+              onClick={() => onInsert(variable.token)}
+              className="bg-muted text-muted-foreground hover:text-foreground hover:bg-accent duration-fast cursor-pointer rounded-md px-1.5 py-0.5 font-mono text-xs transition-colors"
+            >
+              {variable.field}
+            </button>
+          </Hint>
+        ))}
+      </div>
     </div>
   );
 }

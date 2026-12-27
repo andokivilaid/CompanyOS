@@ -60,6 +60,7 @@ export const ENTRIES = {
   './diff': 'diff/index.ts',
   './changes': 'changes/index.ts',
   './files': 'files/index.ts',
+  './blank-workbook': 'files/blank-workbook.ts',
   './file-viewer': 'files/viewer/index.ts',
   './terminal': 'terminal/index.ts',
   './artifacts': 'artifacts/index.ts',

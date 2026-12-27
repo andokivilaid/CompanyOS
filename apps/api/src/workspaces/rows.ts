@@ -84,6 +84,40 @@ export async function accountKeyOfWorkspace(workspaceId: string, options: { acti
   return row?.accountId ?? null;
 }
 
+const readProjectRow = async (projectId: string) => {
+  const [row] = await db.select().from(projectsView).where(eq(projectsView.projectId, projectId)).limit(1);
+  return row;
+};
+
+type EarlyProjectRow = { projectId: string; row: ReturnType<typeof readProjectRow> };
+
+// replica-local: one entry per request, keyed by its context; released with it.
+const earlyProjectRows = new WeakMap<object, EarlyProjectRow>();
+
+/**
+ * Starts the project row read of a request next to its access reads. It
+ * decides nothing: `projectRowOf` hands the row to the one loader that judges
+ * it. A refused request drops it unread.
+ */
+export function startProjectRow(request: object, projectId: string): void {
+  const row = readProjectRow(projectId);
+  // Whoever takes it sees the failure; a request that never does must not reject unhandled.
+  row.catch(() => {});
+  earlyProjectRows.set(request, { projectId, row });
+}
+
+/**
+ * The project row by id, any status. The first call of a request takes the
+ * read `startProjectRow` began, when it is for the same project and did not
+ * fail; every later call reads again, so a handler sees its own writes.
+ */
+export async function projectRowOf(projectId: string, request?: object) {
+  const early = request ? earlyProjectRows.get(request) : undefined;
+  if (request) earlyProjectRows.delete(request);
+  if (early?.projectId !== projectId) return readProjectRow(projectId);
+  return early.row.catch(() => readProjectRow(projectId));
+}
+
 /** The distinct legacy account keys of `workspaceIds` (any status; unknown ids drop out). */
 export async function accountKeysOfWorkspaces(workspaceIds: readonly string[]): Promise<string[]> {
   if (workspaceIds.length === 0) return [];
@@ -108,6 +142,22 @@ export async function updateProjectRowsReturning(
   executor: RowsExecutor = db,
 ): Promise<ProjectRow[]> {
   return executor.update(projects).set(set).where(named(where)).returning();
+}
+
+/**
+ * Stamp `metadata.onboarding_completed_at` on a project that has none, and
+ * return the row; null when it was already stamped (KRTX-5732). The check is
+ * the UPDATE's own WHERE: two concurrent callers serialize on the row lock,
+ * and Postgres re-checks the WHERE on the row the first one wrote, so exactly
+ * one of them stamps. That caller is the one that starts the onboarding chat.
+ */
+export async function stampProjectOnboardingOnce(projectId: string, executor: RowsExecutor = db): Promise<ProjectRow | null> {
+  const [row] = await executor
+    .update(projects)
+    .set({ metadata: metadataMerge({ onboarding_completed_at: new Date().toISOString() }), updatedAt: new Date() })
+    .where(and(eq(projects.projectId, projectId), sql`${projects.metadata} ->> 'onboarding_completed_at' IS NULL`))
+    .returning();
+  return row ?? null;
 }
 
 /** Insert one project row and return it. */
@@ -218,8 +268,13 @@ export function metadataMerge(patch: Record<string, unknown> = {}, deleteKeys: s
  * lose each other's update. Creates `topKey` when absent; preserves every sibling
  * top-level key (the pin included).
  */
-export function metadataMergeSubtree(topKey: string, subPatch: Record<string, unknown>): SQL {
-  return sql`${metadataBase()} || jsonb_build_object(${topKey}::text, coalesce(${projects.metadata} -> ${topKey}, '{}'::jsonb) || ${JSON.stringify(subPatch)}::jsonb)`;
+export function metadataMergeSubtree(topKey: string, subPatch: Record<string, unknown>, dropKeys: readonly string[] = []): SQL {
+  return sql`${metadataBase()} || jsonb_build_object(${topKey}::text, ${subtreeWithout(topKey, dropKeys)} || ${JSON.stringify(subPatch)}::jsonb)`;
+}
+
+/** The CURRENT nested object under `topKey` (`{}` when absent), without `keys`. */
+function subtreeWithout(topKey: string, keys: readonly string[]): SQL {
+  return keys.reduce<SQL>((acc, key) => sql`(${acc} - ${key}::text)`, sql`coalesce(${projects.metadata} -> ${topKey}, '{}'::jsonb)`);
 }
 
 /**
@@ -242,8 +297,8 @@ export function metadataMergeGitSeed(seed: object, topLevel: Record<string, unkn
  * when the last override is cleared" behavior). Re-reads the CURRENT sub-object
  * in-SQL, so it never reverts a concurrent write to a DIFFERENT sub-key.
  */
-export function metadataClearSubtreeKey(topKey: string, subKey: string): SQL {
-  const remaining = sql`(coalesce(${projects.metadata} -> ${topKey}, '{}'::jsonb) - ${subKey})`;
+export function metadataClearSubtreeKey(topKey: string, subKey: string | readonly string[]): SQL {
+  const remaining = subtreeWithout(topKey, typeof subKey === 'string' ? [subKey] : subKey);
   return sql`CASE WHEN ${remaining} = '{}'::jsonb THEN ${metadataBase()} - ${topKey} ELSE ${metadataBase()} || jsonb_build_object(${topKey}::text, ${remaining}) END`;
 }
 

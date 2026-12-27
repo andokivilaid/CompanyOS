@@ -79,3 +79,63 @@ test.each(runtimeConfigs)(
     });
   },
 );
+
+// One standalone image serves every environment, so its build holds no DSN: the
+// browser gets the DSN from the runtime config script the server writes per
+// request. Each case runs that script the way the root layout does, in a process
+// whose own env has no DSN, like the deployed bundle.
+function clientFromServerEnv(serverEnv: Record<string, string>) {
+  const { NEXT_PUBLIC_SENTRY_DSN: _dsn, NEXT_PUBLIC_KORTIX_ENV: _env, ...bundleEnv } = process.env;
+  const run = (probe: string, env: Record<string, string | undefined>) => {
+    const child = Bun.spawnSync([process.execPath, '-e', probe], { cwd: import.meta.dir, env });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    return child.stdout.toString().trim().split('\n').at(-1) ?? '';
+  };
+  const script = run(
+    `
+      const { mock } = await import('bun:test');
+      mock.module('server-only', () => ({}));
+      const { serializeRuntimeConfigScript } = await import('./src/lib/public-env-server.ts');
+      console.log(serializeRuntimeConfigScript());
+    `,
+    {
+      ...bundleEnv,
+      NEXT_PUBLIC_SUPABASE_URL: 'https://supabase.example.test',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: 'anon-key',
+      NEXT_PUBLIC_BACKEND_URL: 'https://api.example.test/v1',
+      ...serverEnv,
+    },
+  );
+  return JSON.parse(
+    run(
+      `
+        globalThis.window = {};
+        ${script}
+        const Sentry = await import('@sentry/nextjs');
+        await import('./sentry.client.config.ts');
+        const options = Sentry.getClient()?.getOptions();
+        console.log(JSON.stringify(options ? { dsn: options.dsn, environment: options.environment } : null));
+      `,
+      bundleEnv,
+    ),
+  );
+}
+
+test('the client reports to the DSN and environment the server runs with, not the build', () => {
+  expect(
+    clientFromServerEnv({
+      NEXT_PUBLIC_SENTRY_DSN: 'https://public@runtime.example.test/1',
+      NEXT_PUBLIC_KORTIX_ENV: 'staging',
+    }),
+  ).toEqual({ dsn: 'https://public@runtime.example.test/1', environment: 'staging' });
+});
+
+test('a runtime DSN without an environment name reports as dev', () => {
+  expect(
+    clientFromServerEnv({ NEXT_PUBLIC_SENTRY_DSN: 'https://public@runtime.example.test/1' }),
+  ).toEqual({ dsn: 'https://public@runtime.example.test/1', environment: 'dev' });
+});
+
+test('no DSN at build or runtime starts no client, so nothing is sent', () => {
+  expect(clientFromServerEnv({})).toBeNull();
+});

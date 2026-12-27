@@ -96,6 +96,23 @@ describe('buildMentionSections', () => {
     expect(sections[0].items.map((i) => i.value)).toEqual(['hidden-agent', 'sub-agent']);
   });
 
+  test("a session row's age follows the reader's language", () => {
+    const now = Date.UTC(2026, 0, 15, 12);
+    const ages = [0, 5 * 60_000, 3 * 3_600_000, 14 * 86_400_000];
+    const read = (locale?: string) =>
+      buildMentionSections({
+        agents: [],
+        sessions: ages.map((age, i) => session(`ses_${i}`, 'Parser', now - age)),
+        files: [],
+        query: '',
+        currentSessionId: undefined,
+        now,
+        locale,
+      })[0].items.map((i) => i.description);
+    expect(read('de')).toEqual(['jetzt', 'vor 5 Min.', 'vor 3 Std.', 'vor 14 Tagen']);
+    expect(read()).toEqual(['just now', '5m ago', '3h ago', '14d ago']);
+  });
+
   test('does not match a session when the diffs entry has no file field', () => {
     const sections = buildMentionSections({
       agents: [],
@@ -148,8 +165,8 @@ describe('buildMentionSections — Drive files', () => {
       query: 'report',
       currentSessionId: undefined,
     });
-    expect(sections[0]!.items.map((row) => row.value)).toEqual(['/Company/report/q3.md', '/Report Card.pdf']);
-    expect(sections[0]!.items[1]!.description).toBe('/');
+    expect(sections[0]!.items.map((row) => row.value)).toEqual(['/Report Card.pdf', '/Company/report/q3.md']);
+    expect(sections[0]!.items[0]!.description).toBe('/');
   });
 
   test('shows at most 8 Drive files', () => {

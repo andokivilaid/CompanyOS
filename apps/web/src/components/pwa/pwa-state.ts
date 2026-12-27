@@ -30,7 +30,9 @@ export function isIosWithoutInstallPrompt(
   standalone: boolean,
 ): boolean {
   if (standalone) return false;
-  return /iP(hone|ad|od)/.test(userAgent) || (userAgent.includes('Macintosh') && maxTouchPoints > 1);
+  return (
+    /iP(hone|ad|od)/.test(userAgent) || (userAgent.includes('Macintosh') && maxTouchPoints > 1)
+  );
 }
 
 /** A touch-first device: no fine pointer. Phones and tablets match; a laptop with a trackpad does not. */
@@ -43,6 +45,17 @@ export const COARSE_POINTER_QUERY = '(pointer: coarse)';
  */
 export function offersInstallCard(coarsePointer: boolean): boolean {
   return coarsePointer;
+}
+
+/**
+ * Pages that show no install card and no iOS hint: the scroll stories
+ * (`/stories`, `/stories/<slug>`, with or without a locale prefix). They are
+ * ad landing pages, and the card would cover the story's bottom and its last
+ * frame's buttons. The root layout drops Safari's App Store banner there too
+ * (`itunes: null` in the stories' metadata).
+ */
+export function hidesInstallPrompts(pathname: string): boolean {
+  return /^\/(?:[a-z]{2}\/)?stories(?:\/|$)/.test(pathname);
 }
 
 /** Dismissed state. Storage can throw (Safari private mode): absent, not blocked. */

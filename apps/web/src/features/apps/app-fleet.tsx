@@ -14,13 +14,14 @@ import { Input } from '@kortix/ui/input';
 import Loading from '@kortix/ui/loading';
 import { successToast } from '@kortix/ui/toast';
 
-import { useTranslations } from '@/i18n/use-translations';
-import { relativeTime } from '@kortix/ui/internal/lib/relative-time';
+import { useLocale, useTranslations } from '@/i18n/use-translations';
+import { timeAgo } from '@kortix/ui/internal/lib/relative-time';
 import { cn } from '@kortix/ui';
 
 import { type App, type AppMachine, type AppVolume } from '@kortix/sdk';
 import { useAppMachines, useAppVolumeSnapshots, useAppVolumes } from '@kortix/sdk/react';
-import { CameraIcon, CopyIcon } from '@phosphor-icons/react';
+import { CameraIcon } from '@phosphor-icons/react';
+import { Copy } from '@kortix/ui/icons';
 
 import { useState } from 'react';
 
@@ -83,7 +84,7 @@ export function AppMachinesPanel({ projectId, app, canDeploy }: { projectId: str
                 machines, with the same spacing between them. */}
             <section className="flex flex-col gap-2">
               <h3 className="text-muted-foreground text-xs font-medium">{tI18nComplete.raw('textb1a7e40c2d19')}</h3>
-              <div className="bg-muted/40 flex flex-col gap-3 rounded-lg border p-4">
+              <div className="bg-muted/40 flex flex-col gap-3 rounded-xl border p-4">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-foreground truncate font-mono text-sm font-medium">{group}</span>
                   <span className="flex shrink-0 items-center gap-2">
@@ -134,7 +135,7 @@ function MachineCount({ count, pending, onScale }: { count: number; pending: boo
   const step =
     'text-muted-foreground hover:text-foreground hover:bg-muted/50 flex h-full w-7.5 items-center justify-center transition-colors disabled:pointer-events-none disabled:opacity-40';
   return (
-    <div className="flex h-7.5 items-center overflow-hidden rounded-md border">
+    <div className="flex h-7.5 items-center overflow-hidden rounded-lg border">
       <button
         type="button"
         className={step}
@@ -173,6 +174,7 @@ function MachineRow({
   machines: ReturnType<typeof useAppMachines>;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const locale = useLocale();
   const running = machine.state === 'started';
   const stopped = machine.state === 'stopped';
   const busy = machines.start.isPending || machines.stop.isPending || machines.restart.isPending;
@@ -188,23 +190,22 @@ function MachineRow({
   const since = running && machine.started_at
     ? tI18nComplete('textb1a7e40c2d1b', { value0: uptime(machine.started_at) })
     : stopped && machine.stopped_at
-      ? relativeTime(machine.stopped_at)
+      ? timeAgo(machine.stopped_at, locale)
       : null;
 
   // Same lanes as a release row: id (w-20), state and version on one line,
-  // time (w-15), one action (w-20).
+  // time (min-w-15), one action (min-w-20).
   return (
-    <li className="hover:bg-muted/50 flex h-11 items-center gap-3 rounded-md px-2">
+    <li className="hover:bg-muted/50 flex h-11 items-center gap-3 rounded-lg px-2">
       <span className="text-foreground w-20 shrink-0 font-mono text-sm font-medium">{machine.machine_id.slice(0, 8)}</span>
       <span className="min-w-0 flex-1 truncate text-sm">
         <span className={running ? 'text-kortix-green' : 'text-foreground'}>{stateLabel}</span>
         <span className="text-muted-foreground"> · {detail}</span>
       </span>
-      <span className="text-muted-foreground w-15 shrink-0 text-right text-xs tabular-nums">{since}</span>
-      <span className="flex w-20 shrink-0 justify-end">
+      <span className="text-muted-foreground min-w-15 shrink-0 text-right text-xs whitespace-nowrap tabular-nums">{since}</span>
+      <span className="flex min-w-20 shrink-0 justify-end">
         {canDeploy && running ? (
           <Button
-            size="xs"
             variant="ghost"
             className="text-muted-foreground"
             disabled={busy}
@@ -213,7 +214,7 @@ function MachineRow({
             {tI18nComplete.raw('text6b983a81e5e8')}
           </Button>
         ) : canDeploy && stopped ? (
-          <Button size="xs" variant="secondary" disabled={busy} onClick={() => machines.start.mutate(machine.machine_id)}>
+          <Button variant="secondary" disabled={busy} onClick={() => machines.start.mutate(machine.machine_id)}>
             {tI18nComplete.raw('texte4bb9f1ece9a')}
           </Button>
         ) : null}
@@ -236,7 +237,7 @@ export function AppVolumesPanel({ projectId, app, canDeploy, canAdmin }: { proje
     <div className="space-y-1">
       {rows.map((volume) => (
         <div key={volume.volume_id}>
-          <div className="hover:bg-muted/40 flex items-center gap-3 rounded-md px-2 py-1.5">
+          <div className="hover:bg-muted/40 flex items-center gap-3 rounded-lg px-2 py-1.5">
             <button
               type="button"
               className="text-foreground w-32 shrink-0 cursor-pointer truncate text-left font-mono text-xs"
@@ -254,7 +255,7 @@ export function AppVolumesPanel({ projectId, app, canDeploy, canAdmin }: { proje
               <Hint label={tI18nComplete.raw('text6f52b07880a0')}>
                 <Button
                   variant="ghost"
-                  size="icon-xs"
+                  size="icon"
                   disabled={volumes.snapshot.isPending}
                   onClick={async () => {
                     try {
@@ -309,7 +310,7 @@ function VolumeSnapshots({
             <span className="text-foreground w-48 shrink-0 truncate font-mono text-xs">{snapshot.snapshot_id}</span>
             <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">{snapshot.kind}</span>
             {canAdmin ? (
-              <Button variant="ghost" size="xs" onClick={() => setRestoreId(snapshot.snapshot_id)}>
+              <Button variant="ghost" onClick={() => setRestoreId(snapshot.snapshot_id)}>
                 {tI18nComplete.raw('texta76e13b98392')}
               </Button>
             ) : null}
@@ -324,11 +325,10 @@ function VolumeSnapshots({
             value={forkName}
             onChange={(event) => setForkName(event.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 30))}
             aria-label={tI18nComplete.raw('textda50c072e245')}
-            className="h-7 w-48 font-mono text-xs"
+            className="w-48 font-mono text-xs"
           />
           <Button
             variant="outline"
-            size="xs"
             disabled={volumes.fork.isPending || !forkName}
             onClick={async () => {
               try {
@@ -339,7 +339,7 @@ function VolumeSnapshots({
               }
             }}
           >
-            <CopyIcon className="size-3.5 shrink-0" />
+            <Copy className="size-3.5 shrink-0" />
             {tI18nComplete.raw('text8e5b1a73152c')}
           </Button>
         </div>

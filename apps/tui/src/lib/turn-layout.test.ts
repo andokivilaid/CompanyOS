@@ -15,11 +15,12 @@ import {
   formatArguments,
   headLines,
   isRenderablePart,
+  isShellRow,
   orderedMessages,
   stepsLabel,
   summarizeSteps,
-  tailLines,
   toUnifiedDiff,
+  toggleKey,
   toggleableKeys,
 } from './turn-layout.ts';
 
@@ -107,7 +108,42 @@ describe('toggleableKeys', () => {
       toolPart('p2', 'done'),
       text('t1'),
     ]);
-    expect(toggleableKeys(rows)).toEqual(['r1', 'steps:p1']);
+    expect(toggleableKeys(rows, new Set())).toEqual(['r1', 'steps:p1']);
+  });
+
+  test("a lone shell call is its own row; a run's calls become rows once the run is open", () => {
+    const rows = collapseToolRuns([
+      toolPart('p0', 'done'),
+      text('t1'),
+      toolPart('p1', 'done'),
+      toolPart('p2', 'error'),
+    ]);
+    expect(toggleableKeys(rows, new Set())).toEqual(['p0', 'steps:p1']);
+    expect(toggleableKeys(rows, new Set(['steps:p1']))).toEqual(['p0', 'steps:p1', 'p1', 'p2']);
+  });
+
+  test('toggleKey flips one key and leaves the set it was given alone', () => {
+    const open = new Set(['a']);
+    expect([...toggleKey(open, 'b')]).toEqual(['a', 'b']);
+    expect([...toggleKey(open, 'a')]).toEqual([]);
+    expect([...open]).toEqual(['a']);
+  });
+
+  test('a shell call that answers with a Kortix card draws the card, so it is no row', () => {
+    const card = JSON.stringify({ ok: true, tool: 'kortix_sessions', card: { title: 'Sessions' } });
+    const part: ClassifiedToolPart = {
+      kind: 'tool',
+      id: 'p0',
+      tool: {
+        name: 'bash',
+        title: 'Shell',
+        status: 'done',
+        input: { command: 'kortix sessions --json' },
+        output: card,
+      },
+    };
+    expect(isShellRow(part.tool)).toBe(false);
+    expect(toggleableKeys(collapseToolRuns([part]), new Set())).toEqual([]);
   });
 });
 
@@ -152,11 +188,6 @@ describe('summarizeSteps / stepsLabel', () => {
 });
 
 describe('text rules', () => {
-  test('tailLines keeps the last N and counts what it dropped', () => {
-    expect(tailLines('a\nb\nc\nd', 2)).toEqual({ lines: ['c', 'd'], hidden: 2 });
-    expect(tailLines('a\nb', 5)).toEqual({ lines: ['a', 'b'], hidden: 0 });
-  });
-
   test('headLines keeps the first N', () => {
     expect(headLines('a\nb\nc', 2)).toEqual({ lines: ['a', 'b'], hidden: 1 });
   });

@@ -67,14 +67,20 @@ export function StepLabelRow({
 }) {
   return (
     <div className="min-w-0">
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3 py-0.5">
         {!bare && <StackIcon className="text-muted-foreground size-4 flex-none" />}
-        <span className="text-foreground/80 flex-none text-sm leading-[1.5]">
+        {/* Verb + subject: the verb is meta ink when an object follows it. */}
+        <span
+          className={cn(
+            'flex-none text-sm leading-[1.5]',
+            label.object ? 'text-muted-foreground' : 'text-foreground/80',
+          )}
+        >
           {running ? label.running : label.verb}
         </span>
         {label.object && (
           <span
-            className="text-muted-foreground min-w-0 truncate font-mono text-sm leading-[1.5]"
+            className="text-foreground min-w-0 truncate font-mono text-sm leading-[1.5]"
             title={label.object}
           >
             {label.object}

@@ -12,7 +12,7 @@ import { MAINTENANCE_LEVELS, MAINTENANCE_TONE_GLYPH, MAINTENANCE_TONE_TILE } fro
  *
  * An entity row (`kortix-design-system` → *Entity row*), not a `Card`. The
  * previous revision was a `Card` with `cursor-pointer`, `transition-all`, a
- * `border-2` on the active one and a `rounded-2xl` icon tile — four separate
+ * `border-2` on the active one and a `rounded-3xl` icon tile — four separate
  * rejected defaults, and the `border-2` shifted every neighbouring row by 1px
  * whenever the selection moved.
  *
@@ -41,7 +41,7 @@ export function MaintenanceLevelRow({
       onClick={onClick}
       aria-pressed={isSelected}
       className={cn(
-        'bg-popover flex w-full cursor-pointer items-center gap-3 rounded-md border px-4 py-3 text-left',
+        'bg-popover flex w-full cursor-pointer items-center gap-3 rounded-lg border px-4 py-3 text-left',
         'duration-fast transition-colors ease-out',
         'focus-visible:ring-ring outline-none focus-visible:ring-2',
         isSelected ? 'bg-active' : 'hover:bg-hover',
@@ -49,7 +49,7 @@ export function MaintenanceLevelRow({
     >
       <span
         className={cn(
-          'flex size-9 shrink-0 items-center justify-center rounded-sm',
+          'flex size-9 shrink-0 items-center justify-center rounded-md',
           MAINTENANCE_TONE_TILE[config.tone],
         )}
       >

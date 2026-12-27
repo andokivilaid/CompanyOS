@@ -179,22 +179,16 @@ describe('buildSpawnPrompt', () => {
 });
 
 describe('sessionPromptDefaults', () => {
-  test('resolves the persisted model and agent from the session row', () => {
-    expect(
-      sessionPromptDefaults({
-        agent_name: 'kortix',
-        metadata: { model: 'kortix/glm-5.3-flash' },
-      }),
-    ).toEqual({ agent: 'kortix', model: { providerID: 'kortix', modelID: 'glm-5.3-flash' } });
+  test('resolves the persisted model from the session row, never the agent (a named agent is a switch, KRTX-5912)', () => {
+    const row = { agent_name: 'kortix', metadata: { model: 'kortix/glm-5.3-flash' } };
+    expect(sessionPromptDefaults(row)).toEqual({
+      model: { providerID: 'kortix', modelID: 'glm-5.3-flash' },
+    });
   });
 
-  test('omits missing pieces instead of guessing', () => {
-    expect(sessionPromptDefaults({ agent_name: null, metadata: {} })).toEqual({});
-    expect(
-      sessionPromptDefaults({ agent_name: 'meta', metadata: { model: 'nonsense' } }),
-    ).toEqual({
-      agent: 'meta',
-    });
+  test('omits a missing or malformed model instead of guessing', () => {
+    expect(sessionPromptDefaults({ metadata: {} })).toEqual({});
+    expect(sessionPromptDefaults({ metadata: { model: 'nonsense' } })).toEqual({});
   });
 });
 

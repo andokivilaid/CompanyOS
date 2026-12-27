@@ -2,8 +2,7 @@
 // matched route, the handler's status, the auth middleware's identity) and hands
 // it to the inbound audit scope. Rows are built and written in `shared/audit.ts`.
 import type { Context, Next } from 'hono';
-import { matchedRoutes } from 'hono/route';
-import { auditLabelForRoute } from '@kortix/shared/audit-labels';
+import { matchedAuditRoute } from './endpoint-route';
 import { getRequestContext, runWithContext } from '../lib/request-context';
 import type { AppEnv } from '../types';
 import { emitInboundAuditRow } from '../shared/audit';
@@ -64,45 +63,6 @@ function errorStatus(error: unknown): number {
 }
 
 /**
- * An endpoint, not middleware: a method route, or a catch-all handler
- * (`app.all`) the catalog labels. Everything else that matches with method
- * ALL is `use()` middleware.
- */
-function isEndpoint(route: { method: string; path: string }): boolean {
-  return route.method !== 'ALL' || auditLabelForRoute('ALL', route.path) !== null;
-}
-
-/**
- * The route template of the endpoint Hono ran, or would have run, or null when
- * no endpoint matched.
- *
- * The router matches the whole handler stack up front, in registration order,
- * and runs it in that order until one handler answers. `c.req.routeIndex` is
- * the last route Hono ran: the one that answered. When it is an endpoint, that
- * is the request's route. When it is middleware (an auth check that refused
- * with a 401), the request is recorded under the first endpoint after it — the
- * one Hono would have run — never under the middleware's `/v1/projects/*`.
- *
- * Never the last match: `GET …/logs/facets` is registered before
- * `GET …/logs/:logId`, which also matches it, so the last match named the
- * wrong endpoint. An endpoint that passed the request on with `next()` and no
- * later route answered is the fallback.
- */
-function matchedEndpointRoute(c: AuditContext): string | null {
-  const routes = matchedRoutes(c);
-  const answered = Math.min(Math.max(c.req.routeIndex, 0), routes.length);
-  for (let i = answered; i < routes.length; i += 1) {
-    const route = routes[i];
-    if (route && isEndpoint(route)) return route.path;
-  }
-  for (let i = answered - 1; i >= 0; i -= 1) {
-    const route = routes[i];
-    if (route && isEndpoint(route)) return route.path;
-  }
-  return null;
-}
-
-/**
  * The request audit for the Hono app.
  *
  * Mounted on `*`. When `Bun.serve.fetch` already opened the request's scope
@@ -148,6 +108,10 @@ async function auditRequestInScope(c: AuditContext, next: Next): Promise<void> {
     url,
   });
 
+  // The router matched every route before the first middleware ran, so the endpoint is known here. Name it now:
+  // the pool-holder log (shared/db-holders.ts) reads it while the handler runs.
+  if (scope.entrypoint === 'http') scope.route = matchedAuditRoute(c);
+
   let thrown: unknown;
   try {
     await next();
@@ -155,7 +119,7 @@ async function auditRequestInScope(c: AuditContext, next: Next): Promise<void> {
     thrown = error;
     throw error;
   } finally {
-    if (scope.entrypoint === 'http') scope.route = matchedEndpointRoute(c);
+    if (scope.entrypoint === 'http') scope.route = matchedAuditRoute(c);
     scope.status = thrown ? errorStatus(thrown) : c.res.status;
     scope.hono = honoIdentitySnapshot(c);
     if (scope.owner === 'hono') await emitInboundAuditRow(scope, scope.status);

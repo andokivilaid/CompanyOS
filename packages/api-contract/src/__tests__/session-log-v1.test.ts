@@ -225,6 +225,15 @@ describe('fromV1 / toV1 round trip', () => {
     });
   }
 
+  test('a content_filter error a daemon exported (no v1 residual) is a ContentFilterError in v1', () => {
+    const log = json(fromV1(mainFixture()));
+    const failed = message(log, 'msg_r04');
+    failed.error = { code: 'content_filter', message: 'The model provider stopped this reply.' };
+    delete failed.ext;
+    const row = toV1(log).rows.find((r) => r.info.id === 'msg_r04')!;
+    expect(row.info).toMatchObject({ error: { name: 'ContentFilterError', code: 'content_filter', data: { message: 'The model provider stopped this reply.' } } });
+  });
+
   test('row order does not change the result', () => {
     const x = mainFixture();
     const shuffled = { ...x, rows: [...x.rows].reverse() };

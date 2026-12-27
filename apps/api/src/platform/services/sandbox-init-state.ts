@@ -10,7 +10,7 @@ type SandboxHealthStatus = 'healthy' | 'degraded' | 'offline' | 'unknown';
 export const SANDBOX_INIT_MAX_ATTEMPTS = 3;
 /**
  * Base delay for generic (non-capacity, non-still-building) retries. Previously
- * 2_000ms — when Daytona blipped on attempt 1, the session paid a flat 2s
+ * 2_000ms — when the provider blipped on attempt 1, the session paid a flat 2s
  * before the retry even started. We now do exponential backoff from 250ms:
  *   attempt 1 fail → 250ms → attempt 2 fail → 500ms → attempt 3 fail → 1000ms
  * Worst-case window is ~1.75s shorter while the retry coverage stays the same.
@@ -38,7 +38,7 @@ export const CAPACITY_QUICK_RETRY_DELAYS_MS = [1_000, 2_000] as const;
  * limit, a full disk, another provider's placement error) keeps failing fast
  * on the first attempt, as before.
  */
-const FLEET_PLACEMENT_REFUSAL = /"error":"no capacity(?: on a host that can mount these volumes)?"/i;
+const FLEET_PLACEMENT_REFUSAL = /"error":"no capacity(?: on a host that can mount these volumes|: no host has enough free vCPU for this sandbox)?"/i;
 
 export function isFleetPlacementRefusal(error: unknown): boolean {
   return FLEET_PLACEMENT_REFUSAL.test(errorMessage(error));
@@ -46,10 +46,7 @@ export function isFleetPlacementRefusal(error: unknown): boolean {
 
 /** The provider refused a create because it is still finishing the image (building or replicating). */
 export function isSnapshotStillBuilding(error: unknown): boolean {
-  if (error instanceof SnapshotStillBuildingError) return true;
-  // legacy: Daytona refuses a create from a snapshot it is still building with
-  // only this text. Delete when Daytona types the refusal.
-  return (error as Error | null)?.name?.startsWith('Daytona') === true && /snapshot .+ is building/i.test(errorMessage(error));
+  return error instanceof SnapshotStillBuildingError;
 }
 
 /**
@@ -76,6 +73,14 @@ const PROVISION_RETRY_POLICY = {
 };
 
 /** Which retry policy applies: the failure class of one refused create. */
+/**
+ * Platinum's 422 for an Idempotency-Key an earlier create of this session used
+ * with another body (S1 create dedup, providers/platinum.ts).
+ */
+export function isStaleCreateKey(error: unknown): boolean {
+  return /\bidempotency_key_reused\b/.test(error instanceof Error ? error.message : String(error));
+}
+
 function provisionRetryClass(error: unknown): keyof typeof PROVISION_RETRY_POLICY {
   if (isSnapshotStillBuilding(error)) return 'snapshot-building';
   if (!classifySandboxProvisioningFailure(error).isCapacity) return 'generic';
@@ -241,6 +246,11 @@ export async function retrySandboxProvisionCreate(
       // name-boot immediately, rather than burning retries on an id that is gone.
       if (error instanceof WarmRuntimeUnavailableError || error instanceof SandboxTemplateNotFoundError) {
         await hooks.onAttemptFailure?.(attempt, error, false, currentMaxAttempts);
+        throw error;
+      }
+      // The same key fails the same way: the caller moves to the next attempt's key.
+      if (isStaleCreateKey(error)) {
+        await hooks.onAttemptFailure?.(attempt, error, true, currentMaxAttempts);
         throw error;
       }
       const retry = PROVISION_RETRY_POLICY[provisionRetryClass(error)];

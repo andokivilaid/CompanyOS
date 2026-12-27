@@ -65,6 +65,7 @@ const build = (overrides: Partial<ProjectSnapshotBuild> = {}): ProjectSnapshotBu
   error_category: null,
   fixable_by_agent: false,
   source: 'manual',
+  // A build from before 2026-12-06: old builds still name Daytona.
   provider: 'daytona',
   started_at: '2026-07-13T10:00:00.000Z',
   finished_at: '2026-07-13T10:05:00.000Z',
@@ -296,7 +297,7 @@ describe('SnapshotsTabView', () => {
 
   test('renders the empty build-log fallback when there are no builds', () => {
     const out = renderToStaticMarkup(<SnapshotsTabView />);
-    expect(out).toContain('No builds recorded yet.');
+    expect(out).toContain(enMessages.settings.snapshots.view.empty);
   });
 
   test('renders a retired warm-image build as an ordinary build-log row', () => {
@@ -322,7 +323,7 @@ describe('SnapshotsTabView', () => {
     const out = renderToStaticMarkup(
       <SnapshotsTabView
         canManage
-        status={runtimeStatus({ state: 'blocked', failed_providers: ['daytona'] })}
+        status={runtimeStatus({ state: 'blocked', failed_providers: ['platinum'] })}
       />,
     );
     expect(out).toContain('Sessions can’t start');
@@ -333,7 +334,7 @@ describe('SnapshotsTabView', () => {
     const out = renderToStaticMarkup(
       <SnapshotsTabView
         canManage={false}
-        status={runtimeStatus({ state: 'blocked', failed_providers: ['daytona'] })}
+        status={runtimeStatus({ state: 'blocked', failed_providers: ['platinum'] })}
       />,
     );
     expect(out).not.toContain('Rebuild');

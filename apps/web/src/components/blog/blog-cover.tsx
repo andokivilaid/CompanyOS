@@ -52,7 +52,7 @@ const BRAND_ICONS: Record<string, ComponentType<{ className?: string }>> = {
 
 function Chip({ children }: { children: ReactNode }) {
   return (
-    <span className="border-foreground/10 bg-card flex size-14 items-center justify-center overflow-hidden rounded-2xl border sm:size-16">
+    <span className="border-foreground/10 bg-card flex size-14 items-center justify-center overflow-hidden rounded-3xl border sm:size-16">
       {children}
     </span>
   );

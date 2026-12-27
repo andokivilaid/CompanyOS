@@ -9,6 +9,7 @@ import {
   formatStageEntries,
   formatTurnStageEntries,
   installFetchTiming,
+  markTiming,
   recordTurnStageMarks,
   stageSnapshot,
   timeStage,
@@ -253,5 +254,44 @@ describe('turn stage marks (ProvisionTimeline on Server-Timing)', () => {
     const plainRes = await app.request('/plain');
     const plainHeader = plainRes.headers.get('server-timing') ?? '';
     expect(plainHeader).not.toContain('turnstage-');
+  });
+});
+
+describe('request marks: where in the request the time went', () => {
+  test('each mark is the time since the request started, in the order reached; the first of a label wins', async () => {
+    const app = new Hono();
+    app.use('*', (c, next) => runWithContext('GET', c.req.path, () => next()));
+    app.use('*', upstreamTiming);
+    app.get('/work', async (c) => {
+      markTiming('route');
+      await sleep(30);
+      markTiming('tool');
+      markTiming('route');
+      await sleep(30);
+      markTiming('tool-end');
+      return c.json({ ok: true });
+    });
+    const res = await app.request('/work');
+    const header = res.headers.get('server-timing') ?? '';
+    const entries = parseEntries(header);
+    expect(header.indexOf('m-route;')).toBeLessThan(header.indexOf('m-tool;'));
+    expect(header.indexOf('m-tool;')).toBeLessThan(header.indexOf('m-tool-end;'));
+    expect(header.match(/m-route;/g)).toHaveLength(1);
+    expect(entries['m-route']!.dur).toBeLessThan(25);
+    expect(entries['m-tool']!.dur - entries['m-route']!.dur).toBeGreaterThanOrEqual(25);
+    expect(entries['m-tool-end']!.dur).toBeLessThanOrEqual(entries.total!.dur);
+  });
+
+  test('a no-op outside a request, and a request reaches at most 24 marks', async () => {
+    expect(() => markTiming('nowhere')).not.toThrow();
+    const app = new Hono();
+    app.use('*', (c, next) => runWithContext('GET', c.req.path, () => next()));
+    app.use('*', upstreamTiming);
+    app.get('/many', (c) => {
+      for (let i = 0; i < 40; i++) markTiming(`p${i}`);
+      return c.json({ ok: true });
+    });
+    const header = (await app.request('/many')).headers.get('server-timing') ?? '';
+    expect(header.match(/m-p\d+;/g)).toHaveLength(24);
   });
 });

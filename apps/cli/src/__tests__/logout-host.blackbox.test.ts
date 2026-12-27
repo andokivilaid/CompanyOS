@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ let api: ReturnType<typeof Bun.serve>;
 let requests: string[];
 
 function cli(...args: string[]) {
-  return run([process.execPath, join(import.meta.dir, '../index.ts'), ...args]);
+  return run([...cliCommand, ...args]);
 }
 
 async function run(cmd: string[]) {

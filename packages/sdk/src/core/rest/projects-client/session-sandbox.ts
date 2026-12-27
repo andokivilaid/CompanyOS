@@ -5,6 +5,7 @@ import { isSessionFresh } from "../../http/fresh-sessions";
 import { querySuffix } from "../../http/url";
 import { setSessionRuntime } from "../../session/session-runtime-registry";
 import { getSandboxUrlForExternalId } from "../../session/server-store/url-helpers";
+import type { SandboxProviderName } from "../platform-client/types";
 import type { ProjectSession } from "./sessions";
 
 // ---------------------------------------------------------------------------
@@ -26,7 +27,8 @@ export interface ProjectSessionSandbox {
   session_id: string;
   project_id: string;
   account_id: string;
-  provider: "platinum" | "daytona" | "e2b";
+  /** `'daytona'` appears only on a sandbox created before Daytona was removed (2026-12-06). */
+  provider: SandboxProviderName;
   external_id: string | null;
   base_url: string | null;
   status: ProjectSessionSandboxStatus;

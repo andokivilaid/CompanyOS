@@ -10,9 +10,12 @@
 // without a key falls back to the digest's session rule: resolved when the
 // session asked questions and none is open now. An ask with no stored row
 // (nothing to read) stays open: a person may still have to answer it.
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
-import { sessionPendingPermissions, sessionPendingQuestions } from '@kortix/db';
+// An access request (`grant:<request id>`) reads its own row, and so does a
+// submitted output (`work:<review item id>:<version>:…:<reviewer id>`).
+import { and, eq, inArray, isNotNull, lte, or, sql } from 'drizzle-orm';
+import { accessGrantRequests, reviewItems, sessionPendingPermissions, sessionPendingQuestions } from '@kortix/db';
 import { db } from '../shared/db';
+import { GRANT_DEDUPE_PREFIX, WORK_DEDUPE_PREFIX } from './push-payload';
 
 export interface AskRow {
   notificationId: string;
@@ -133,8 +136,45 @@ async function loadAskStates(rows: readonly AskRow[]): Promise<AskStates> {
   };
 }
 
-/** The ids of `rows` whose question or permission ask is closed. */
+/** The dedupe keys of `rows` that name an access request a person decided, or that expired. */
+async function closedGrantIds(rows: readonly AskRow[]): Promise<Set<string>> {
+  const ids = rows.flatMap((row) => (row.dedupeKey?.startsWith(GRANT_DEDUPE_PREFIX) ? [row.dedupeKey.slice(GRANT_DEDUPE_PREFIX.length)] : []));
+  if (ids.length === 0) return new Set();
+  const closed = await db
+    .select({ id: accessGrantRequests.id })
+    .from(accessGrantRequests)
+    .where(and(inArray(accessGrantRequests.id, ids), or(isNotNull(accessGrantRequests.decidedAt), lte(accessGrantRequests.expiresAt, sql`now()`))));
+  return new Set(closed.map((row) => `${GRANT_DEDUPE_PREFIX}${row.id}`));
+}
+
+/** The dedupe keys of `rows` that name an output nobody waits on: decided, replaced by a newer version, given to somebody else, or gone. */
+async function closedWorkKeys(rows: readonly AskRow[]): Promise<Set<string>> {
+  const keys = rows.flatMap((row) => (row.dedupeKey?.startsWith(WORK_DEDUPE_PREFIX) ? [row.dedupeKey] : []));
+  if (keys.length === 0) return new Set();
+  const found = await db
+    .select({
+      id: reviewItems.reviewItemId,
+      status: reviewItems.status,
+      revision: sql<string | null>`${reviewItems.metadata} -> 'work' ->> 'revision'`,
+      reviewer: sql<string | null>`${reviewItems.metadata} -> 'work' ->> 'reviewer_id'`,
+    })
+    .from(reviewItems)
+    .where(inArray(reviewItems.reviewItemId, [...new Set(keys.map((key) => key.split(':')[1]!))]));
+  const open = new Map(found.filter((row) => row.status === 'needs_you').map((row) => [row.id, row]));
+  return new Set(
+    keys.filter((key) => {
+      const [, id, revision, , reviewer] = key.split(':');
+      const row = open.get(id!);
+      return !row || row.revision !== revision || row.reviewer !== reviewer;
+    }),
+  );
+}
+
+/** The ids of `rows` whose question, permission ask, access request or submitted output is closed. */
 export async function resolvedAskNotifications(rows: readonly AskRow[]): Promise<Set<string>> {
   if (!rows.some((row) => (row.kind === 'question' || row.kind === 'permission') && row.sessionId)) return new Set();
-  return resolvedAskIds(rows, await loadAskStates(rows));
+  const [states, closedGrants, closedWork] = await Promise.all([loadAskStates(rows), closedGrantIds(rows), closedWorkKeys(rows)]);
+  const resolved = resolvedAskIds(rows, states);
+  for (const row of rows) if (row.dedupeKey && (closedGrants.has(row.dedupeKey) || closedWork.has(row.dedupeKey))) resolved.add(row.notificationId);
+  return resolved;
 }

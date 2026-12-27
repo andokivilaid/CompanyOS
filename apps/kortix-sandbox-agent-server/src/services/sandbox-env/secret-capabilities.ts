@@ -2,6 +2,8 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 export const SECRET_CAPABILITIES_ENV_NAME = 'KORTIX_SECRET_CAPABILITIES'
+/** kortix.yaml `env.required`, comma-separated: the names the project says its agents need. */
+export const REQUIRED_SECRETS_ENV_NAME = 'KORTIX_REQUIRED_SECRETS'
 export const SECRET_CAPABILITIES_INSTRUCTION_PATH = '/tmp/kortix/secret-capabilities.md'
 
 const IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
@@ -87,7 +89,18 @@ function parseCatalog(raw: string | undefined): CatalogEntry[] {
   }
 }
 
-export function renderSecretCapabilitiesInstruction(raw: string | undefined): string {
+/**
+ * The `env.required` names this session cannot use now: neither granted as a
+ * capability nor set in its environment. Read at every render, so a value a
+ * person stores through a link stops being reported on the next prompt.
+ */
+export function missingRequiredSecrets(required: string | undefined, entries: readonly CatalogEntry[], env: NodeJS.ProcessEnv): string[] {
+  const names = (required ?? '').split(',').map((name) => name.trim()).filter((name) => ENV_NAME_RE.test(name))
+  const held = new Set(entries.flatMap((entry) => [entry.identifier, entry.environment_variable ?? '']))
+  return [...new Set(names)].filter((name) => !held.has(name) && !env[name])
+}
+
+export function renderSecretCapabilitiesInstruction(raw: string | undefined, missing: readonly string[] = []): string {
   const entries = parseCatalog(raw)
   const hasNetwork = entries.some((entry) => entry.delivery === 'network')
   const lines = [
@@ -135,6 +148,17 @@ export function renderSecretCapabilitiesInstruction(raw: string | undefined): st
     lines.push('', '## Egress-enforced secrets', '')
     for (const note of networkNotes) lines.push(`- ${note}`)
   }
+  if (missing.length > 0) {
+    const names = missing.map((name) => `\`${name}\``).join(', ')
+    lines.push(
+      '',
+      '## Required secrets that are missing',
+      '',
+      `kortix.yaml lists ${names} under \`env.required\`, and this session has no value for ${missing.length === 1 ? 'it' : 'them'}.`,
+      `Before work that needs ${missing.length === 1 ? 'it' : 'one'}, mint one secret link for all of them (\`kortix secrets request ${missing.join(' ')}\`) and put its URL in your reply. Never ask for a value in chat.`,
+      'Work that does not need them goes ahead.',
+    )
+  }
   return `${lines.join('\n')}\n`
 }
 
@@ -144,7 +168,9 @@ export function writeSecretCapabilitiesInstruction(
 ): string {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const tmp = `${path}.${process.pid}.tmp`
-  writeFileSync(tmp, renderSecretCapabilitiesInstruction(env[SECRET_CAPABILITIES_ENV_NAME]), {
+  const raw = env[SECRET_CAPABILITIES_ENV_NAME]
+  const missing = missingRequiredSecrets(env[REQUIRED_SECRETS_ENV_NAME], parseCatalog(raw), env)
+  writeFileSync(tmp, renderSecretCapabilitiesInstruction(raw, missing), {
     encoding: 'utf8',
     mode: 0o600,
   })

@@ -1,13 +1,14 @@
 import { createStreamingParser, type LibraryJSONSchema, type ValidationError } from '@openuidev/lang-core';
 
-import { GENUI_LIBRARY } from './catalog';
+import { librarySchema } from './catalog';
+import { looseSchema } from './coerce';
 import { expansionIssue, pendingStatementId } from './expansion';
 import { shareNodes } from './share';
 import { GENUI_SCHEMA_VERSION, type GenuiIssue, type GenuiNode, type GenuiParseResult } from './types';
 import { sanitizeTree } from './validate';
 
-let librarySchema: LibraryJSONSchema | null = null;
-const schema = (): LibraryJSONSchema => (librarySchema ??= GENUI_LIBRARY.toJSONSchema());
+let loose: LibraryJSONSchema | null = null;
+const schema = (): LibraryJSONSchema => (loose ??= looseSchema(librarySchema()));
 
 const fromLangCore = (error: ValidationError): GenuiIssue => ({
   code: error.code === 'unknown-component' ? 'unknown-component' : 'schema',

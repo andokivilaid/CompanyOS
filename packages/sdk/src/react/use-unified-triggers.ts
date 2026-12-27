@@ -14,7 +14,7 @@ import { qk } from './query-keys';
 
 /**
  * Every trigger of a project the caller can see — kortix.yaml triggers and
- * runtime ones (loops included) — with `create`, `update` (pause/resume), `run`
+ * runtime ones (session reminders included) — with `create`, `update` (pause/resume), `run`
  * and `remove` for the runtime ones. A runtime trigger can be a loop, so a
  * mutation refreshes the loop and kortix.yaml trigger lists as well.
  */

@@ -102,6 +102,8 @@ describe('activateWithCas (characterization)', () => {
     const state = activateState({
       generation: 3,
     });
+    // A transition prepared while a second provider existed (Daytona, since
+    // removed): activation only passes the stored source through to the audit.
     state.auditRow = {
       transitionId: 'transition-1',
       accountId: 'account-1',

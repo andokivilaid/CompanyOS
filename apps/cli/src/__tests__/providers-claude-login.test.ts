@@ -1,5 +1,6 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 /**
  * `kortix providers login claude` and who can use the new Claude account: the
@@ -9,7 +10,6 @@ import { join, resolve } from 'node:path';
  */
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const PROJECT_ID = '00000000-0000-4000-8000-00000000a001';
 const ME = '00000000-0000-4000-8000-00000000b001';
 const BASE = `/v1/workspaces/${PROJECT_ID}`;
@@ -63,7 +63,7 @@ beforeEach(() => {
 async function runCli(args: string[], stdin?: string) {
   calls = [];
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, 'providers', ...args, '--project', PROJECT_ID],
+    cmd: [...cliCommand, 'providers', ...args, '--project', PROJECT_ID],
     cwd: CLI_ROOT,
     env: {
       ...(process.env as Record<string, string>),

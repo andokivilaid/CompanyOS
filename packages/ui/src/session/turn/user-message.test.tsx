@@ -124,7 +124,10 @@ describe('UserMessage renders the composer chip, not its own treatment', () => {
     const markup = renderText('open @src/index.ts now');
     expect(markup).toContain('aria-label="file mention: src/index.ts"');
     expect(markup).toContain(chipClass('file').split(' ')[0]);
-    expect(markup).toContain('@src/index.ts');
+    // A file chip shows its glyph and file name, no `@` and no path.
+    expect(markup).toContain('>index.ts<');
+    // The path lives in the hover card.
+    expect(markup).toContain('data-chip-info="src/index.ts"');
     // The old treatment, gone: underlined text pretending to be a chip.
     expect(markup).not.toContain('decoration-foreground/30');
   });
@@ -403,7 +406,7 @@ describe('UserMessage persisted attachments', () => {
     expect(html).toContain('bundle.zip');
     expect(html).toContain('README.md');
     expect(html).toContain('shot.png');
-    expect(html.match(/rounded-md border/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(html.match(/rounded-lg border/g)?.length).toBeGreaterThanOrEqual(3);
     expect(html).toMatch(/datetime="2026-09-01T18:58:54.410Z"/i);
     expect(html.indexOf('bundle.zip')).toBeLessThan(html.indexOf('README.md'));
     expect(html.indexOf('README.md')).toBeLessThan(html.indexOf('shot.png'));
@@ -1055,7 +1058,6 @@ describe('UserMessage renders N inline reply quotes at their positions', () => {
 
   test('every quote keeps the existing rule-not-card treatment', () => {
     for (const quote of blockquotes(renderText(threeInterleaved))) {
-      expect(quote).toContain('border-border border-l-2 pl-2.5');
       expect(quote).toContain('text-muted-foreground line-clamp-2 text-sm leading-5');
     }
   });
@@ -1328,8 +1330,8 @@ describe('UserMessage member author', () => {
   });
 
   test('under the avatar, the bubble top-right corner is less rounded; without one it stays round', () => {
-    expect(renderWith(MEMBER, true)).toContain('rounded-tr-[calc(var(--radius)-6px)]');
-    expect(renderWith(MEMBER, false)).not.toContain('rounded-tr-[calc(var(--radius)-6px)]');
+    expect(renderWith(MEMBER, true)).toContain('rounded-tr-sm');
+    expect(renderWith(MEMBER, false)).not.toContain('rounded-tr-sm');
   });
 
   test('an author that is not shown: the message is unchanged', () => {
@@ -1341,7 +1343,7 @@ describe('UserMessage member author', () => {
     const reserved = renderWith(undefined, true);
     expect(reserved).not.toContain('data-slot="avatar"');
     expect(reserved).toContain('<span aria-hidden="true" class="size-6 shrink-0"></span>');
-    expect(reserved).toContain('rounded-tr-[calc(var(--radius)-6px)]');
+    expect(reserved).toContain('rounded-tr-sm');
     expect(renderWith(undefined, false)).not.toContain('size-6 shrink-0');
   });
 });
@@ -1362,13 +1364,13 @@ describe('UserMessage platform prompts', () => {
       </QueryClientProvider>,
     );
 
-  test('a loop fire is a source pill over a plain bubble, not the raw header', () => {
+  test('a scheduled trigger is a source pill over a plain bubble, not the raw header', () => {
     const markup = renderText(
       '[REMINDER reminder.0123456789ab — one-time scheduled check-in on this session, not a new user message.]\n\nCheck whether the vendor replied.',
     );
     expect(markup).toContain('data-testid="reminder-turn"');
     expect(markup).toContain('data-testid="message-source"');
-    expect(markup).toContain('>Loop</span>');
+    expect(markup).toContain('>Trigger</span>');
     expect(markup).toContain('>One-time</span>');
     expect(markup).toContain('Check whether the vendor replied.');
     expect(markup).not.toContain('[REMINDER');
@@ -1489,21 +1491,20 @@ describe('UserMessage pasted-text tiles', () => {
   const sent = (typed: string, pastes = [{ id: 'abcd1234', text: PASTE }]) =>
     serializePromptWithPastes(typed, pastes);
 
-  test('a paste is a PASTED tile above the bubble; no raw XML reaches the markup', () => {
+  test('a paste is a card above the bubble; no raw XML reaches the markup', () => {
     const markup = renderText(sent('summarize this'));
     expect(markup).toContain('summarize this');
-    expect(markup).toContain('line one of the paste');
-    expect(markup).toContain('pasted');
+    expect(markup).toContain('pasted-abcd1234.txt');
     expect(markup).not.toContain('&lt;pasted_content');
     expect(markup).not.toContain('pasted_content');
     // The tile leads the bubble, like the composer row.
-    expect(markup.indexOf('line one of the paste')).toBeLessThan(markup.indexOf('summarize this'));
+    expect(markup.indexOf('pasted-abcd1234.txt')).toBeLessThan(markup.indexOf('summarize this'));
   });
 
   test('a paste with blank-line runs (an email copy) still draws the tile', () => {
     const email = '\nSkip to content\n\n\n\nSubject line\n\n\n\nBody text\n\n\n';
     const markup = renderText(sent('what does this say?', [{ id: 'abcd1234', text: email }]));
-    expect(markup).toContain('Skip to content');
+    expect(markup).toContain('pasted-abcd1234.txt');
     expect(markup).not.toContain('pasted_content');
   });
 
@@ -1514,7 +1515,7 @@ describe('UserMessage pasted-text tiles', () => {
 
   test('a paste-only message draws the tile, no bubble, and no notification card', () => {
     const markup = renderText(sent(''));
-    expect(markup).toContain('line one of the paste');
+    expect(markup).toContain('pasted-abcd1234.txt');
     expect(markup).not.toContain('Pasted content');
     expect(markup).not.toContain('id="message-1-text"');
   });
@@ -1538,7 +1539,7 @@ describe('UserMessage pasted-text tiles', () => {
       },
     });
     expect(markup).not.toContain('pasted_content');
-    expect(markup).toContain('line one of the paste');
+    expect(markup).toContain('pasted-abcd1234.txt');
     // One tile per paste id, though the template, the args and `before` all carry it.
     expect((markup.match(/title="Pasted text"/g) ?? []).length).toBe(1);
   });
@@ -1550,7 +1551,7 @@ describe('UserMessage pasted-text tiles', () => {
       onEditSend: () => {},
     });
     expect(markup).toContain('aria-label="Remove pasted text"');
-    expect(markup).toContain('line one of the paste');
+    expect(markup).toContain('pasted-abcd1234.txt');
     expect(markup).not.toContain('pasted_content');
   });
 

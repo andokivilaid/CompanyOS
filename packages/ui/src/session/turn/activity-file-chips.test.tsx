@@ -100,7 +100,7 @@ describe('ActivityFileChipStep', () => {
         (svg) => `<svg class="${svg.match(/class="([^"]+)"/)?.[1]}"/>`,
       ),
     ).toBe(
-      '<div data-status="done" class="select-none text-foreground/80 hover:text-foreground flex w-full cursor-pointer items-center gap-3 text-left text-sm leading-[1.5] transition-colors" role="button" aria-expanded="false" tabindex="0"><svg class="text-muted-foreground size-4 flex-none"/><span class="min-w-0 truncate font-medium">Read 3 files</span><svg class="text-muted-foreground size-3.5 flex-none transition-transform group-data-[state=open]/step:rotate-90"/></div>',
+      '<div data-status="done" class="select-none text-foreground/80 hover:text-foreground flex w-full cursor-pointer items-center gap-3 py-0.5 text-left text-sm leading-[1.5] transition-colors" role="button" aria-expanded="false" tabindex="0"><svg class="text-muted-foreground size-4 flex-none"/><span class="min-w-0 truncate font-medium">Read 3 files</span><svg class="text-muted-foreground size-3.5 flex-none transition-transform group-data-[state=open]/step:rotate-90"/></div>',
     );
   });
 
@@ -116,7 +116,7 @@ describe('ActivityFileChipStep', () => {
     // single part. A read is a FILE, and one file is still a file.
     const markup = render([read('1', '/workspace/main.ts')]);
     // A single file names itself rather than counting to one.
-    expect(markup).toContain('Read /workspace/main.ts');
+    expect(markup.replace(/<[^>]+>/g, '')).toContain('Read /workspace/main.ts');
     expect(chipCount(markup)).toBe(1);
   });
 
@@ -124,7 +124,7 @@ describe('ActivityFileChipStep', () => {
     // The label describes what is below it. A label counting PARTS would
     // promise two files and open to one.
     const markup = render([read('1', '/workspace/main.ts'), read('2', '/workspace/main.ts')]);
-    expect(markup).toContain('Read /workspace/main.ts');
+    expect(markup.replace(/<[^>]+>/g, '')).toContain('Read /workspace/main.ts');
     expect(chipCount(markup)).toBe(1);
   });
 

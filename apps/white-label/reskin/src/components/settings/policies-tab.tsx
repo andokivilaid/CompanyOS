@@ -156,7 +156,7 @@ export function PoliciesTab({ projectId }: { projectId: string }) {
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-8 text-muted-foreground hover:text-destructive"
+                className="text-muted-foreground hover:text-destructive"
                 onClick={() => setRules((prev) => prev.filter((_, j) => j !== i))}
                 aria-label="Remove rule"
               >

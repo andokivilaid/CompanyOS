@@ -1,6 +1,8 @@
 'use client';
 
+import { memo, useState } from 'react';
 import { Badge } from '../../../primitives/badge';
+import { Button } from '../../../primitives/button';
 import Hint from '../../../primitives/hint';
 import { Switch } from '../../../primitives/switch';
 import { Tag } from '../../../primitives/tag';
@@ -35,6 +37,7 @@ import type { ModelGroup, ModelRow } from './model-rows';
 
 export type ModelContext = {
   access: ReturnType<typeof useModelAccess>;
+  disabledModelSet?: ReadonlySet<string>;
   enablement: ReturnType<typeof useModelEnablement>;
   defaults: ReturnType<typeof useModelDefaults>;
   canWrite: boolean;
@@ -44,8 +47,8 @@ export type ModelContext = {
  *  round. `Badge`'s default is the uppercase mono label used elsewhere. */
 const STATUS_PILL = 'rounded-full font-sans text-xs tracking-normal normal-case';
 
-export function ModelsTabRow({
-  model, wireId, isRollingAlias, group, providerDisabled, access, enablement,
+export const ModelsTabRow = memo(function ModelsTabRow({
+  model, wireId, isRollingAlias, group, providerDisabled, access, disabledModelSet, enablement,
   defaults, canWrite,
 }: ModelRow & ModelContext & { group: ModelGroup; providerDisabled: boolean }) {
   const tAccess = useTranslations('modelAccess');
@@ -53,10 +56,13 @@ export function ModelsTabRow({
   const tList = useTranslations('modelsList');
   // The workspace default is the project default (Workspaces, PR 1).
   const tDefault = useTranslations('workspaces.models');
+  const [menuOpen, setMenuOpen] = useState(false);
   const isManaged =
     group.providerID === 'kortix' && !model.modelID.includes('/');
   const enabled = !!model.enabled;
-  const modelDisabled = access.data?.disabledModels.includes(wireId) ?? false;
+  const modelDisabled = disabledModelSet
+    ? disabledModelSet.has(wireId)
+    : (access.data?.disabledModels.includes(wireId) ?? false);
   const hiddenFromPicker =
     !!access.data && !enabled && !providerDisabled && !modelDisabled;
   // `auto` resolves to this one, so turning it off would break
@@ -99,7 +105,7 @@ export function ModelsTabRow({
     <div
       key={wireId}
       data-model-id={wireId}
-      className="border-border hover:bg-hover flex min-h-13 items-center gap-3 border-t px-4 py-2 transition-[background-color] duration-(--duration-normal) first-of-type:border-t-0"
+      className="border-border hover:bg-hover flex min-h-13 items-center gap-3 border-t px-4 py-2 transition-[background-color] duration-(--duration-normal) [content-visibility:auto] [contain-intrinsic-size:auto_56px] first-of-type:border-t-0"
     >
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -166,60 +172,64 @@ export function ModelsTabRow({
         `useDialogDepth`, so it stacks above the modal too.
       */}
       {canWrite && (enabled || hiddenFromPicker) ? (
-        <DropdownMenu>
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               disabled={defaults.isUpdating}
               aria-label={tI18nComplete('text43d1a2b807aa', {
                 value0: model.modelName,
               })}
               title={tI18nComplete.raw('textc3b312278ee5')}
-              className="text-muted-foreground hover:text-foreground hover:bg-muted data-[state=open]:bg-muted data-[state=open]:text-foreground flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-[color,background-color] duration-(--duration-normal) disabled:cursor-not-allowed disabled:opacity-50"
+              className="text-muted-foreground hover:text-foreground hover:bg-muted data-[state=open]:bg-muted data-[state=open]:text-foreground"
             >
               <MoreHorizontal className="size-4" />
-            </button>
+            </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-90">
-            {hiddenFromPicker && (
+          {menuOpen ? (
+            <DropdownMenuContent align="end" className="w-90">
+              {hiddenFromPicker && (
+                <DropdownMenuItem
+                  disabled={access.isUpdating}
+                  onSelect={() =>
+                    void access
+                      .setEnabled({ target: 'model', id: wireId, enabled: false })
+                      .catch((error: unknown) =>
+                        errorToast(
+                          error instanceof Error
+                            ? error.message
+                            : tAccess('modelError'),
+                        ),
+                      )
+                  }
+                >
+                  {tAccess('disableModel')}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem
-                disabled={access.isUpdating}
+                disabled={!enabled || isProjectDefault || defaults.isUpdating}
                 onSelect={() =>
-                  void access
-                    .setEnabled({ target: 'model', id: wireId, enabled: false })
-                    .catch((error: unknown) =>
-                      errorToast(
-                        error instanceof Error
-                          ? error.message
-                          : tAccess('modelError'),
-                      ),
-                    )
+                  void defaults.setProjectDefault(wireToModelKey(wireId))
                 }
               >
-                {tAccess('disableModel')}
+                <Star className="size-3.5" />
+                {tDefault('setWorkspaceDefault')}
+                {isProjectDefault && <Check className="ml-auto size-3.5" />}
               </DropdownMenuItem>
-            )}
-            <DropdownMenuItem
-              disabled={!enabled || isProjectDefault || defaults.isUpdating}
-              onSelect={() =>
-                void defaults.setProjectDefault(wireToModelKey(wireId))
-              }
-            >
-              <Star className="size-3.5" />
-              {tDefault('setWorkspaceDefault')}
-              {isProjectDefault && <Check className="ml-auto size-3.5" />}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => void navigator.clipboard?.writeText(wireId)}
-            >
-              <Copy className="size-3.5" />
-              {tI18nComplete.raw('text16af2c8fb28f')}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
+              <DropdownMenuItem
+                onSelect={() => void navigator.clipboard?.writeText(wireId)}
+              >
+                <Copy className="size-3.5" />
+                {tI18nComplete.raw('text16af2c8fb28f')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          ) : null}
         </DropdownMenu>
       ) : (
         // Keeps the switch lane aligned on rows with no menu.
-        <span aria-hidden className="size-6 shrink-0" />
+        <span aria-hidden className="size-8 shrink-0" />
       )}
       <Switch
         checked={enabled}
@@ -255,4 +265,4 @@ export function ModelsTabRow({
       />
     </div>
   );
-}
+});

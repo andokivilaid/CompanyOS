@@ -20,6 +20,7 @@ import Loading from '../../../primitives/loading';
 import { readRuntimeFileWithRetry } from '../../../internal/files/runtime-file-read';
 import { downloadFilesAsZip, readFileAsBlob } from '../../../internal/files/runtime-files';
 import { getFileIcon } from '../../../files/project/components/file-icon';
+import { KIND_GLYPH } from '../../../primitives/kind-glyphs';
 import { ObjectUrlCache } from '../../../internal/lib/object-url-cache';
 import { track } from '../../../lib/telemetry';
 import { cn } from '../../../lib/utils';
@@ -114,6 +115,11 @@ function OutputIcon({ output }: { output: OutputItem }) {
     return <ImageThumb path={output.path} callID={output.callID} name={output.name} />;
   }
   if (output.kind === 'file') return getFileIcon(output.name, { variant: 'monochrome' });
+  // An artifact this session published: its kind's colour glyph, as in the library and chat links.
+  if (output.kind === 'artifact' && output.artifactKind) {
+    const Glyph = KIND_GLYPH[output.artifactKind];
+    return <Glyph />;
+  }
   const Ico = KIND_ICON[output.kind];
   return <Ico />;
 }
@@ -137,6 +143,18 @@ function isOpenable(output: OutputItem): boolean {
  * run touching 200 files would otherwise turn this card into the whole panel.
  */
 const VISIBLE_LIMIT = 8;
+
+/**
+ * Rows the folded list draws: the first deliverables (or the first outputs,
+ * when there is no deliverable) plus the "N more" row. `OutputsCard` sizes its
+ * floor from this, so the floor never asks for rows the list does not have.
+ */
+function foldedRowCount(outputs: OutputItem[]): number {
+  const deliverables = outputs.filter((o) => !isScaffoldingOutput(o));
+  const base = deliverables.length > 0 ? deliverables : outputs;
+  const shown = Math.min(base.length, VISIBLE_LIMIT);
+  return shown + (outputs.length > shown ? 1 : 0);
+}
 
 /** One tappable row — split out of `OutputRows` so the grouped and flat
  *  branches render the identical row markup instead of two copies drifting
@@ -310,7 +328,7 @@ function DownloadAllAction({ outputs }: { outputs: OutputItem[] }) {
         disabled={busy}
         aria-label={tI18nComplete.raw('textf7917eced9c2')}
         aria-busy={busy}
-        className="size-7 active:scale-[0.96] disabled:opacity-100"
+        className="active:scale-[0.96] disabled:opacity-100"
       >
         {busy ? (
           <Loading className="text-muted-foreground size-3.5 motion-reduce:animate-none" />
@@ -332,13 +350,16 @@ export function OutputsCard({
   onOpenOutput: (output: OutputItem) => void;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  if (outputs.length === 0) return null;
   return (
     <PanelCard
       title={tI18nComplete.raw('texte7ce99764a2d')}
-      isEmpty={outputs.length === 0}
-      emptyText={tI18nComplete.raw('textd5f2ad00f99b')}
+      isEmpty={false}
       contentClassName={cn('flex min-h-0 flex-col pb-2', !fill && 'max-h-40 overflow-y-auto')}
       fill={fill}
+      // Title plus up to 3 rows stay on screen however long Context grows; the
+      // column scrolls for the rest.
+      minRows={Math.min(foldedRowCount(outputs), 3)}
       headerAction={<DownloadAllAction outputs={outputs} />}
     >
       <OutputRows outputs={outputs} onOpenOutput={onOpenOutput} />

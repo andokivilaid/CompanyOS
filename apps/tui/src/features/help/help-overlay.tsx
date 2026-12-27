@@ -22,7 +22,7 @@ import {
   formatBinding,
   matchesBinding,
 } from '../../keymap.ts';
-import { COMMANDS, type CommandSpec, GROUP_TITLE } from '../../commands/registry.ts';
+import { COMMANDS, type CommandSpec, GROUP_TITLE, standaloneGoalsEnabled } from '../../commands/registry.ts';
 import { theme } from '../../theme.ts';
 import { Modal, modalBox } from '../../ui/index.ts';
 
@@ -40,6 +40,7 @@ export function commandLines(commands: readonly CommandSpec[] = COMMANDS): HelpL
   const lines: HelpLine[] = [];
   let group: string | null = null;
   for (const spec of commands) {
+    if (spec.name === 'goals' && !standaloneGoalsEnabled) continue;
     if (spec.group !== group) {
       group = spec.group;
       lines.push({
@@ -106,7 +107,10 @@ export interface HelpOverlayProps {
  */
 export function HelpOverlay({ onClose }: HelpOverlayProps) {
   const dimensions = useTerminalDimensions();
-  const lines = useMemo(() => [...commandLines(), ...helpLines(allBindings())], []);
+  const lines = useMemo(() => [
+    ...commandLines(),
+    ...helpLines(allBindings().filter((binding) => standaloneGoalsEnabled || binding.scope !== 'goals')),
+  ], []);
   const [top, setTop] = useState(0);
 
   const { innerWidth, innerHeight } = modalBox(

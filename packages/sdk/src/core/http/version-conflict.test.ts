@@ -28,6 +28,14 @@ test('a 409 version_conflict is silent to onError and keeps status and code', as
   expect((result.error as ApiError).code).toBe('version_conflict');
 });
 
+test('a 409 session_already_exists is silent to onError: a retried create opens the session it already made', async () => {
+  const reports: unknown[] = [];
+  configureKortix({ backendUrl: 'http://backend.test/v1', getToken: async () => null, onError: (e) => void reports.push(e) });
+  const result = await answer(409, 'session_already_exists');
+  expect(reports).toHaveLength(0);
+  expect((result.error as ApiError).code).toBe('session_already_exists');
+});
+
 test('another 409 still reports', async () => {
   const reports: unknown[] = [];
   configureKortix({ backendUrl: 'http://backend.test/v1', getToken: async () => null, onError: (e) => void reports.push(e) });

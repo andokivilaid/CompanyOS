@@ -27,6 +27,7 @@ import {
   ChannelDisconnectButton,
   ChannelRow,
 } from './channel-row';
+import { useChannelFailure } from '../../../internal/hooks/channels/use-channel-delivery-health';
 import { ChannelAccessPanel } from './channel-access-panel';
 import {
   useConnectTelegram,
@@ -49,6 +50,7 @@ export function TelegramChannelRow({ projectId, canWrite }: { projectId: string;
   const t = useTranslations('hardcodedUi.i18nComplete');
   const tPages = useTranslations('connectorPages');
   const { data: install } = useTelegramInstall(projectId);
+  const failure = useChannelFailure(projectId, 'telegram');
   const disconnect = useDisconnectTelegram();
   const [dialog, setDialog] = useState<'connect' | 'users' | null>(null);
 
@@ -59,6 +61,7 @@ export function TelegramChannelRow({ projectId, canWrite }: { projectId: string;
         name={TELEGRAM.label}
         connected={Boolean(install)}
         detail={install?.username ? `@${install.username}` : null}
+        failure={failure}
         hero={{
           title: tPages('telegramHeroTitle'),
           connectedTitle: tPages('channelConnectedTitle', { name: TELEGRAM.label }),
@@ -69,7 +72,7 @@ export function TelegramChannelRow({ projectId, canWrite }: { projectId: string;
         actions={
           !canWrite ? null : install ? (
             <>
-              <Button size="sm" variant="ghost" onClick={() => setDialog('users')}>
+              <Button variant="ghost" onClick={() => setDialog('users')}>
                 {t.raw('text2c3059c25723')}
                 {install.access_request_count ? (
                   <CountBadge count={install.access_request_count} tone="waiting" />

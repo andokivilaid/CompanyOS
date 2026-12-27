@@ -1,4 +1,4 @@
-# Marketing Loop for {{repoFullName}}: one agent, one skill library, every output a draft.
+# Marketing Factory for {{repoFullName}}: one agent, one skill library, every output a draft.
 # Merged pull requests become changelog entries; the changelog feeds blog posts,
 # social drafts, videos and images; AEO and SEO runs keep the site findable.
 # Every output is a pull request, an issue or a draft file. A person publishes.
@@ -6,24 +6,28 @@
 # Remove the template: delete this file, `marketing.json`, `agents/marketing.md`, the skill folders below,
 # and its line under `imports:` in kortix.yaml.
 
+# The machine this template's agent works on. Every session starts with the
+# repository cloned on its own branch; the network is open (no `network` key).
+environments:
+  marketing:
+    repos:
+      - path: /workspace
+
 agents:
   marketing:
     description: "The Marketing Factory: content (changelog, blog posts, social drafts, videos, on-brand images), AEO, SEO and GEO, performance marketing, competitor digests. Drafts and proposals only; a person publishes and changes spend."
-    mode: primary
+    primary: true
     prompt_file: agents/marketing.md
     skills: [brand, changelog, blog-post, social, video, design, aeo-seo, competitor-intel, performance, kortix-cli, kortix-connectors]
     secrets: "*"
     connectors: "*"
     tools: "*"
-    # Every session starts with the repository cloned on its own branch.
-    workspace:
-      repos:
-        - path: /workspace
     kortix_permissions:
       - workspace.gitops.read
       - workspace.read
       - workspace.session.read
       - workspace.trigger.read
+    environment: marketing
 
 skills:
   brand: skills/brand

@@ -78,7 +78,7 @@ export function CustomProviderRow({
       aria-current={selected || undefined}
       onClick={() => onSelect(provider)}
       className={cn(
-        'group flex min-h-12 w-full items-center gap-3 rounded-md px-3 py-2 text-left',
+        'group flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left',
         'hover:bg-muted/60 transition-[background-color] duration-(--duration-normal) ease-out',
         'focus-visible:ring-ring/50 outline-none focus-visible:ring-2',
         selected && 'bg-muted hover:bg-muted',
@@ -277,7 +277,7 @@ function EndpointEditor({
             />
             <Button
               type="button"
-              size="icon-xs"
+              size="icon"
               variant="ghost"
               aria-label={t('removeModel')}
               disabled={models.length === 1}
@@ -289,7 +289,6 @@ function EndpointEditor({
         ))}
         <Button
           type="button"
-          size="sm"
           variant="ghost"
           className="-ml-2"
           onClick={() => setModels((current) => [...current, { id: '', name: '' }])}
@@ -298,11 +297,11 @@ function EndpointEditor({
         </Button>
       </div>
       <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" disabled={save.isPending} className="gap-1.5">
+        <Button type="submit" disabled={save.isPending} className="gap-1.5">
           {save.isPending ? <Loading className="size-3.5 shrink-0" /> : null}
           {t('saveProvider')}
         </Button>
-        <Button type="button" size="sm" variant="ghost" disabled={save.isPending} onClick={onClose}>
+        <Button type="button" variant="ghost" disabled={save.isPending} onClick={onClose}>
           {tSheet('cancel')}
         </Button>
       </div>
@@ -421,7 +420,7 @@ function CustomProviderDetail({
                   />
                 ))}
               </div>
-              <Button type="button" size="sm" variant="secondary" className="mt-3" onClick={() => setEditing(true)}>
+              <Button type="button" variant="secondary" className="mt-3" onClick={() => setEditing(true)}>
                 {t('editEndpoint')}
               </Button>
             </>
@@ -451,13 +450,12 @@ function CustomProviderDetail({
                 />
               </InputGroup>
               <div className="flex items-center gap-2">
-                <Button type="submit" size="sm" disabled={!value.trim() || replace.isPending} className="gap-1.5">
+                <Button type="submit" disabled={!value.trim() || replace.isPending} className="gap-1.5">
                   {replace.isPending ? <Loading className="size-3.5 shrink-0" /> : null}
                   {tSheet('saveKey')}
                 </Button>
                 <Button
                   type="button"
-                  size="sm"
                   variant="ghost"
                   disabled={replace.isPending}
                   onClick={() => {
@@ -470,7 +468,7 @@ function CustomProviderDetail({
               </div>
             </form>
           ) : (
-            <Button type="button" size="sm" variant="secondary" onClick={() => setReplacing(true)}>
+            <Button type="button" variant="secondary" onClick={() => setReplacing(true)}>
               {provider.has_key ? t('replaceKey') : t('addKey')}
             </Button>
           )}
@@ -481,7 +479,6 @@ function CustomProviderDetail({
       <SplitSheetFooter className="justify-between">
         <Button
           type="button"
-          size="sm"
           variant="ghost"
           className="text-destructive hover:text-destructive -ml-2"
           onClick={() => setConfirmDelete(true)}
@@ -551,7 +548,7 @@ export function CustomProviderPanel({
       {/* Paper board CP02: what this project already has, above the form.
           Only when there is something to show — the form is the tab. */}
       {custom.isLoading ? (
-        <Skeleton className="h-12 rounded-md" />
+        <Skeleton className="h-12 rounded-lg" />
       ) : providers.length > 0 ? (
         <section className="flex flex-col gap-0.5" aria-label={t('group', { count: providers.length })}>
           <h3 className="text-muted-foreground px-3 pb-1 text-xs font-medium tabular-nums">

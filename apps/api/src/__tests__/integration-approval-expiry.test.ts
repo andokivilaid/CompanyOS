@@ -49,7 +49,7 @@ const asOwner = async (): Promise<ApprovalCaller> => ({
   callerCredentialKind: 'jwt',
   callerSessionId: null,
 });
-const FULL_VIEW = { where: () => undefined, allows: async () => true };
+const FULL_VIEW = { where: () => undefined, allows: async () => true, refsWhere: () => undefined, refsVisible: async () => true };
 const authed = (path: string, init: RequestInit = {}) =>
   app.request(path, {
     ...init,

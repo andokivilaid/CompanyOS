@@ -13,13 +13,9 @@ import {
   AGENT_THEME_COLORS_V2,
   HARNESS_TOOL_NAMES,
   HEX_COLOR_RE_V2,
-  KORTIX_TOOL_NAMES,
   isDefaultOnKortixTool,
   RETIRED_KORTIX_TOOLS,
   kortixToolRef,
-  PI_PACKAGE_NAME_RE,
-  PI_PACKAGE_NPM_RE,
-  PI_PACKAGE_PATH_RE,
   PERMISSION_ACTION_ONLY_KEYS_V2,
   PERMISSION_ACTIONS_V2,
   SLUG_RE,
@@ -33,6 +29,17 @@ export { EVERY_GRANT, isEveryGrant } from './constants';
 import { expectStringOrAbsent, isTable, type ManifestIssue, validateGrantList, validateKortixPermissionFields } from './index';
 import { safeAgentFile, safeToolFile } from './layout';
 import { isMyKortixAgentName } from '@kortix/shared/my-kortix-agent';
+import {
+  PIXEL_BOT_DISPLAY_MODES,
+  PIXEL_BOT_EYE_STYLES,
+  PIXEL_BOT_FINISHES,
+  PIXEL_BOT_GRID_SIZES,
+  PIXEL_BOT_HEX_RE,
+  PIXEL_BOT_ICON_NAME_RE,
+  PIXEL_BOT_LED_PRESETS,
+  PIXEL_BOT_SHAPE_IDS,
+  PIXEL_BOT_WORK_STYLES,
+} from '@kortix/shared/pixel-bot-avatar';
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -260,36 +267,8 @@ export function validateRequiredConnectorFields(
   }
 }
 
-const PI_PACKAGE_FILTERS = ['extensions', 'skills', 'prompts', 'themes'] as const;
-const PI_PACKAGES_MAX = 20;
-
 /** One `harnesses.pi.packages` entry: pi's own settings `packages` shape. */
 export type PiPackageEntryV2 = string | { source: string; extensions?: string[]; skills?: string[]; prompts?: string[]; themes?: string[] };
-
-function validatePiPackageSource(source: unknown, where: string, issues: ManifestIssue[]): void {
-  if (typeof source === 'string' && (PI_PACKAGE_NPM_RE.test(source) || PI_PACKAGE_PATH_RE.test(source))) return;
-  issues.push({
-    path: where,
-    message: `must be an exact npm pin (npm:<name>@<x.y.z>) or a repo path starting with ./ (got ${JSON.stringify(source)}).`,
-    severity: 'error',
-  });
-}
-
-function validatePiExclude(exclude: unknown, where: string, issues: ManifestIssue[]): void {
-  if (exclude === undefined || exclude === null) return;
-  if (!Array.isArray(exclude)) {
-    issues.push({ path: where, message: 'must be a list of package names.', severity: 'error' });
-    return;
-  }
-  exclude.forEach((name, index) => {
-    if (typeof name === 'string' && (PI_PACKAGE_NAME_RE.test(name) || PI_PACKAGE_PATH_RE.test(name))) return;
-    issues.push({
-      path: `${where}[${index}]`,
-      message: `must be a package name (pi-web-access, @scope/name) or a ./ repo path as the top-level list writes it; exclude never takes a version (got ${JSON.stringify(name)}).`,
-      severity: 'error',
-    });
-  });
-}
 
 /** v2 dispatch: called from `index.ts`'s `validateManifestBodyV2`. */
 export function validateRuntimeV2(node: unknown, path: string, issues: ManifestIssue[]): void {
@@ -371,32 +350,6 @@ export function validatePermissionConfig(node: unknown, path: string, issues: Ma
 }
 
 /**
- * Behavioral fields that live ONLY in an agent's native `.md` frontmatter as
- * of the 2026-07-05 redirect ("one home per concern") — authoring one of
- * these flat on the `agents.<name>` block in kortix.yaml (the pre-redirect
- * `opencode:`-nested shape, or the earlier flat shape before that) is a
- * clear, pointed error rather than a silent no-op. `opencode` itself is
- * included: the nested sub-object this schema version used to require is
- * gone outright, not renamed again.
- */
-const MOVED_TO_AGENT_MD_KEYS = [
-  'description',
-  'model',
-  'mode',
-  'variant',
-  'temperature',
-  'top_p',
-  'options',
-  'color',
-  'steps',
-  'hidden',
-  'prompt',
-  'permission',
-  'disable',
-  'opencode',
-] as const;
-
-/**
  * Validate an agent's `.md` frontmatter: its behavior on every harness
  * (spec §2.2, 2026-07-05 redirect — the ONE home for mode/model/temperature/
  * top_p/steps/variant/color/hidden/permission/description). This is NOT part
@@ -461,6 +414,10 @@ export function validateAgentMdFrontmatter(
     }
   }
 
+  if (frontmatter.avatar !== undefined) {
+    validateAgentAvatarV2(frontmatter.avatar, `${where}.avatar`, issues);
+  }
+
   if (frontmatter.steps !== undefined) {
     const n = frontmatter.steps;
     if (typeof n !== 'number' || !Number.isInteger(n) || n <= 0) {
@@ -490,6 +447,66 @@ export function validateAgentMdFrontmatter(
       message: '`maxSteps` is not an agent setting — use `steps` instead.',
       severity: 'error',
     });
+  }
+}
+
+const AVATAR_ALLOWED_KEYS = new Set([
+  'kind',
+  'shape',
+  'color',
+  'finish',
+  'grid_size',
+  'led_color',
+  'display_mode',
+  'eye_style',
+  'work_style',
+  'icon_name',
+]);
+
+function validateAgentAvatarV2(value: unknown, where: string, issues: ManifestIssue[]): void {
+  if (!isTable(value)) {
+    issues.push({ path: where, message: 'avatar must be an object.', severity: 'error' });
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    if (!AVATAR_ALLOWED_KEYS.has(key)) {
+      issues.push({ path: `${where}.${key}`, message: `unknown avatar key "${key}".`, severity: 'error', unknownKey: true });
+    }
+  }
+  if (value.kind !== undefined && value.kind !== 'pixel-bot') {
+    issues.push({ path: `${where}.kind`, message: 'kind must be "pixel-bot".', severity: 'error' });
+  }
+  if (value.shape !== undefined && (typeof value.shape !== 'string' || !(PIXEL_BOT_SHAPE_IDS as readonly string[]).includes(value.shape))) {
+    issues.push({ path: `${where}.shape`, message: 'must be a valid pixel-bot shape id.', severity: 'error' });
+  }
+  if (value.color !== undefined && (typeof value.color !== 'string' || !PIXEL_BOT_HEX_RE.test(value.color))) {
+    issues.push({ path: `${where}.color`, message: 'must be a hex color (e.g. "#2563eb").', severity: 'error' });
+  }
+  if (value.finish !== undefined && (typeof value.finish !== 'string' || !(PIXEL_BOT_FINISHES as readonly string[]).includes(value.finish))) {
+    issues.push({ path: `${where}.finish`, message: `finish must be one of: ${PIXEL_BOT_FINISHES.join(', ')}.`, severity: 'error' });
+  }
+  if (value.grid_size !== undefined && (typeof value.grid_size !== 'number' || !(PIXEL_BOT_GRID_SIZES as readonly number[]).includes(value.grid_size))) {
+    issues.push({ path: `${where}.grid_size`, message: `grid_size must be one of: ${PIXEL_BOT_GRID_SIZES.join(', ')}.`, severity: 'error' });
+  }
+  if (value.led_color !== undefined) {
+    const ok =
+      typeof value.led_color === 'string' &&
+      ((PIXEL_BOT_LED_PRESETS as readonly string[]).includes(value.led_color) || PIXEL_BOT_HEX_RE.test(value.led_color));
+    if (!ok) {
+      issues.push({ path: `${where}.led_color`, message: `led_color must be a hex color or one of: ${PIXEL_BOT_LED_PRESETS.join(', ')}.`, severity: 'error' });
+    }
+  }
+  if (value.display_mode !== undefined && (typeof value.display_mode !== 'string' || !(PIXEL_BOT_DISPLAY_MODES as readonly string[]).includes(value.display_mode))) {
+    issues.push({ path: `${where}.display_mode`, message: `display_mode must be one of: ${PIXEL_BOT_DISPLAY_MODES.join(', ')}.`, severity: 'error' });
+  }
+  if (value.eye_style !== undefined && (typeof value.eye_style !== 'string' || !(PIXEL_BOT_EYE_STYLES as readonly string[]).includes(value.eye_style))) {
+    issues.push({ path: `${where}.eye_style`, message: `eye_style must be one of: ${PIXEL_BOT_EYE_STYLES.join(', ')}.`, severity: 'error' });
+  }
+  if (value.work_style !== undefined && (typeof value.work_style !== 'string' || !(PIXEL_BOT_WORK_STYLES as readonly string[]).includes(value.work_style))) {
+    issues.push({ path: `${where}.work_style`, message: `work_style must be one of: ${PIXEL_BOT_WORK_STYLES.join(', ')}.`, severity: 'error' });
+  }
+  if (value.icon_name !== undefined && (typeof value.icon_name !== 'string' || !PIXEL_BOT_ICON_NAME_RE.test(value.icon_name))) {
+    issues.push({ path: `${where}.icon_name`, message: 'must be a valid icon name (letters, digits, dashes, underscores, up to 64 chars).', severity: 'error' });
   }
 }
 
@@ -525,6 +542,7 @@ export function validateTriggerAgentRefsV2(
   issues: ManifestIssue[],
 ): void {
   if (!Array.isArray(node)) return;
+  const declared = new Set(agentNames);
   node.forEach((entry, i) => {
     if (!isTable(entry)) return;
     const run = isTable(entry.run) ? entry.run : entry;
@@ -540,7 +558,7 @@ export function validateTriggerAgentRefsV2(
     }
     const name = run.agent.trim();
     // `default` is the runtime's "the default agent" sentinel; `mykortix` (and its old `meta`) is My Kortix.
-    if (!agentNames.includes(name) && name !== 'default' && !isMyKortixAgentName(name)) {
+    if (!declared.has(name) && name !== 'default' && !isMyKortixAgentName(name)) {
       issues.push({
         path: where,
         message: `agent "${name}" does not match any declared agent in \`agents\`; omit it to run \`default_agent\`.`,
@@ -555,17 +573,6 @@ function isFiniteNumber(value: unknown): value is number {
 }
 
 // ─── Tools ──────────────────────────────────────────────────────────────────
-
-function isKortixTool(name: string): boolean {
-  return (KORTIX_TOOL_NAMES as readonly string[]).includes(name);
-}
-
-/** The values `tools.<name>` allows. */
-function toolValueMessage(name: string): string {
-  const module = `a repo-relative path to a .ts or .js module (e.g. \`tools/${name}.ts\`)`;
-  if (isKortixTool(name)) return `must be \`kortix:${name}\` (the Kortix tool) or ${module} that replaces it.`;
-  return `must be ${module}. \`kortix:<name>\` names a Kortix tool under its own name: ${KORTIX_TOOL_NAMES.map((tool) => `\`${tool}: kortix:${tool}\``).join(', ')}.`;
-}
 
 /** An agent without `tools` gets every tool, unlike every other grant (omitted = none). */
 export const TOOLS_UNSET_WARNING = 'not set: this agent gets every tool. Write `tools: "*"`, or list the tools it needs.';

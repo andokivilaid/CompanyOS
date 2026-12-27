@@ -14,7 +14,7 @@ import {
   authorizeAppRequest,
   ensureAppRuntimeRunning,
   loadPublicApp,
-  resolveAppRequest,
+  resolveServedAppRequest,
   verifyAppEdgeRequest,
 } from './public-proxy';
 
@@ -80,7 +80,8 @@ export async function prepareAppWsUpgrade(
   url: URL,
   dependencies: AppWsUpgradeDependencies = DEFAULT_WS_UPGRADE_DEPENDENCIES,
 ): Promise<{ ok: true; data: AppWsData | PreviewWsData } | { ok: false; status: number; message: string }> {
-  const matched = resolveAppRequest(request, url);
+  const matched = await resolveServedAppRequest(request, url).catch(() => 'unavailable' as const);
+  if (matched === 'unavailable') return { ok: false, status: 503, message: 'App lookup unavailable' };
   if (!matched) return { ok: false, status: 404, message: 'not an App hostname' };
   if (!verifyAppEdgeRequest(request, url, matched.local, matched.publicHost)) {
     return { ok: false, status: 403, message: 'Invalid App edge signature' };
@@ -139,7 +140,7 @@ export async function prepareAppWsUpgrade(
 async function prepareBindingWsUpgrade(
   request: Request,
   url: URL,
-  matched: NonNullable<ReturnType<typeof resolveAppRequest>>,
+  matched: NonNullable<Awaited<ReturnType<typeof resolveServedAppRequest>>>,
 ): Promise<{ ok: true; data: AppWsData | PreviewWsData } | { ok: false; status: number; message: string }> {
   const { loadPublicAppState } = await import('./public-proxy-runtime');
   const state = await loadPublicAppState(matched.routeKey);

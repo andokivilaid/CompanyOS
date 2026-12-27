@@ -1,10 +1,34 @@
-import { Skeleton } from '../../primitives/skeleton';
+'use client';
+
+import { useSyncExternalStore } from 'react';
+
+import { PROJECT_PAGE_HEADER_CLASS } from '../../internal/layout/project-page-header';
+import { SidebarToggle } from '../../internal/layout/sidebar-toggle';
+import { useSettingsPageTitle } from '../../primitives/settings-section-header';
+import { Skeleton, SkeletonText } from '../../primitives/skeleton';
+
+import { DriveGridSkeleton } from '../../internal/components/drive-grid-skeleton';
+
+const BAR = 'py-0 motion-reduce:animate-none';
+
+const subscribeNoop = () => () => {};
+/** The stored view (`files-store.ts`); the server and the hydrating render draw the default grid. */
+const readListView = () => {
+  try {
+    return window.localStorage.getItem('files-view-mode') === 'list';
+  } catch {
+    return false;
+  }
+};
 
 /**
- * Drive chrome placeholder for the standalone Files page.
+ * The repository browser while it loads, in `FileExplorerPage`'s frame: the
+ * page header (`ProjectPageHeader`), then the Folders and Files grid, or the
+ * rows of the list view when that is the stored view.
  *
- * Shared by `projects/[id]/files/loading.tsx` (the navigation Suspense
- * boundary) and `ProjectFilesView`'s pre-ref state, so the two can never
+ * Shared by `workspaces/[id]/files/loading.tsx` (the navigation Suspense
+ * boundary), `ProjectFilesView`'s pre-ref state and Settings → Code
+ * (`CapabilitiesSkeleton`, `ProjectAdminDashboard`), so they can never
  * disagree about layout and the paint does not shift as one hands over to the
  * other.
  *
@@ -14,28 +38,44 @@ import { Skeleton } from '../../primitives/skeleton';
  * supposed to arrive first. `files-route-contract.test.ts` enforces it by
  * inspecting import specifiers, so naming those modules here is safe.
  */
-export function ProjectFilesSkeleton() {
+export function ProjectFilesSkeleton({
+  settings = false,
+}: {
+  /** Drawn in Workspace settings: the settings title bar owns the sidebar toggle. */
+  settings?: boolean;
+}) {
+  const settingsTitle = useSettingsPageTitle();
+  const listView = useSyncExternalStore(subscribeNoop, readListView, () => false);
   return (
-    <div className="bg-background flex h-full flex-col" data-slot="project-files-skeleton">
-      {/* The one header row — h-11, matching drive-header.tsx. There is no
-          second toolbar row to placehold any more: the path strip below it
-          only renders once you are inside a folder, and this boundary always
-          paints at the root. */}
-      <div className="border-border/60 flex h-11 shrink-0 items-center gap-2 border-b px-2">
-        <Skeleton className="size-7 rounded-md" />
-        <Skeleton className="h-4 w-16 rounded" />
-        <div className="ml-auto flex items-center gap-1.5">
-          <Skeleton className="h-8 w-30 rounded-md" />
-          <Skeleton className="size-7 rounded-md" />
-          <Skeleton className="h-8 w-36 rounded-md" />
-          <Skeleton className="size-7 rounded-md" />
+    <div aria-busy className="bg-background flex h-full min-h-0 flex-1 flex-col" data-slot="project-files-skeleton">
+      <div className={PROJECT_PAGE_HEADER_CLASS}>
+        {settings || settingsTitle !== null ? null : <SidebarToggle />}
+        <div className="kx-titlebar-tabs flex h-full min-w-0 flex-1 items-center">
+          {settingsTitle ? (
+            <h1 className="text-foreground truncate text-sm font-medium">{settingsTitle}</h1>
+          ) : (
+            <SkeletonText className="text-sm" barClassName="w-12" />
+          )}
+        </div>
+        {/* The version selector, history, Proposed changes and the view menu. */}
+        <div aria-hidden className="flex shrink-0 items-center gap-1">
+          <Skeleton className={`h-8 w-30 rounded-lg ${BAR}`} />
+          <Skeleton className={`size-8 rounded-lg ${BAR}`} />
+          <Skeleton className={`h-8 w-8 rounded-lg sm:w-36 ${BAR}`} />
+          <Skeleton className={`size-8 rounded-lg ${BAR}`} />
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-1 p-4">
-        {Array.from({ length: 10 }).map((_, index) => (
-          <Skeleton key={index} className="h-10 w-full rounded" />
-        ))}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {listView ? (
+          <div aria-hidden className="space-y-1 p-4">
+            {Array.from({ length: 10 }, (_, index) => (
+              <Skeleton key={index} className="h-10 w-full rounded-md motion-reduce:animate-none" />
+            ))}
+          </div>
+        ) : (
+          <DriveGridSkeleton sections={2} />
+        )}
       </div>
     </div>
   );

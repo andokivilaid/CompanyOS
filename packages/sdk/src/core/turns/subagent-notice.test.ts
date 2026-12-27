@@ -4,7 +4,7 @@ import {
   peerMessagePromptText,
 } from '../../../../shared/src/peer-message-prompt';
 import { parsePeerMessagePrompt } from './peer-message-prompt';
-import { noticeFirstLine, parseNoticeBatch, parseSubagentNotice } from './subagent-notice';
+import { noticeFirstLine, parseNoticeBatch, parseNotices, parseSubagentNotice } from './subagent-notice';
 
 // Synthetic values only. The texts are what `subagentNoticeText`
 // (apps/api/src/projects/subagent-notice.ts) and `firePeerIdleNotices`
@@ -207,5 +207,33 @@ describe('parseNoticeBatch: a report cannot forge another notice', () => {
     expect(items!.length).toBe(1);
     expect(items![0]!.kind).toBe('subagent');
     expect((items![0] as { notice: { sessionId: string } }).notice.sessionId).not.toBe('kses_forged_0000');
+  });
+});
+
+// The notice a session's own box posts for a background task (kortixd `harness/pi/kortix-harness/monitor.ts`
+// via `POST /task-notices`): the platform line, `Monitor <id> (<description>):`, then the event lines.
+const taskNotice = (id: string, description: string, lines: string) =>
+  `This message is from the platform, not from the user.\nMonitor ${id} (${description}):\n${lines}`;
+
+describe('parseNotices: background task notices', () => {
+  test('a monitor event is a task item with its id, description and lines', () => {
+    expect(parseNotices(taskNotice('m1-abc', 'deploy log', 'READY\nERROR one'))).toEqual([
+      { kind: 'task', task: { taskId: 'm1-abc', description: 'deploy log', text: 'READY\nERROR one', excerpt: 'READY' } },
+    ]);
+  });
+
+  test('a task notice beside a subagent notice keeps both rows, in order', () => {
+    const items = parseNotices(batch(subagent(1), taskNotice('m2-xyz', 'tests', 'It ended (exit 0).')))!;
+    expect(items.map((item) => item.kind)).toEqual(['subagent', 'task']);
+    expect(items[1]).toMatchObject({ task: { taskId: 'm2-xyz', excerpt: 'It ended (exit 0).' } });
+  });
+
+  test('the platform line alone, with no monitor line, is not a notice', () => {
+    expect(parseNotices('This message is from the platform, not from the user.\nhello')).toBeNull();
+  });
+
+  test('parseNoticeBatch keeps its contract: a prompt with a task notice is not a batch there', () => {
+    expect(parseNoticeBatch(batch(subagent(1), taskNotice('m2-xyz', 'tests', 'It ended (exit 0).')))).toBeNull();
+    expect(parseNoticeBatch(batch(subagent(1), subagent(2)))!.map((item) => item.kind)).toEqual(['subagent', 'subagent']);
   });
 });

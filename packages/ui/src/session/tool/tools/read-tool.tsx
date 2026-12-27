@@ -21,7 +21,7 @@ import { ToolRegistry } from '../shared/registry';
 import { ToolResultCard } from '../shared/result-card';
 import type { ToolProps } from '../shared/types';
 import { useOcFileOpen } from '../../../internal/files/use-oc-file-open';
-import { useFilePreviewStore } from '../../../internal/stores/file-preview-store';
+import { useFilePreview } from '../../../internal/stores/file-preview-store';
 import { getFilename } from '../../../internal/session-types';
 import { FileIcon, FolderIcon as Folder, ReadCvLogoIcon } from '@phosphor-icons/react';
 import { inputPath } from '@kortix/sdk';
@@ -44,7 +44,7 @@ export function ReadTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
   // subscribes to every field, and `openPreview` writes `isOpen`/`filePath`/
   // `lineNumber`. Opening one file preview therefore re-rendered every `read`
   // row on screen, none of which read any of those fields.
-  const openPreview = useFilePreviewStore((s) => s.openPreview);
+  const { openPreview } = useFilePreview();
   const { toDisplayPath } = useOcFileOpen();
 
   const isStalePending = !running && !filename && (status === 'pending' || status === 'running');

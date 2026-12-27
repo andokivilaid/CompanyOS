@@ -2,8 +2,8 @@
 
 import { WarningIcon as AlertTriangle } from '@phosphor-icons/react';
 import { useTranslations } from '../../i18n';
-import { PowerPointViewer, type ViewerTheme } from 'pptx-react-viewer';
-import { useCallback, useEffect, useState } from 'react';
+import { PowerPointViewer, type PowerPointViewerHandle, type ViewerMode, type ViewerTheme } from 'pptx-react-viewer';
+import { useCallback, useEffect, useState, type Ref } from 'react';
 import { I18nextProvider } from 'react-i18next';
 
 import { Button } from '../../primitives/button';
@@ -33,6 +33,10 @@ interface PptxRendererProps {
   onDownload?: () => void;
   isDownloading?: boolean;
   onFullScreen?: () => void;
+  /** The viewer's API (go to a slide, switch to present mode), once the deck is parsed. */
+  viewerRef?: Ref<PowerPointViewerHandle>;
+  /** The viewer's mode changed (preview, present). */
+  onModeChange?: (mode: ViewerMode) => void;
 }
 
 /**
@@ -99,6 +103,8 @@ export function PptxRenderer({
   className,
   onDownload,
   isDownloading,
+  viewerRef,
+  onModeChange,
 }: PptxRendererProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
@@ -170,7 +176,7 @@ export function PptxRenderer({
           <AlertTriangle className="text-muted-foreground h-4 w-4" />
         </div>
         <p className="text-muted-foreground text-sm">{tI18nComplete.raw('textc6902b467e2d')}</p>
-        <Button size="sm" variant="outline" onClick={handleDownload} disabled={busy}>
+        <Button variant="outline" onClick={handleDownload} disabled={busy}>
           {busy ? <KortixLoader size="small" /> : <Download className="mr-2 h-4 w-4" />}
           {tI18nComplete.raw('texteaef0b00e1d6')}
         </Button>
@@ -199,11 +205,15 @@ export function PptxRenderer({
         className="h-full flex-none"
         style={{
           width: stageScale < 1 ? PPTX_DESKTOP_STAGE_WIDTH : '100%',
+          // Taller by the same factor, so the scaled stage still fills the pane's height.
+          height: stageScale < 1 ? `${100 / stageScale}%` : undefined,
           transform: stageScale < 1 ? `scale(${stageScale})` : undefined,
         }}
       >
         <I18nextProvider i18n={getPptxI18n()}>
           <PowerPointViewer
+            ref={viewerRef}
+            onModeChange={onModeChange}
             content={bytes}
             fileName={fileName}
             canEdit={false}

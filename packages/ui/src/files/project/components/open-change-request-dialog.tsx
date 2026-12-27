@@ -56,7 +56,7 @@ function displayBranchName(name: string): string {
 function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center gap-3 px-3 py-2.5">
-      <Label className="text-muted-foreground w-12 shrink-0 text-xs font-medium tracking-wide uppercase">
+      <Label className="text-muted-foreground w-12 shrink-0 text-xs font-medium">
         {label}
       </Label>
       {children}
@@ -101,7 +101,7 @@ function BranchRow({ branch }: { branch: ProjectBranch }) {
 const NO_BRANCHES: ProjectBranch[] = [];
 
 const PICKER_TRIGGER_CLASS =
-  'py-2 flex-1 min-w-0 rounded-sm border-0 bg-transparent px-2 hover:bg-muted/40 focus:ring-0';
+  'py-2 flex-1 min-w-0 rounded-md border-0 bg-transparent px-2 hover:bg-muted/40 focus:ring-0';
 
 export function OpenChangeRequestDialog({
   open,
@@ -257,7 +257,7 @@ export function OpenChangeRequestDialog({
               </Alert>
             </ModalBody>
             <ModalFooter className="sm:justify-end">
-              <Button variant="outline-ghost" size="sm" onClick={() => onOpenChange(false)}>
+              <Button variant="outline" onClick={() => onOpenChange(false)}>
                 {tHardcodedUi.raw('i18nComplete.text7d9eb7acb13e')}
               </Button>
             </ModalFooter>
@@ -286,7 +286,7 @@ export function OpenChangeRequestDialog({
                 />
               </div>
 
-              <div className="border-border divide-border bg-popover divide-y rounded-md border">
+              <div className="border-border divide-border bg-popover divide-y rounded-lg border">
                 {sessionMode ? (
                   <>
                     <FieldRow label={tHardcodedUi.raw('i18nComplete.text218197693424')}>
@@ -393,8 +393,7 @@ export function OpenChangeRequestDialog({
 
             <ModalFooter className="sm:justify-between">
               <Button
-                variant="outline-ghost"
-                size="sm"
+                variant="outline"
                 className="w-full sm:w-auto"
                 onClick={() => onOpenChange(false)}
                 disabled={openMutation.isPending}
@@ -402,7 +401,6 @@ export function OpenChangeRequestDialog({
                 {tHardcodedUi.raw('i18nComplete.text19766ed6ccb2')}
               </Button>
               <Button
-                size="sm"
                 className="w-full sm:w-auto"
                 disabled={!canSubmit || openMutation.isPending}
                 onClick={handleSubmit}

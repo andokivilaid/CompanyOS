@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { confirmCommitted, errorCode, isAmbiguousCreateFailure } from "./ambiguous-write";
+import { confirmCommitted, errorCode, errorStatus, isAmbiguousCreateFailure } from "./ambiguous-write";
 
 describe("isAmbiguousCreateFailure", () => {
   test("a client timeout and a server deadline are ambiguous", () => {
@@ -20,6 +20,15 @@ describe("errorCode", () => {
     expect(errorCode({ code: 408 })).toBeUndefined();
     expect(errorCode(new Error("boom"))).toBeUndefined();
     expect(errorCode(null)).toBeUndefined();
+  });
+});
+
+describe("errorStatus", () => {
+  test("reads a numeric status and ignores anything else", () => {
+    expect(errorStatus({ status: 404 })).toBe(404);
+    expect(errorStatus({ status: "404" })).toBeUndefined();
+    expect(errorStatus(new Error("boom"))).toBeUndefined();
+    expect(errorStatus(null)).toBeUndefined();
   });
 });
 

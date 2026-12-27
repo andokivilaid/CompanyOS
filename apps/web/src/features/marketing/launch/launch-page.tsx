@@ -32,7 +32,7 @@ function FilmHero() {
 
   return (
     <div className="mx-auto mt-12 w-full max-w-6xl px-6">
-      <div className="border-border bg-background aspect-video overflow-hidden rounded-2xl border shadow-2xl">
+      <div className="border-border bg-background aspect-video overflow-hidden rounded-3xl border shadow-md">
         <FilmPlayer ref={player} film={launchFilm} autoPlay loop onFrame={onFrame} />
       </div>
       <ol className="mt-4 flex gap-1 overflow-x-auto pb-2">
@@ -42,7 +42,7 @@ function FilmHero() {
               type="button"
               onClick={() => player.current?.seek(c.frame)}
               className={cn(
-                'hover:bg-hover flex items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors duration-fast active:scale-[0.96]',
+                'hover:bg-hover flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm transition-colors duration-fast active:scale-[0.96]',
                 i === active ? 'bg-muted text-foreground' : 'text-muted-foreground',
               )}
             >
@@ -101,7 +101,7 @@ export function LaunchPage() {
 
       <section id="pillars" className="mx-auto max-w-7xl px-6 py-24 md:py-30">
         <SectionHeader eyebrow={pillars.eyebrow} title={pillars.title} description={pillars.sub} />
-        <ul className="border-border mt-10 grid overflow-hidden rounded-2xl border sm:grid-cols-2">
+        <ul className="border-border mt-10 grid overflow-hidden rounded-3xl border sm:grid-cols-2">
           {pillars.items.map((item, i) => (
             <li
               key={item.id}
@@ -148,14 +148,14 @@ export function LaunchPage() {
           <ArrowUpRightIcon className="size-3.5" />
         </HoverPrefetchLink>
 
-        <div className="border-border mt-10 grid overflow-hidden rounded-2xl border lg:grid-cols-3">
+        <div className="border-border mt-10 grid overflow-hidden rounded-3xl border lg:grid-cols-3">
           <div className="bg-card space-y-4 p-6 sm:p-8">
             <h3 className="text-foreground text-sm font-medium">Color</h3>
             <ul className="space-y-2">
               {kit.colors.map((c) => (
                 <li key={c.token} className="flex items-center gap-3">
                   {/* `dark` scopes the swatch to the film's stage palette in either theme. */}
-                  <span className={cn('dark border-border size-8 shrink-0 rounded-md border', c.token)} />
+                  <span className={cn('dark border-border size-8 shrink-0 rounded-lg border', c.token)} />
                   <span className="text-foreground text-sm">{c.label}</span>
                   <span className="text-muted-foreground ml-auto font-mono text-xs">{c.token}</span>
                 </li>

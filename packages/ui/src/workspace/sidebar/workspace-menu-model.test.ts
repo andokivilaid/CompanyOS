@@ -10,17 +10,21 @@ describe('workspaceMenuGroups — the workspace menu, top to bottom', () => {
     expect(workspaceMenuGroups(ALL)).toEqual([
       ['switch', 'settings', 'invite'],
       ['inbox', 'preferences', 'apps'],
-      ['help', 'logout'],
+      ['logout'],
     ]);
   });
 
   test('a member: no Invite, no Workspace settings', () => {
-    expect(workspaceMenuGroups(NONE)).toEqual([['switch'], ['inbox', 'preferences', 'apps'], ['help', 'logout']]);
+    expect(workspaceMenuGroups(NONE)).toEqual([['switch'], ['inbox', 'preferences', 'apps'], ['logout']]);
   });
 
   test('Leave shows only to a person who cannot open Workspace settings (its Danger zone)', () => {
     expect(workspaceMenuGroups(ALL).flat()).not.toContain('leave');
     expect(workspaceMenuGroups({ ...NONE, canLeave: true })[0]).toEqual(['switch', 'leave']);
+  });
+
+  test('a sidebar of Agents only: Review and Sessions lead the menu, the rest is unchanged', () => {
+    expect(workspaceMenuGroups({ ...ALL, agentsOnly: true })).toEqual([['review', 'sessions'], ...workspaceMenuGroups(ALL)]);
   });
 
   test('Log out is always last', () => {

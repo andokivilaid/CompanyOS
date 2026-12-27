@@ -147,6 +147,12 @@ function winTitleBarOverlay(dark) {
 // treats app regions at the compositor level, so pointer-events:none did not
 // make the controls underneath clickable; Projects, workspace, Upgrade, and
 // account actions could all become window-drag targets instead.
+const DESKTOP_CHROME_CSS =
+  '.kx-desktop-drag,.kx-desktop-chrome{-webkit-app-region:drag;}' +
+  'button,a,input,textarea,select,option,label,summary,video,audio,iframe,' +
+  '[role="button"],[role="tab"],[role="link"],[role="menuitem"],[role="textbox"],' +
+  '[contenteditable],[data-no-drag]{-webkit-app-region:no-drag;}';
+
 const DESKTOP_CHROME_JS = `
 (function () {
   if (window.__kortixChrome) return;
@@ -154,11 +160,7 @@ const DESKTOP_CHROME_JS = `
 
   var style = document.createElement('style');
   style.id = 'kortix-chrome-style';
-  style.textContent =
-    '.kx-desktop-drag,.kx-desktop-chrome{-webkit-app-region:drag;}' +
-    'button,a,input,textarea,select,option,label,summary,video,audio,iframe,' +
-    '[role="button"],[role="tab"],[role="link"],[role="menuitem"],[role="textbox"],' +
-    '[contenteditable],[data-no-drag]{-webkit-app-region:no-drag;}';
+  style.textContent = ${JSON.stringify(DESKTOP_CHROME_CSS)};
   (document.head || document.documentElement).appendChild(style);
 })();
 `;
@@ -169,6 +171,7 @@ function configureNativeWindowControls(window, isMac) {
 }
 
 module.exports = {
+  DESKTOP_CHROME_CSS,
   DESKTOP_CHROME_JS,
   MAC_TITLEBAR,
   WIN_TITLEBAR,

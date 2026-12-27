@@ -84,7 +84,7 @@ export const ENGINE = [
 
 /** A running hour of the default agent computer, from the billing rate card: "$0.11". */
 export const COMPUTE_HOURLY = `$${DEFAULT_COMPUTE_HOURLY_PRICE_USD.toFixed(2)}`;
-/** The Free plan's monthly credits in dollars: "$5". */
+/** The signup trial's credits in dollars: "$5" (500 credits; `SIGNUP_TRIAL_TERMS`). */
 export const FREE_COMPUTE_USD = `$${FREE_MONTHLY_CREDITS / CREDITS_PER_USD}`;
 
 export const FAQ = [
@@ -103,7 +103,7 @@ export const FAQ = [
   },
   {
     q: 'Does it work with my existing repository?',
-    a: 'Yes. It reads how your repository builds and tests and writes an environment the agents use. Everything it adds is files in your repository, kortix.yaml first, so you review it like any other change.',
+    a: 'Yes. It reads how your repository builds and tests and writes an environment the agents use. Everything it adds is files in the workspace\'s own repository, kortix.yaml first, so you review it like any other change.',
   },
   {
     q: 'Which coding agents and models does it work with?',
@@ -115,11 +115,11 @@ export const FAQ = [
   },
   {
     q: 'Is my code safe?',
-    a: 'Agents run in isolated cloud sandboxes and never verify against production. Secrets stay encrypted in your workspace and reach only the agents you grant. Kortix is SOC 2 Type I verified.',
+    a: 'Agents run in isolated cloud sandboxes and never verify against production. Secrets stay encrypted in your workspace and reach only the agents you grant. SOC 2 Type II verified.',
   },
   {
     q: 'What does it cost?',
-    a: `Adding it is free, and Free includes ${FREE_COMPUTE_USD} of compute every month. Past that you pay only for the cloud computer your agents run on: about ${COMPUTE_HOURLY} an hour, billed per second while it runs. Models run on your own subscription or API key.`,
+    a: `Adding it starts a 7-day free trial with ${FREE_COMPUTE_USD} of compute. A card is required, and nothing is charged until the trial ends. Then the Credits plan pays for the cloud computer your agents run on: about ${COMPUTE_HOURLY} an hour, billed per second while it runs. Models run on your own subscription or API key.`,
   },
   {
     q: 'Can I self-host it?',
@@ -127,7 +127,7 @@ export const FAQ = [
   },
   {
     q: 'How do I turn it off?',
-    a: 'kortix triggers pause <slug> stops one loop, and kortix triggers pause stops them all. resume starts them again. To remove a factory, delete its files and its line under imports: in kortix.yaml.',
+    a: 'kortix triggers pause <slug> pauses one trigger, and kortix triggers pause stops them all. resume starts them again. To remove a factory, delete its files and its line under imports: in kortix.yaml.',
   },
 ];
 

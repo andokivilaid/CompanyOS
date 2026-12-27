@@ -170,3 +170,22 @@ test('a workflow read of a working session keeps polling after its runs ended: a
     clearSessionRuntime('p1', 'runner1');
   }
 });
+
+test('a stopped runner backs off detail reads, but a starting runner keeps the normal cadence', async () => {
+  jest.useFakeTimers();
+  let status = 'stopped';
+  let reads = 0;
+  globalThis.fetch = Object.assign(async (url: string | URL | Request) => {
+    expect(String(url)).toBe('http://test.local/workspaces/p1/sessions/runner1');
+    reads++;
+    return Response.json({ session_id: 'runner1', status });
+  }, { preconnect: fetch.preconnect });
+  await mount(React.createElement(WorkflowsReader, {}));
+  expect(reads).toBe(1);
+  await advance(60_000);
+  expect(reads).toBe(3);
+  status = 'provisioning';
+  await advance(30_000);
+  await advance(10_000);
+  expect(reads).toBe(6);
+});

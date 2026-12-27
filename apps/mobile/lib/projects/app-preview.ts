@@ -15,6 +15,10 @@ import { appStatus } from './apps';
 /** What a card shows in its preview region. Only `live` loads anything. */
 export type AppPreviewState = 'live' | 'denied' | 'not-deployed' | 'suspended' | 'unavailable';
 
+/** One preview per release: a new deployment loads again. */
+export const previewKey = (app: Pick<App, 'app_id' | 'active_deployment_id'>) =>
+  `${app.app_id}:${app.active_deployment_id ?? 'none'}`;
+
 /** At most this many preview WebViews exist at once. */
 export const PREVIEW_CONCURRENCY = 3;
 /** A preview that has not loaded by then shows its fallback for the rest of the visit. */
@@ -135,3 +139,39 @@ export const PREVIEW_INJECTED_JS = `(function () {
   } catch (e) {}
 })();
 true;`;
+
+/**
+ * Runs in a Library thumbnail after its page loads (KRTX-5421). A beat after
+ * `load` (a script-drawn page draws then), it posts `content` when the body
+ * holds text or a picture, and `empty` otherwise: an empty doc keeps the kind
+ * glyph instead of showing a blank tile. Only these two exact messages count;
+ * a page that posts its own message can at most change its own thumbnail.
+ */
+export const PREVIEW_CONTENT_JS = `(function () {
+  function check() {
+    var body = document.body;
+    var drawn = !!body && ((body.innerText || '').trim().length > 0 ||
+      !!body.querySelector('img, svg, canvas, video, picture, iframe, object, embed'));
+    window.ReactNativeWebView.postMessage(drawn ? 'content' : 'empty');
+  }
+  function later() { setTimeout(check, 300); }
+  if (document.readyState === 'complete') later(); else window.addEventListener('load', later);
+})();
+true;`;
+
+/** A Library thumbnail captures its page this long after the page reports content: the shown frame has painted by then. */
+export const SNAPSHOT_DELAY_MS = 300;
+
+/**
+ * Is a captured thumbnail blank? `pixels` is the capture's raw pixels, 4
+ * channels each. A page that reported content is never one flat colour, so a
+ * flat capture is a failed one (a WebView the platform drew empty): the tile
+ * keeps its live page instead.
+ */
+export function isBlankSnapshot(pixels: ArrayLike<number> | null | undefined): boolean {
+  if (!pixels || pixels.length < 4) return true;
+  for (let i = 4; i < pixels.length; i++) {
+    if (pixels[i] !== pixels[i % 4]) return false;
+  }
+  return true;
+}

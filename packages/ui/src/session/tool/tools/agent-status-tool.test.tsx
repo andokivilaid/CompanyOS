@@ -53,7 +53,7 @@ describe('AgentStatusTool joins the shared BasicTool shell', () => {
   });
 
   // Task 16 REWRITE: the panel surface is no longer a sticky `px-4 pt-4 pb-3`
-  // header over an always-open body — it is a `bg-popover rounded-md border`
+  // header over an always-open body — it is a `bg-popover rounded-lg border`
   // disclosure row, closed unless the caller seeds it open. The grammar pinned
   // below is the row's: one line, title + badge + chevron, body behind the
   // disclosure. (A detail holding three calls used to stack three page headers.)
@@ -64,9 +64,9 @@ describe('AgentStatusTool joins the shared BasicTool shell', () => {
       </ToolSurfaceContext.Provider>,
     );
 
-    // Grammar: panel row = bg-popover rounded-md border, px-3 py-2.5, min-h-11.
+    // Grammar: panel row = bg-popover rounded-lg border, px-3 py-2.5, min-h-11.
     expect(html).not.toContain('sticky');
-    expect(html).toContain('bg-popover border-border overflow-hidden rounded-md border');
+    expect(html).toContain('bg-popover border-border overflow-hidden rounded-lg border');
     expect(html).toContain('Agent status');
 
     // The task count still renders as a Badge chip (variant="muted"), not a

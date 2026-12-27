@@ -5,7 +5,7 @@ import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { TestUiHost } from '../../test-utils/ui-host';
 import { IntlTestProvider } from '../../test-utils/intl';
 
-let pathname = '/workspaces/example/admin/loops';
+let pathname = '/workspaces/example/settings/loops';
 let settled = true;
 let reminders = false;
 let tabs = ['agent', 'triggers'];
@@ -25,7 +25,7 @@ afterEach(() => {
   act(() => mounted?.unmount());
   mounted = undefined;
   replace.mockClear();
-  pathname = '/workspaces/example/admin/loops';
+  pathname = '/workspaces/example/settings/loops';
   settled = true;
   reminders = false;
   tabs = ['agent', 'triggers'];
@@ -53,8 +53,8 @@ describe('bookmarked Loops address', () => {
     expect(replace).not.toHaveBeenCalled();
   });
   test('other denied tabs keep the shared access fallback', () => {
-    pathname = '/workspaces/example/admin/secrets';
+    pathname = '/workspaces/example/settings/secrets';
     render();
-    expect(replace).toHaveBeenCalledWith('/workspaces/example/admin/agents');
+    expect(replace).toHaveBeenCalledWith('/workspaces/example/settings/agents');
   });
 });

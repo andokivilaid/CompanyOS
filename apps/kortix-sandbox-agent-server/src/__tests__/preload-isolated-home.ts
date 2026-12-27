@@ -26,3 +26,7 @@ process.env.KORTIX_PT_ENV_PATH = join(tmpdir(), 'kortixd-no-pt-env-absent')
 // parallel workers (scripts/test.sh), so each worker gets its own notice file
 // instead of racing on /tmp/kortix/config-release.md.
 process.env.KORTIX_CONFIG_RELEASE_NOTICE_PATH = join(process.env.HOME, 'config-release.md')
+
+// The same for the workspace view's prompt note (services/workspace-view): a box's /tmp/kortix copy
+// would otherwise land in every booted runtime's prompt.
+process.env.KORTIX_WORKSPACE_VIEW_NOTE_PATH = join(process.env.HOME, 'workspace-view.md')

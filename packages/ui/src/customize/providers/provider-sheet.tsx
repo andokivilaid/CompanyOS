@@ -25,7 +25,7 @@
  */
 
 import { ArrowSquareOutIcon, PlugsIcon as Unplug } from '@phosphor-icons/react';
-import { type FormEvent, type ReactNode, useState } from 'react';
+import { type FormEvent, type ReactNode, useId, useState } from 'react';
 
 import {
   AlertDialog,
@@ -80,6 +80,7 @@ import {
   type SubscriptionKind,
   useSubscriptionSignIn,
 } from '../sections/llm-provider/chatgpt-subscription-connect';
+import { GoogleUltraSignIn, useGoogleUltraSignIn } from '../sections/llm-provider/google-ultra-sign-in';
 import { useConnectedProviders } from '../sections/llm-provider/use-connected-providers';
 import {
   envVarPlaceholder,
@@ -93,7 +94,7 @@ import { useTranslations } from '../../i18n';
 import { LLM_PROVIDER_BY_ID, type LlmProviderEntry, type LlmProviderModel } from '../../internal/lib/llm-providers';
 import { cn } from '../../internal/lib/utils';
 import { deleteProjectProviderOAuth, deleteProjectSecret, upsertProjectSecret } from '@kortix/sdk';
-import { qk, refreshProjectProviderState, useModelAccess } from '@kortix/sdk/react';
+import { qk, refreshProjectProviderState, useFeatureFlag, useModelAccess } from '@kortix/sdk/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 /** The subscription each two-way provider signs in with, and how it is named. */
@@ -132,7 +133,14 @@ function Section({
   );
 }
 
-/** Every model a provider serves. */
+/** Rows a long models list shows before "Show more". */
+const COLLAPSED_MODEL_ROWS = 8;
+
+/**
+ * Every model a provider serves. A list longer than eight rows starts cut to
+ * `max-h-72` (about seven rows) under a fade to the sheet's surface, with
+ * "Show more" below it to open the rest.
+ */
 export function ProviderModelsList({
   models,
   connected,
@@ -142,31 +150,59 @@ export function ProviderModelsList({
 }) {
   const t = useTranslations('providerSheet');
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
   if (models.length === 0) return null;
+  const collapsed = models.length > COLLAPSED_MODEL_ROWS && !expanded;
   return (
     <Section title={connected ? t('models', { count: models.length }) : t('whatUnlocks')}>
-      <ul className="divide-border divide-y">
-        {models.map((model) => {
-          const ctx = formatTokenCount(model.limit?.context);
-          return (
-            <li key={model.id} className="flex min-h-10 items-center justify-between gap-3 py-2">
-              <span
-                className={cn(
-                  'min-w-0 truncate text-sm',
-                  connected ? 'text-foreground' : 'text-muted-foreground',
-                )}
-              >
-                {model.name}
-              </span>
-              {ctx ? (
-                <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                  {ctx} {tI18nComplete.raw('text0230c6b1d833')}
+      <div className="relative">
+        <ul
+          id={listId}
+          className={cn(collapsed && 'max-h-72 overflow-hidden')}
+          data-provider-models-collapsed={collapsed ? '' : undefined}
+        >
+          {models.map((model) => {
+            const ctx = formatTokenCount(model.limit?.context);
+            return (
+              <li key={model.id} className="flex min-h-10 items-center justify-between gap-3 py-2">
+                <span
+                  className={cn(
+                    'min-w-0 truncate text-sm',
+                    connected ? 'text-foreground' : 'text-muted-foreground',
+                  )}
+                >
+                  {model.name}
                 </span>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
+                {ctx ? (
+                  <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                    {ctx} {tI18nComplete.raw('text0230c6b1d833')}
+                  </span>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+        {collapsed ? (
+          <div
+            aria-hidden
+            className="from-surface pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t to-transparent"
+          />
+        ) : null}
+      </div>
+      {collapsed ? (
+        <Button
+          type="button"
+          variant="ghost"
+          aria-expanded={false}
+          aria-controls={listId}
+          onClick={() => setExpanded(true)}
+          // `-ml-2.5` cancels the button's inset: the label starts on the model names' edge.
+          className="text-muted-foreground hover:text-foreground -ml-2.5"
+        >
+          {t('showMore')}
+        </Button>
+      ) : null}
     </Section>
   );
 }
@@ -257,7 +293,7 @@ export function ProviderKeyForm({
         </div>
         <div
           className={cn(
-            multi && 'border-border divide-border bg-input divide-y overflow-hidden rounded-md border',
+            multi && 'border-border divide-border bg-input divide-y overflow-hidden rounded-lg border',
             multi && error && 'border-destructive',
           )}
         >
@@ -319,12 +355,12 @@ export function ProviderKeyForm({
       ) : null}
 
       <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" disabled={!complete || saving} className="gap-1.5">
+        <Button type="submit" disabled={!complete || saving} className="gap-1.5">
           {saving ? <Loading className="size-3.5 shrink-0" /> : null}
           {t('saveKey')}
         </Button>
         {onCancel ? (
-          <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={saving}>
+          <Button type="button" variant="ghost" onClick={onCancel} disabled={saving}>
             {t('cancel')}
           </Button>
         ) : null}
@@ -349,14 +385,14 @@ export function SavedKey({
         <code className="text-muted-foreground truncate font-mono text-xs">{envVars.join(' · ')}</code>
       </div>
       <div className="flex items-center gap-2">
-        <div className="bg-muted text-muted-foreground flex h-9 min-w-0 flex-1 items-center rounded-md px-3 text-sm">
+        <div className="bg-muted text-muted-foreground flex h-9 min-w-0 flex-1 items-center rounded-lg px-3 text-sm">
           <span aria-hidden className="truncate font-mono tracking-widest">
             ••••••••••••••••
           </span>
           <span className="sr-only">{t('savedKey')}</span>
         </div>
         {onReplace ? (
-          <Button type="button" size="sm" variant="secondary" onClick={onReplace}>
+          <Button type="button" variant="secondary" onClick={onReplace}>
             {t('replace')}
           </Button>
         ) : null}
@@ -383,7 +419,7 @@ export function ConnectChoice({
   const t = useTranslations('providerSheet');
   return (
     <div className="space-y-3" data-provider-connect-choice="">
-      <div className="border-border space-y-3 rounded-lg border p-4">
+      <div className="border-border space-y-3 rounded-xl border p-4">
         <div className="space-y-1.5">
           <Badge variant="info" size="sm">
             {t('fewerSteps')}
@@ -391,11 +427,11 @@ export function ConnectChoice({
           <p className="text-foreground text-sm font-medium">{t('signInTitle', { name })}</p>
           <p className="text-muted-foreground text-xs text-pretty">{t('signInBody', { plan })}</p>
         </div>
-        <Button type="button" size="sm" className="w-full" onClick={onSignIn}>
+        <Button type="button" className="w-full" onClick={onSignIn}>
           {t('signInAction', { name })}
         </Button>
       </div>
-      {onUseKey ? <div className="border-border space-y-3 rounded-lg border p-4">
+      {onUseKey ? <div className="border-border space-y-3 rounded-xl border p-4">
         <div className="space-y-1.5">
           <Badge variant="muted" size="sm">
             {t('payPerUse')}
@@ -405,7 +441,7 @@ export function ConnectChoice({
             {t('keyOptionBody', { name: providerLabel })}
           </p>
         </div>
-        <Button type="button" size="sm" variant="secondary" className="w-full" onClick={onUseKey}>
+        <Button type="button" variant="secondary" className="w-full" onClick={onUseKey}>
           {t('keyOptionAction')}
         </Button>
       </div> : null}
@@ -438,7 +474,7 @@ export function DeviceCode({
   return (
     <div className="space-y-5" data-provider-device-code="">
       {code && url ? (
-        <div className="bg-muted/60 space-y-3 rounded-lg p-4">
+        <div className="bg-muted/60 space-y-3 rounded-xl p-4">
           <p className="text-muted-foreground text-xs">{t('yourCode')}</p>
           <div className="flex flex-wrap items-center gap-1.5" aria-label={code}>
             {Array.from(code).map((char, index) =>
@@ -450,7 +486,7 @@ export function DeviceCode({
                 <span
                   key={index}
                   aria-hidden
-                  className="bg-background border-border text-foreground flex h-11 w-9 items-center justify-center rounded-md border font-mono text-lg font-medium"
+                  className="bg-background border-border text-foreground flex h-11 w-9 items-center justify-center rounded-lg border font-mono text-lg font-medium"
                 >
                   {char}
                 </span>
@@ -458,11 +494,11 @@ export function DeviceCode({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" variant="secondary" className="gap-1.5" onClick={onCopy}>
+            <Button type="button" variant="secondary" className="gap-1.5" onClick={onCopy}>
               <Copy className="size-3.5 shrink-0" />
               {t('copyCode')}
             </Button>
-            <Button size="sm" className="gap-1.5" asChild>
+            <Button className="gap-1.5" asChild>
               <a href={url} target="_blank" rel="noopener noreferrer">
                 {t('openLink', { host: hostOf(url) })}
                 <ArrowSquareOutIcon className="size-3.5 shrink-0" />
@@ -692,7 +728,6 @@ function KeyBody({ projectId, entry, connected, canWrite, models }: BodyProps) {
         {connected && canWrite ? (
           <Button
             type="button"
-            size="sm"
             variant="ghost"
             className="text-destructive hover:text-destructive -ml-2"
             onClick={() => setConfirmRemove(true)}
@@ -781,7 +816,7 @@ function SubscriptionBody({ projectId, entry, connected: keyConnected, canWrite,
 
   const connections = anyConnected && !waiting && !addingKey && (
     <Section title={t('connections')}>
-      <ul className="border-border divide-border divide-y rounded-lg border">
+      <ul className="border-border divide-border divide-y rounded-xl border">
         {sign.connected ? (
           <ConnectionRow
             title={t('subscription', { plan: sub.plan })}
@@ -790,7 +825,6 @@ function SubscriptionBody({ projectId, entry, connected: keyConnected, canWrite,
               canSignIn ? (
                 <Button
                   type="button"
-                  size="sm"
                   variant="ghost"
                   disabled={sign.disconnect.isPending}
                   onClick={() => setConfirmDisconnect(true)}
@@ -808,12 +842,11 @@ function SubscriptionBody({ projectId, entry, connected: keyConnected, canWrite,
             action={
               canWrite ? (
                 <div className="flex items-center gap-1">
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setAddingKey(true)}>
+                  <Button type="button" variant="ghost" onClick={() => setAddingKey(true)}>
                     {t('replace')}
                   </Button>
                   <Button
                     type="button"
-                    size="sm"
                     variant="ghost"
                     className="text-destructive hover:text-destructive"
                     onClick={() => setConfirmRemove(true)}
@@ -829,7 +862,6 @@ function SubscriptionBody({ projectId, entry, connected: keyConnected, canWrite,
       {(sign.connected ? canWrite && !keyConnected : canSignIn) ? (
         <Button
           type="button"
-          size="sm"
           variant="secondary"
           onClick={() => (sign.connected ? setAddingKey(true) : void sign.start())}
         >
@@ -853,7 +885,7 @@ function SubscriptionBody({ projectId, entry, connected: keyConnected, canWrite,
       </SplitSheetBody>
       <SplitSheetFooter className="justify-between">
         {waiting ? (
-          <Button type="button" size="sm" variant="ghost" className="-ml-2" onClick={sign.cancel}>
+          <Button type="button" variant="ghost" className="-ml-2" onClick={sign.cancel}>
             {t('cancel')}
           </Button>
         ) : (
@@ -912,6 +944,8 @@ export function ProviderSheet({
   const pooled = usePooledProviderIds(projectId, enabled);
   const canShare = useCanShareProviderAccounts(projectId);
   const { connectedProviders } = useConnectedProviders(projectId, enabled);
+  const googleUltra = useFeatureFlag(enabled ? projectId : null, 'google_ai_ultra').enabled;
+  const googleSignIn = useGoogleUltraSignIn(projectId);
 
   const entry = providerId === 'kortix' ? managed : LLM_PROVIDER_BY_ID.get(providerId);
   if (!entry) return null;
@@ -1040,6 +1074,8 @@ export function ProviderSheet({
   } else if (pooled.accountId && supportsPooledProviderKey(entry)) {
     content = (
       <SplitSheetBody className="space-y-7">
+        {/* A Google AI Ultra plan login is one more Google connection: it lists with the keys below. */}
+        {entry.id === 'google' && googleUltra ? <GoogleUltraSignIn signIn={googleSignIn} /> : null}
         <AccountSecretResourcesPanel
           accountId={pooled.accountId}
           projectId={projectId}
@@ -1047,6 +1083,7 @@ export function ProviderSheet({
           providerName={entry.label}
           envVar={entry.envVars[0]!}
           canWrite
+          reconnectLogin={entry.id === 'google' && googleUltra ? (secret) => void googleSignIn.start(secret) : undefined}
         />
         {models}
       </SplitSheetBody>

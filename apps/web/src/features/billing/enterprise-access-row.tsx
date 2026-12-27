@@ -64,7 +64,6 @@ export function EnterpriseAccessRow({ state, accountId }: { state: AccountState;
         </Badge>
         {manager && enterprise !== 'licensed' ? (
           <Button
-            size="sm"
             variant={enterprise === 'demo' ? 'ghost' : 'default'}
             className="gap-1.5"
             disabled={demo.isPending}
@@ -75,7 +74,7 @@ export function EnterpriseAccessRow({ state, accountId }: { state: AccountState;
           </Button>
         ) : null}
         {enterprise === 'licensed' ? null : (
-          <Button size="sm" variant="outline" disabled={sales.isPending} onClick={sales.talk}>
+          <Button variant="outline" disabled={sales.isPending} onClick={sales.talk}>
             {t('talkToSales')}
           </Button>
         )}

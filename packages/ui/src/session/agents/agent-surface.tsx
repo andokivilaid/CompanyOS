@@ -5,7 +5,7 @@ import { SolidCheckIcon } from '../../internal/icons/solid-check-icon';
 import { useContext, useId, useState, type ReactNode } from 'react';
 
 import { useTranslations } from '../../i18n';
-import { AgentMarkGlyph, agentMarkTileClass, agentMarkVars } from '../../internal/components/agent-mark';
+import { AgentInlineMark, useAgentMarkVars } from '../../internal/components/agent-mark';
 import { cn } from '../../lib/utils';
 import { SessionStatusMark } from '../list/session-status-mark';
 import type { SessionDisplayStatus } from '../actions/session-label';
@@ -23,7 +23,8 @@ import { AgentHoverCard, AgentInlineHoverCard, type AgentInlineDetail } from './
  *   [face] Title  what it is about…                 ◔ State
  *          │ the detail, on a rail in the icon lane, when the row opens
  *
- * The face is the agent's pixel mark in the 16px icon lane. The state is the
+ * The face is the agent's own (a workspace agent) or the handle's pixel mark (a
+ * subagent), in the 16px icon lane. The state is the
  * session list's static glyph and a muted word: the hue is on the glyph, never
  * on the words (color.md). A row opens in place; nothing opens beside the chat.
  */
@@ -33,17 +34,18 @@ export function agentSlug(handle: string): string {
   return /^(mykortix|meta)-[0-9a-f]{8}$/.test(handle) ? 'mykortix' : handle;
 }
 
-/** The agent's face: its pixel mark on its tile, 16px, in the row's icon lane. */
+/** The agent's face on its tile, 16px, in the row's icon lane. */
 export function AgentFace({ handle, className }: { handle: string; className?: string }) {
   const slug = agentSlug(handle);
+  const markVars = useAgentMarkVars(slug);
   return (
     <span
       aria-hidden
       data-tone="agent"
-      style={agentMarkVars(slug)}
-      className={cn('flex size-4 shrink-0 items-center justify-center rounded-sm bg-(--mark-tile)', agentMarkTileClass(slug), className)}
+      style={markVars}
+      className={cn('flex size-4 shrink-0 items-center justify-center rounded-md bg-(--mark-tile)', className)}
     >
-      <AgentMarkGlyph slug={slug} size={14} />
+      <AgentInlineMark slug={slug} />
     </span>
   );
 }
@@ -61,7 +63,7 @@ export function SmallGlyph({ status, label }: { status: SessionDisplayStatus; la
 }
 
 /**
- * An agent as one chip: its pixel mark and its name in a full-round pill. The
+ * An agent as one chip: its face and its name in a full-round pill. The
  * fill is the agent's colour (the mark's ink) at a medium tint, so every agent
  * reads as its own colour, grey ones included; the name stays in the
  * foreground ink. Every agent name on a MyKortix surface is this chip.
@@ -81,11 +83,12 @@ export function AgentChip({
   plain?: boolean;
 }) {
   const slug = agentSlug(handle);
+  const markVars = useAgentMarkVars(slug);
   return (
     <span
       data-tone="agent"
       data-slot="agent-chip"
-      style={{ ...agentMarkVars(slug), ...(plain ? {} : { backgroundColor: 'color-mix(in oklab, var(--mark-ink) 14%, transparent)' }) }}
+      style={{ ...markVars, ...(plain ? {} : { backgroundColor: 'color-mix(in oklab, var(--mark-ink) 14%, transparent)' }) }}
       className={cn(
         'text-foreground flex h-6 max-w-44 min-w-0 shrink-0 items-center gap-1.5 text-sm',
         !plain && 'rounded-full pr-2.5 pl-1.5',
@@ -93,7 +96,7 @@ export function AgentChip({
       )}
     >
       <span className="flex w-3.5 shrink-0 justify-center">
-        <AgentMarkGlyph slug={slug} size={14} trim />
+        <AgentInlineMark slug={slug} />
       </span>
       {/* A cut name stays readable on hover. */}
       <span className="min-w-0 truncate" title={typeof name === 'string' ? name : undefined}>
@@ -299,7 +302,7 @@ export function OpenAgentButton({ onClick, label, children }: { onClick: () => v
         event.stopPropagation();
         onClick();
       }}
-      className="text-foreground hover:bg-muted/60 -ml-1.5 flex h-7 w-fit cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs transition-colors"
+      className="text-foreground hover:bg-muted/60 -ml-1.5 flex h-7 w-fit cursor-pointer items-center gap-1 rounded-lg px-1.5 text-xs transition-colors"
     >
       {children ?? t('open')}
       <ArrowUpRightIcon aria-hidden className="text-muted-foreground size-3.5 shrink-0" />

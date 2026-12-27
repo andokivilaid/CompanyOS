@@ -39,16 +39,10 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'general-icon', section: 'general', label: 'Icon', keywords: 'emoji avatar workspace icon picture' },
   { id: 'general-name', section: 'general', label: 'Workspace name', keywords: 'rename title' },
   {
-    id: 'general-effort',
-    section: 'general',
-    label: 'Default reasoning effort',
-    keywords: 'thinking reasoning effort automatic high low',
-  },
-  {
     id: 'general-pause-triggers',
     section: 'general',
     label: 'Pause all triggers',
-    keywords: 'stop disable schedules loops webhooks automations',
+    keywords: 'stop disable schedules loops events webhooks automations',
   },
   { id: 'general-workspace-id', section: 'general', label: 'Workspace ID', keywords: 'uuid cli api identifier copy' },
 
@@ -56,37 +50,55 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'danger-leave', section: 'danger-zone', label: 'Leave workspace', keywords: 'exit quit remove myself' },
   { id: 'danger-delete', section: 'danger-zone', label: 'Delete workspace', keywords: 'remove destroy erase' },
 
-  // Security
+  // General's account half (the Security page until 2026-12-04)
   {
     id: 'security-mfa',
-    section: 'security',
+    section: 'general',
     label: 'Require two-factor authentication',
     keywords: '2fa mfa totp authenticator two factor',
   },
   {
     id: 'security-session-length',
-    section: 'security',
+    section: 'general',
     label: 'Maximum session length',
     keywords: 'login expiry sign out session lifetime',
   },
-  { id: 'security-idle', section: 'security', label: 'Idle timeout', keywords: 'inactive sign out session' },
+  { id: 'security-idle', section: 'general', label: 'Idle timeout', keywords: 'inactive sign out session' },
   {
     id: 'security-oversight',
-    section: 'security',
-    label: 'Admins can open every session',
-    keywords: 'oversight admin view sessions audit',
+    section: 'general',
+    label: 'Admins can open private sessions, channels and folders',
+    keywords: 'oversight admin view sessions channels files folders drive logins chatgpt claude privacy audit',
   },
   {
     id: 'security-active-sessions',
-    section: 'security',
+    section: 'general',
     label: 'Active sessions',
     keywords: 'devices signed in logins revoke',
   },
   {
     id: 'security-key-rules',
-    section: 'security',
+    section: 'general',
     label: 'Key rules',
     keywords: 'api key policy expiry end date unused keys longest',
+  },
+  {
+    id: 'general-data-boundary',
+    section: 'general',
+    label: 'EU data boundary',
+    keywords: 'gdpr europe residency region data location compliance',
+  },
+  {
+    id: 'general-dpa',
+    section: 'general',
+    label: 'Data processing addendum (DPA)',
+    keywords: 'dpa gdpr contract sign documenso legal compliance',
+  },
+  {
+    id: 'general-legal-documents',
+    section: 'general',
+    label: 'Legal documents',
+    keywords: 'terms of service privacy policy subprocessors imprint security soc 2 legal',
   },
 
   // Branding
@@ -103,6 +115,15 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'api-keys-new', section: 'api-keys', label: 'New key', keywords: 'create api key token pat personal access' },
 
   // Models: each tab is a `?tab=` value the pane reads (`LLM_TABS`).
+  // The header control beside the default model: it carries no visible
+  // label to scroll to, so the entry opens the page.
+  {
+    id: 'models-default-effort',
+    section: 'models',
+    label: 'Default reasoning effort',
+    keywords: 'thinking reasoning effort automatic high low',
+    find: null,
+  },
   {
     id: 'models-providers',
     section: 'models',
@@ -210,7 +231,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     id: 'connectors-channels',
     section: 'connectors',
     label: 'Channels',
-    keywords: 'slack teams discord telegram email channel',
+    keywords: 'slack teams discord telegram email phone sms text call channel',
     query: { scope: 'channels' },
     find: null,
   },
@@ -266,7 +287,9 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   { id: 'sandbox-build-log', section: 'sandbox', label: 'Build log', keywords: 'snapshot image build logs' },
 
-  // Git
+  // Code, and Git: one Repository page until 2026-12-22, so its old name still finds both.
+  { id: 'code-files', section: 'repo', label: 'Repository files', keywords: 'repo browse source code kortix.yaml', find: null },
+  { id: 'git-repository', section: 'git', label: 'Repository', keywords: 'repo github gitlab base branch manifest migrate' },
   {
     id: 'git-client',
     section: 'git',
@@ -281,6 +304,16 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     label: 'GitHub connections',
     keywords: 'github app installation connect account',
   },
+  { id: 'git-export', section: 'git', label: 'Git export', keywords: 'export commit pause resume config volume' },
+
+  // Versions (shown with the config_volume flag on)
+  {
+    id: 'versions-history',
+    section: 'versions',
+    label: 'All versions',
+    keywords: 'history versions restore revert undo config change',
+  },
+  { id: 'versions-held', section: 'versions', label: 'Waiting for a person', keywords: 'held change approve agent review' },
 
   // Members: `?invite=1` opens the invite form.
   {
@@ -342,11 +375,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords: 'cost per session spend explorer',
     find: null,
   },
-
-  // Help
-  { id: 'help-roles', section: 'help', label: 'Workspace roles', keywords: 'owner admin member permissions' },
-  { id: 'help-custom-roles', section: 'help', label: 'Custom roles', keywords: 'permissions roles' },
-  { id: 'help-override', section: 'help', label: 'Override rule', keywords: 'deny allow precedence permissions' },
 ];
 
 /** A section the caller may open: its key, label and where its row links. */
@@ -459,4 +487,115 @@ export function settingsSearchHref(result: SettingsSearchResult): string {
   const params = new URLSearchParams(existing);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
   return `${path}?${params.toString()}`;
+}
+
+/** General's account half: it is Security › Rules (`sign-in`). */
+const SIGN_IN_ENTRY_IDS: ReadonlySet<string> = new Set([
+  'security-mfa',
+  'security-session-length',
+  'security-idle',
+  'security-oversight',
+  'security-active-sessions',
+  'security-key-rules',
+  'general-data-boundary',
+  'general-dpa',
+  'general-legal-documents',
+]);
+
+/**
+ * Entries that live in another place on the settings page:
+ * Danger zone closes General, OAuth apps is a tab of API keys.
+ */
+const SIMPLE_ENTRY_SECTIONS: Readonly<Record<string, string>> = {
+  'danger-leave': 'general',
+  'danger-delete': 'general',
+  'api-keys-oauth': 'oauth',
+  'git-access': 'git-people',
+  'git-local': 'git-local',
+  'git-client': 'git-local',
+};
+
+/**
+ * Old names that are no page or tab on the settings page any more
+ *, so typing one still finds where it went.
+ */
+export const SIMPLE_ONLY_ENTRIES: readonly SettingsSearchEntry[] = [
+  { id: 'general-danger-zone', section: 'general', label: 'Danger zone', keywords: 'delete leave workspace destroy' },
+  {
+    id: 'appearance-language',
+    // A Personal page: the search reads the section as a page key.
+    section: 'appearance' as ProjectAdminSectionKey,
+    label: 'Language',
+    keywords: 'preferences locale translation english german',
+  },
+  { id: 'appearance-motion', section: 'appearance' as ProjectAdminSectionKey, label: 'Reduce motion', keywords: 'preferences animation' },
+];
+
+/** A settings page of the Drill Rail as the search reads it: its row, and its tabs. */
+export interface SettingsSearchPage extends SettingsSearchSection {
+  tabs: readonly { key: string; label: string; searchLabel?: string; href: string }[];
+}
+
+/**
+ * The search over the Drill Rail: one section per page,
+ * and inside it one entry per tab, so an old section name finds its new home
+ * ("Groups" → People › Groups, "Drives" → Sandbox › Folders). Every entry of
+ * a section that is now a tab moves into its page, with the tab in its query.
+ * An entry whose section the caller cannot open is left out. Pure.
+ */
+export function pageSearchInputs(
+  pages: readonly SettingsSearchPage[],
+  entries: readonly SettingsSearchEntry[] = SETTINGS_SEARCH_ENTRIES,
+  extra: readonly SettingsSearchEntry[] = SIMPLE_ONLY_ENTRIES,
+): { sections: SettingsSearchSection[]; entries: SettingsSearchEntry[] } {
+  const home = new Map<string, { page: SettingsSearchPage; index: number }>();
+  for (const page of pages) page.tabs.forEach((tab, index) => home.set(tab.key, { page, index }));
+  const tabQuery = (key: string): Record<string, string> => {
+    const at = home.get(key);
+    return at && at.index > 0 ? { tab: key } : {};
+  };
+  // An entry with no params carries no `query`: its link is the page's own.
+  const withQuery = (query: Record<string, string>) => (Object.keys(query).length ? { query } : {});
+  const out: SettingsSearchEntry[] = [];
+  for (const page of pages) {
+    if (page.tabs.length < 2) continue;
+    page.tabs.forEach((tab, index) => {
+      // The first tab shares the page's name (General › General): the page row answers it.
+      if (index === 0 && tab.label === page.label) return;
+      out.push({
+        id: `tab:${page.key}:${tab.key}`,
+        section: page.key as ProjectAdminSectionKey,
+        label: tab.label,
+        keywords: tab.searchLabel,
+        ...withQuery(tabQuery(tab.key)),
+        find: null,
+      });
+    });
+  }
+  for (const entry of [...entries, ...extra]) {
+    const key = SIGN_IN_ENTRY_IDS.has(entry.id) ? 'sign-in' : (SIMPLE_ENTRY_SECTIONS[entry.id] ?? entry.section);
+    const at = home.get(key);
+    if (!at) continue;
+    const { query: entryQuery, ...rest } = entry;
+    const moved: SettingsSearchEntry = {
+      ...rest,
+      section: at.page.key as ProjectAdminSectionKey,
+      ...withQuery({ ...tabQuery(key), ...entryQuery }),
+    };
+    // An entry named like its tab (OAuth apps › OAuth apps) replaces the tab's
+    // own entry: one result, with the entry's keywords.
+    const sameTab = out.findIndex(
+      (other) =>
+        other.id.startsWith('tab:') &&
+        other.section === moved.section &&
+        other.label === moved.label &&
+        JSON.stringify(other.query ?? {}) === JSON.stringify(moved.query ?? {}),
+    );
+    if (sameTab >= 0) out[sameTab] = moved;
+    else out.push(moved);
+  }
+  return {
+    sections: pages.map((page) => ({ key: page.key, label: page.label, href: page.href })),
+    entries: out,
+  };
 }

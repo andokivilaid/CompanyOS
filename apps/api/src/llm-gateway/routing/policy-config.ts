@@ -1,5 +1,6 @@
 import type { ModelFallbackPolicy } from '@kortix/llm-gateway';
 import { z } from '@hono/zod-openapi';
+import { isExplicitOnlyManagedModelId } from '../models/explicit-only';
 
 const fallbackPolicySchema = z.object({
   id: z.string().min(1),
@@ -34,21 +35,23 @@ export const CODEX_DEFAULT_MODEL = 'codex/gpt-5.6-sol';
 /**
  * Fallbacks for the managed lineup, derived from it (never hardcoded ids):
  * each served model falls back to the others in Platinum's order, and the
- * ChatGPT-account default falls back to all of them. An operator policy
- * (LLM_GATEWAY_FALLBACK_POLICIES) that already owns a model wins.
+ * ChatGPT-account default falls back to all of them, skipping explicit-only
+ * models (Kimi): a failed request never moves to a model nobody picked. An
+ * operator policy (LLM_GATEWAY_FALLBACK_POLICIES) that already owns a model wins.
  */
 export function effectiveFallbackPolicies(
   operator: readonly ModelFallbackPolicy[],
   servedIds: readonly string[],
 ): ModelFallbackPolicy[] {
   const owned = new Set(operator.flatMap((policy) => policy.models));
+  const automatic = servedIds.filter((id) => !isExplicitOnlyManagedModelId(id));
   const derived: ModelFallbackPolicy[] = servedIds.length > 1
     ? servedIds.filter((id) => !owned.has(id)).map((id) => ({
-      id: `managed-${id}`, models: [id], fallbackModels: servedIds.filter((other) => other !== id), fallbackOn: 'transient' as const,
+      id: `managed-${id}`, models: [id], fallbackModels: automatic.filter((other) => other !== id), fallbackOn: 'transient' as const,
     }))
     : [];
   if (servedIds.length && !owned.has(CODEX_DEFAULT_MODEL)) {
-    derived.push({ id: 'codex-default-degrade', models: [CODEX_DEFAULT_MODEL], fallbackModels: [...servedIds], fallbackOn: 'any-error' });
+    derived.push({ id: 'codex-default-degrade', models: [CODEX_DEFAULT_MODEL], fallbackModels: [...automatic], fallbackOn: 'any-error' });
   }
   return [...operator, ...derived];
 }

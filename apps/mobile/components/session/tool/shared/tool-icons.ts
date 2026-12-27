@@ -15,9 +15,7 @@ import {
   FileTextIcon,
   FileXlsIcon,
   FileZipIcon,
-  FilesIcon,
   FolderIcon as Folder,
-  FolderOpenIcon,
   FolderPlusIcon as FolderPlus,
   GlobeIcon,
   ImageIcon,
@@ -30,16 +28,12 @@ import {
   PresentationIcon as Presentation,
   ReadCvLogoIcon,
   ScissorsIcon as Scissors,
-  StackIcon,
   TerminalIcon as Terminal,
-  TerminalWindowIcon,
   TextTIcon,
-  UsersThreeIcon,
   VideoIcon,
   WarningIcon,
   type AppIcon,
 } from '@/lib/icons';
-import type { ActivityIconKey } from '@/lib/session/activity';
 
 // ─── Tool icon resolver ──────────────────────────────────────────────────────
 
@@ -69,19 +63,6 @@ const TOOL_ICON_MAP: Record<string, AppIcon> = {
 export function getToolIconByName(iconName: string): AppIcon {
   return TOOL_ICON_MAP[iconName] ?? Cpu;
 }
-
-/** apps/web `turn/activity-step.tsx` `ICONS` — group rows and file-chip rows lead with these. */
-export const ACTIVITY_ICONS: Record<ActivityIconKey, AppIcon> = {
-  read: ReadCvLogoIcon,
-  edit: PencilSimpleIcon,
-  shell: TerminalWindowIcon,
-  search: Search,
-  list: FolderOpenIcon,
-  web: GlobeIcon,
-  delegate: UsersThreeIcon,
-  skill: FilesIcon,
-  generic: StackIcon,
-};
 
 // ─── Show tool icons ─────────────────────────────────────────────────────────
 

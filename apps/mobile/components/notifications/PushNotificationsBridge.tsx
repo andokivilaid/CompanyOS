@@ -14,8 +14,15 @@
  * - Opens the tapped session, or its project for an automation alert, also
  *   for the tap that cold-started the app. A tap while signed out is dropped. The tap marks its inbox row read
  *   (KRTX-1742), fire and forget.
+ * - Registers the Yes/No category of a question one tap answers
+ *   (`kortix_question_yesno`). A Yes or No tap posts that option to the ask
+ *   (`answerSessionAsk`) and marks the row read; it does not open the thread.
+ *   The buttons open the app: an action that leaves it in the background is
+ *   never delivered to JS when the app was killed. A tap before auth resolves
+ *   is answered on sign-in. A failed answer opens the thread to answer there.
  * - A push that arrives while the app is open refetches the inbox: the
  *   drawer's count, and ProjectScreen reads the row of the session on screen.
+ * - A session that comes on screen clears its pushes from Notification Center.
  */
 
 import { useEffect, useRef } from 'react';
@@ -24,7 +31,7 @@ import { useGlobalSearchParams, useNavigationContainerRef, useRouter, useSegment
 import { StackActions } from 'expo-router/react-navigation';
 import type { NotificationResponse } from 'expo-notifications';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { markNotificationsRead } from '@kortix/sdk';
+import { answerSessionAsk, markNotificationsRead } from '@kortix/sdk';
 import { qk } from '@kortix/sdk/react';
 import { API_URL } from '@/api/config';
 import { useAuthContext } from '@/contexts';
@@ -33,9 +40,14 @@ import {
   ANDROID_CHANNELS,
   notificationOpenMove,
   parsePushData,
+  presentedForSession,
   PREFERENCE_SYNC_DEBOUNCE_MS,
+  pushAnswerFor,
   pushFromOtherBackend,
+  QUESTION_YESNO_ACTIONS,
+  QUESTION_YESNO_CATEGORY,
   shouldPresentInForeground,
+  type PushAnswer,
 } from '@/lib/notifications/push';
 import {
   beginPushSignIn,
@@ -64,23 +76,47 @@ function markRead(ids: string[], queryClient: QueryClient) {
     .catch((error: unknown) => log.warn('[PUSH] Mark read failed:', error));
 }
 
+/** A Yes/No tap that arrived while auth was still loading: answered on sign-in. */
+let pendingAnswer: PushAnswer | null = null;
+
+/** Post the tapped option to the ask, then refetch the asks. A failure opens the thread to answer there. */
+function sendAnswer(answer: PushAnswer, queryClient: QueryClient) {
+  if (answer.notificationId) markRead([answer.notificationId], queryClient);
+  answerSessionAsk(answer.projectId, answer.askId, { answers: [[answer.label]] })
+    .then(() => {
+      void queryClient.invalidateQueries({ queryKey: qk.project.asks(answer.projectId) });
+      void queryClient.invalidateQueries({ queryKey: qk.project.needsInput(answer.projectId) });
+    })
+    .catch((error: unknown) => {
+      log.warn('[PUSH] Answer from the notification failed:', error);
+      usePushStore.getState().requestOpen(answer.projectId, answer.sessionId);
+    });
+}
+
 function handleResponse(
   response: NotificationResponse | null,
   queryClient: QueryClient,
-  signedOut: { current: boolean }
+  signedOut: { current: boolean },
+  signedIn: { current: boolean }
 ) {
   const Notifications = getNotifications();
   if (!response || !Notifications) return;
   // Signed out: the tap belongs to the previous user; never open it for the next one.
   if (signedOut.current) return;
-  if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
+  const raw = response.notification.request.content.data;
+  const answer = pushAnswerFor(response.actionIdentifier, raw);
+  if (!answer && response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
   const id = response.notification.request.identifier;
   if (handledResponses.has(id)) return;
   handledResponses.add(id);
-  const raw = response.notification.request.content.data;
   // A release build ignores a push from another backend (KRTX-2938). A local
   // build's API_URL is a LAN host, never the stack's public KORTIX_URL.
   if (pushFromOtherBackend(raw, API_URL) && !__DEV__) return;
+  if (answer) {
+    if (signedIn.current) sendAnswer(answer, queryClient);
+    else pendingAnswer = answer;
+    return;
+  }
   const data = parsePushData(raw);
   if (!data) return;
   if (data.notificationId) markRead([data.notificationId], queryClient);
@@ -112,6 +148,20 @@ function setUpNotifications() {
     log.warn('[PUSH] Foreground handler not set:', error);
   }
 
+  // Fixed titles: the server sends this category only for a yes/no question.
+  try {
+    Notifications.setNotificationCategoryAsync(
+      QUESTION_YESNO_CATEGORY,
+      QUESTION_YESNO_ACTIONS.map((action) => ({
+        identifier: action.identifier,
+        buttonTitle: action.title,
+        options: { opensAppToForeground: true },
+      }))
+    ).catch((error: unknown) => log.warn('[PUSH] Question category not set:', error));
+  } catch (error) {
+    log.warn('[PUSH] Question category not set:', error);
+  }
+
   if (Platform.OS === 'android') {
     for (const channel of ANDROID_CHANNELS) {
       Notifications.setNotificationChannelAsync(channel.id, {
@@ -135,6 +185,7 @@ export function PushNotificationsBridge() {
   const segments = useSegments() as string[];
   const { id: routeProjectId } = useGlobalSearchParams<{ id?: string }>();
   const pendingOpen = usePushStore((s) => s.pendingOpen);
+  const viewingSessionId = usePushStore((s) => s.viewingSessionId);
   const queryClient = useQueryClient();
 
   const signedInRef = useRef(signedIn);
@@ -144,8 +195,18 @@ export function PushNotificationsBridge() {
 
   // A tap queued while auth loaded, on a launch that resolved signed out.
   useEffect(() => {
-    if (signedOut) usePushStore.setState({ pendingOpen: null });
+    if (!signedOut) return;
+    usePushStore.setState({ pendingOpen: null });
+    pendingAnswer = null;
   }, [signedOut]);
+
+  // A Yes/No tap that cold-started the app: answer it once signed in.
+  useEffect(() => {
+    if (!signedIn || !pendingAnswer) return;
+    const answer = pendingAnswer;
+    pendingAnswer = null;
+    sendAnswer(answer, queryClient);
+  }, [signedIn, queryClient]);
 
   // Channels, handler, and the tap and arrival listeners. The last response
   // covers a tap that launched the app before this listener existed.
@@ -156,14 +217,14 @@ export function PushNotificationsBridge() {
     const subscriptions: { remove: () => void }[] = [];
     try {
       subscriptions.push(
-        Notifications.addNotificationResponseReceivedListener((response) => handleResponse(response, queryClient, signedOutRef)),
+        Notifications.addNotificationResponseReceivedListener((response) => handleResponse(response, queryClient, signedOutRef, signedInRef)),
         // A push that arrived while the app is open: refetch the inbox. A row
         // of the session on screen is then read (ProjectScreen).
         Notifications.addNotificationReceivedListener(() => {
           void queryClient.invalidateQueries({ queryKey: qk.notifications.scope() });
         })
       );
-      handleResponse(Notifications.getLastNotificationResponse(), queryClient, signedOutRef);
+      handleResponse(Notifications.getLastNotificationResponse(), queryClient, signedOutRef, signedInRef);
       Notifications.clearLastNotificationResponse();
     } catch (error) {
       log.warn('[PUSH] Notification listeners not set:', error);
@@ -172,6 +233,36 @@ export function PushNotificationsBridge() {
       for (const subscription of subscriptions) subscription.remove();
     };
   }, [queryClient]);
+
+  // The session on screen: its pushes leave Notification Center (Android's
+  // shade). A build without the calls (web, Expo Go) logs and moves on.
+  // Also on each return to the foreground: a push that arrived while the app
+  // was in the background is for the thread still on screen.
+  useEffect(() => {
+    if (!viewingSessionId || !signedIn) return;
+    const Notifications = getNotifications();
+    if (!Notifications) return;
+    let cancelled = false;
+    const dismiss = () => {
+      Promise.resolve()
+        .then(() => Notifications.getPresentedNotificationsAsync())
+        .then((presented) => {
+          if (cancelled) return;
+          for (const id of presentedForSession(presented, viewingSessionId)) {
+            Promise.resolve()
+              .then(() => Notifications.dismissNotificationAsync(id))
+              .catch((error: unknown) => log.warn('[PUSH] Could not clear a notification:', error));
+          }
+        })
+        .catch((error: unknown) => log.warn('[PUSH] Presented notifications not read:', error));
+    };
+    dismiss();
+    const removeResume = addResumeListener(dismiss, 0);
+    return () => {
+      cancelled = true;
+      removeResume();
+    };
+  }, [viewingSessionId, signedIn]);
 
   // A token row a failed sign-out left: release it now and on each resume
   // until the backend confirms. Needs no push support: the record exists
@@ -206,16 +297,18 @@ export function PushNotificationsBridge() {
 
   // This phone's switches → server, debounced.
   useEffect(() => {
+    let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = useNotificationStore.subscribe((state, prev) => {
       if (state.preferences === prev.preferences) return;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       timer = setTimeout(() => {
-        if (signedInRef.current) void syncPushPreferences();
+        if (active && signedInRef.current) void syncPushPreferences();
       }, PREFERENCE_SYNC_DEBOUNCE_MS);
     });
     return () => {
-      if (timer) clearTimeout(timer);
+      active = false;
+      clearTimeout(timer);
       unsubscribe();
     };
   }, []);

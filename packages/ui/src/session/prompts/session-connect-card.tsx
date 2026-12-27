@@ -20,8 +20,8 @@
  * call names (`connectorSignInRequests`) and finishes each through
  * `connectionSignInSteps`: the window opens inside the click, the first request
  * records a sign-in that already finished at the provider, and only an
- * unfinished one goes to a new sign-in page. Finalize tells the session that
- * asked, so the agent continues on its own.
+ * unfinished one goes to a new sign-in page. The finished sign-in tells the
+ * session that asked, so the agent continues on its own.
  */
 
 import {
@@ -33,7 +33,7 @@ import {
 } from '@kortix/sdk';
 import { CheckIcon, PlugsConnectedIcon } from '@phosphor-icons/react';
 import { useQuery } from '@tanstack/react-query';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { type ComponentType, createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from '../../i18n';
 import { cn } from '../../lib/utils';
 import { runConnectLinkFlow } from '../../internal/hooks/connectors/use-connect-link';
@@ -56,6 +56,8 @@ export function sessionConnectRequestKey(request: SessionConnectRequest): string
 
 interface SessionConnectRequests {
   projectId: string;
+  /** The Kortix session: the take-over card of its agent's `request_human` reads its browser. */
+  sessionId: string;
   requests: readonly SessionConnectRequest[];
   refetch: () => void;
 }
@@ -104,10 +106,10 @@ export function SessionConnectRequestsProvider({
 
   const value = useMemo<SessionConnectRequests | null>(
     () =>
-      enabled && projectId
-        ? { projectId, requests: data ?? NO_REQUESTS, refetch: () => void refetch() }
+      enabled && projectId && sessionId
+        ? { projectId, sessionId, requests: data ?? NO_REQUESTS, refetch: () => void refetch() }
         : null,
-    [enabled, projectId, data, refetch],
+    [enabled, projectId, sessionId, data, refetch],
   );
   return <SessionConnectRequestsContext.Provider value={value}>{children}</SessionConnectRequestsContext.Provider>;
 }
@@ -143,6 +145,71 @@ export function SessionConnectCard({
   );
 }
 
+/**
+ * The card a person acts on under the agent's call: a headline over one row per
+ * thing to do, each with its action, then a check once done. The Connect card
+ * below and the browser take-over card (`browser-request-card.tsx`) are both it.
+ */
+export function PersonActionCard({
+  done,
+  headline,
+  icon: Icon,
+  testId,
+  className,
+  children,
+}: {
+  done: boolean;
+  headline: string;
+  icon: ComponentType<{ className?: string }>;
+  testId: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={cn('w-full', className)} data-testid={testId}>
+      <div className="text-muted-foreground flex min-h-6 items-center gap-1.5 py-1 text-xs">
+        <Icon className={cn('size-3.5 shrink-0', done ? 'text-kortix-green' : 'text-kortix-orange')} />
+        <span className="min-w-0 truncate">{headline}</span>
+      </div>
+      <ul className="flex flex-col gap-1 pt-0.5">{children}</ul>
+    </div>
+  );
+}
+
+/** One row of a {@link PersonActionCard}: an optional mark, a title over one line, and its action or a check. */
+export function PersonActionRow({
+  mark,
+  title,
+  detail,
+  done,
+  doneLabel,
+  action,
+  testId,
+}: {
+  mark?: ReactNode;
+  title: string;
+  detail: string;
+  done: boolean;
+  doneLabel: string;
+  action: ReactNode;
+  testId: string;
+}) {
+  return (
+    <li
+      className="border-border flex min-w-0 items-center gap-3 rounded-md border px-3 py-2"
+      data-testid={testId}
+      data-connected={done || undefined}
+    >
+      {mark}
+      <div className="min-w-0 flex-1">
+        <p className="text-foreground truncate text-sm font-medium">{title}</p>
+        <p className="text-muted-foreground truncate text-xs">{detail}</p>
+      </div>
+      {done ? <CheckIcon weight="bold" className="text-kortix-green size-4 shrink-0" aria-label={doneLabel} /> : action}
+    </li>
+  );
+}
+
 /** The card itself: a headline, then one row per request. */
 export function SessionConnectNotice({
   requests,
@@ -158,24 +225,22 @@ export function SessionConnectNotice({
   const t = useTranslations('connectSignIn');
   const allConnected = requests.every((request) => request.connected);
   return (
-    <div className={cn('w-full', className)} data-testid="session-connect-card">
-      <div className="text-muted-foreground flex min-h-6 items-center gap-1.5 py-1 text-xs">
-        <PlugsConnectedIcon
-          className={cn('size-3.5 shrink-0', allConnected ? 'text-kortix-green' : 'text-kortix-orange')}
+    <PersonActionCard
+      done={allConnected}
+      headline={allConnected ? t('signInFinished') : t('cardHeadline')}
+      icon={PlugsConnectedIcon}
+      testId="session-connect-card"
+      className={className}
+    >
+      {requests.map((request) => (
+        <SessionConnectRow
+          key={sessionConnectRequestKey(request)}
+          request={request}
+          projectId={projectId}
+          onSettled={onSettled}
         />
-        <span className="min-w-0 truncate">{allConnected ? t('signInFinished') : t('cardHeadline')}</span>
-      </div>
-      <ul className="flex flex-col gap-1 pt-0.5">
-        {requests.map((request) => (
-          <SessionConnectRow
-            key={sessionConnectRequestKey(request)}
-            request={request}
-            projectId={projectId}
-            onSettled={onSettled}
-          />
-        ))}
-      </ul>
-    </div>
+      ))}
+    </PersonActionCard>
   );
 }
 
@@ -211,37 +276,34 @@ function SessionConnectRow({
   };
 
   return (
-    <li
-      className="border-border flex min-w-0 items-center gap-3 rounded-sm border px-3 py-2"
-      data-testid="session-connect-row"
-      data-connected={request.connected || undefined}
-    >
-      <ConnectorAppMark
-        name={name}
-        slug={request.slug}
-        iconUrl={`https://logos.composio.dev/api/${encodeURIComponent(request.app || request.slug)}`}
-        size="md"
-      />
-      <div className="min-w-0 flex-1">
-        <p className="text-foreground truncate text-sm font-medium">{t('cardTitle', { app: name })}</p>
-        <p className="text-muted-foreground truncate text-xs">
-          {request.connected
-            ? request.connected_as
-              ? t('connectedAs', { account: request.connected_as })
-              : t('connected')
-            : phase === 'waiting'
-              ? t('signingIn', { app: name })
-              : shared
-                ? t('cardShared')
-                : t('cardPrivate')}
-        </p>
-      </div>
-      {request.connected ? (
-        <CheckIcon weight="bold" className="text-kortix-green size-4 shrink-0" aria-label={t('connected')} />
-      ) : (
+    <PersonActionRow
+      testId="session-connect-row"
+      mark={
+        <ConnectorAppMark
+          name={name}
+          slug={request.slug}
+          iconUrl={`https://logos.composio.dev/api/${encodeURIComponent(request.app || request.slug)}`}
+          size="md"
+          bare
+        />
+      }
+      title={t('cardTitle', { app: name })}
+      detail={
+        request.connected
+          ? request.connected_as
+            ? t('connectedAs', { account: request.connected_as })
+            : t('connected')
+          : phase === 'waiting'
+            ? t('signingIn', { app: name })
+            : shared
+              ? t('cardShared')
+              : t('cardPrivate')
+      }
+      done={request.connected}
+      doneLabel={t('connected')}
+      action={
         <Button
           type="button"
-          size="sm"
           className="shrink-0"
           disabled={phase === 'waiting' || !request.connection_id}
           onClick={() => void connect()}
@@ -249,7 +311,7 @@ function SessionConnectRow({
           {phase === 'waiting' ? <Loading className="size-4 shrink-0" /> : null}
           {t('connect')}
         </Button>
-      )}
-    </li>
+      }
+    />
   );
 }

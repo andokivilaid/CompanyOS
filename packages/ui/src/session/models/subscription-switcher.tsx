@@ -37,6 +37,7 @@ import {
   isBlockingWindow,
   loginLimit,
   USAGE_TONE_BAR,
+  usageLimitHold,
   usageTone,
   windowLabel,
   type UsageTone,
@@ -93,13 +94,13 @@ export function SubscriptionSwitcher({ providerId }: { providerId: 'codex' | 'cl
   const now = pools.dataUpdatedAt;
 
   const pick = (secretId: string | null) => {
-    void pools.setPool.mutateAsync({ providerId, secretIds: secretId ? [secretId] : null });
+    pools.setPool.mutate({ providerId, secretIds: secretId ? [secretId] : null });
   };
   // The row a save is applying: it shows the pending glyph in its check slot.
   const pendingId = pending ? (pools.setPool.variables?.secretIds?.[0] ?? null) : undefined;
 
-  const rows: Array<{ secretId: string | null; label: string; line: string | null; window: SubscriptionUsageWindow | null; limited: boolean; broken: boolean }> = [
-    { secretId: null, label: t('projectDefaultShort'), line: t('subscriptionSwitcherDefault'), window: null, limited: false, broken: false },
+  const rows: Array<{ secretId: string | null; label: string; line: string | null; window: SubscriptionUsageWindow | null; limited: boolean; held: boolean; paused: boolean; broken: boolean; forbidden: boolean }> = [
+    { secretId: null, label: t('projectDefaultShort'), line: t('subscriptionSwitcherDefault'), window: null, limited: false, held: false, paused: false, broken: false, forbidden: false },
     ...logins.map((secret) => {
       const peak = peakBlockingWindow(secret.usage, now);
       return {
@@ -108,7 +109,14 @@ export function SubscriptionSwitcher({ providerId }: { providerId: 'codex' | 'cl
         line: accountLine(secret.provider_account, secret.label),
         window: peak,
         limited: loginLimit(secret.usage ?? null, now).limited,
+        // At the usage limit set on it: the gateway skips it until the window resets.
+        held: usageLimitHold(secret.usage, secret.usage_limit_percent, now).held,
+        // Paused in Models: the gateway skips it until someone resumes it.
+        paused: Boolean(secret.paused_at),
         broken: needsReconnection(secret),
+        // Anthropic forbade this Claude login (403), or OpenAI refused a model on this ChatGPT one:
+        // the gateway uses the others first, and its last usage is stale.
+        forbidden: secret.verification?.status === 'invalid',
       };
     }),
   ];
@@ -146,6 +154,8 @@ export function SubscriptionSwitcher({ providerId }: { providerId: 'codex' | 'cl
           // no window it reports is still in force.
           const meter: { percent: number; tone: UsageTone; text: string } | null = row.limited
             ? { percent: 100, tone: 'limited', text: tUsage('limitReached') }
+            : row.held && row.window
+              ? { percent: Math.round(row.window.used_percent), tone: 'near', text: t('usageLimitStatus') }
             : row.window
               ? {
                   percent: Math.round(row.window.used_percent),
@@ -153,10 +163,14 @@ export function SubscriptionSwitcher({ providerId }: { providerId: 'codex' | 'cl
                   text: `${windowLabel(row.window.id, tUsage)} · ${tUsage('percent', { percent: Math.round(row.window.used_percent) })}`,
                 }
               : null;
-          // One status per row, in one right-hand slot: a broken login cannot
-          // run a turn, so that outranks its last usage.
-          const status = row.broken ? (
+          // One status per row, in one right-hand slot: a broken or forbidden
+          // login cannot run a turn, so that outranks its last usage.
+          const status = row.paused ? (
+            <span className="text-muted-foreground shrink-0 text-xs">{t('pausedStatus')}</span>
+          ) : row.broken ? (
             <span className="text-muted-foreground shrink-0 text-xs">{t('needsReconnection')}</span>
+          ) : row.forbidden ? (
+            <span className="text-kortix-orange shrink-0 text-xs">{providerId === 'codex' ? t('refusedByOpenAi') : t('refusedByAnthropic')}</span>
           ) : meter ? (
             <SubscriptionRowMeter {...meter} />
           ) : row.secretId ? (
@@ -182,7 +196,7 @@ export function SubscriptionSwitcher({ providerId }: { providerId: 'codex' | 'cl
                 // One line per row, the model rows' shape: the name in ink, its
                 // account line muted after it, the status and the check in
                 // fixed slots so every meter lines up. `h-12` (44px) is the touch row.
-                'flex h-12 cursor-pointer items-center gap-3 rounded-md px-2 text-left text-sm outline-none sm:h-9',
+                'flex h-12 cursor-pointer items-center gap-3 rounded-lg px-2 text-left text-sm outline-none sm:h-9',
                 'hover:bg-hover focus-visible:bg-hover focus-visible:ring-kortix-base transition-colors duration-fast focus-visible:ring-2',
                 // Read-only rows dim; a save in flight keeps full ink, and
                 // the spinner says which row it applies.

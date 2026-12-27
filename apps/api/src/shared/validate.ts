@@ -31,3 +31,6 @@ const UUID_IN_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 export function uuidsIn(text: string): string[] {
   return text.match(UUID_IN_TEXT) ?? [];
 }
+
+/** `uuidsIn` for PostgreSQL: the pattern for `regexp_matches(text, pattern, 'gi')`. */
+export const UUID_IN_TEXT_PATTERN = UUID_IN_TEXT.source;

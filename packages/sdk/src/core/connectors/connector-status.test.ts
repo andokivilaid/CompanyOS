@@ -57,6 +57,10 @@ describe('connectorProviderLabel', () => {
     expect(connectorProviderLabel('computer')).toBe('Computer');
   });
 
+  test('names an App connector after what runs it: an App', () => {
+    expect(connectorProviderLabel('app')).toBe('App');
+  });
+
   test('names a direct API the way the catalogue does', () => {
     expect(connectorProviderLabel('openapi')).toBe('REST API');
     expect(connectorProviderLabel('graphql')).toBe('GraphQL');
@@ -66,9 +70,7 @@ describe('connectorProviderLabel', () => {
 
   test('normalizes managed connector providers behind one product label', () => {
     expect(connectorProviderLabel('composio')).toBe('Composio');
-    expect(connectorProviderLabel('pipedream')).toBe('Pipedream');
     expect(isManagedConnectorProvider('composio')).toBe(true);
-    expect(isManagedConnectorProvider('pipedream')).toBe(true);
     expect(isManagedConnectorProvider('openapi')).toBe(false);
   });
 });

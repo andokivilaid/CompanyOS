@@ -1,10 +1,10 @@
 /**
- * The Add sheet's three sources and the mapping from a picker asset to an
+ * The Add sheet's sources and the mapping from a picker asset to an
  * `AttachedFile`. Pure: no React Native, no icons (`AttachSheet` owns those).
  */
 import type { AttachedFile } from './attachments';
 
-export type AttachSourceId = 'camera' | 'photos' | 'files';
+export type AttachSourceId = 'camera' | 'photos' | 'files' | 'paste';
 
 export interface AttachSource {
   id: AttachSourceId;
@@ -18,6 +18,13 @@ export const ATTACH_SOURCES: readonly AttachSource[] = [
   { id: 'photos', label: 'Photos', hint: 'Opens your photo library' },
   { id: 'files', label: 'Files', hint: 'Opens your files' },
 ];
+
+/** A fourth tile, shown only while the clipboard holds an image. */
+export const PASTE_SOURCE: AttachSource = {
+  id: 'paste',
+  label: 'Paste',
+  hint: 'Adds the image you copied to the message',
+};
 
 /** The fields of an `expo-image-picker` asset this module reads. */
 export interface ImageAssetLike {

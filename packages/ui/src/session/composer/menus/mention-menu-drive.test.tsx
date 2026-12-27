@@ -9,6 +9,12 @@ const listed: Array<{ driveId: string | null; path: string }> = [];
 const sdk = await import('@kortix/sdk/react');
 mock.module('@kortix/sdk/react', () => ({
   ...sdk,
+  useArtifacts: () => ({ data: undefined }),
+  useWorkspaceApps: () => ({ data: undefined }),
+  useWorkspaceGoals: () => ({ data: undefined }),
+  useFeatureFlag: () => ({ enabled: false, isLoading: false }),
+  useWorkspaceSessions: () => ({ sessions: [], isLoading: false }),
+  useChangeRequests: () => ({ data: undefined }),
   useProjectSearch: (_projectId: string, input: { q: string }, options: { enabled: boolean }) => {
     const q = input.q.trim();
     if (options.enabled && q) searched.push(q);
@@ -42,6 +48,8 @@ mock.module('@kortix/sdk/react', () => ({
   },
 }));
 mock.module('../hooks/use-file-search', () => ({ useFileSearch: () => ({ files: [], isLoading: false }) }));
+const tanstack = await import('@tanstack/react-query');
+mock.module('@tanstack/react-query', () => ({ ...tanstack, useQuery: () => ({ data: undefined }) }));
 const { MentionMenuHost } = await import('./mention-menu');
 
 const render = (query: string) =>
@@ -59,8 +67,18 @@ const render = (query: string) =>
     />,
   );
 
-test('a bare @ lists the files of the viewer\'s own Drive folder, newest first, without folders', () => {
+test('a bare @ lists the categories, Drive among them, and reads nothing yet', () => {
   const markup = render('');
+  expect(searched).toEqual([]);
+  expect(markup).toContain('Files');
+  expect(markup).toContain('Drive');
+  expect(markup).toContain('Skills');
+  expect(markup).not.toContain('brand.png');
+});
+
+test('@drive: lists the files of the viewer\'s own Drive folder, newest first, without folders', () => {
+  listed.length = 0;
+  const markup = render('drive:');
   expect(searched).toEqual([]);
   expect(listed).toContainEqual({ driveId: 'drive-1', path: '/Users/synthetic' });
   expect(markup).toContain('Drive');

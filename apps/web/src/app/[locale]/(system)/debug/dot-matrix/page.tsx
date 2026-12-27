@@ -55,7 +55,7 @@ export default function DebugDotMatrixPage() {
               {entries.map(({ name, Component }) => (
                 <div
                   key={name}
-                  className="bg-popover flex flex-col items-center gap-3 rounded-md border px-3 py-4"
+                  className="bg-popover flex flex-col items-center gap-3 rounded-lg border px-3 py-4"
                 >
                   <Component size={32} />
                   <span className="text-muted-foreground text-center font-mono text-[11px] leading-tight">

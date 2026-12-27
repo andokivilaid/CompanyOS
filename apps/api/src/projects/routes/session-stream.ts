@@ -70,7 +70,6 @@ import { createRoute, z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 
 import { PROJECT_ACTIONS } from '../../iam';
-import { assertAgentScope } from '../../iam/agent-scope';
 import { resolveAndAuthorizeAgent } from '../lib/agent-access';
 import { reauthorizeWakeLadderActor } from '../lib/wake-ladder-authorization';
 import { actorOf } from '../../iam/actor';
@@ -116,6 +115,9 @@ export function registerSessionStreamRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/events',
+      operationId: 'sessions.events.stream',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: 'Stream live events of a session',
       ...auth,
@@ -144,7 +146,7 @@ export function registerSessionStreamRoutes(): void {
         ...errors(400, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const sessionId = c.req.param('sessionId');
       if (!isUuid(sessionId)) return c.json({ error: 'Invalid session id' }, 400);
@@ -161,11 +163,13 @@ export function registerSessionStreamRoutes(): void {
         projectId,
         PROJECT_ACTIONS.PROJECT_SESSION_READ,
       );
+      // A chat read: account session oversight opens it.
       const visible = await loadVisibleSession(
         loaded,
         sessionId,
         callerKortixSessionId(c),
         callerKortixSessionId(c),
+        { oversight: true },
       );
       if (!visible) return c.json({ error: 'Not found' }, 404);
       if (sessionIsTombstoned(visible.row)) return c.json({ error: 'Not found' }, 404);
@@ -237,7 +241,6 @@ async function wakeLadderActorFor(
   if (!visible.canManageLifecycle) return null;
   if (c.get('authType') === 'apiKey' && c.get('apiKeyType') === 'user') return null;
   try {
-    assertAgentScope(c, PROJECT_ACTIONS.PROJECT_SESSION_START);
     const loaded = await loadProjectForUser(c, projectId, 'session');
     if (!loaded) return null;
     await resolveAndAuthorizeAgent(c, loaded, projectId, null, visible.row.agentName, undefined, visible.row.spaceId);

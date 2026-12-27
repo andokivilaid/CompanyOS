@@ -244,7 +244,7 @@ describe('message rows (a channel thread panel)', () => {
 });
 
 // KRTX-3034: exercise the real transcript, not a reconstruction of its JSX.
-test('one settled turn folds activity before and after compaction behind one Worked row', () => {
+test('one settled turn reads its work before and after compaction in place, with no row over the turn', () => {
   const message = (id: string, role: 'user' | 'assistant', blocks: SessionLogMessage['blocks'], extra: Partial<SessionLogMessage> = {}): SessionLogMessage => ({
     schema: SESSION_LOG_SCHEMA, v: SESSION_LOG_MINOR, message_id: id, thread_id: 'synthetic', seq: 1,
     role, kind: 'turn', status: 'complete', in_context: true, model: null, usage: null,
@@ -266,8 +266,10 @@ test('one settled turn folds activity before and after compaction behind one Wor
     suppressBusyIndicator: false, awaitingUser: false, pending: false, isFirstTurn: true,
     onPermissionReply: async () => {}, onRewind: () => {}, rewindDisabled: true,
   })));
-  expect(html.match(/group\/work/g)).toHaveLength(1);
-  expect(html).toContain('Synthetic final answer');
+  expect(html).not.toContain('Worked for');
+  // The work before and after the compaction is one closed run of steps, above the answer.
+  expect(html.match(/group\/burst/g)).toHaveLength(1);
+  expect(html.indexOf('Synthetic final answer')).toBeGreaterThan(html.indexOf('group/burst'));
   expect(html).not.toContain('Context automatically compacted');
   expect(html).not.toContain('Synthetic retained context');
 });

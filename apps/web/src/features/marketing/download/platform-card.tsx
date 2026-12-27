@@ -28,7 +28,7 @@ export type CardRow = CardRowBase & {
  * `border-t` run edge to edge rather than floating inside a gutter.
  *
  * `overflow-hidden` on the card also removes any concentric-radius problem: the
- * image and the first row are clipped by the card's own `rounded-md`, so no
+ * image and the first row are clipped by the card's own `rounded-lg`, so no
  * child needs to restate it.
  *
  * Flat by law: border, never a shadow. In-flow surfaces do not float.
@@ -59,7 +59,7 @@ export function PlatformCard({
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   return (
     <section
-      className={cn('bg-popover flex flex-col overflow-hidden rounded-md border', className)}
+      className={cn('bg-popover flex flex-col overflow-hidden rounded-lg border', className)}
     >
       {image}
 

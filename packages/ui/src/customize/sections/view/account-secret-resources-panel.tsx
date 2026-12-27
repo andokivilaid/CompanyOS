@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from '../../../i18n';
 import {
   ApiError, type AccountSecretResource, createAccountSecretResource, deleteAccountSecretResource,
-  listAccountMembers, setAccountSecretResourceAccess, rotateAccountSecretResource, verifyAccountSecretResource,
+  listAccountMembers, setAccountSecretResourceAccess, rotateAccountSecretResource, updateAccountSecretResource, verifyAccountSecretResource,
   pollProjectProviderOAuth, startProjectProviderOAuth,
   completeClaudeSubscriptionLogin, startClaudeSubscriptionLogin,
 } from '@kortix/sdk';
@@ -16,22 +16,28 @@ import { Button } from '../../../primitives/button';
 import { ConfirmDialog } from '../../../primitives/confirm-dialog';
 import { Field, FieldLabel } from '../../../primitives/field';
 import { Input } from '../../../primitives/input';
-import { RadioGroup, RadioGroupItem } from '../../../primitives/radio-group';
 import Loading from '../../../primitives/loading';
 import { Modal, ModalBody, ModalContent, ModalDescription, ModalFooter, ModalHeader, ModalTitle } from '../../../primitives/modal';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../primitives/dropdown-menu';
-import { DotsThreeIcon } from '@phosphor-icons/react';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
+} from '../../../primitives/dropdown-menu';
+import { DotsThreeIcon, PauseCircleIcon } from '@phosphor-icons/react';
 import { errorToast, successToast } from '../../../primitives/toast';
 import { ErrorState } from '../../../primitives/error-state';
 import { useUiViewer } from '../../../providers/ui-provider';
-import { PrincipalPicker, type PrincipalSelection } from '../../../access/access/principal-picker';
+import { AccessModal } from '../../../access/access/access-dialog-parts';
+import { AudienceFields, type AudiencePicked } from '../../../access/access/audience-fields';
 import { PROJECT_ACTIONS } from '../../../internal/lib/project-actions';
 import { useProjectCan } from '../../../internal/lib/use-project-can';
 import { accessSummary, chatGptSharing, type ConnectionAccessChoice, keyAccessFields, labelOwnerName, needsReconnection } from '../../../internal/lib/account-secret-access';
 import { UndecryptableValue } from './undecryptable-value';
 import { isSubscriptionLogin, SubscriptionAccountLine, SubscriptionAccountUsage } from './subscription-usage';
 
-const NO_MEMBERS: PrincipalSelection = { memberIds: [], groupIds: [], inviteEmails: [] };
+const NO_MEMBERS: AudiencePicked = { memberIds: [], groupIds: [] };
+
+/** The usage limits a person picks from: the gateway stops using the login at this share of a plan window. */
+const USAGE_LIMITS = [50, 60, 70, 80, 90] as const;
 type StartInput = NonNullable<Parameters<typeof startProjectProviderOAuth>[2]>;
 
 /** Between ChatGPT confirming the sign-in and the account appearing in the list. */
@@ -208,7 +214,7 @@ export function useCanShareProviderAccounts(projectId: string): boolean {
  * project member can connect their own subscription ("Only you"); sharing one
  * with others needs `project.secret.write`, the same rule the API enforces.
  */
-export function AccountSecretResourcesPanel({ accountId, projectId, providerId, providerName, envVar, canWrite, oauth }: {
+export function AccountSecretResourcesPanel({ accountId, projectId, providerId, providerName, envVar, canWrite, oauth, reconnectLogin }: {
   accountId: string;
   projectId: string;
   providerId: string;
@@ -217,10 +223,13 @@ export function AccountSecretResourcesPanel({ accountId, projectId, providerId, 
   canWrite: boolean;
   /** A sign-in account list: ChatGPT (device code, the default) or Claude (`kind: 'claude'`, a pasted code). */
   oauth?: { projectId: string; onConnected: (providerId: string) => void; kind?: 'chatgpt' | 'claude' };
+  /** A key list that also holds sign-in logins (Google AI Ultra): signs one the provider revoked in again, in place. */
+  reconnectLogin?: (secret: AccountSecretResource) => void;
 }) {
   const t = useTranslations('pooledSecrets');
   const tUndecryptable = useTranslations('secrets.undecryptable');
   const common = useTranslations('common');
+  const tSharing = useTranslations('accessSharing');
   const user = useUiViewer();
   const queryClient = useQueryClient();
   const queryKey = ['account-secret-resources', accountId, projectId] as const;
@@ -237,12 +246,20 @@ export function AccountSecretResourcesPanel({ accountId, projectId, providerId, 
   const [reconnectLabel, setReconnectLabel] = useState('');
   if (reconnecting && reconnecting.label !== reconnectLabel) setReconnectLabel(reconnecting.label);
   const [sharing, setSharing] = useState<AccountSecretResource | null>(null);
+  const [sharingLabel, setSharingLabel] = useState('');
+  if (sharing && sharing.label !== sharingLabel) setSharingLabel(sharing.label);
+  // A provider key takes people only, and the person who added it always keeps it.
+  const audienceCopy = {
+    private: { description: t('onlyYouDescription') },
+    project: { description: t('everyoneDescription') },
+    members: { description: t('specificDescription') },
+  };
   // A new connection is shared with everyone in the workspace. A viewer who may
   // not share gets "Only you", the one choice the API accepts from them.
   // `openCreate` sets it from the probe's answer when the dialog opens.
   const [createMode, setCreateMode] = useState<ConnectionAccessChoice>('private');
   const [sharingMode, setSharingMode] = useState<'project' | 'members'>('project');
-  const [selectedMembers, setSelectedMembers] = useState<PrincipalSelection>(NO_MEMBERS);
+  const [selectedMembers, setSelectedMembers] = useState<AudiencePicked>(NO_MEMBERS);
   const [deleting, setDeleting] = useState<AccountSecretResource | null>(null);
   const claude = oauth?.kind === 'claude';
   const chatGptAuthorization = useChatGptAuthorization(claude ? undefined : oauth?.projectId);
@@ -259,6 +276,8 @@ export function AccountSecretResourcesPanel({ accountId, projectId, providerId, 
   const manageable = (secret: AccountSecretResource) =>
     secret.created_by === user?.id || actorRole === 'owner' || actorRole === 'admin';
   const authMessages = { expired: t('oauthExpired'), failed: tAccount('connectFailed', 'claudeConnectFailed') };
+  /** claude.com is open and the sign-in waits for the code the person pastes into the code step. */
+  const claudeAwaitingCode = claude && authorization.waiting && !authorization.finishing;
   const defaultLabel = () => {
     const name = labelOwnerName(user && { email: user.email, user_metadata: user.metadata });
     return oauth && name ? tAccount('defaultAccountLabel', 'claudeDefaultAccountLabel', { name }) : '';
@@ -336,8 +355,33 @@ export function AccountSecretResourcesPanel({ accountId, projectId, providerId, 
     onSettled: async () => { await refresh(); },
     onError: (error) => errorToast(error instanceof Error ? error.message : t('checkError')),
   });
+  // Pause, resume, or set the usage limit: the gateway reads both on its next call.
+  const control = useMutation({
+    mutationFn: ({ secret, paused, limit }: { secret: AccountSecretResource; paused?: boolean; limit?: number | null }) =>
+      updateAccountSecretResource(accountId, secret.secret_id, {
+        ...(paused === undefined ? {} : { paused }),
+        ...(limit === undefined ? {} : { usage_limit_percent: limit }),
+      }),
+    onSuccess: async (_saved, { secret, paused, limit }) => {
+      // `refresh` invalidates the list by prefix: the sheet's subscription summary refetches with it.
+      await refresh();
+      successToast(paused === true ? t('pausedToast', { label: secret.label })
+        : paused === false ? t('resumedToast', { label: secret.label })
+          : limit ? t('usageLimitSetToast', { label: secret.label, percent: limit })
+            : t('usageLimitClearedToast', { label: secret.label }));
+    },
+    onError: (error) => errorToast(error instanceof Error ? error.message : t('controlsError')),
+  });
   const verificationLine = (secret: AccountSecretResource) => {
     const verification = secret.verification;
+    // A Claude login Anthropic forbade (403 on a model call): the gateway skips it.
+    if (claude && verification?.status === 'invalid') {
+      return <span className="text-kortix-orange block text-xs font-normal break-words">{t('loginForbidden', { message: verification.message })}</span>;
+    }
+    // A ChatGPT login OpenAI refused a model on (its plan ended): the gateway uses the others first.
+    if (oauth && verification?.status === 'invalid') {
+      return <span className="text-kortix-orange block text-xs font-normal break-words">{t('loginModelRefused', { message: verification.message })}</span>;
+    }
     if (oauth || !verification) return null;
     if (verification.status === 'verified') return <span className="text-muted-foreground block text-xs font-normal">{t('keyVerified', { provider: providerName })}</span>;
     if (verification.status === 'invalid') return <span className="text-destructive block text-xs font-normal break-words">{t('keyInvalid', { provider: providerName, message: verification.message })}</span>;
@@ -390,30 +434,39 @@ export function AccountSecretResourcesPanel({ accountId, projectId, providerId, 
           {!resources.isSuccess ? null : empty ? tAccount('noChatGptAccounts', 'noClaudeAccounts')
             : oauth ? t('accountCount', { count: keys.length }) : t('keyCount', { count: keys.length })}
         </p>
-        {canWrite && <Button size="sm" variant={empty ? 'default' : 'secondary'} onClick={openCreate}>
+        {canWrite && <Button variant={empty ? 'default' : 'secondary'} onClick={openCreate}>
           {empty ? tAccount('connectChatGpt', 'connectClaude') : oauth ? t('addAccount') : t('addKey')}
         </Button>}
       </div>
       {resources.isLoading ? <div role="status" aria-label={t('loadingKeys')}><Loading /></div> : resources.isError ? (
-        <ErrorState size="sm" title={t('loadError')} action={<Button size="sm" variant="secondary" disabled={resources.isFetching} onClick={() => void resources.refetch()}>{common('retry')}</Button>} />
+        <ErrorState size="sm" title={t('loadError')} action={<Button variant="secondary" disabled={resources.isFetching} onClick={() => void resources.refetch()}>{common('retry')}</Button>} />
       ) : keys.length ? (
         <ul className="space-y-1">{keys.map((secret) => {
           const canManage = canWrite && manageable(secret);
           const canReconnect = Boolean(oauth) && canWrite && secret.created_by === user?.id;
           const canChangeAccess = canManage && canShare;
-          const stale = Boolean(oauth) && needsReconnection(secret);
+          // A login in a key list is marked only by its refresh failing (`needs_reauth_at`).
+          const loginStale = Boolean(reconnectLogin) && Boolean(secret.needs_reauth_at);
+          const stale = (Boolean(oauth) && needsReconnection(secret)) || loginStale;
           // A value Kortix cannot decrypt is lost (KRTX-1719): the gateway skips
           // it. A login is reconnected; a key is entered again.
           const undecryptable = secret.status === 'undecryptable';
           // A subscription login names its email and plan, and shows every plan
           // window under it; the sheet's summary sits above this list.
           const usageShown = Boolean(oauth) && isSubscriptionLogin(secret) && !undecryptable;
+          // A login the provider forbids shows the reason, not its last usage: that usage is stale.
+          const forbidden = Boolean(oauth) && secret.verification?.status === 'invalid';
           return (
-            <li key={secret.secret_id} className={usageShown ? 'border-border flex min-w-0 items-start gap-3 rounded-md border px-3 py-2' : 'border-border flex min-w-0 items-center gap-3 rounded-md border px-3 py-1.5'}>
+            <li key={secret.secret_id} className={usageShown ? 'border-border flex min-w-0 items-start gap-3 rounded-lg border px-3 py-2' : 'border-border flex min-w-0 items-center gap-3 rounded-lg border px-3 py-1.5'}>
               <span className="text-foreground min-w-0 flex-1 text-sm font-medium">
                 <span className="block break-words">{secret.label}</span>
                 {usageShown && oauth && <SubscriptionAccountLine accountId={accountId} projectId={oauth.projectId} secret={secret} />}
                 <span className="text-muted-foreground block text-xs font-normal">{accessLine(secret)}</span>
+                {secret.paused_at && (
+                  <span className="text-muted-foreground flex items-center gap-1 text-xs font-normal" data-account-paused="">
+                    <PauseCircleIcon className="size-3.5 shrink-0" aria-hidden />{t('pausedLine')}
+                  </span>
+                )}
                 {verificationLine(secret)}
                 {stale && (
                   <span className="text-muted-foreground block text-xs font-normal">{t('needsReconnection')}</span>
@@ -421,26 +474,52 @@ export function AccountSecretResourcesPanel({ accountId, projectId, providerId, 
                 {!(usageShown && secret.usage) && secret.cooldown_until && Date.parse(secret.cooldown_until) > resources.dataUpdatedAt && (
                   <span className="text-muted-foreground block text-xs font-normal">{t('coolingDown')}</span>
                 )}
-                {usageShown && oauth && <SubscriptionAccountUsage accountId={accountId} projectId={oauth.projectId} secret={secret} />}
+                {usageShown && !forbidden && oauth && <SubscriptionAccountUsage accountId={accountId} projectId={oauth.projectId} secret={secret} />}
               </span>
               {undecryptable && <UndecryptableValue hint={tUndecryptable(oauth ? 'loginHint' : 'keyHint')} />}
+              {loginStale && canWrite && secret.created_by === user?.id && (
+                <Button variant="secondary" aria-label={t('reconnectTitle', { label: secret.label })} onClick={() => reconnectLogin?.(secret)}>
+                  {t('reconnectAccount')}
+                </Button>
+              )}
               {(stale || undecryptable) && canReconnect && (
-                <Button size="sm" variant="secondary" aria-label={t('reconnectTitle', { label: secret.label })} onClick={() => openReconnect(secret)}>
+                <Button variant="secondary" aria-label={t('reconnectTitle', { label: secret.label })} onClick={() => openReconnect(secret)}>
                   {t('reconnectAccount')}
                 </Button>
               )}
               {undecryptable && canManage && !oauth && (
-                <Button size="sm" variant="secondary" onClick={() => { setValue(''); save.reset(); setRotating(secret); }}>
+                <Button variant="secondary" onClick={() => { setValue(''); save.reset(); setRotating(secret); }}>
                   {tUndecryptable('reenterKey')}
                 </Button>
               )}
+              {secret.paused_at && canManage && (
+                <Button variant="secondary" disabled={control.isPending} onClick={() => control.mutate({ secret, paused: false })}>
+                  {t('resume')}
+                </Button>
+              )}
               {(canManage || canReconnect) && <DropdownMenu>
-                <DropdownMenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label={t('actionsFor', { label: secret.label })}><DotsThreeIcon className="size-4" /></Button></DropdownMenuTrigger>
+                <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" aria-label={t('actionsFor', { label: secret.label })}><DotsThreeIcon className="size-4" /></Button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {canReconnect && <DropdownMenuItem onSelect={() => openReconnect(secret)}>{t('reconnectAccount')}</DropdownMenuItem>}
-                  {canChangeAccess && <DropdownMenuItem onSelect={() => { changeGrant.reset(); setSharingMode(secret.access_mode); setSelectedMembers({ memberIds: secret.granted_user_ids, groupIds: [], inviteEmails: [] }); setSharing(secret); }}>{t('manageAccess')}</DropdownMenuItem>}
+                  {canChangeAccess && <DropdownMenuItem onSelect={() => { changeGrant.reset(); setSharingMode(secret.access_mode); setSelectedMembers({ memberIds: secret.granted_user_ids, groupIds: [] }); setSharing(secret); }}>{t('manageAccess')}</DropdownMenuItem>}
                   {canManage && !oauth && secret.project_id && <DropdownMenuItem disabled={verify.isPending} onSelect={() => verify.mutate(secret.secret_id)}>{t('checkKey')}</DropdownMenuItem>}
                   {canManage && !oauth && <DropdownMenuItem onSelect={() => { setValue(''); save.reset(); setRotating(secret); }}>{t('rotateKey')}</DropdownMenuItem>}
+                  {canManage && <DropdownMenuItem disabled={control.isPending} onSelect={() => control.mutate({ secret, paused: !secret.paused_at })}>
+                    {secret.paused_at ? t('resume') : t('pause')}
+                  </DropdownMenuItem>}
+                  {canManage && usageShown && <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>{t('usageLimit')}</DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                      <DropdownMenuRadioGroup value={String(secret.usage_limit_percent ?? 'none')}
+                        onValueChange={(next) => control.mutate({ secret, limit: next === 'none' ? null : Number(next) })}>
+                        <DropdownMenuRadioItem value="none" disabled={control.isPending}>{t('noUsageLimit')}</DropdownMenuRadioItem>
+                        {USAGE_LIMITS.map((percent) => (
+                          <DropdownMenuRadioItem key={percent} value={String(percent)} disabled={control.isPending}>{t('stopAtPercent', { percent })}</DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>}
+                  {canManage && <DropdownMenuSeparator />}
                   {canManage && <DropdownMenuItem onSelect={() => setDeleting(secret)}>{oauth ? t('deleteAccount') : t('deleteKey')}</DropdownMenuItem>}
                 </DropdownMenuContent>
               </DropdownMenu>}
@@ -462,23 +541,19 @@ export function AccountSecretResourcesPanel({ accountId, projectId, providerId, 
             {oauth ? authorization.finishing ? <ChatGptSignInFinishing label={t('oauthFinishing')} />
               : (authorization.challenge || (claude && authorization.waiting)) && signInStep(authorization.challenge) :
               <Field><FieldLabel htmlFor={`provider-key-value-${providerId}`}>{t('apiKey')}</FieldLabel><Input id={`provider-key-value-${providerId}`} type="password" value={value} disabled={save.isPending} onChange={(event) => setValue(event.target.value)} autoComplete="off" /></Field>}
-            {!rotating && !authorization.challenge && !authorization.finishing && !(claude && authorization.waiting) && <div className="space-y-2">
-              <FieldLabel>{t('whoCanUse')}</FieldLabel>
-              <RadioGroup value={createMode} onValueChange={(next) => setCreateMode(next as ConnectionAccessChoice)} className="space-y-2">
-                <RadioGroupItem value="private" id={`create-${providerId}-private`} label={t('onlyYou')} description={t('onlyYouDescription')} size="lg" variant="outline" disabled={busy} />
-                <RadioGroupItem value="project" id={`create-${providerId}-project`} label={t('everyoneInProject')} description={t('everyoneDescription')} size="lg" variant="outline" disabled={busy || !canShare} />
-                <RadioGroupItem value="members" id={`create-${providerId}-members`} label={t('specificMembers')} description={t('specificDescription')} size="lg" variant="outline" disabled={busy || !canShare} />
-              </RadioGroup>
-              {!canShare && <p className="text-muted-foreground text-xs">{t('shareRequiresPermission')}</p>}
-              {createMode === 'members' && <PrincipalPicker scope={{ kind: 'project', projectId }} selection="multi" kinds={['member']}
-                value={selectedMembers} onChange={setSelectedMembers} disabled={busy} autoFocus={false} />}
-            </div>}
+            {!rotating && !authorization.challenge && !authorization.finishing && !(claude && authorization.waiting) && <AudienceFields
+              projectId={projectId} idPrefix={`create-${providerId}`} kinds={['member']}
+              everyoneLabel={t('everyoneInProject')} copy={audienceCopy}
+              canShare={canShare} shareRequiresLabel={t('shareRequiresPermission')} disabled={busy}
+              value={{ audience: createMode, picked: selectedMembers }}
+              onChange={(next) => { setCreateMode(next.audience); setSelectedMembers(next.picked); }} />}
           </ModalBody>
           <ModalFooter><Button variant="secondary" disabled={save.isPending || authorization.finishing} onClick={closeCreate}>{t('cancel')}</Button>
-            <Button disabled={oauth ? authorization.waiting || !label.trim() : save.isPending || !value.trim() || (!rotating && !label.trim())}
+            {/* A Claude sign-in waits for the pasted code: the code step's own button finishes it, so no second "Waiting…" button. */}
+            {!claudeAwaitingCode && <Button disabled={oauth ? authorization.waiting || !label.trim() : save.isPending || !value.trim() || (!rotating && !label.trim())}
               onClick={() => oauth ? void connectOAuth() : save.mutate()}>
               {oauth ? authorization.finishing ? t('saving') : authorization.waiting ? t('oauthWaiting') : authorization.error ? common('retry') : t('connectAccount') : save.isPending ? t('saving') : t('saveKey')}
-            </Button></ModalFooter>
+            </Button>}</ModalFooter>
         </ModalContent>
       </Modal>
 
@@ -495,30 +570,22 @@ export function AccountSecretResourcesPanel({ accountId, projectId, providerId, 
                 : authorization.waiting && <div role="status" aria-label={t('oauthWaiting')}><Loading /></div>}
           </ModalBody>
           <ModalFooter><Button variant="secondary" disabled={authorization.finishing} onClick={closeReconnect}>{t('cancel')}</Button>
-            <Button disabled={authorization.waiting || !reconnecting} onClick={() => { if (reconnecting) void reconnectOAuth(reconnecting); }}>
+            {!claudeAwaitingCode && <Button disabled={authorization.waiting || !reconnecting} onClick={() => { if (reconnecting) void reconnectOAuth(reconnecting); }}>
               {authorization.finishing ? t('saving') : authorization.waiting ? t('oauthWaiting') : authorization.error ? common('retry') : t('reconnectAccount')}
-            </Button></ModalFooter>
+            </Button>}</ModalFooter>
         </ModalContent>
       </Modal>}
 
-      <Modal open={sharing !== null} onOpenChange={(open) => { if (!open && !changeGrant.isPending) setSharing(null); }}>
-        <ModalContent className="lg:max-w-md"><ModalHeader><ModalTitle>{t('accessTo', { label: sharing?.label ?? '' })}</ModalTitle>
-          <ModalDescription>{t('accessDescription')}</ModalDescription></ModalHeader>
-          <ModalBody className="max-h-[60vh] space-y-4 overflow-y-auto">
-            {changeGrant.isError && <p role="alert" className="text-destructive text-sm">{t('accessError')}</p>}
-            <RadioGroup value={sharingMode} onValueChange={(next) => setSharingMode(next as 'project' | 'members')} className="space-y-2">
-              <RadioGroupItem value="project" id={`access-${providerId}-project`} label={t('everyoneInProject')} description={t('everyoneDescription')} size="lg" variant="outline" disabled={changeGrant.isPending} />
-              <RadioGroupItem value="members" id={`access-${providerId}-members`} label={t('specificMembers')} description={t('specificDescription')} size="lg" variant="outline" disabled={changeGrant.isPending} />
-            </RadioGroup>
-            {sharingMode === 'members' && <Field className="gap-1.5"><PrincipalPicker scope={{ kind: 'project', projectId }} selection="multi" kinds={['member']}
-              value={selectedMembers} onChange={setSelectedMembers} disabled={changeGrant.isPending} autoFocus={false} /></Field>}
-          </ModalBody>
-          <ModalFooter className="sm:justify-between">
-            <Button size="sm" variant="outline-ghost" disabled={changeGrant.isPending} onClick={() => setSharing(null)}>{t('cancel')}</Button>
-            <Button size="sm" disabled={changeGrant.isPending} onClick={() => changeGrant.mutate()}>{changeGrant.isPending ? t('saving') : t('done')}</Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
+      <AccessModal open={sharing !== null} onOpenChange={(open) => { if (!open) setSharing(null); }}
+        title={tSharing('whoCanUseName', { name: sharingLabel })}
+        onSave={() => changeGrant.mutate()} canSave saving={changeGrant.isPending}>
+        {changeGrant.isError && <p role="alert" className="text-destructive text-sm">{t('accessError')}</p>}
+        <AudienceFields projectId={projectId} idPrefix={`access-${providerId}`} labelHidden
+          audiences={['project', 'members']} kinds={['member']}
+          everyoneLabel={t('everyoneInProject')} copy={audienceCopy} disabled={changeGrant.isPending}
+          value={{ audience: sharingMode, picked: selectedMembers }}
+          onChange={(next) => { setSharingMode(next.audience === 'project' ? 'project' : 'members'); setSelectedMembers(next.picked); }} />
+      </AccessModal>
       <ConfirmDialog open={deleting !== null} onOpenChange={(open) => { if (!open) setDeleting(null); }}
         title={oauth ? tAccount('deleteAccountConfirmTitle', 'claudeDeleteAccountConfirmTitle') : t('deleteConfirmTitle')}
         description={deleting ? t(oauth ? 'deleteAccountConfirmDescription' : 'deleteConfirmDescription', { label: deleting.label }) : ''}

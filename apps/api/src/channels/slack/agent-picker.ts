@@ -1,6 +1,7 @@
 import { scopedProjectAgents } from '../scoped-agents';
 import { chatUser, lookupChatIdentity } from '../core/identity';
 import { escapeMrkdwn } from './util';
+import { SLACK_LIMITS } from './answer-blocks';
 
 // The Slack agent picker, in both of its moods: `/kortix agents` and the
 // session-start recovery picker when a channel's agent no longer exists. Its
@@ -34,12 +35,14 @@ export function buildAgentPickerBlocks(
   // Override the default "Agents" header + "Pick which agent…" caption — e.g. the
   // session-start recovery picker leads with the failure it's recovering from.
   lead?: Array<Record<string, unknown>>,
+  page = 0,
+  // A thread's session switches to a named agent; a channel may also follow the workspace default.
+  withDefault = true,
 ): Array<Record<string, unknown>> {
   // `default` is the always-available implicit agent. Listed first.
-  const rows: Array<{ name: string; description: string | null }> = [
-    { name: 'default', description: 'The Kortix workspace\'s default agent.' },
-    ...agents.filter((a) => a.name !== 'default'),
-  ];
+  const rows: Array<{ name: string; description: string | null }> = withDefault
+    ? [{ name: 'default', description: 'The Kortix workspace\'s default agent.' }]
+    : [];
   const current = currentAgent ?? 'default';
   const blocks: Array<Record<string, unknown>> = lead
     ? [...lead]
@@ -47,6 +50,14 @@ export function buildAgentPickerBlocks(
         { type: 'header', text: { type: 'plain_text', text: 'Agents', emoji: true } },
         { type: 'context', elements: [{ type: 'mrkdwn', text: `Pick which agent answers in this channel. Current: *${escapeMrkdwn(current)}*` }] },
       ];
+  const catalog = agents.filter((a) => a.name !== 'default');
+  // Reserve the default row and, only when needed, one navigation block.
+  const capacity = SLACK_LIMITS.messageBlocks - blocks.length - 1;
+  const paged = catalog.length > capacity;
+  const pageSize = paged ? Math.min(capacity - 1, SLACK_LIMITS.messageBlocks - 4) : capacity;
+  const pages = Math.max(1, Math.ceil(catalog.length / pageSize));
+  const currentPage = Number.isSafeInteger(page) ? Math.max(0, Math.min(page, pages - 1)) : 0;
+  rows.push(...catalog.slice(currentPage * pageSize, (currentPage + 1) * pageSize));
   for (const a of rows) {
     const isCurrent = a.name === current;
     const value = JSON.stringify({ c: channelId, a: a.name === 'default' ? '' : a.name });
@@ -60,6 +71,20 @@ export function buildAgentPickerBlocks(
         action_id: `set_agent_${a.name === 'default' ? 'default' : a.name}`.slice(0, 250),
         value,
       },
+    });
+  }
+  if (paged) {
+    blocks.push({
+      type: 'actions',
+      elements: [
+        ...(currentPage > 0 ? [{ text: 'Previous', page: currentPage - 1 }] : []),
+        ...(currentPage + 1 < pages ? [{ text: 'Next', page: currentPage + 1 }] : []),
+      ].map((target) => ({
+        type: 'button',
+        text: { type: 'plain_text', text: target.text },
+        action_id: `agent_picker_page_${target.page}`,
+        value: JSON.stringify({ c: channelId, p: target.page }),
+      })),
     });
   }
   return blocks;

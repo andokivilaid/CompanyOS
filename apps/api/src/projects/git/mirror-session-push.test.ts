@@ -9,10 +9,12 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { createPartialStoreFixture } from './__tests__/partial-store-fixture';
 import {
   invalidateProjectMirror,
   mirrorHoldsBranch,
   noteSessionBranchPushed,
+  provenMirrorTip,
   refreshMirror,
   useSharedTipProof,
 } from './mirror';
@@ -146,6 +148,37 @@ test('a branch the remote lacks is remembered for one interval; a session push f
   await w.git('-C', w.work, 'push', w.remote, `HEAD:refs/heads/${session}`);
   noteSessionBranchPushed(w.project.projectId);
   expect(await mirrorHoldsBranch(w.project, session)).toBe(true);
+});
+
+test("a caller that asks for a proof newer than its own fetch gets none when that fetch failed, while an older proof still stands for everyone else", async () => {
+  // A partial store, as in production: a failed single-branch fetch keeps the old mirror and raises nothing.
+  const fixture = await createPartialStoreFixture({ 'README.md': 'synthetic\n' });
+  const parked = `${fixture.upstream}-away`;
+  const branchOnly = { freshRef: 'main', branchOnly: true };
+  try {
+    const tip = (await exec('git', ['--git-dir', fixture.upstream, 'rev-parse', 'refs/heads/main'])).stdout.trim();
+    await refreshMirror(fixture.project, true, branchOnly);
+    expect(await provenMirrorTip(fixture.project, 'main')).toBe(tip);
+    await fs.rename(fixture.upstream, parked);
+    // 1 s later, inside the 60 s interval: the fetch fails and returns the old mirror.
+    const clock = spyOn(Date, 'now').mockReturnValue(Date.now() + 1_000);
+    try {
+      const fetchStartedAt = Date.now();
+      expect(await refreshMirror(fixture.project, true, branchOnly)).toBe(fixture.storePath());
+      expect(await provenMirrorTip(fixture.project, 'main', fetchStartedAt)).toBeNull();
+      expect(await provenMirrorTip(fixture.project, 'main')).toBe(tip);
+      // A fetch that lands proves the tip anew: the proof is as new as the fetch.
+      await fs.rename(parked, fixture.upstream);
+      const nextFetchStartedAt = Date.now();
+      await refreshMirror(fixture.project, true, branchOnly);
+      expect(await provenMirrorTip(fixture.project, 'main', nextFetchStartedAt)).toBe(tip);
+    } finally {
+      clock.mockRestore();
+    }
+  } finally {
+    await fs.rename(parked, fixture.upstream).catch(() => {});
+    await fixture.cleanup();
+  }
 });
 
 test('a branch pushed since the last fetch counts at once', async () => {

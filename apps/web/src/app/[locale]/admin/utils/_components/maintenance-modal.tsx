@@ -139,7 +139,7 @@ export function MaintenanceConfigModal({
                         <label
                           key={service.id}
                           className={cn(
-                            'bg-popover flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm',
+                            'bg-popover flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm',
                             'duration-fast transition-colors ease-out',
                             isSelected ? 'bg-active' : 'hover:bg-hover',
                           )}
@@ -177,7 +177,7 @@ export function MaintenanceConfigModal({
         )}
 
         <ModalFooter className="sm:justify-between">
-          <Button variant="outline-ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             {tI18nComplete.raw('text19766ed6ccb2')}
           </Button>
           <Button

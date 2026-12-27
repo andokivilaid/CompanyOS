@@ -1,12 +1,11 @@
 /**
  * The init contract for what PostHog may do on its own. Session replay never
  * starts from remote config: the app decides per session, and a recording
- * hides text on private pages. Surveys never pop
- * automatically: the surveys extension still loads, and the app decides when
- * a survey may display (`survey-gate.ts`). PostHog's own automatic display
- * fired the acquisition survey over the create-first-workspace landing of a
+ * hides text on private pages. Surveys are off: PostHog's own display fired
+ * the acquisition survey over the create-first-workspace landing of a
  * zero-workspace account (dogfood signature
- * `dogfood:auth-signup-onboarding:survey-modal-blocks-first-landing`).
+ * `dogfood:auth-signup-onboarding:survey-modal-blocks-first-landing`), and the
+ * app asks that question itself (`SignupQuestions`).
  */
 import { describe, expect, mock, test } from 'bun:test';
 
@@ -24,7 +23,6 @@ mock.module('posthog-js/dist/module.no-external', () => ({
     stopSessionRecording: () => {},
   },
 }));
-mock.module('posthog-js/dist/surveys', () => ({}));
 mock.module('posthog-js/dist/posthog-recorder', () => ({}));
 
 // Browser-shaped globals as small as `start()` reads: a localhost run (which
@@ -47,18 +45,14 @@ process.env.NEXT_PUBLIC_POSTHOG_KEY = 'phc_client_test_key';
 
 const { startPostHog } = await import('./posthog-client');
 
-describe('startPostHog — the surveys display contract', () => {
+describe('startPostHog — no PostHog surveys', () => {
   test('the init starts, with the local project', async () => {
     await expect(startPostHog(null)).resolves.toBeDefined();
     expect(inits).toHaveLength(1);
   });
 
-  test('surveys never display automatically', () => {
-    expect(inits[0]?.disable_surveys_automatic_display).toBe(true);
-  });
-
-  test('the surveys extension still loads, so the app can display one', () => {
-    expect(inits[0]?.disable_surveys).toBeUndefined();
+  test('a survey never covers a page', () => {
+    expect(inits[0]?.disable_surveys).toBe(true);
   });
 });
 

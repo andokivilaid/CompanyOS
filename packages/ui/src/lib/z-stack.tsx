@@ -163,6 +163,11 @@ export function isFloatingLayerTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(FLOATING_LAYER_SELECTOR));
 }
 
+/** A toast reports on work already under way: a click on it is no click on the page behind the dialog. */
+export function isToastTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('[data-sonner-toast]'));
+}
+
 export function hasOpenFloatingLayer(): boolean {
   return Boolean(
     document.querySelector(

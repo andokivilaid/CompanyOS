@@ -15,6 +15,13 @@ export function artifactHref(projectId: string, artifactId: string): string {
 }
 
 /**
+ * The artifacts' page, opened on a folder when one is given: `/artifacts`.
+ */
+export function libraryHref(projectId: string, folderId?: string | null): string {
+  return `/workspaces/${projectId}/artifacts${folderId ? `?folder=${encodeURIComponent(folderId)}` : ''}`;
+}
+
+/**
  * "3 hours ago" in the viewer's language. Every time shown here is in the past: a server clock a
  * little ahead of this one reads as now, never "in 2 seconds". Under a minute it is "now", which
  * stays true while the text does not tick.

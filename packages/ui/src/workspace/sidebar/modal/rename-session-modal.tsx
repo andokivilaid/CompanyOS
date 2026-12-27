@@ -101,8 +101,7 @@ export function RenameSessionModal({
         </ModalBody>
         <ModalFooter className="sm:justify-between">
           <Button
-            variant="outline-ghost"
-            size="sm"
+            variant="outline"
             className="w-full sm:w-auto"
             onClick={() => onOpenChange(false)}
             disabled={renameMutation.isPending}
@@ -110,7 +109,6 @@ export function RenameSessionModal({
             {tI18nHardcoded.raw('i18nComplete.text19766ed6ccb2')}
           </Button>
           <Button
-            size="sm"
             className="w-full sm:w-auto"
             onClick={submit}
             disabled={renameMutation.isPending || isUnchanged}

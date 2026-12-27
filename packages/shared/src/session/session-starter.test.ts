@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { classifySessionStarter } from './session-starter';
+import { classifySessionStarter, isSlackSession } from './session-starter';
 
 /**
  * Pins the shared session-starter classification (KRTX-4772): the same
@@ -81,4 +81,13 @@ describe('classifySessionStarter', () => {
     expect(classifySessionStarter(row({ created_by: 'u1' }), null).isViewer).toBe(false);
     expect(classifySessionStarter(row({ created_by: 'u1' }), undefined).isViewer).toBe(false);
   });
+});
+
+test('isSlackSession: a linked or unlinked Slack start, never a schedule or another channel', () => {
+  expect(isSlackSession({ metadata: { source: 'slack' }, initiator: { type: 'member', id: 'u1', label: null } })).toBe(true);
+  expect(isSlackSession({ initiator: { type: 'channel', id: 'slack', label: null } })).toBe(true);
+  expect(isSlackSession({ initiator: { type: 'trigger', id: 'slack', label: null } })).toBe(false);
+  expect(isSlackSession({ initiator: { type: 'channel', id: 'teams', label: null } })).toBe(false);
+  expect(isSlackSession({ metadata: { source: 'trigger:cron' } })).toBe(false);
+  expect(isSlackSession({ metadata: null })).toBe(false);
 });

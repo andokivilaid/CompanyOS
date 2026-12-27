@@ -70,11 +70,18 @@ export const WORKSPACE_KEY_CLASSES = {
     'yolo_member_tokens',
   ],
   excluded: [
+    // Per-account edge budgets and TLS counters (2026-12-05, #13778): rate state of the
+    // account, not workspace content.
+    'app_domain_edge_budgets',
+    'edge_certificate_names',
+    'preview_port_opens',
     // Person-keyed.
     'platform_user_roles',
     'feedback',
     'chrome_connections',
     'free_credit_claims',
+    // Signup trial reminder emails (2026-12-17): the account's one trial, short-lived.
+    'signup_trial_reminders',
     // Records that outlive the workspace.
     'workspace_name_backups',
     'retention_erasures',
@@ -97,6 +104,12 @@ export const WORKSPACE_KEY_CLASSES = {
     'credit_code_redemptions',
   ],
   workspace_owned: [
+    // An access request (2026-12-13, #14442): account_id and project_id NOT NULL.
+    'access_grant_requests',
+    // App custom domains (2026-12-05, #13778) and Browser accounts (#13788): both keys NOT NULL.
+    'app_domains',
+    'browser_account_runs',
+    'browser_accounts',
     // An eval job (2026-11-13): account_id and project_id NOT NULL.
     'eval_jobs',
     'app_artifacts',
@@ -121,6 +134,8 @@ export const WORKSPACE_KEY_CLASSES = {
     'project_session_groups',
     'project_session_public_shares',
     'project_sessions',
+    // Reactions on session messages (2026-11-29): account_id and project_id NOT NULL.
+    'session_message_reactions',
     'project_snapshot_builds',
     'project_spaces',
     'project_trigger_event_polls',
@@ -168,7 +183,20 @@ export const WORKSPACE_KEY_CLASSES = {
     'usage_events',
   ],
   project_only: [
-    // The workspace calendar (flag `calendar`, 2026-11-14): items and their comments carry project_id only.
+    // An agent's access to a connector account (kortix-surface, 2026-12-03).
+    'agent_connector_access',
+    // The files a person picks for new sessions of an agent (2026-12-13, #14462): project_id only.
+    'agent_file_defaults',
+    // Each person's sections and pins of the Agents list (2026-12-24): project_id only.
+    'agent_list_layouts',
+    // Board channels (2026-12-15, #14620): a channel's name and topic carry project_id only.
+    'agent_chat_channels',
+    // Bots v1 (2026-12-11): a primary agent's profile switches and each person's 1:1 chat with it.
+    'agent_chats',
+    'agent_profiles',
+    'artifact_folders',
+    'bots',
+    // The workspace calendar (removed 2026-12-04; the tables drop one release later): items and their comments carry project_id only.
     'calendar_comments',
     'calendar_item_people',
     'calendar_items',
@@ -176,6 +204,14 @@ export const WORKSPACE_KEY_CLASSES = {
     'eval_trials',
     // A goal's event log carries project_id only (dev, 2026-11-06).
     'project_goal_events',
+    // The workspace event log (2026-11-30) carries project_id only.
+    'workspace_event_usage',
+    'workspace_event_keys',
+    'workspace_events',
+    // The phone channel (2026-12-03) carries project_id only.
+    'phone_calls',
+    'phone_messages',
+    'phone_usage_charges',
     // The legacy credential move's run record (2026-11-12).
     'legacy_credential_backfill',
     'artifact_comment_screenshot_objects',
@@ -183,15 +219,23 @@ export const WORKSPACE_KEY_CLASSES = {
     'artifact_events',
     'base_tip_checks',
     'chat_channel_bindings',
+    'chat_delivery_health',
     'chat_installs',
     'chat_pending_auth_messages',
     'chat_threads',
     'chat_turn_streams',
     'chrome_attachments',
     'chrome_grants',
+    // A config volume's compiled config per version (Config Volume Plan P3.3, 2026-12-02).
+    'config_compiled',
+    'config_git_exports',
     'config_release_failures',
     'config_release_heads',
     'config_releases',
+    // The paths each config volume version changed, with author and message (P3.3, 2026-12-02).
+    'config_version_paths',
+    // A workspace's config volume (Config Volume Plan P3.1, 2026-12-02).
+    'config_volumes',
     'connector_project_policies',
     'connector_project_settings',
     'connector_sync_fences',
@@ -200,6 +244,8 @@ export const WORKSPACE_KEY_CLASSES = {
     'gateway_otel_configs',
     'gateway_spend_daily',
     'notification_watchers',
+    // A switch to one tree that has not finished (2026-12-23): gone when it is done.
+    'one_tree_switches',
     'project_config_summaries',
     'project_llm_routing_policies',
     'project_monitor_events',
@@ -218,9 +264,13 @@ export const WORKSPACE_KEY_CLASSES = {
     'project_trigger_session_access_grants',
     'project_user_marks',
     'project_user_provider_connections',
+    // GitHub sync of a workspace (2026-12-19): the link carries project_id only; its files and conflicts carry link_id.
+    'repo_sync_links',
     'room_members',
     'session_peer_messages',
     'session_tasks',
+    // Step timings of a session's boots and prompts (2026-12-07); deleted after 90 days.
+    'session_timings',
     'session_tool_approvals',
     'teams_pending_uploads',
     'trigger_watchers',

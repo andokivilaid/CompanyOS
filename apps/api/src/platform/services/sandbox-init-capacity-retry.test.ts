@@ -31,6 +31,8 @@ const FLEET_FULL =
   'platinum POST /v1/sandboxes?wait_for_state=running&wait_timeout_ms=60000 -> 503 {"error":"no capacity on a host that can mount these volumes","code":"capacity","region":"eu-west","pinned_host":null}';
 const PLAIN_NO_CAPACITY =
   'platinum POST /v1/sandboxes?wait_for_state=running&wait_timeout_ms=60000 -> 503 {"error":"no capacity","code":"capacity","region":"eu-west"}';
+const CPU_FLEET_FULL =
+  'platinum POST /v1/sandboxes -> 503 {"error":"no capacity: no host has enough free vCPU for this sandbox","code":"capacity","resource":"cpu","region":"eu-west"}';
 const ORG_POOL_FULL = 'platinum POST /v1/sandboxes -> 429 {"error":"resource pool exhausted for this organization"}';
 
 const created: ProvisionResult = { externalId: 'sbx_new' } as unknown as ProvisionResult;
@@ -78,6 +80,23 @@ describe('retrySandboxProvisionCreate on a capacity refusal', () => {
     expect(slept).toEqual([1_000, 2_000]);
   });
 
+  test('a CPU placement refusal retries the same create and succeeds within the existing budget', async () => {
+    const { createFn, calls } = scripted([CPU_FLEET_FULL]);
+    const { sleep, slept } = recorder();
+    const out = await retrySandboxProvisionCreate(provider, opts, {}, createFn, sleep);
+    expect(out).toEqual({ result: created, attempts: 2 });
+    expect(calls()).toBe(2);
+    expect(slept).toEqual([1_000]);
+  });
+
+  test('CPU placement pressure exhausts the existing three-attempt budget', async () => {
+    const { createFn, calls } = scripted(Array(4).fill(CPU_FLEET_FULL));
+    const { sleep, slept } = recorder();
+    await expect(retrySandboxProvisionCreate(provider, opts, {}, createFn, sleep)).rejects.toThrow(/free vCPU/);
+    expect(calls()).toBe(3);
+    expect(slept).toEqual([1_000, 2_000]);
+  });
+
   test('an org pool refusal still fails on the first attempt', async () => {
     const { createFn, calls } = scripted([ORG_POOL_FULL, ORG_POOL_FULL]);
     const { sleep, slept } = recorder();
@@ -89,6 +108,8 @@ describe('retrySandboxProvisionCreate on a capacity refusal', () => {
   test('only fleet placement refusals qualify', () => {
     expect(isFleetPlacementRefusal(new Error(FLEET_FULL))).toBe(true);
     expect(isFleetPlacementRefusal(new Error(PLAIN_NO_CAPACITY))).toBe(true);
+    expect(isFleetPlacementRefusal(new Error(CPU_FLEET_FULL))).toBe(true);
+    expect(isFleetPlacementRefusal(new Error('503 {"error":"no capacity: organization quota exceeded"}'))).toBe(false);
     expect(isFleetPlacementRefusal(new Error('500: Failed to place sandbox'))).toBe(false);
     expect(isFleetPlacementRefusal(new Error('too many starts in flight'))).toBe(false);
     expect(isFleetPlacementRefusal(new Error(ORG_POOL_FULL))).toBe(false);

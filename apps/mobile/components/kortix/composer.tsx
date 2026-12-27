@@ -19,9 +19,10 @@
  * 40pt read oversized): `icon-md` icon buttons with 18pt glyphs. Text is 16pt Roobert Regular
  * (design.md §3 Inputs).
  *
- * Dictation: a ghost mic button before Send. While listening the
- * control row crossfades into Cancel · waveform · Done, and the recogniser
- * writes the words into the text field live (`useDictation`).
+ * Dictation: a ghost mic button before Send, shown when the server serves
+ * dictation for `projectId`. While recording the control row crossfades into
+ * Cancel · waveform · Done; Done uploads the clip and Kortix's transcription
+ * lands after what was typed (`useDictation`).
  */
 import * as React from 'react';
 import {
@@ -49,7 +50,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
-import { INPUT_FONT_FAMILY, INPUT_FONT_SIZE } from '@/components/kortix/pill-input';
+import { INPUT_FONT_FAMILY } from '@/components/kortix/pill-input';
+import mobileType from '@/lib/ui/type-scale.json';
 import type { PastedContent } from '@kortix/shared';
 import type { AttachedFile } from '@/lib/session/attachments';
 import type { ComposerChip } from '@/lib/session/composer-config';
@@ -59,8 +61,11 @@ import { StopIcon } from './StopIcon';
 import { ComposerAttachmentTiles } from '@/components/session/composer-attachment-tiles';
 import { type ComposerAttachmentUpload } from '@/lib/session/composer-uploads';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { DictationGlow } from '@/components/kortix/lazy-dictation-glow';
 import { DictationWaveform } from '@/components/kortix/dictation-waveform';
 import { useDictation } from '@/hooks/useDictation';
+import { haptics } from '@/lib/haptics';
+import { useConfirmDialog } from '@/components/kortix/confirm-dialog';
 
 /**
  * Added to each side of a 36pt `icon-md` control, so its touch target is 44pt.
@@ -116,12 +121,18 @@ const ROW_OUT = FadeOut.duration(120).easing(Easing.out(Easing.quad));
 const ROW_LAYER = { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 } as const;
 
 const NO_PASTES: PastedContent[] = [];
+const EMPTY_ATTACHMENTS: AttachedFile[] = [];
 
-/** About seven lines of 16pt text, then the field scrolls. */
+/** About five lines at default size, then the field scrolls. */
 const MAX_INPUT_HEIGHT = 160;
+const INPUT_PADDING_TOP = 6;
+const INPUT_PADDING_BOTTOM = 14;
 
 interface ComposerProps {
+  draftKey?: string | null;
   value: string;
+  /** The workspace dictation is billed to. Without it the composer has no mic. */
+  projectId?: string;
   onChangeText: (t: string) => void;
   onSubmit: () => void;
   placeholder?: string;
@@ -169,8 +180,10 @@ interface ComposerProps {
   sending?: boolean;
 }
 
-export function Composer({
+export const Composer = React.memo(function Composer({
   value,
+  projectId,
+  draftKey,
   onChangeText,
   onSubmit,
   placeholder = 'Ask anything',
@@ -184,7 +197,7 @@ export function Composer({
   onSelectionChange,
   header,
   accessory,
-  attachments = [],
+  attachments = EMPTY_ATTACHMENTS,
   onAttach,
   attachLabel = 'Add photos or files',
   allowEmptySend = false,
@@ -201,13 +214,30 @@ export function Composer({
   const isDark = colorScheme === 'dark';
   const colors = THEME[isDark ? 'dark' : 'light'];
   const canSend = !disabled && (allowEmptySend || value.trim().length > 0 || attachments.length > 0 || pastes.length > 0);
-  const dictation = useDictation({ value, onChangeText });
+  const handleRemoveAttachment = React.useCallback(
+    (index: number) => onRemoveAttachment?.(index),
+    [onRemoveAttachment],
+  );
+  const dictation = useDictation({ value, onChangeText, projectId, draftKey });
   const showMic = dictation.available;
   // A send or a lock ends dictation, keeping the words.
   const { active: dictating, finish: finishDictation } = dictation;
   React.useEffect(() => {
     if (disabled && dictating) finishDictation();
   }, [disabled, dictating, finishDictation]);
+  // A recording whose words never arrived waits here, oldest first, until Retry lands them or Discard drops it.
+  const keptClip = dictation.active ? undefined : dictation.pending[0];
+  const { confirm, dialog: discardDialog } = useConfirmDialog();
+  const discardKeptClip = () => {
+    if (!keptClip) return;
+    confirm({
+      title: 'Discard recording?',
+      description: "Its words can't be recovered.",
+      confirmLabel: 'Discard',
+      destructive: true,
+      onConfirm: () => dictation.discard(keptClip),
+    });
+  };
 
   return (
     // iOS 26+: the system glass wraps the card, so a touch anywhere on it
@@ -229,7 +259,45 @@ export function Composer({
             style={[StyleSheet.absoluteFill, { backgroundColor: withAlpha(colors.background, FROSTED[isDark ? 'dark' : 'light'].tintAlpha) }]}
           />
         )}
+        {/* The voice glow: behind the content, over the card's own background. */}
+        {showMic ? (
+          <DictationGlow
+            levels={dictation.levels}
+            active={dictation.state === 'listening'}
+            radius={CARD_RADIUS}
+            dark={isDark}
+          />
+        ) : null}
         {header ? <View className="px-2 pb-1 pt-1">{header}</View> : null}
+
+        {keptClip ? (
+          <View className="flex-row items-center gap-2 pb-1 pl-2">
+            <Text variant="muted" numberOfLines={1} className="flex-1">
+              {dictation.pending.length > 1
+                ? `${dictation.pending.length} recordings not transcribed`
+                : 'Recording not transcribed'}
+            </Text>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="rounded-full"
+              hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+              onPress={discardKeptClip}
+              accessibilityLabel="Discard recording">
+              <Text>Discard</Text>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              hitSlop={COMPOSER_CONTROL_HIT_SLOP}
+              onPress={() => dictation.retry(keptClip)}
+              disabled={disabled}
+              accessibilityLabel="Transcribe recording again">
+              <Text>Retry</Text>
+            </Button>
+          </View>
+        ) : null}
 
         {attachments.length > 0 || pastes.length > 0 ? (
           <View className="pb-1">
@@ -237,7 +305,7 @@ export function Composer({
               files={attachments}
               disabled={disabled}
               uploads={attachmentUploads}
-              onRemove={(index) => onRemoveAttachment?.(index)}
+              onRemove={handleRemoveAttachment}
               pastes={pastes}
               onRemovePaste={onRemovePaste}
               onOpenPaste={onOpenPaste}
@@ -255,20 +323,20 @@ export function Composer({
           placeholder={placeholder}
           placeholderTextColor={colors.mutedForeground}
           multiline
-          // Words stream in while listening; typing would fight them.
+          // The words land when Done finishes; typing meanwhile would be overwritten.
           editable={!disabled && !dictation.active}
           autoFocus={autoFocus}
           accessibilityLabel={placeholder}
           className="text-foreground"
           style={{
             fontFamily: INPUT_FONT_FAMILY,
-            fontSize: INPUT_FONT_SIZE,
-            // 4pt here + the card's 8pt (p-2) = 12pt above the text.
-            minHeight: 40,
+            ...mobileType.conversation,
+            // One line plus its vertical padding; multiline growth stays capped.
+            minHeight: mobileType.conversation.lineHeight + INPUT_PADDING_TOP + INPUT_PADDING_BOTTOM,
             maxHeight: MAX_INPUT_HEIGHT,
             paddingHorizontal: 8,
-            paddingTop: 6,
-            paddingBottom: 14,
+            paddingTop: INPUT_PADDING_TOP,
+            paddingBottom: INPUT_PADDING_BOTTOM,
             textAlignVertical: 'top',
           }}
         />
@@ -353,16 +421,23 @@ export function Composer({
                 {busy && onStop ? (
                   <ControlButton
                     variant="secondary"
-                    onPress={onStop}
+                    onPress={() => {
+                      haptics.medium();
+                      onStop();
+                    }}
                     accessibilityLabel="Stop">
                     <StopIcon size={12} className="text-foreground" />
                   </ControlButton>
                 ) : null}
-                {/* Stop takes Send's place until there is something to send. With no Stop, Send stays. */}
-                {busy && onStop && !canSend ? null : (
+                {/* Stop takes Send's place until there is something to send. With no Stop, Send stays.
+                    A send being prepared keeps its spinner beside Stop. */}
+                {busy && onStop && !canSend && !sending ? null : (
                   <ControlButton
                     variant={canSend ? 'default' : 'secondary'}
-                    onPress={onSubmit}
+                    onPress={() => {
+                      haptics.tap();
+                      onSubmit();
+                    }}
                     disabled={!canSend || sending}
                     accessibilityLabel="Send">
                     {sending ? <KortixLoader size="small" /> : <Icon as={ArrowUp} size={18} />}
@@ -372,7 +447,8 @@ export function Composer({
             )}
           </View>
         </LayoutAnimationConfig>
+        {discardDialog}
       </View>
     </LiquidGlass>
   );
-}
+});

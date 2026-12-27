@@ -44,7 +44,7 @@ export function StructuredOutput({ sections }: { sections: OutputSection[] }) {
               <div
                 key={key}
                 className={cn(
-                  'flex items-start gap-2 rounded-md border px-2.5 py-1.5',
+                  'flex items-start gap-2 rounded-lg border px-2.5 py-1.5',
                   STATUS_BORDER.warning,
                   STATUS_BG.warning,
                 )}
@@ -65,7 +65,7 @@ export function StructuredOutput({ sections }: { sections: OutputSection[] }) {
             return (
               <div
                 key={key}
-                className="bg-muted/40 border-border/60 flex items-start gap-2 rounded-md border px-2.5 py-1.5"
+                className="bg-muted/40 border-border flex items-start gap-2 rounded-lg border px-2.5 py-1.5"
               >
                 <Ban className="text-muted-foreground mt-0.5 size-3 shrink-0" />
                 <div className="min-w-0 flex-1">
@@ -85,11 +85,13 @@ export function StructuredOutput({ sections }: { sections: OutputSection[] }) {
             return (
               <div key={key}>
                 <button
+                  type="button"
+                  aria-expanded={showTrace}
                   onClick={() => setShowTrace((v) => !v)}
-                  className="text-muted-foreground hover:text-foreground hover:bg-muted/30 flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left transition-colors"
+                  className="text-muted-foreground hover:text-foreground hover:bg-muted flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors"
                 >
                   <ChevronRight
-                    className={cn('size-3 shrink-0 transition-transform', showTrace && 'rotate-90')}
+                    className={cn('size-3.5 shrink-0 transition-transform', showTrace && 'rotate-90')}
                   />
                   <span className="text-xs font-medium">
                     {tHardcodedUi.raw('componentsSessionToolRenderers.line1597JsxTextStackTrace')}
@@ -128,7 +130,7 @@ export function StructuredOutput({ sections }: { sections: OutputSection[] }) {
               <div
                 key={key}
                 className={cn(
-                  'flex items-center gap-2 rounded-md border px-2.5 py-1.5',
+                  'flex items-center gap-2 rounded-lg border px-2.5 py-1.5',
                   STATUS_BORDER.success,
                   STATUS_BG.success,
                 )}

@@ -4,7 +4,6 @@ import {
   projectDeleteTrigger,
   projectGetTrigger,
   projectListSubtitle,
-  projectOpenTarget,
   projectSelectTrigger,
 } from './projects-projects';
 import {
@@ -62,27 +61,6 @@ describe('project row triggers (web copy)', () => {
   test('list: "global workspace" only when a project parsed', () => {
     expect(projectListSubtitle(2)).toBe('global workspace');
     expect(projectListSubtitle(0)).toBeUndefined();
-  });
-});
-
-describe('projectOpenTarget — a completed select/create row opens the project', () => {
-  test('create: the proj- id from the output, the parsed name as the title', () => {
-    expect(
-      projectOpenTarget('project_create', 'completed', { name: 'draft' }, 'Project **Launch** at `/w` (proj-abc12)'),
-    ).toEqual({ projectId: 'proj-abc12', displayName: 'Launch' });
-  });
-
-  test('select via an oc- dashed alias falls back to the input project', () => {
-    expect(projectOpenTarget('oc-project-select', 'completed', { project: 'launch' }, 'done')).toEqual({
-      projectId: 'launch',
-      displayName: 'launch',
-    });
-  });
-
-  test('a running call, another tool, or no id opens nothing', () => {
-    expect(projectOpenTarget('project_create', 'running', { name: 'x' }, '')).toBeNull();
-    expect(projectOpenTarget('project_get', 'completed', { name: 'x' }, 'proj-1')).toBeNull();
-    expect(projectOpenTarget('project_select', 'completed', {}, '')).toBeNull();
   });
 });
 

@@ -4,7 +4,9 @@ import { act, create } from 'react-test-renderer';
 import { getSessionSyncController } from '../browser/session-sync/session-sync-registry';
 import { useSyncStore } from '../browser/stores/sync-store';
 import { configureKortix } from '../core/http/config';
+import { SessionSyncController } from '../core/session-sync/session-sync-controller';
 import { setCurrentRuntime } from '../core/session/current-runtime';
+import { notifyHostSignal } from '../core/session/host-signals';
 import { useSessionSync } from './use-session-sync';
 import { livenessBusy, sessionSyncBusy } from './use-session-sync';
 
@@ -297,3 +299,75 @@ async function noSubAgentReadsTheBox(strict: boolean) {
 
 test('no sub-agent hook mounted in one commit reads the box v1 transcript', () => noSubAgentReadsTheBox(false));
 test('no sub-agent hook mounted in one commit reads the box v1 transcript under StrictMode', () => noSubAgentReadsTheBox(true));
+
+// `useSession` passes `networkEnabled: true` once `/start` switched the sandbox,
+// but the session log holds the transcript, so the hook reads none of the box's
+// transcript routes on mount, on an evicted fragment, or on a tab return. What
+// remains: the first paint from the session log, and the manual retry.
+test('networkEnabled: true reads no transcript on mount, eviction or tab return; log paint and manual retry remain', async () => {
+  const sessionId = 'ses_networkcharacter';
+  const reasons: string[] = [];
+  const originalReconcile = SessionSyncController.prototype.reconcile;
+  SessionSyncController.prototype.reconcile = (reason = 'manual') => {
+    reasons.push(reason);
+    return Promise.resolve();
+  };
+  const urls: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    urls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    return new Response(JSON.stringify({ available: false, complete: false, message_count: 0, reason: 'none' }), {
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+  const originalEvicted = useSyncStore.getState().wasTranscriptEvicted;
+  configureKortix({ backendUrl: 'http://test.local/v1', getToken: async () => 'token' });
+  setCurrentRuntime('http://test.local/v1/p/sbx-character/8000', 'sbx-character');
+  let retry: (() => void) | undefined;
+  function Page() {
+    retry = useSessionSync(sessionId, {
+      kortixSessionScope: 'p-character/s-character',
+      networkEnabled: true,
+      streamConnected: false,
+      working: true,
+    }).retryTranscript;
+    return null;
+  }
+  let renderer: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => {
+      renderer = create(createElement(Page));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    // The first paint asked the control plane for the session log.
+    expect(urls.some((url) => url.includes('/workspaces/p-character/sessions/s-character/log'))).toBe(true);
+
+    // The store now holds a fragment the live stream rebuilt after an eviction.
+    await act(async () => {
+      useSyncStore.setState({ wasTranscriptEvicted: (id: string) => id === sessionId });
+      useSyncStore.getState().optimisticAdd(
+        sessionId,
+        { id: 'msg_fragment', sessionID: sessionId, role: 'user', time: {} } as never,
+        [],
+      );
+    });
+    // The tab comes back.
+    await act(async () => {
+      notifyHostSignal('visible');
+    });
+    expect(reasons).toEqual([]);
+    expect(urls.filter((url) => /\/session\/[^/]+\/message/.test(url))).toEqual([]);
+
+    act(() => retry?.());
+    expect(reasons).toEqual(['manual']);
+  } finally {
+    await act(async () => renderer?.unmount());
+    useSyncStore.setState({ wasTranscriptEvicted: originalEvicted });
+    useSyncStore.getState().clearSession(sessionId);
+    setCurrentRuntime(null);
+    globalThis.fetch = originalFetch;
+    SessionSyncController.prototype.reconcile = originalReconcile;
+  }
+});

@@ -116,6 +116,34 @@ describe('beginOptimisticSend', () => {
     beginOptimisticSend('sess-1', 'msg-1', '   ');
     expect(useSyncStore.getState().parts['msg-1'] ?? []).toHaveLength(0);
   });
+
+  test('the stub is exactly id, session, role and an empty time; the text part keeps its whitespace', () => {
+    beginOptimisticSend('sess-1', 'msg-1', '  hi  ', ['prt-given', 'prt-ignored']);
+    expect(useSyncStore.getState().messages['sess-1']?.[0]).toEqual(
+      expect.objectContaining({ id: 'msg-1', sessionID: 'sess-1', role: 'user', time: {} }),
+    );
+    expect(useSyncStore.getState().parts['msg-1']).toEqual([
+      { id: 'prt-given', sessionID: 'sess-1', messageID: 'msg-1', type: 'text', text: '  hi  ' },
+    ]);
+  });
+
+  test('mints a part id only for non-blank text without a given id', () => {
+    // `ascendingId` draws 14 `Math.random` characters per id; this stub makes
+    // the n-th id's suffix the n-th base-62 digit, so the count is observable.
+    const original = Math.random;
+    let calls = 0;
+    Math.random = () => Math.floor(calls++ / 14) / 62;
+    try {
+      beginOptimisticSend('sess-1', 'msg-blank', '   ');
+      beginOptimisticSend('sess-1', 'msg-given', 'hello', ['prt-given']);
+      expect(calls).toBe(0);
+      beginOptimisticSend('sess-1', 'msg-minted', 'hello');
+      expect(calls).toBe(14);
+      expect(useSyncStore.getState().parts['msg-minted']?.[0]?.id).toMatch(/^prt_[0-9a-f]{12}0{14}$/);
+    } finally {
+      Math.random = original;
+    }
+  });
 });
 
 describe('markOptimisticSendInboxBacked', () => {

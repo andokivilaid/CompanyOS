@@ -41,6 +41,7 @@ import { PROJECT_ACTIONS } from "../../iam";
 import { auth, errors, json } from "../../openapi";
 import { loadProjectForUser, assertProjectCapability } from "../lib/access";
 import { projectsApp } from "../lib/app";
+import { assertMayRunAgent } from "../lib/http-agent-access";
 import { workspaceIdParam } from '../../shared/route-params';
 
 /** The three Slack conversation-join policies (channels/slack/participants.ts). */
@@ -230,13 +231,16 @@ export function registerChannelBindingsRoutes(): void {
     createRoute({
       method: "get",
       path: "/{workspaceId}/channels/bindings",
+      operationId: "channels.bindings.list",
+      "x-kortix-action": PROJECT_ACTIONS.PROJECT_CONNECTOR_READ,
+      "x-kortix-exposure": "agent",
       tags: ["channels"],
       summary: "List channel bindings of a project",
       ...auth,
       request: { params: z.object({ workspaceId: z.string() }) },
       responses: { 200: json(z.any(), "OK"), ...errors(404) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, "read");
       if (!loaded) return c.json({ error: "Not found" }, 404);
@@ -330,6 +334,9 @@ export function registerChannelBindingsRoutes(): void {
     createRoute({
       method: "patch",
       path: "/{workspaceId}/channels/bindings/{bindingId}",
+      operationId: "channels.bindings.update",
+      "x-kortix-action": PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      "x-kortix-exposure": "agent",
       tags: ["channels"],
       summary: "Update a channel binding",
       ...auth,
@@ -339,7 +346,7 @@ export function registerChannelBindingsRoutes(): void {
       },
       responses: { 200: json(z.any(), "OK"), ...errors(400, 403, 404, 409) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const bindingId = c.req.param("bindingId");
       // Floor 'read'; project.connector.write below is the real gate (was 'manage'
@@ -399,6 +406,8 @@ export function registerChannelBindingsRoutes(): void {
                 400,
               );
             }
+            // A channel's messages start the agent, so the caller must be one who may run it, as for a trigger.
+            await assertMayRunAgent(c, loaded.row.accountId, loaded.row.projectId, trimmed, PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE);
             nextAgent = trimmed;
           }
         }

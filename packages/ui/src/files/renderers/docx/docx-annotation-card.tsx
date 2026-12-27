@@ -78,7 +78,7 @@ function DocxAnnotationCard({
   return (
     <Card
       style={cardStyle}
-      className="pointer-events-auto box-border gap-2 rounded-lg p-2 shadow-sm before:rounded-[7px]"
+      className="pointer-events-auto box-border gap-2 rounded-xl p-2 shadow-sm before:rounded-[7px]"
     >
       <div className="flex min-w-0 items-start justify-between gap-2">
         <div
@@ -93,7 +93,7 @@ function DocxAnnotationCard({
         </Badge>
       </div>
       {anchorText ? (
-        <div className="rounded-md px-2 py-1 text-[11px] leading-snug italic" style={anchorStyle}>
+        <div className="rounded-lg px-2 py-1 text-[11px] leading-snug italic" style={anchorStyle}>
           {anchorText}
         </div>
       ) : null}

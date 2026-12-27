@@ -235,7 +235,7 @@ describe('buildMinimalAccountState — credit row dedupe + concurrency (measured
     const state = await buildMinimalAccountState('acct-1');
     expect(state.plan_comp).toEqual({ until, source: 'workspace_split' });
     expect(state.credits.expires_at).toBe(until);
-    expect(state.tier.monthly_credits).toBe(300);
+    expect(state.tier.monthly_credits).toBe(330); // $300 + its 10% volume bonus
     expect(state.plan?.family).toBe('credits');
   });
 
@@ -266,7 +266,7 @@ describe('buildMinimalAccountState — credit row dedupe + concurrency (measured
     expect(state.credits.can_run).toBe(false);
     expect(state.has_active_subscription).toBe(true);
     expect(state.plan?.monthly_usd).toBe(100);
-    expect(state.tier.monthly_credits).toBe(100);
+    expect(state.tier.monthly_credits).toBe(105); // the billed $100 + its 5% volume bonus
   });
 
   test('a credits account whose subscription lapsed and whose wallet is drained is out_of_credits, not no_subscription', async () => {
@@ -451,8 +451,9 @@ describe('buildMinimalAccountState — plan changes', () => {
     expect(state.subscription.has_scheduled_change).toBe(true);
     expect(state.subscription.scheduled_change).toEqual({
       type: 'downgrade',
-      current_tier: { name: 'credits', display_name: 'Credits', monthly_credits: 500_000, monthly_usd: 5000 },
-      target_tier: { name: 'credits', display_name: 'Credits', monthly_credits: 300_000, monthly_usd: 3000 },
+      // Credits include each amount's volume bonus: +25% at both $5,000 and $3,000.
+      current_tier: { name: 'credits', display_name: 'Credits', monthly_credits: 625_000, monthly_usd: 5000 },
+      target_tier: { name: 'credits', display_name: 'Credits', monthly_credits: 375_000, monthly_usd: 3000 },
       effective_date: '2026-11-14T00:00:00.000Z',
     });
   });
@@ -465,6 +466,15 @@ describe('buildMinimalAccountState — plan changes', () => {
     expect(end.getUTCDate()).toBe(14);
     expect(end.getTime()).toBeGreaterThan(Date.now());
     expect(end.getTime() - Date.now()).toBeLessThanOrEqual(31 * 86_400_000);
+  });
+
+  // A trial's billing_cycle_anchor is its end (KRTX-5516): the first charge
+  // is at the anchor, not one month after it.
+  test('current_period_end of a trialing subscription is the trial end, its future anchor', async () => {
+    const trialEnd = new Date(Date.now() + 7 * 86_400_000);
+    account = creditAccount({ tier: 'credits', planMonthlyUsd: '50', stripeSubscriptionId: 'sub_trial', billingCycleAnchor: trialEnd.toISOString() });
+    const state = await buildMinimalAccountState('acct-1');
+    expect(state.subscription.current_period_end).toBe(Math.floor(trialEnd.getTime() / 1000));
   });
 
   test('no live subscription: no period end, no scheduled change', async () => {

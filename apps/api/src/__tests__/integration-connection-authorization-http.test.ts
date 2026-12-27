@@ -3,7 +3,7 @@
  * token, not a submitted owner id or project role, decides which personal
  * connection may be listed, mutated, bound, or shared.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -14,6 +14,7 @@ import {
   accountMembers,
   accounts,
   connectionCredentials,
+  connectionOAuthSessions,
   connectorConnections,
   connectors,
   iamPolicies,
@@ -24,6 +25,7 @@ import {
   projectSessionPublicShares,
   projectSessions,
   projects,
+  sessionSandboxes,
 } from '@kortix/db';
 import { eq, sql } from 'drizzle-orm';
 import {
@@ -36,7 +38,6 @@ import { PROJECT_ACTIONS } from '../iam';
 import { app } from '../index';
 import { createAccountToken } from '../repositories/account-tokens';
 import { createServiceAccount } from '../repositories/service-accounts';
-import { mintSetupLink } from '../setup-links/token';
 import { encryptProjectSecret } from '../projects/secrets';
 import { db } from '../shared/db';
 import {
@@ -53,13 +54,13 @@ const ALICE = crypto.randomUUID();
 const BOB = crypto.randomUUID();
 const CONNECTOR = crypto.randomUUID();
 const USER_CONNECTOR = crypto.randomUUID();
-const PIPEDREAM_CONNECTOR = crypto.randomUUID();
+const MANAGED_CONNECTOR = crypto.randomUUID();
 const DEFAULT_CONNECTION = crypto.randomUUID();
 const EXTERNAL_CONNECTION = crypto.randomUUID();
 const ALICE_CONNECTION = crypto.randomUUID();
 const BOB_CONNECTION = crypto.randomUUID();
 const SERVICE_ACCOUNT_CONNECTION = crypto.randomUUID();
-const SERVICE_ACCOUNT_PIPEDREAM_CONNECTION = crypto.randomUUID();
+const SERVICE_ACCOUNT_MANAGED_CONNECTION = crypto.randomUUID();
 const USER_STRATEGY_PROJECT_CONNECTION = crypto.randomUUID();
 const SESSION = crypto.randomUUID();
 const DEFAULT_SCOPE_SESSION = crypto.randomUUID();
@@ -70,6 +71,8 @@ let serviceAccountId = '';
 let serviceAccountToken = '';
 let fixtureRoot = '';
 let previousGitCacheDir: string | undefined;
+// The Composio connector's connect link needs Composio configured; no call reaches it.
+const previousComposioKey = process.env.COMPOSIO_API_KEY;
 
 function git(args: string[], cwd: string): void {
   execFileSync('git', args, {
@@ -80,6 +83,7 @@ function git(args: string[], cwd: string): void {
 }
 
 beforeAll(async () => {
+  process.env.COMPOSIO_API_KEY = 'not-a-real-composio-key';
   fixtureRoot = await mkdtemp(join(tmpdir(), 'kortix-session-scope-http-'));
   previousGitCacheDir = process.env.KORTIX_GIT_CACHE_DIR;
   process.env.KORTIX_GIT_CACHE_DIR = join(fixtureRoot, 'git-cache');
@@ -186,14 +190,14 @@ beforeAll(async () => {
       config: { baseUrl: 'https://example.test', auth: { type: 'bearer' } },
     },
     {
-      connectorId: PIPEDREAM_CONNECTOR,
+      connectorId: MANAGED_CONNECTOR,
       accountId: ACCOUNT,
       projectId: PROJECT,
       slug: 'google_sheets',
       name: 'Google Sheets',
-      providerType: 'pipedream',
+      providerType: 'composio',
       authorizationStrategy: 'user',
-      config: { app: 'google_sheets' },
+      config: { app: 'googlesheets' },
     },
   ]);
   await db.insert(connectorConnections).values([
@@ -242,10 +246,10 @@ beforeAll(async () => {
       label: 'Forged service-account member data',
     },
     {
-      connectionId: SERVICE_ACCOUNT_PIPEDREAM_CONNECTION,
+      connectionId: SERVICE_ACCOUNT_MANAGED_CONNECTION,
       accountId: ACCOUNT,
       projectId: PROJECT,
-      connectorId: PIPEDREAM_CONNECTOR,
+      connectorId: MANAGED_CONNECTOR,
       ownerType: 'member',
       ownerId: serviceAccountId,
       label: 'Forged service-account OAuth connection',
@@ -261,7 +265,7 @@ beforeAll(async () => {
       connectionId: USER_STRATEGY_PROJECT_CONNECTION,
       accountId: ACCOUNT,
       projectId: PROJECT,
-      connectorId: PIPEDREAM_CONNECTOR,
+      connectorId: MANAGED_CONNECTOR,
       ownerType: 'project',
       ownerId: null,
       label: 'Shared Google Sheets (on a formerly user-strategy connector)',
@@ -285,6 +289,14 @@ beforeAll(async () => {
       visibility: 'private',
     },
   ]);
+  // A session-bound PAT is valid only while its session has a live sandbox lease.
+  await db.insert(sessionSandboxes).values({
+    sandboxId: SESSION,
+    sessionId: SESSION,
+    accountId: ACCOUNT,
+    projectId: PROJECT,
+    status: 'active',
+  });
   await db.insert(projectSessionConnectorBindings).values({
     sessionId: SESSION,
     accountId: ACCOUNT,
@@ -307,9 +319,12 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (previousComposioKey === undefined) delete process.env.COMPOSIO_API_KEY;
+  else process.env.COMPOSIO_API_KEY = previousComposioKey;
   for (const tokenId of minted) {
     await db.execute(sql`delete from kortix.account_tokens where token_id = ${tokenId}`);
   }
+  await db.delete(sessionSandboxes).where(eq(sessionSandboxes.sessionId, SESSION));
   await db.delete(projectSessions).where(eq(projectSessions.projectId, PROJECT));
   await db.delete(connectorConnections).where(eq(connectorConnections.projectId, PROJECT));
   await db.delete(projects).where(eq(projects.projectId, PROJECT));
@@ -342,7 +357,62 @@ function request(method: string, path: string, token: string, body?: unknown) {
   });
 }
 
+/**
+ * Start a sign-in the way a browser does: `authorize` answers the launch page,
+ * whose ticket `launch` turns into the provider URL plus this browser's
+ * binding cookie. The binding is what the callback must see.
+ */
+async function startSignIn(token: string, connectionId: string, body: Record<string, unknown> = {}) {
+  const started = await request('POST', `/v1/projects/${PROJECT}/connections/${connectionId}/oauth2/authorize`, token, body);
+  expect(started.status).toBe(200);
+  const launchPage = new URL(((await started.json()) as { authorization_url: string }).authorization_url);
+  expect(launchPage.pathname).toBe('/connector-sign-in');
+  const launched = await request('POST', `/v1/projects/${PROJECT}/connections/${connectionId}/oauth2/launch`, token, {
+    ticket: launchPage.searchParams.get('ticket'),
+  });
+  expect(launched.status).toBe(200);
+  const authorizationUrl = new URL(((await launched.json()) as { authorization_url: string }).authorization_url);
+  const state = authorizationUrl.searchParams.get('state');
+  if (!state) throw new Error('OAuth authorization state is missing');
+  const binding = /kortix_oauth_[0-9a-f]{16}=([^;]+)/.exec(launched.headers.get('set-cookie') ?? '')?.[1];
+  if (!binding) throw new Error('launch set no browser-binding cookie');
+  return { authorizationUrl, state, stateHash: createHash('sha256').update(state).digest('hex'), binding };
+}
+
 describe('connection owner authorization over HTTP', () => {
+  test('both create routes retain connector scoping, provider refusals and permission gates', async () => {
+    const manager = await mint(MANAGER), member = await mint(ALICE);
+    const foreignAccount = crypto.randomUUID(), foreignProject = crypto.randomUUID();
+    await db.insert(accounts).values({ accountId: foreignAccount, name: 'foreign-connector' });
+    await db.insert(projects).values({ projectId: foreignProject, accountId: foreignAccount, name: 'foreign-connector', repoUrl: 'https://example.test/foreign.git' });
+    try {
+      await db.insert(connectors).values([
+        { accountId: foreignAccount, projectId: foreignProject, slug: 'foreign_only', name: 'Foreign', providerType: 'http', config: {} },
+        { accountId: ACCOUNT, projectId: PROJECT, slug: 'channel_only', name: 'Channel', providerType: 'channel', config: {} },
+        { accountId: ACCOUNT, projectId: PROJECT, slug: 'computer_only', name: 'Computer', providerType: 'computer', config: {} },
+      ]);
+      for (const suffix of ['/connections/me', '/connections']) {
+        for (const [alias, status, error] of [
+          ['missing_alias', 404, 'Connector not found'],
+          ['foreign_only', 404, 'Connector not found'],
+          ['channel_only', 409, 'Channel connections are reconciled from verified channel installations'],
+          ['computer_only', 409, 'Computer accounts are added by pairing a computer (POST /projects/{projectId}/computers)'],
+        ] as const) {
+          const response = await request('POST', `/v1/projects/${PROJECT}${suffix}`, manager, {
+            connector_alias: alias, label: 'Boundary', ...(suffix === '/connections' ? { owner_type: 'project' } : {}),
+          });
+          expect(response.status).toBe(status);
+          expect(await response.json()).toMatchObject({ error });
+        }
+      }
+      const denied = await request('POST', `/v1/projects/${PROJECT}/connections`, member, { connector_alias: 'personal_data', owner_type: 'project', label: 'Denied' });
+      expect(denied.status).toBe(403);
+    } finally {
+      await db.delete(connectors).where(sql`${connectors.slug} in ('channel_only', 'computer_only') and ${connectors.projectId} = ${PROJECT}`);
+      await db.delete(accounts).where(eq(accounts.accountId, foreignAccount));
+    }
+  });
+
   test('members list every shared connection plus only their own personal connection', async () => {
     const response = await request('GET', `/v1/projects/${PROJECT}/connections`, await mint(ALICE));
     expect(response.status).toBe(200);
@@ -392,6 +462,20 @@ describe('connection owner authorization over HTTP', () => {
       await mint(ALICE),
     );
     expect(response.status).toBe(403);
+  });
+
+  test('a session-bound credential cannot enumerate the roster (/all) — 403, even as a manager', async () => {
+    const token = await createAccountToken({
+      accountId: ACCOUNT,
+      projectId: PROJECT,
+      userId: MANAGER,
+      sessionId: SESSION,
+      name: 'connection-roster-session',
+    });
+    minted.push(token.tokenId);
+    const response = await request('GET', `/v1/projects/${PROJECT}/connections/all`, token.secretKey);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: 'session_bound_caller' });
   });
 
   test('member reconciliation forces ownership to the bearer-token user', async () => {
@@ -477,51 +561,14 @@ describe('connection owner authorization over HTTP', () => {
   });
 
   test('service accounts cannot start or finalize OAuth for forged member rows', async () => {
-    const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
-      const value = String(args[0]);
-      if (value.includes('/v1/oauth/token')) {
-        return new Response(JSON.stringify({ access_token: 'pd-sa-test', expires_in: 3600 }), {
-          status: 200,
-        });
-      }
-      if (value.includes('/tokens')) {
-        return new Response(
-          JSON.stringify({
-            token: 'connect-sa-test',
-            expires_at: new Date(Date.now() + 60_000).toISOString(),
-            connect_link_url: 'https://pipedream.example.test/connect',
-          }),
-          { status: 200 },
-        );
-      }
-      if (value.includes('/accounts?')) {
-        return new Response(
-          JSON.stringify({
-            data: [
-              {
-                id: 'apn_sa_test',
-                app: { name_slug: 'google_sheets', name: 'Google Sheets' },
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      return realFetch(...args);
-    }) as typeof fetch;
-    try {
-      for (const operation of ['connect', 'connect/finalize'] as const) {
-        const response = await request(
-          'POST',
-          `/v1/projects/${PROJECT}/connections/${SERVICE_ACCOUNT_PIPEDREAM_CONNECTION}/${operation}`,
-          serviceAccountToken,
-          {},
-        );
-        expect(response.status).toBe(404);
-      }
-    } finally {
-      globalThis.fetch = realFetch;
+    for (const operation of ['connect', 'connect/finalize'] as const) {
+      const response = await request(
+        'POST',
+        `/v1/projects/${PROJECT}/connections/${SERVICE_ACCOUNT_MANAGED_CONNECTION}/${operation}`,
+        serviceAccountToken,
+        {},
+      );
+      expect(response.status).toBe(404);
     }
   });
 
@@ -648,11 +695,7 @@ describe('connection owner authorization over HTTP', () => {
 
   // The connector-level strategy no longer gates shared account-link routes —
   // storing/clearing a shared credential and minting a connect-request link
-  // work on any connector now. The two genuinely-remaining 404s below are a
-  // DIFFERENT, still-real limitation: the legacy Pipedream connect flow
-  // (db-deps.ts connectorConnect) only ever authorized the ONE shared project
-  // account, so `owner: 'me'` (the default on both routes) is refused for it —
-  // that has nothing to do with the retired strategy flag.
+  // work on any connector now.
   test("shared account-link routes work regardless of the connector's (retired) authorization strategy", async () => {
     const manager = await mint(MANAGER);
     const connectRequest = await request(
@@ -676,29 +719,6 @@ describe('connection owner authorization over HTTP', () => {
       manager,
     );
     expect(sharedDisconnect.status).toBe(200);
-
-    // Legacy Pipedream `me` limitation — unrelated to strategy, see comment above.
-    for (const operation of ['connect', 'connect/finalize'] as const) {
-      const response = await request(
-        'POST',
-        `/v1/connectors/projects/${PROJECT}/connectors/google_sheets/${operation}`,
-        manager,
-        {},
-      );
-      expect(response.status).toBe(404);
-    }
-
-    const { token } = mintSetupLink(PROJECT, {
-      kind: 'connector',
-      slug: 'google_sheets',
-      app: 'google_sheets',
-      uid: MANAGER,
-    });
-    const publicStart = await app.request(`/v1/setup-links/connectors/${token}/start`, {
-      method: 'POST',
-    });
-    // Same Pipedream `me` limitation — the minted link defaults to `owner: 'me'`.
-    expect(publicStart.status).toBe(404);
   });
 
   test('a connect link carries the name the agent suggests for the new account', async () => {
@@ -785,19 +805,7 @@ describe('connection owner authorization over HTTP', () => {
       },
     );
     expect(saved.status).toBe(200);
-    const started = await request(
-      'POST',
-      `/v1/projects/${PROJECT}/connections/${ALICE_CONNECTION}/oauth2/authorize`,
-      alice,
-      {},
-    );
-    expect(started.status).toBe(200);
-    const authorizationUrl = new URL(
-      ((await started.json()) as { authorization_url: string }).authorization_url,
-    );
-    const state = authorizationUrl.searchParams.get('state');
-    expect(state).not.toBeNull();
-    if (!state) throw new Error('OAuth authorization state is missing');
+    const { stateHash, binding } = await startSignIn(alice, ALICE_CONNECTION);
 
     await db
       .update(connectorConnections)
@@ -805,7 +813,8 @@ describe('connection owner authorization over HTTP', () => {
       .where(eq(connectorConnections.connectionId, ALICE_CONNECTION));
     try {
       const result = await completeAuthorizationCodeSession({
-        stateHash: createHash('sha256').update(state).digest('hex'),
+        stateHash,
+        browserBinding: binding,
         code: 'authorization-code',
         callbackUrl: 'https://api.example.test/v1/connectors/oauth2/callback',
       });
@@ -858,6 +867,28 @@ describe('connection owner authorization over HTTP', () => {
     );
     expect(badRegister.status).toBe(400);
     expect(((await badRegister.json()) as { error: string }).error).toContain('token_url');
+
+    // A server that refuses registration, with no CIMD way in, answers a typed
+    // refusal that names the API-token fallback, never the raw provider error.
+    const refuse = async () => Response.json({ error: 'invalid_redirect_uri' }, { status: 400 });
+    const refusingFetch = spyOn(globalThis, 'fetch').mockImplementation(
+      Object.assign(refuse, { preconnect: globalThis.fetch.preconnect }),
+    );
+    try {
+      const refused = await request(
+        'POST',
+        `/v1/projects/${PROJECT}/connections/${ALICE_CONNECTION}/oauth2/register`,
+        alice,
+        { registration_endpoint: 'https://8.8.8.8/register', token_url: 'https://8.8.8.8/token' },
+      );
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toEqual({
+        code: 'oauth_client_registration_refused',
+        error: 'The authorization server 8.8.8.8 refused to register Kortix as an OAuth client (400: invalid_redirect_uri). Connect with an API token instead.',
+      });
+    } finally {
+      refusingFetch.mockRestore();
+    }
 
     // The chain itself, against a scripted provider (the connector's base URL
     // is the protected resource; the store resolves it from the connection).
@@ -943,6 +974,7 @@ describe('connection owner authorization over HTTP', () => {
           scopes: discovery.scopes,
         },
         callbackUrl: 'https://api.example.test/v1/connectors/oauth2/callback',
+        clientMetadataUrl: 'https://api.example.test/v1/connectors/oauth2/client-metadata.json',
         createdBy: ALICE,
       },
       { fetchImpl },
@@ -976,22 +1008,115 @@ describe('connection owner authorization over HTTP', () => {
     expect('registration_access_token' in body.application).toBe(false);
 
     // The authorization request now carries the public callback and resource.
-    const started = await request(
-      'POST',
-      `/v1/projects/${PROJECT}/connections/${ALICE_CONNECTION}/oauth2/authorize`,
-      alice,
-      {},
-    );
-    expect(started.status).toBe(200);
-    const authorizationUrl = new URL(
-      ((await started.json()) as { authorization_url: string }).authorization_url,
-    );
+    const { authorizationUrl } = await startSignIn(alice, ALICE_CONNECTION);
     expect(authorizationUrl.origin).toBe('https://authn.example.test');
     expect(authorizationUrl.searchParams.get('client_id')).toBe('dyn-client');
     expect(authorizationUrl.searchParams.get('resource')).toBe('https://example.test');
     expect(authorizationUrl.searchParams.get('redirect_uri')).toBe(
       `${(process.env.KORTIX_URL ?? 'http://localhost').replace(/\/+$/, '').replace(/\/v1$/, '')}/v1/connectors/oauth2/callback`,
     );
+  });
+
+  test('a server with no registration endpoint that reads Client ID Metadata Documents signs in with Kortix\'s document (tldraw)', async () => {
+    const alice = await mint(ALICE);
+    const DOCUMENT = 'https://api.example.test/v1/connectors/oauth2/client-metadata.json';
+    const DISCOVERY_URL = 'https://authn.example.test/.well-known/oauth-authorization-server';
+    const calls: string[] = [];
+    const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url === 'https://example.test') {
+        return new Response('', {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer resource_metadata="https://example.test/.well-known/oauth-protected-resource"' },
+        });
+      }
+      if (url === 'https://example.test/.well-known/oauth-protected-resource') {
+        return Response.json({ resource: 'https://example.test', authorization_servers: ['https://authn.example.test'], scopes_supported: ['openid', 'offline_access'] });
+      }
+      if (url === DISCOVERY_URL) {
+        // tldraw's shape: no registration_endpoint, CIMD on, a device endpoint.
+        return Response.json({
+          issuer: 'https://authn.example.test',
+          authorization_endpoint: 'https://authn.example.test/oauth/authorize',
+          token_endpoint: 'https://authn.example.test/oauth/token',
+          device_authorization_endpoint: 'https://authn.example.test/oauth/device_authorization',
+          token_endpoint_auth_methods_supported: ['client_secret_basic', 'none'],
+          code_challenge_methods_supported: ['S256'],
+          client_id_metadata_document_supported: true,
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const discovery = await discoverConnectionOAuth2Resource(
+      { connectionId: ALICE_CONNECTION, clientMetadataUrl: DOCUMENT },
+      { fetchImpl },
+    );
+    expect(discovery).toMatchObject({ client_id_metadata_document: true, authorization_server: 'https://authn.example.test' });
+    expect(discovery.registration_endpoint).toBeUndefined();
+    // Kept for a client the user brings; Kortix's own sign-in is the browser's.
+    expect(discovery.metadata?.device_authorization_url).toBe('https://authn.example.test/oauth/device_authorization');
+
+    // The registration the SDK builds from that discovery: no endpoint.
+    const application = await registerConnectionOAuth2Client(
+      {
+        identity: { accountId: ACCOUNT, projectId: PROJECT, connectorId: USER_CONNECTOR, connectionId: ALICE_CONNECTION },
+        registration: {
+          issuer: discovery.authorization_server,
+          discovery_url: discovery.metadata?.discovery_url,
+          authorization_url: discovery.metadata?.authorization_url,
+          token_url: discovery.metadata?.token_url,
+          scopes: discovery.scopes,
+          resource: discovery.resource,
+        },
+        callbackUrl: 'https://api.example.test/v1/connectors/oauth2/callback',
+        clientMetadataUrl: DOCUMENT,
+        createdBy: ALICE,
+      },
+      { fetchImpl },
+    );
+    expect(application).toMatchObject({ client_id: DOCUMENT, token_endpoint_auth_method: 'none', token_url: 'https://authn.example.test/oauth/token' });
+    // Nothing was registered anywhere: every request was a metadata read.
+    expect(calls.filter((call) => !call.startsWith('GET'))).toEqual([]);
+    expect(calls.at(-1)).toBe(`GET ${DISCOVERY_URL}`);
+
+    const loaded = await loadOAuth2Application(ALICE_CONNECTION);
+    expect(loaded?.application).toMatchObject({ client_id: DOCUMENT, token_endpoint_auth_method: 'none', resource: 'https://example.test' });
+    expect(loaded?.application.client_secret).toBeUndefined();
+
+    const { authorizationUrl } = await startSignIn(alice, ALICE_CONNECTION);
+    expect(`${authorizationUrl.origin}${authorizationUrl.pathname}`).toBe('https://authn.example.test/oauth/authorize');
+    expect(authorizationUrl.searchParams.get('client_id')).toBe(DOCUMENT);
+    expect(authorizationUrl.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(authorizationUrl.searchParams.get('resource')).toBe('https://example.test');
+  });
+
+  test("no metadata-document client for an issuer on another site than the connection's server", async () => {
+    // The connection's server is https://example.test; the issuer is a real-looking provider elsewhere.
+    const DISCOVERY_URL = 'https://authn.other-site.test/.well-known/oauth-authorization-server';
+    const fetchImpl = async (input: string | URL | Request) =>
+      String(input) === DISCOVERY_URL
+        ? Response.json({
+            issuer: 'https://authn.other-site.test',
+            authorization_endpoint: 'https://authn.other-site.test/oauth/authorize',
+            token_endpoint: 'https://authn.other-site.test/oauth/token',
+            code_challenge_methods_supported: ['S256'],
+            client_id_metadata_document_supported: true,
+          })
+        : new Response('not found', { status: 404 });
+    await expect(
+      registerConnectionOAuth2Client(
+        {
+          identity: { accountId: ACCOUNT, projectId: PROJECT, connectorId: USER_CONNECTOR, connectionId: ALICE_CONNECTION },
+          registration: { issuer: 'https://authn.other-site.test', discovery_url: DISCOVERY_URL },
+          callbackUrl: 'https://api.example.test/v1/connectors/oauth2/callback',
+          clientMetadataUrl: 'https://api.example.test/v1/connectors/oauth2/client-metadata.json',
+          createdBy: ALICE,
+        },
+        { fetchImpl },
+      ),
+    ).rejects.toThrow('Client ID Metadata Documents');
+    expect((await loadOAuth2Application(ALICE_CONNECTION))?.application.token_url).not.toContain('other-site');
   });
 
   test('a callback from a different issuer is refused before the code is redeemed', async () => {
@@ -1012,24 +1137,13 @@ describe('connection owner authorization over HTTP', () => {
     expect(saved.status).toBe(200);
 
     const startFlow = async () => {
-      const started = await request(
-        'POST',
-        `/v1/projects/${PROJECT}/connections/${ALICE_CONNECTION}/oauth2/authorize`,
-        alice,
-        {},
-      );
-      expect(started.status).toBe(200);
-      const url = new URL(
-        ((await started.json()) as { authorization_url: string }).authorization_url,
-      );
-      const state = url.searchParams.get('state');
-      if (!state) throw new Error('authorization state is missing');
-      return createHash('sha256').update(state).digest('hex');
+      const { stateHash, binding } = await startSignIn(alice, ALICE_CONNECTION);
+      return { stateHash, browserBinding: binding };
     };
 
     // A code minted by a hostile authorization server, replayed at our callback.
     const injected = await completeAuthorizationCodeSession({
-      stateHash: await startFlow(),
+      ...(await startFlow()),
       code: 'code-from-the-wrong-server',
       callbackUrl: 'https://api.example.test/v1/connectors/oauth2/callback',
       issuer: 'https://evil.example.test',
@@ -1039,13 +1153,93 @@ describe('connection owner authorization over HTTP', () => {
     // The honest issuer still gets through the check — it fails later, at the
     // token request, because no such server exists in this test.
     const honest = await completeAuthorizationCodeSession({
-      stateHash: await startFlow(),
+      ...(await startFlow()),
       code: 'code-from-the-right-server',
       callbackUrl: 'https://api.example.test/v1/connectors/oauth2/callback',
       issuer: 'https://authn.example.test/',
     });
     expect(honest.ok).toBe(false);
     expect(honest.errorCode).not.toBe('issuer_mismatch');
+  });
+
+  // A provider can send the browser to the callback twice for one consent (a
+  // double submit): the second call finds the state used. It must report the
+  // first call's result, not "this sign-in link expired".
+  test('a repeated callback for a used state reports the first result, not an expired link', async () => {
+    const alice = await mint(ALICE);
+    const saved = await request('PUT', `/v1/projects/${PROJECT}/connections/${ALICE_CONNECTION}/oauth2/application`, alice, {
+      authorization_url: 'https://identity.example.test/authorize',
+      token_url: 'https://identity.example.test/token',
+      client_id: 'repeat-callback-client',
+      token_endpoint_auth_method: 'none',
+    });
+    expect(saved.status).toBe(200);
+    // Every sign-in is bound to the browser that launched it: its binding is the browser.
+    const bindings = new Map<string, string>();
+    const startFlow = async () => {
+      const { stateHash, binding } = await startSignIn(alice, ALICE_CONNECTION);
+      bindings.set(stateHash, binding);
+      return stateHash;
+    };
+    const callback = (stateHash: string, code: string, browserBinding = bindings.get(stateHash)) =>
+      completeAuthorizationCodeSession({ stateHash, code, browserBinding, callbackUrl: 'https://api.example.test/v1/connectors/oauth2/callback' });
+
+    // The first call fails at the token request (no such server); the repeat
+    // reports that failure, and redeems nothing.
+    const failedState = await startFlow();
+    const first = await callback(failedState, 'first-code');
+    expect(first).toMatchObject({ ok: false, errorCode: 'token_exchange_failed' });
+    expect(await callback(failedState, 'second-code')).toMatchObject({ ok: false, errorCode: 'token_exchange_failed' });
+
+    // The first call connected: the repeat in the same browser lands on the
+    // stored return page; another browser, or none, gets an expired link.
+    const connectedState = await startFlow();
+    await db
+      .update(connectionOAuthSessions)
+      .set({ status: 'active', consumedAt: new Date(), successRedirectUri: 'https://app.example.test/connect/done?oauth2=success' })
+      .where(eq(connectionOAuthSessions.stateHash, connectedState));
+    expect(await callback(connectedState, 'second-code')).toMatchObject({ ok: true, redirectUri: 'https://app.example.test/connect/done?oauth2=success' });
+    expect(await callback(connectedState, 'third-code', 'browser-b')).toMatchObject({ ok: false, errorCode: 'invalid_state' });
+    expect(await callback(connectedState, 'third-code', '')).toMatchObject({ ok: false, errorCode: 'invalid_state' });
+
+    // A session stored without a browser hash (started before the binding) never completes.
+    const legacyState = await startFlow();
+    const [session] = await db
+      .select({ projectId: connectionOAuthSessions.projectId })
+      .from(connectionOAuthSessions)
+      .where(eq(connectionOAuthSessions.stateHash, legacyState));
+    await db
+      .update(connectionOAuthSessions)
+      .set({ pkceVerifierEnc: encryptProjectSecret(session!.projectId, 'unbound-verifier') })
+      .where(eq(connectionOAuthSessions.stateHash, legacyState));
+    expect(await callback(legacyState, 'legacy-code', 'any-browser')).toMatchObject({ ok: false, errorCode: 'invalid_state' });
+
+    // The first call is still exchanging its code: the repeat waits for it.
+    const inFlightState = await startFlow();
+    await db
+      .update(connectionOAuthSessions)
+      .set({ status: 'consumed', consumedAt: new Date() })
+      .where(eq(connectionOAuthSessions.stateHash, inFlightState));
+    const finish = setTimeout(() => {
+      void db.update(connectionOAuthSessions).set({ status: 'active' }).where(eq(connectionOAuthSessions.stateHash, inFlightState)).then(() => undefined);
+    }, 100);
+    try {
+      expect(await callback(inFlightState, 'second-code')).toMatchObject({ ok: true });
+    } finally {
+      clearTimeout(finish);
+    }
+
+    // A state used long ago, or never issued, is still an expired link.
+    const oldState = await startFlow();
+    await db
+      .update(connectionOAuthSessions)
+      .set({ status: 'active', consumedAt: new Date(Date.now() - 60 * 60 * 1000) })
+      .where(eq(connectionOAuthSessions.stateHash, oldState));
+    expect(await callback(oldState, 'late-code')).toMatchObject({ ok: false, errorCode: 'invalid_state' });
+    expect(await callback(createHash('sha256').update('never-issued').digest('hex'), 'code')).toMatchObject({
+      ok: false,
+      errorCode: 'invalid_state',
+    });
   });
 
   test('personal-connection sessions reject project sharing and public links', async () => {

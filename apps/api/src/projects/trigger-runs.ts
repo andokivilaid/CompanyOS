@@ -3,13 +3,15 @@
  * `project_trigger_executions`; this module lists runs, loads one for replay,
  * and serializes them onto the wire. Writes live in trigger-execution-store.ts.
  */
-import type { TriggerRun } from '@kortix/api-contract';
-import { gatewayRequestLogs, projectTriggerExecutions } from '@kortix/db';
+import type { TriggerRun, TriggerRunOutcome } from '@kortix/api-contract';
+import { gatewayRequestLogs, projectTriggerExecutions, sessionLifecycleCommands, sessionTurns } from '@kortix/db';
 import { and, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { isSecretKey } from '../connectors/args-preview';
+import { createReadPermits } from '../shared/cost-read-guard';
 import { db } from '../shared/db';
 import { totalSpendSql } from '../shared/llm-spend';
 import { isUuid } from '../shared/validate';
+import { wireMessageIdMatches } from './session-lifecycle/wire-id-match';
 import { loadVisibleSessionsForList } from './lib/session-visibility';
 
 export const TRIGGER_RUN_STATUSES = ['queued', 'running', 'fired', 'failed', 'skipped', 'rejected'] as const;
@@ -123,6 +125,7 @@ export function serializeTriggerRun({ row }: Pick<RunRow, 'row'>, costUsd: numbe
     session_id: row.sessionId,
     command_id: row.commandId,
     replay_of: row.replayOf,
+    event_id: row.eventId ?? null,
     payload_verified: row.payloadVerified,
     payload: redactRunPayload(row.payload) as Record<string, unknown>,
     scheduled_for: row.scheduledFor.toISOString(),
@@ -187,10 +190,26 @@ export function triggerRunCostsQuery(projectId: string, executionIds: readonly s
     .where(and(eq(t.projectId, projectId), inArray(t.executionId, [...executionIds])));
 }
 
+/**
+ * At most 2 run-cost reads at once on this API process; 8 more wait without a
+ * connection, and the next one is refused with the retryable 429
+ * `cost_read_busy`. One read is one statement on the request pool
+ * (DEFAULT_DB_POOL_MAX = 6), so these reads never hold more than 2 of its
+ * connections. Prod, 2026-12-15: a browser App paged 19 loops' runs in
+ * parallel, each spend read took 2 to 13 s on a misestimated plan, and the
+ * reads held all 18 pool connections of the 3 API tasks for 10 minutes; every
+ * other route waited for a connection and about 900 requests failed.
+ */
+const withRunCostPermit = createReadPermits({
+  limit: 2,
+  maxWaiting: 8,
+  message: 'Too many trigger run cost reads are queued on this server. Retry shortly.',
+});
+
 /** Spend by run id for the returned runs; a run with no session maps to null. */
 async function triggerRunCosts(projectId: string, executionIds: readonly string[]): Promise<Map<string, number | null>> {
   if (executionIds.length === 0) return new Map();
-  const rows = await triggerRunCostsQuery(projectId, executionIds);
+  const rows = await withRunCostPermit(async () => await triggerRunCostsQuery(projectId, executionIds));
   return new Map(rows.map((r) => [r.executionId, r.costUsd === null ? null : Number(r.costUsd)]));
 }
 
@@ -205,11 +224,17 @@ export async function listVisibleTriggerRuns(input: {
   status?: TriggerRunApiStatus;
   limit: number;
   cursor: { createdAt: string; executionId: string } | null;
-}): Promise<{ runs: TriggerRun[]; next_cursor: string | null }> {
+}): Promise<{ runs: TriggerRun[]; next_cursor: string | null; hidden_count: number }> {
   const kept: RunRow[] = [];
+  // Rows left out for visibility: without the count an empty page read as "no runs".
+  let hidden = 0;
   const finish = async (nextCursor: string | null) => {
     const costs = await triggerRunCosts(input.loaded.row.projectId, kept.map((r) => r.row.executionId));
-    return { runs: kept.map((r) => serializeTriggerRun(r, costs.get(r.row.executionId))), next_cursor: nextCursor };
+    return {
+      runs: kept.map((r) => serializeTriggerRun(r, costs.get(r.row.executionId))),
+      next_cursor: nextCursor,
+      hidden_count: hidden,
+    };
   };
   let cursor = input.cursor;
   for (let page = 0; page < MAX_SCAN_PAGES; page += 1) {
@@ -223,9 +248,12 @@ export async function listVisibleTriggerRuns(input: {
     const more = rows.length > input.limit;
     const batch = rows.slice(0, input.limit);
     const sessionIds = batch.flatMap((r) => (r.row.sessionId ? [r.row.sessionId] : []));
-    const visible = await loadVisibleSessionsForList(input.loaded, sessionIds, input.binding, input.binding, { triggerReaderRead: true });
+    const visible = await loadVisibleSessionsForList(input.loaded, sessionIds, input.binding, input.binding, { triggerReaderRead: true, personRead: true, oversight: true });
     for (const [index, r] of batch.entries()) {
-      if (r.row.sessionId && !visible.has(r.row.sessionId)) continue;
+      if (r.row.sessionId && !visible.has(r.row.sessionId)) {
+        hidden += 1;
+        continue;
+      }
       kept.push(r);
       if (kept.length === input.limit) {
         return finish(more || index + 1 < batch.length ? encodeCursor(r) : null);
@@ -248,4 +276,57 @@ export async function loadTriggerRunForReplay(projectId: string, slug: string, r
     .where(and(eq(t.projectId, projectId), eq(t.slug, slug), eq(t.executionId, runId)))
     .limit(1);
   return row ?? null;
+}
+
+/** One authorized receipt. Reuse the replay lookup, never its raw serialization. */
+export async function visibleTriggerRunOutcome(input: {
+  loaded: Parameters<typeof loadVisibleSessionsForList>[0];
+  binding: string | null;
+  slug: string;
+  runId: string;
+}): Promise<TriggerRunOutcome | null> {
+  const projectId = input.loaded.row.projectId;
+  const row = await loadTriggerRunForReplay(projectId, input.slug, input.runId);
+  if (!row) return null;
+  if (row.sessionId) {
+    const visible = await loadVisibleSessionsForList(input.loaded, [row.sessionId], input.binding, input.binding, { triggerReaderRead: true, personRead: true, oversight: true });
+    if (!visible.has(row.sessionId)) return null;
+  }
+  let fresh = false;
+  let proven = false;
+  if (row.commandId && row.sessionId) {
+    const [command] = await db.select({ type: sessionLifecycleCommands.commandType })
+      .from(sessionLifecycleCommands)
+      .where(and(eq(sessionLifecycleCommands.commandId, row.commandId), eq(sessionLifecycleCommands.projectId, projectId), eq(sessionLifecycleCommands.sessionId, row.sessionId)))
+      .limit(1);
+    // A create owns its new session. A continue owns only the message named by
+    // its durable wire receipt, never a turn selected by time ordering.
+    fresh = command?.type === 'create_session';
+    proven = fresh;
+    if (!proven && command?.type === 'continue_session' && row.runTurnToken) {
+      const [turn] = await db.select({ messageId: sessionTurns.messageId }).from(sessionTurns)
+        .where(and(eq(sessionTurns.turnToken, row.runTurnToken), eq(sessionTurns.sessionId, row.sessionId))).limit(1);
+      if (turn?.messageId) {
+        const [match] = await db.select({ id: sessionLifecycleCommands.commandId }).from(sessionLifecycleCommands)
+          .where(and(eq(sessionLifecycleCommands.commandId, row.commandId), wireMessageIdMatches(turn.messageId))).limit(1);
+        proven = Boolean(match);
+      }
+    }
+  }
+  const deliveryFailed = ['failed', 'dead_lettered', 'rejected'].includes(row.status);
+  const synchronous = !row.sessionId && !row.commandId && row.spec.target && row.status === 'succeeded';
+  const outcome = deliveryFailed ? 'failed'
+    : synchronous ? 'succeeded'
+    : row.runStatus === 'running' || ['queued', 'running', 'requeued'].includes(row.status) ? 'running'
+    : proven && row.runEndedAt && (row.runStatus === 'failed' || row.runStatus === 'succeeded') ? row.runStatus
+    : 'unknown';
+  return {
+    run_id: row.executionId,
+    slug: row.slug,
+    session_id: row.sessionId,
+    command_id: row.commandId,
+    outcome,
+    error: outcome === 'failed' ? (deliveryFailed ? row.lastError : row.runError) : null,
+    cleanup_session_id: outcome === 'failed' && proven && fresh ? row.sessionId : null,
+  };
 }

@@ -126,7 +126,7 @@ mock.module('../session-lifecycle/inbox-rows', () => ({
 }));
 // Accepted prompts the log lacks: none here. Its real module reads the DB this test mocks.
 mock.module('../session-lifecycle/sent-prompts', () => ({
-  listSentPrompts: async () => [],
+  readSentPrompts: async () => ({ sent: [], paired: [] }),
 }));
 mock.module('./session-prompt-view', () => ({
   serializePrompt: (row: Record<string, unknown>) => row,
@@ -205,8 +205,9 @@ describe('emission', () => {
     expect(queue!.payload).toEqual({
       known: true,
       prompts: [{ id: 'p1', state: 'waiting', reason: 'held' }],
-      // Accepted prompts the log does not hold yet (`listSentPrompts`).
+      // Accepted prompts the log does not hold yet, and the recent sends' id pairings (`readSentPrompts`).
       sent: [],
+      paired: [],
       // The derived bit the client would otherwise recompute.
       held: true,
       // The server clock at the read — the frame's rank among queue snapshots.

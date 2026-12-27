@@ -664,6 +664,24 @@ notify_webhook() {
   fi
 }
 
+# Docker Hub answers 429 and 502 for minutes at a time. One such answer used to
+# fail the whole nightly run and leave the box a day behind (2026-12-19: a
+# single 502 on one manifest). A pull is idempotent: retry it with a growing
+# wait before the run is reported failed.
+pull_images() {
+  attempt=1
+  until $COMPOSE pull --quiet; do
+    if [ "$attempt" -ge "${KORTIX_PULL_ATTEMPTS:-4}" ]; then
+      log "docker compose pull failed after $attempt attempts"
+      return 1
+    fi
+    delay=$(( ${KORTIX_PULL_RETRY_BASE_S:-60} * attempt ))
+    log "docker compose pull failed (attempt $attempt); retrying in ${delay}s"
+    sleep "$delay"
+    attempt=$((attempt + 1))
+  done
+}
+
 perform_update() {
   run_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   from_version=$(current_version)
@@ -678,7 +696,7 @@ perform_update() {
     log "skipping registry pull (KORTIX_IMAGE_PULL=never)"
   else
     log "pulling images"
-    if ! $COMPOSE pull --quiet; then
+    if ! pull_images; then
       write_status "failed" "$from_version" "$from_version" "pull" "docker compose pull failed"
       return 1
     fi

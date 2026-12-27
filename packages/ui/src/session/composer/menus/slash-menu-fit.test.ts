@@ -11,3 +11,4 @@ describe('fitHeightBelow', () => {
     expect(fitHeightBelow(700, 720)).toBe(120);
   });
 });
+

@@ -76,21 +76,10 @@ describe('usableManifest', () => {
     expect(out.connectors).toEqual([]);
   });
 
-  test('a bad sandbox template is dropped', () => {
-    const out = apply({ agents, sandbox: { templates: [{ slug: 'ok', image: 'python:3.12' }, { slug: 'bad', image: 'ubuntu' }] } }) as {
-      sandbox: { templates: Array<{ slug: string }> };
-    };
-    expect(out.sandbox.templates.map((t) => t.slug)).toEqual(['ok']);
-  });
-
   test('a bad default_agent is deleted', () => {
     const out = apply({ agents, default_agent: 'ghost' });
     expect('default_agent' in out).toBe(false);
     expect(out.agents).toEqual(agents);
-  });
-
-  test('an error in sandbox outside a template gives {}', () => {
-    expect(apply({ agents, sandbox: { default: 'ghost' } })).toEqual({});
   });
 
   test('an unconverted legacy format gives {}: the reader converts it first', () => {

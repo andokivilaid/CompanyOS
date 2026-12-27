@@ -62,9 +62,9 @@ export function FaqSection({ eyebrow, title, items, titleClassName }: FaqSection
               key={item.id}
               value={item.id}
               id={item.id}
-              className="hover:bg-card data-[state=open]:bg-card rounded-lg border-0 transition-colors"
+              className="hover:bg-card data-[state=open]:bg-card rounded-xl border-0 transition-colors"
             >
-              <AccordionTrigger className="rounded-lg px-5 py-5 text-left hover:no-underline sm:px-8">
+              <AccordionTrigger className="rounded-xl px-5 py-5 text-left hover:no-underline sm:px-8">
                 <span className="text-foreground min-w-0 text-base leading-snug font-medium tracking-tight text-balance">
                   {item.question}
                 </span>

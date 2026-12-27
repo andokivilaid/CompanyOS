@@ -10,6 +10,7 @@
 
 import type { Icon as PhosphorIcon, IconWeight } from '@phosphor-icons/react';
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { openWebgl } from '@/features/marketing/kit/webgl';
 
 export type DitherMode = 'users' | 'code' | 'shield' | 'check';
 export type DitherSurface = 'glyph' | 'tile';
@@ -185,22 +186,9 @@ export function DitherIcon({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('webgl', { antialias: false });
-    // Same stub-context guard as DitherField (KRTX-4536): a truthy non-WebGL
-    // context must degrade to an empty canvas, not throw in the effect.
-    if (!canvas || !ctx || typeof ctx.createProgram !== 'function') return;
-    const compile = (type: number, source: string) => {
-      const shader = ctx.createShader(type)!;
-      ctx.shaderSource(shader, source);
-      ctx.compileShader(shader);
-      if (!ctx.getShaderParameter(shader, ctx.COMPILE_STATUS)) console.warn(ctx.getShaderInfoLog(shader));
-      return shader;
-    };
-    const program = ctx.createProgram()!;
-    ctx.attachShader(program, compile(ctx.VERTEX_SHADER, VERTEX));
-    ctx.attachShader(program, compile(ctx.FRAGMENT_SHADER, FRAGMENT));
-    ctx.linkProgram(program);
-    if (!ctx.getProgramParameter(program, ctx.LINK_STATUS)) return;
+    const webgl = canvas && openWebgl(canvas, { antialias: false }, VERTEX, FRAGMENT);
+    if (!webgl) return;
+    const { gl: ctx, program } = webgl;
     ctx.useProgram(program);
     ctx.bindBuffer(ctx.ARRAY_BUFFER, ctx.createBuffer());
     ctx.bufferData(ctx.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), ctx.STATIC_DRAW);
@@ -292,7 +280,7 @@ export function DitherIcon({
     <span
       ref={wrap}
       data-lit="false"
-      className={'group/dither relative inline-flex shrink-0 items-center justify-center' + (tile ? ' overflow-hidden rounded-md' : '')}
+      className={'group/dither relative inline-flex shrink-0 items-center justify-center' + (tile ? ' overflow-hidden rounded-lg' : '')}
       style={{ width: size, height: size }}
     >
       <canvas

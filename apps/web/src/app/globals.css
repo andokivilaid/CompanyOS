@@ -56,7 +56,7 @@
   --accent-foreground: oklch(0.2393 0 0); /* ink #1f1f1f */
   --destructive: oklch(0.583 0.2387 28.4765); /* #e7000b */
   --destructive-foreground: oklch(0.9851 0 0); /* #fafafa */
-  --border: oklch(0.9128 0 0); /* hairline #e2e2e2 */
+  --border: oklch(0.8953 0 0); /* hairline #dcdcdc */
   --input: oklch(0.9461 0 0); /* surface-2 #ededed */
   --ring: oklch(0.669 0.1837 248.8066); /* accent-blue #0099ff */
   --hover: oklch(0 0 0 / 0.045);
@@ -90,6 +90,10 @@
   --terminal-accent: #0f7f80;
   --radius: 0.625rem;
   --tracking-normal: 0em;
+  --font-weight-normal: 430;
+  --font-weight-medium: 470;
+  --font-weight-semibold: 550;
+  --font-weight-bold: 600;
   --spacing: 0.23rem;
   --duration-fast: 100ms;
   --duration-normal: 150ms;
@@ -154,7 +158,7 @@
   --accent: oklch(0.1913 0 0); /* surface-1 #141414 */
   --accent-foreground: oklch(1 0 0); /* ink #ffffff */
   --destructive: oklch(0.7022 0.1892 22.2279); /* #ff6467 */
-  --border: oklch(0.2686 0 0); /* hairline #262626 */
+  --border: oklch(0.2924 0 0); /* hairline #2c2c2c */
   --input: oklch(0.2264 0 0); /* surface-2 #1c1c1c */
   --hover: oklch(1 0 0 / 0.06);
   --active: oklch(1 0 0 / 0.1);
@@ -232,7 +236,7 @@
   --accent-foreground: #000000;
   --destructive: #e7000b;
   --destructive-foreground: #fbfbfb;
-  --border: #e3e3e3;
+  --border: #dddddd; /* 20% more contrast than #e3e3e3 against #ffffff (2026-11-26) */
   --input: #ededed;
   --ring: #0099ff;
   --hover: rgba(0, 0, 0, 0.045);
@@ -276,7 +280,7 @@
   --accent-foreground: #1b1b1b;
   --destructive: #e7000b;
   --destructive-foreground: #fbfbfb;
-  --border: #d4d4d4;
+  --border: #cecece; /* 20% more contrast than #d4d4d4 against #f0f0f0 (2026-11-26) */
   --input: #dedede;
   --ring: #0099ff;
   --hover: rgba(27, 27, 27, 0.045);
@@ -321,7 +325,7 @@
   --accent-foreground: #ffffff;
   --destructive: #ff6467;
   --destructive-foreground: #fbfbfb;
-  --border: #262626;
+  --border: #2c2c2c; /* 20% more contrast than #262626 against the dark canvas (2026-11-26) */
   --input: #212121;
   --ring: #0099ff;
   --hover: rgba(255, 255, 255, 0.06);
@@ -366,7 +370,7 @@
   --accent-foreground: #ffffff;
   --destructive: #ff6467;
   --destructive-foreground: #fbfbfb;
-  --border: #262626;
+  --border: #2c2c2c; /* 20% more contrast than #262626 against the dark canvas (2026-11-26) */
   --input: #1c1c1c;
   --ring: #0099ff;
   --hover: rgba(255, 255, 255, 0.06);
@@ -392,6 +396,12 @@
   /* ::selection, `* { border-border outline-ring/50 }`, the pointer cursor,
      color-scheme and the body colors live in @kortix/ui/theme.css (one base
      for every host). Themed routes still set --selection per palette. */
+  /* Roobert's ligatures ('liga', 'calt') merge `tt`, `ff`, `fi`, `->` and
+     `<-` into one glyph. In mono that drops cells and breaks alignment; in
+     sans the joined pairs read worse. Off everywhere. */
+  * {
+    font-variant-ligatures: none;
+  }
   html {
     scroll-behavior: smooth;
     text-rendering: optimizeLegibility;
@@ -441,7 +451,7 @@
       var(--font-mono), ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas,
       'Liberation Mono', 'Courier New', monospace, 'Noto Sans Mono CJK JP', 'Noto Sans Mono CJK KR',
       'Noto Sans Mono CJK SC', 'Noto Sans Mono CJK TC';
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     line-height: 1.2;
     letter-spacing: -0.025em; /* tracking-tight — mono glyphs read cleaner when pulled in */
   }
@@ -945,10 +955,101 @@ html[data-desktop-titlebar='overlay'] .kx-project-sidebar-header:not([data-peek]
 html[data-desktop-platform='macos'] .kx-project-sidebar-header:not([data-peek]) {
   padding-top: 0;
 }
+/* `.kx-titlebar-lead`: a row whose first item is the window's toolbar
+   (`DesktopWindowNav`), such as the Settings header while its column is
+   hidden. It starts where the shell's toggle does. */
+html[data-desktop-titlebar='overlay'] .kx-titlebar-lead,
+html[data-desktop-platform='macos'] .kx-titlebar-lead,
 html[data-desktop-titlebar='overlay'] .kx-project-sidebar-titlebar,
 html[data-desktop-platform='macos'] .kx-project-sidebar-titlebar {
   padding-left: var(--kx-titlebar-control-left);
 }
+/* With the icon rail (`sidebar_rail`) the panel starts right of the rail, which
+   already covers part of the window-control gap: clear only the rest. */
+html[data-desktop-titlebar='overlay'] [data-rail] .kx-project-sidebar-titlebar,
+html[data-desktop-platform='macos'] [data-rail] .kx-project-sidebar-titlebar {
+  padding-left: max(0.5rem, calc(var(--kx-titlebar-control-left) - var(--sidebar-rail-width)));
+}
+/* With the icon rail, the rail and the window-control band make one L-shaped
+   frame, and the panel or page sits inside it: a hairline under the band and
+   one beside the rail, joined by a corner with the default button radius
+   (`rounded-lg`). Every line is a 1px BORDER, never a 1px background: at the
+   shell's 0.94 zoom one CSS pixel is 1.88 device pixels, a background fills
+   two device rows (a darker, double line) while a border snaps to one. The
+   panel's line copies the tab strip's geometry (the bottom border of a
+   band-height box), so the two land on the same device row at any zoom. */
+.kx-rail-corner {
+  display: none;
+}
+html[data-desktop-titlebar='overlay']:not([data-desktop-fullscreen='true']) [data-rail] .kx-project-sidebar-header,
+html[data-desktop-platform='macos']:not([data-desktop-fullscreen='true']) [data-rail] .kx-project-sidebar-header {
+  position: relative;
+}
+html[data-desktop-titlebar='overlay']:not([data-desktop-fullscreen='true']) [data-rail] .kx-project-sidebar-header::after,
+html[data-desktop-platform='macos']:not([data-desktop-fullscreen='true']) [data-rail] .kx-project-sidebar-header::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  box-sizing: border-box;
+  height: var(--kx-titlebar-inset);
+  border-bottom: 1px solid var(--border);
+  pointer-events: none;
+}
+/* The corner: an invisible box over the rail's band whose right and bottom
+   borders sit on the rail's hairline and the band's hairline. Its child starts
+   at that box's inner corner, so the arc meets both lines on their own device
+   pixels whatever the zoom. */
+html[data-desktop-titlebar='overlay']:not([data-desktop-fullscreen='true']) .kx-rail-corner,
+html[data-desktop-platform='macos']:not([data-desktop-fullscreen='true']) .kx-rail-corner {
+  --kx-rail-corner-radius: var(--radius-lg);
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--kx-titlebar-inset);
+  border-right: 1px solid transparent;
+  border-bottom: 1px solid transparent;
+  pointer-events: none;
+}
+html[data-desktop-titlebar='overlay']:not([data-desktop-fullscreen='true']) .kx-rail-corner > span,
+html[data-desktop-platform='macos']:not([data-desktop-fullscreen='true']) .kx-rail-corner > span {
+  position: absolute;
+  top: 100%;
+  left: 100%;
+  overflow: hidden;
+  width: var(--kx-rail-corner-radius);
+  height: var(--kx-rail-corner-radius);
+}
+/* A rounded box twice the corner's size, clipped to its top-left quarter: its
+   border is the arc, and its spread shadow paints the frame's colour over the
+   straight hairlines outside the arc. */
+html[data-desktop-titlebar='overlay']:not([data-desktop-fullscreen='true']) .kx-rail-corner > span::before,
+html[data-desktop-platform='macos']:not([data-desktop-fullscreen='true']) .kx-rail-corner > span::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(2 * var(--kx-rail-corner-radius));
+  height: calc(2 * var(--kx-rail-corner-radius));
+  border-top: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-top-left-radius: var(--kx-rail-corner-radius);
+  box-shadow: 0 0 0 var(--kx-rail-corner-radius) var(--background);
+}
+/* Zoomed out on a narrow panel, the toolbar is wider than the room after the
+   window controls: `safe` keeps it from sliding under them. Only the
+   desktop toolbar row carries `.kx-project-sidebar-toolbar`. */
+html[data-desktop-titlebar='overlay'] .kx-project-sidebar-toolbar,
+html[data-desktop-platform='macos'] .kx-project-sidebar-toolbar {
+  justify-content: safe flex-end;
+}
+html[data-desktop-titlebar='overlay'][data-desktop-fullscreen='true'] .kx-titlebar-lead,
+html[data-desktop-platform='macos'][data-desktop-fullscreen='true'] .kx-titlebar-lead,
 html[data-desktop-titlebar='overlay'][data-desktop-fullscreen='true'] .kx-project-sidebar-titlebar,
 html[data-desktop-platform='macos'][data-desktop-fullscreen='true'] .kx-project-sidebar-titlebar {
   padding-left: 0.5rem;
@@ -1046,18 +1147,16 @@ html[data-desktop-platform='macos'] .kx-desktop-drag {
    `pointer-events: none` on the strip and its child fixes 2 and keeps 1:
    Chromium applies app regions at the compositor level and ignores
    `pointer-events` (see apps/desktop-electron/src/window-chrome.js). */
-html[data-desktop-titlebar='overlay'] body:not(:has([data-kx-titlebar-owner])) .kx-desktop-chrome,
-html[data-desktop-platform='macos'] body:not(:has([data-kx-titlebar-owner])) .kx-desktop-chrome {
+html[data-desktop-titlebar='overlay']:not(:has([data-kx-titlebar-owner])) body .kx-desktop-chrome,
+html[data-desktop-platform='macos']:not(:has([data-kx-titlebar-owner])) body .kx-desktop-chrome {
   height: max(6px, var(--kx-titlebar-inset));
 }
-html[data-desktop-titlebar='overlay'] body:not(:has([data-kx-titlebar-owner])) .kx-desktop-chrome,
-html[data-desktop-titlebar='overlay']
-  body:not(:has([data-kx-titlebar-owner]))
+html[data-desktop-titlebar='overlay']:not(:has([data-kx-titlebar-owner])) body .kx-desktop-chrome,
+html[data-desktop-titlebar='overlay']:not(:has([data-kx-titlebar-owner])) body
   .kx-desktop-chrome
   > *,
-html[data-desktop-platform='macos'] body:not(:has([data-kx-titlebar-owner])) .kx-desktop-chrome,
-html[data-desktop-platform='macos']
-  body:not(:has([data-kx-titlebar-owner]))
+html[data-desktop-platform='macos']:not(:has([data-kx-titlebar-owner])) body .kx-desktop-chrome,
+html[data-desktop-platform='macos']:not(:has([data-kx-titlebar-owner])) body
   .kx-desktop-chrome
   > * {
   pointer-events: none;
@@ -1180,9 +1279,8 @@ html[data-desktop-titlebar='overlay'][data-desktop-fullscreen='true'] .kx-deskto
   display: none;
 }
 /* Only a row that reaches the window's right edge shares it with the caption
-   buttons. Rows in a left sidebar (the project sidebar, the Settings
-   sidebar) never do; the right sidebar's header does whenever it is open. */
-html[data-desktop-titlebar='overlay'] :is([data-side='left'] .kx-titlebar-row, .kx-overlay-sidebar-titlebar) {
+   buttons. Rows in a left sidebar never do; the right sidebar's header does whenever it is open. */
+html[data-desktop-titlebar='overlay'] [data-side='left'] .kx-titlebar-row {
   padding-right: 0.5rem;
 }
 html[data-desktop-titlebar='overlay'] [data-side='right'] [data-sidebar='header'] {
@@ -1209,7 +1307,7 @@ html[data-desktop-titlebar='overlay'] [data-side='right'] [data-sidebar='header'
 html[data-desktop='true'] .kx-desktop-back {
   display: flex;
 }
-html[data-desktop='true'] body:has([data-kx-titlebar-owner]) .kx-desktop-back {
+html[data-desktop='true']:has([data-kx-titlebar-owner]) body .kx-desktop-back {
   display: none;
 }
 /* A row pinned to the top of a screen without a shell (`/workspaces/new`, the landing
@@ -1296,8 +1394,7 @@ html[data-desktop='true'] .kx-titlebar-spacer {
    `/workspaces/new`) get the transparent root band below instead. Content under it is
    visible, so the shell's rule must keep every control there clickable.
    `:where()` keeps the specificity of the owner rule below unchanged. */
-html[data-desktop-titlebar='overlay']
-  :where(body:has([data-kx-titlebar-owner]))
+html[data-desktop-titlebar='overlay']:where(:has([data-kx-titlebar-owner]))
   :is(
     button,
     a,
@@ -1318,8 +1415,7 @@ html[data-desktop-titlebar='overlay']
     [contenteditable],
     [data-no-drag]
   ),
-html[data-desktop-platform='macos']
-  :where(body:has([data-kx-titlebar-owner]))
+html[data-desktop-platform='macos']:where(:has([data-kx-titlebar-owner]))
   :is(
     button,
     a,
@@ -1465,6 +1561,19 @@ html[data-desktop='true'] .kx-titlebar-row {
 html[data-desktop='true'] .kx-titlebar-row[data-sidebar-collapsed] {
   padding-left: var(--kx-titlebar-content-left);
 }
+/* The project shell follows its toggle with Back and Forward (two more band
+   controls, 2px apart: `DesktopHistoryControls`). A collapsed row under it
+   clears all three. Before the tab-strip reset below, which beats it on
+   order at equal specificity. */
+html[data-desktop='true'] [data-kx-titlebar-nav] .kx-titlebar-row[data-sidebar-collapsed] {
+  padding-left: calc(var(--kx-titlebar-content-left) + 2 * var(--kx-titlebar-control-size) + 4px);
+}
+/* With the icon rail there is no toggle, Back or Forward in the band: a
+   collapsed row starts one gutter clear of the window controls. The page
+   starts at the rail's edge (3rem). */
+html[data-desktop='true'] [data-kx-titlebar-rail] .kx-titlebar-row[data-sidebar-collapsed] {
+  padding-left: max(0.5rem, calc(var(--kx-titlebar-control-left) - 3rem));
+}
 /* Keep collapsed capability rows draggable. The fixed shell opener paints
    above page headers and has its own no-drag region; disabling the entire row
    removes the only usable drag area between its tabs. */
@@ -1517,6 +1626,21 @@ html[data-desktop='true']
   height: revert-layer !important;
   min-height: revert-layer;
 }
+/* Drive's folder tree tops itself with a band row while it is the window's
+   first column (files-view.tsx, `DriveTreeColumn`). On the desktop app that
+   row holds only the band; under the strip there is no band to hold. */
+/* Drive with the sidebar closed: the shell's toggle, Back and Forward sit on
+   the tree column's band. Zoomed out they outgrow 16rem, so the column grows
+   with them and never lets Forward cover the folder title. */
+html[data-desktop='true'] [data-kx-titlebar-nav] .kx-drive-tree-column:has(> .kx-drive-tree-band) {
+  width: max(16rem, calc(var(--kx-titlebar-content-left) + 2 * var(--kx-titlebar-control-size) + 12px));
+}
+html[data-desktop='true'] [data-kx-desktop-tabs-on] .kx-drive-tree-column:has(> .kx-drive-tree-band) {
+  width: 16rem;
+}
+html[data-desktop='true'] [data-kx-desktop-tabs-on] .kx-drive-tree-band {
+  display: none;
+}
 /* A project view sized to the window (`h-svh`, `h-dvh`, `h-screen`) sits
    below the strip, so it is the window minus the strip. Without this the view
    overflows by the strip's height and the whole window scrolls, strip and
@@ -1531,32 +1655,14 @@ html[data-desktop='true'] [data-kx-desktop-tabs-on] {
   max-height: 100svh;
 }
 
-/* Overlay sidebars share the native-light row instead of adding a blank strip.
-   Keep their controls out of AppKit's hit area at every renderer zoom. */
-html[data-desktop-titlebar='overlay'] .kx-overlay-sidebar-titlebar,
-html[data-desktop-platform='macos'] .kx-overlay-sidebar-titlebar {
-  padding-left: var(--kx-titlebar-control-left);
-  justify-content: flex-end;
-}
-html[data-desktop-titlebar='overlay'][data-desktop-fullscreen='true'] .kx-overlay-sidebar-titlebar,
-html[data-desktop-platform='macos'][data-desktop-fullscreen='true'] .kx-overlay-sidebar-titlebar {
-  padding-left: 0.5rem;
-}
-/* The mobile Settings headers (list and pane) share the native titlebar band:
-   the close control takes the band's control size. */
-html[data-desktop-titlebar='overlay'] .kx-settings-mobile-titlebar .kx-settings-mobile-close,
-html[data-desktop-platform='macos'] .kx-settings-mobile-titlebar .kx-settings-mobile-close {
-  height: var(--kx-titlebar-control-size);
-}
-html[data-desktop-titlebar='overlay'] .kx-settings-mobile-titlebar .kx-settings-mobile-close,
-html[data-desktop-platform='macos'] .kx-settings-mobile-titlebar .kx-settings-mobile-close {
-  width: var(--kx-titlebar-control-size);
-}
 /* Below the sidebar breakpoint, its docked cookie does not describe the
    visible layout. Every top row clears the native controls and shell opener. */
 @media (max-width: 767px) {
   html[data-desktop='true'] .kx-titlebar-row {
     padding-left: var(--kx-titlebar-content-left);
+  }
+  html[data-desktop='true'] [data-kx-titlebar-nav] .kx-titlebar-row {
+    padding-left: calc(var(--kx-titlebar-content-left) + 2 * var(--kx-titlebar-control-size) + 4px);
   }
 }
 
@@ -1607,25 +1713,15 @@ html[data-desktop-platform='macos'] .kx-settings-mobile-titlebar .kx-settings-mo
   user-select: none !important;
 }
 
-/* ── Mobile input floor and app-chrome hygiene (KRTX-4719) ───────────────────
-   iOS Safari force-zooms the page when a focused control renders under 16px.
-   The UI kit ships `text-sm` (14px) on Input/Textarea and native selects at
-   every width, so one rule restores the 16px floor below the 640px
-   breakpoint; `!important` is what beats the one-class utilities without
-   touching every primitive. The composer carries its own `text-base
-   sm:text-sm` (packages/ui/src/session/composer). Desktop keeps 14px. */
-@media (max-width: 639.98px) {
-  input,
-  textarea,
-  select {
-    font-size: 1rem !important;
-  }
-}
+/* ── App-chrome hygiene (KRTX-4719) ─────────────────────────────────────────
+   Inputs keep the desktop 14px on phones too. iOS Safari's zoom on focus
+   under 16px is off at the root instead (`maximumScale` in the app viewport,
+   `app/[locale]/layout.tsx`), so no 16px floor is needed here. */
 
-/* The app never bounces or pull-refreshes like a document: the root scroller
-   eats the overscroll (the installed PWA especially), and taps keep no
-   materialize flash (inherited, so one rule covers every surface). */
+/* Suppress vertical bounce and pull-to-refresh, but leave horizontal
+   overscroll native so macOS swipe-between-pages can navigate history.
+   Taps keep no materialize flash across surfaces. */
 html {
-  overscroll-behavior: none;
+  overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
 }

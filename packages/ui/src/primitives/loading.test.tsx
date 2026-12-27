@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+import Loading from './loading';
 
 const source = readFileSync(fileURLToPath(new URL('./loading.tsx', import.meta.url)), 'utf8');
 // The spinner keyframes and classes moved to @kortix/ui theme.css.
@@ -43,27 +46,6 @@ describe('Loading spokes variant', () => {
 });
 
 describe('Loading ring variant', () => {
-  /**
-   * Same class of hazard as the spokes/steps pair above: a number in the CSS
-   * that a second file has to agree with, where drift typechecks and renders
-   * and just looks wrong.
-   *
-   * `.animate-spinner-dash` hard-codes `stroke-dasharray: 62.83` — 2*pi*r for
-   * orbit's r=10 — and its keyframes step the offset through 58 -> 14 -> 58
-   * against it. The ring is a different circle (r=6.3, real circumference
-   * 39.58), so it declares `pathLength` to re-scale its own length to 62.83.
-   * Every dash number in the CSS then means the same FRACTION of the ring it
-   * meant on orbit. Change one side without the other and the arc either
-   * vanishes or stops breathing.
-   */
-  test('the ring re-scales itself to the dasharray the CSS animates', () => {
-    const declared = Number(source.match(/const RING_PATH_LENGTH = ([\d.]+)/)?.[1]);
-    const animated = Number(css.match(/stroke-dasharray: ([\d.]+);/)?.[1]);
-
-    expect(declared).toBeGreaterThan(0);
-    expect(declared).toBe(animated);
-  });
-
   test('the ring is drawn on the shared status geometry, not its own circle', () => {
     // The whole point of the variant: a todo that starts running must not swap
     // to a fatter, larger disc than the `pending` glyph it replaces.
@@ -79,5 +61,18 @@ describe('Loading ring variant', () => {
     // No literal geometry smuggled in beside the shared constants.
     expect(body).not.toMatch(/r="\d/);
     expect(body).not.toMatch(/strokeWidth="\d/);
+  });
+});
+
+describe('Loading ring motion', () => {
+  test('only turns: nothing in the ring animates a value that repaints', () => {
+    // A changing dash runs on the main thread, so the arc froze while the page loaded.
+    for (const variant of ['orbit', 'ring'] as const) {
+      const html = renderToStaticMarkup(<Loading variant={variant} />);
+      expect(html.match(/animate-[\w-]+/g)).toEqual(['animate-spinner-orbit']);
+      expect(html).toContain('stroke-dasharray="30 70"');
+    }
+    expect(css).toMatch(/@keyframes spinner-orbit \{\s*to \{\s*transform: rotate\(360deg\);\s*\}\s*\}/);
+    expect(css).toMatch(/\.animate-spinner-orbit \{[^}]*spinner-orbit [\d.]+s linear infinite/);
   });
 });

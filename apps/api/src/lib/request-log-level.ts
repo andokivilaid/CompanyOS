@@ -1,7 +1,7 @@
 // Severity, suppression, and timing breakdown of the post-request
 // `Request completed:` line. `src/http-middleware.ts` owns the middleware that calls them.
 
-import { formatStageEntries, stageSnapshot } from './server-timing';
+import { formatMarkEntries, formatStageEntries, stageSnapshot } from './server-timing';
 
 /**
  * Severity of the post-request `Request completed:` line.
@@ -46,7 +46,7 @@ export function requestTimingLogField(durationMs: number, status: number): strin
   const raw = Number.parseInt(process.env.KORTIX_SLOW_REQUEST_TIMING_MS ?? '', 10);
   const threshold = Number.isFinite(raw) && raw >= 0 ? raw : SLOW_REQUEST_TIMING_MS_DEFAULT;
   if (durationMs < threshold && status < 500) return '';
-  return formatStageEntries(stageSnapshot()).join(', ');
+  return [...formatStageEntries(stageSnapshot()), ...formatMarkEntries()].join(', ');
 }
 
 /** Per-statement db wall past which the db stage reads as connection-pool

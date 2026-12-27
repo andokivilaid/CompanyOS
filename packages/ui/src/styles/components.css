@@ -218,3 +218,93 @@
     animation-name: kx-fade;
   }
 }
+
+/* Content that replaces a loading skeleton: opacity only, so the layout the
+   skeleton held does not move. Reduced motion keeps it: no element travels. */
+.kx-fade {
+  animation: kx-fade 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+/* A mention chip's hover card: its kind, then where it lives (a path, a URL,
+   a session id, an email). `mention-chip.tsx`'s `chipTip` writes the two
+   data attributes; the composer's chip is plain DOM inside a contenteditable,
+   so the card is a pseudo-element rather than a React tooltip. Same ink and
+   surface as the app's tooltip. It shows after the tooltip delay (150ms) and
+   does not animate (motion.md: tooltips open with no animation). */
+.kortix-chip-tip::after {
+  content: attr(data-chip-kind);
+  /* Above the chip, the side `Hint` opens on. */
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  width: max-content;
+  max-width: 20rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-md, 0.375rem);
+  background: var(--foreground);
+  color: var(--background);
+  font: inherit;
+  font-size: var(--text-xs, 0.8125rem);
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+  visibility: hidden;
+}
+.kortix-chip-tip[data-chip-info]::after {
+  content: attr(data-chip-kind) "\A" attr(data-chip-info);
+}
+.kortix-chip-tip:hover::after {
+  visibility: visible;
+  transition: visibility 0s 150ms;
+}
+
+/* Inside the composer the card is drawn on the body instead
+   (`editor/chip-hover-card.ts`): the editor clips anything inside it. */
+.kortix-composer-editor .kortix-chip-tip::after {
+  display: none;
+}
+
+/* One shimmer for a whole loading view (Review): a single highlight anchored
+   to the viewport crosses every placeholder at the same speed, so a wide bar
+   and a short label shimmer as one band. Put .kx-skeleton-group on one
+   ancestor of every .kx-skeleton. Reduced motion: solid and still. */
+@property --kx-shimmer-x {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+.kx-skeleton {
+  --kx-sk: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --kx-sk-hi: color-mix(in oklab, var(--foreground) 13%, transparent);
+  background: var(--kx-sk);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kx-skeleton-group {
+    animation: kx-shimmer 1.6s linear infinite;
+  }
+
+  .kx-skeleton-group .kx-skeleton {
+    background: linear-gradient(100deg, var(--kx-sk) 44%, var(--kx-sk-hi) 50%, var(--kx-sk) 56%)
+      var(--kx-shimmer-x) 0 / 100vw 100% fixed;
+  }
+}
+
+@keyframes kx-shimmer {
+  from {
+    --kx-shimmer-x: 0px;
+  }
+  to {
+    --kx-shimmer-x: 100vw;
+  }
+}
+
+/* The settings page's one column: a settings card hangs
+   `sm:-mx-4` (SETTINGS_ROW_GROUP_CLASS), so the text inside it sits on the same
+   left edge as the page title and the section headings above it: the card's
+   border sits outside the text column (optical alignment). */

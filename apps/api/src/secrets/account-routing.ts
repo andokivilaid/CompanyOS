@@ -12,8 +12,11 @@
  * every response's headers): the fullest window that has not reset yet. An account with no
  * usage on record counts as empty. An exhausted account still goes last rather than nowhere:
  * the stored usage can be stale, and the provider is the one that refuses.
+ *
+ * An account that just refused the model (`refusedModel`) goes last too. It reports no usage,
+ * so by headroom alone it looked like the emptiest account and took every new session.
  */
-import type { SubscriptionUsage } from '@kortix/llm-gateway';
+import { isBlockingWindow, type SubscriptionUsage } from '@kortix/llm-gateway';
 
 /** At or above this share of any open window, a session leaves the account when another has room. */
 export const LEAVE_AT_PERCENT = 95;
@@ -59,6 +62,53 @@ export function headroom(usage: unknown, now = Date.now()): Headroom {
   return { usedPercent, exhausted: limited || openSpent };
 }
 
+/**
+ * Why an account a person controls does not serve now. `paused`: a person paused it, until
+ * someone resumes it. `limit`: an open plan window reached the usage limit set on the account
+ * (`usage_limit_percent`); it serves again when the last such window resets (`untilMs`, null
+ * when the provider gave no reset time). The provider's own refusals are not holds: they rest
+ * the account (`cooldown_until`) and stay last in `routeAccounts`.
+ */
+export type AccountHold = { kind: 'paused' } | { kind: 'limit'; untilMs: number | null };
+
+export function accountHold(
+  account: { pausedAt: Date | null; usageLimitPercent: number | null; usage?: unknown },
+  now = Date.now(),
+): AccountHold | null {
+  if (account.pausedAt) return { kind: 'paused' };
+  const limit = account.usageLimitPercent;
+  if (!limit || !isUsage(account.usage)) return null;
+  let held = false;
+  let untilMs: number | null = 0;
+  for (const window of account.usage.windows) {
+    // The plan's own windows, as the account list shows them: a model's own weekly window
+    // (`seven_day_opus`) does not stop the plan's other models, so it never holds the account.
+    if (!isBlockingWindow(window.id)) continue;
+    const reset = window.resets_at ? Date.parse(window.resets_at) : NaN;
+    if (Number.isFinite(reset) && reset <= now) continue;
+    if (!(Number.isFinite(window.used_percent) && window.used_percent >= limit)) continue;
+    held = true;
+    untilMs = untilMs === null || !Number.isFinite(reset) ? null : Math.max(untilMs, reset);
+  }
+  return held ? { kind: 'limit', untilMs } : null;
+}
+
+/**
+ * `account_secret_resources.verify_status` of a ChatGPT account OpenAI answered "model is not
+ * supported" for: its plan ended, or never had that model. Not `invalid`: the login works, and
+ * a Free plan still runs other models, so the account stays connected and only ranks last.
+ */
+export const MODEL_REFUSED = 'model_refused';
+
+/** How long an account that refused a model ranks last before it is tried first again. */
+export const MODEL_REFUSED_HOLD_SECONDS = 15 * 60;
+
+/** Did the provider refuse a model on this account within the hold? */
+export function refusedModel(account: { verifyStatus?: string | null; verifiedAt?: Date | null }, now = Date.now()): boolean {
+  return account.verifyStatus === MODEL_REFUSED && Boolean(account.verifiedAt)
+    && now - account.verifiedAt!.getTime() < MODEL_REFUSED_HOLD_SECONDS * 1000;
+}
+
 export interface RoutedAccounts<T> {
   /** The accounts to try, in order. */
   ordered: T[];
@@ -71,13 +121,16 @@ export interface RoutedAccounts<T> {
  * session used last. Ties keep the caller's order (the session's selection order, or oldest
  * first for shared accounts), so the result is stable.
  */
-export function routeAccounts<T extends { secretId: string; usage?: unknown }>(
+export function routeAccounts<T extends { secretId: string; usage?: unknown; verifyStatus?: string | null; verifiedAt?: Date | null }>(
   ready: readonly T[],
   pinned: string | undefined,
   now = Date.now(),
 ): RoutedAccounts<T> {
   if (ready.length === 0) return { ordered: [], pin: undefined };
-  const scored = ready.map((account, index) => ({ account, index, ...headroom(account.usage, now) }));
+  const scored = ready.map((account, index) => {
+    const room = headroom(account.usage, now);
+    return { account, index, usedPercent: room.usedPercent, exhausted: room.exhausted || refusedModel(account, now) };
+  });
   const byHeadroom = [...scored].sort((a, b) =>
     Number(a.exhausted) - Number(b.exhausted) || a.usedPercent - b.usedPercent || a.index - b.index);
   const best = byHeadroom[0]!;

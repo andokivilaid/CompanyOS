@@ -484,7 +484,7 @@ pi declares in its capabilities what its oracle suites passed against:
 `PI_CAPABILITIES` (`@kortix/api-contract/session-log`, `capabilities.ts`:
 apps/api reads the same manifest for the switch preflight,
 `POST /v1/projects/:p/sessions/:s/log/switch-preflight`), field `harness_versions` (a semver range, today
-`1.0.3 || 1.2.0 || 1.4.0`) and field `schema_minors` (today `[1]`). Both are written
+`1.0.3 || 1.2.0 || 1.4.0 || 1.10.0`) and field `schema_minors` (today `[1]`). Both are written
 by hand, never derived from the pin. `session-log-adapter-versions.test.ts`
 reads them and fails when a pin leaves them:
 
@@ -498,7 +498,8 @@ reads them and fails when a pin leaves them:
   (`pi-images.test.ts` fails when it does not).
   `pi-host-modules.test.ts` fails when pi's `VIRTUAL_MODULES` gains a module: add it to
   `PI_HOST_MODULES` (apps/api `pi-packages/prebuild.ts`) and to `hostModules()` (`pi/extensions/prebuilt.ts`).
-  It also fails when pi moves its `typebox` pin: move the daemon's `typebox` with it. A
+  It also fails when pi-coding-agent moves its `typebox` pin (pi-ai has no runtime
+  `typebox` since 1.10.0): move the daemon's `typebox` with it. A
   different version puts three more TypeBox copies in the binary (pi 1.4.0, compiled
   darwin-arm64: +1,328 modules, +1.0 MB, boot +20 ms, RSS +11 MB).
 - The schema: `SESSION_LOG_MINOR` in `@kortix/api-contract/session-log`.
@@ -512,7 +513,7 @@ To bump a harness or the minor:
    (`helpers/fake-model.ts`, dummy key, isolated home), the golden and recorded
    logs, the boot, the journal, the guard.
 3. Fix the adapter until they pass. Then add the version to
-   `harness_versions` (`1.2.0 || 1.4.0` while boxes on the old pin still run)
+   `harness_versions` (`1.4.0 || 1.10.0` while boxes on the old pin still run)
    or the minor to `schema_minors`.
 
 The suites run in the `packages` lane (`tests/bin/package-quality.ts` runs
@@ -546,6 +547,16 @@ Frame classification (`V1_TRANSCRIPT_EVENTS` in
   `question.replied`, `question.rejected`, `todo.updated`, and every frame
   beyond `KortixSessionEvent` (`session.created`, `session.updated`,
   `session.diff`, `session.compacted`, pty, lsp, `kortix.*` daemon frames).
+
+`kortix.chat.draft` is one of the daemon frames: `{ runtime_session_id,
+draft_id, state: writing|sent|failed, text }`. A chat session answers with
+`kortix board post`, a `bash` call, so its answer is no assistant text.
+`pi/chat-draft.ts` reads the post's text out of the arguments of that call
+while the model writes them and publishes the whole text so far, at most every
+80 ms; then `sent` or `failed` once the command ends. Only the session's own
+agent publishes it, only for a command that is the post itself with its text
+inline, and only up to the first text the shell fills in (`$`, a backtick). A
+post it cannot read shows when it is stored.
 
 The copy is a `tap` on the v1 bus (`kortixEventBus()` installs it): a
 daemon-internal listener that runs before the subscribers and is not counted
@@ -740,7 +751,8 @@ apps/api before anyone sees it (`relayQuestion`, `relayPermission`). apps/api
 stores it and answers how long the call may wait for a live answer
 (`live_wait_ms`: 3 minutes, 0 for a trigger, unattended or worker session).
 Past that window the ask PARKS: the call returns (`PARKED_QUESTION_RESULT`, or
-a blocked call with `PARKED_PERMISSION_REASON`), the frame `question.parked` /
+a blocked call with `PARKED_PERMISSION_REASON`, each followed by the ask's
+Review link when the relay answered `review_url`), the frame `question.parked` /
 `permission.parked` drops the live card, and the turn goes on. The ask stays
 open in apps/api (`GET /projects/:id/asks`, Review) until a person decides it;
 the decision reaches the agent as a new message. A permission approved while
@@ -777,7 +789,12 @@ Under `/kortix/runtime`, in session-log terms (bodies and answers:
 ### The box's log reads (`runtime.log.v1`)
 
 `RUNTIME_LOG_CAPABILITY` says the box's own log reads can stand in for the
-API's copy of the session log:
+API's copy of the session log. Clients read it through the API: `GET
+/v1/workspaces/:p/sessions/:s/log?live=1` (apps/api `projects/session-log-live.ts`)
+relays the box's newest page with `source: 'box'`, and answers the stored log
+(`source: 'store'`) when the box is not running, does not answer within 2 s, or
+answers an older generation. The web, desktop and mobile apps never read it
+themselves.
 
 - `GET /log` answers a whole `SessionLogPage`: the session record without
   threads, the generation, the thread heads and one page of a thread. The seqs
@@ -831,14 +848,23 @@ needs through `HarnessBootContext` (`serve` starts the HTTP server).
 
 ## The prompt body
 
-`POST /kortix/runtime/sessions/:id/prompt` (`routes/kortix/runtime.ts`
-`parseRuntimePromptBody`) takes `{ message_id?, parts, agent?, model:
-"provider/model"?, variant?, directory?, no_reply?, system? }`
-and answers `400 { error }` for a malformed one.
+`POST /kortix/runtime/sessions/:id/prompt` (`routes/kortix/runtime.ts`,
+parsed by `harness/shared/prompt-body.ts` `parseRuntimePromptBody`) takes
+`{ message_id?, parts, agent?, model: "provider/model"?, variant?, directory?,
+no_reply?, system?, author? }` and answers `400 { error }` for a malformed one.
+
+The boot claim admits the same body. A daemon claims with `prompt_body: true`,
+and apps/api may answer a composer's first prompt as `initial_turn.body`: the
+body its proxy would forward, picks, `author` and `system` included
+(apps/api `session-lifecycle/boot-claim.ts`). `pi/boot.ts`
+`initialPromptInput` parses it with the route's parser and `pi/turns.ts`
+`toPrompt`, so the first turn runs exactly as a posted one. A CLI, trigger or
+eval prompt still comes as plain `prompt` text.
 
 | Field | What the turn does with it |
 | --- | --- |
 | `system` | A string of 16,000 characters at most (`MAX_TURN_SYSTEM_CHARS`), trimmed; blank is none. Added to this turn's system prompt only: pi sets it through the hidden `kortix-turn` extension (`before_agent_start`). apps/api sends the thread's memory file list here (`chat`): titles and paths of the Drive Memory folders the thread mounts; the agent reads and writes those files with its file tools. For a My Kortix session it sends the session owner's `kortix_memory` index instead, with Files on and `chat` on or off. A prompt without it runs without it; a daemon that predates the field ignores it. `/steer` drops it ("Steering"). |
+| `author` | `{ name }`: the person who wrote the prompt (KRTX-5121). apps/api sets it for a person's prompt and steer, and its proxy drops a client's value. Only the Kortix verbs read it (`harness/pi/turns.ts`); the OpenCode-shaped `prompt_async` route ignores it. The model reads `[From: "<name>"]` above the message (`harness/pi/prompt-author.ts`), and the root's system prompt says what the line means. The wire part keeps the person's words; the session log keeps the line as `model_text`, so a restore replays it. No line for a `synthetic` prompt or a `/` prompt (pi matches a command, a skill or a template at the start of the text). A malformed value is dropped, never a 400. A prompt without it (a trigger, a channel relay, another session) goes as it is; a daemon that predates the field ignores it. `/steer` keeps it. |
 
 ## Steering
 
@@ -848,7 +874,14 @@ and `X-Kortix-Turn-Verb` header. The running turn reads the message at its next
 step boundary, after the running tool batch; the turn does not stop. Answers:
 `202 { message_id, steered: true }`; `200 { deduplicated: true }` for an id
 already admitted, steered or on the transcript; `409 { code: 'no_active_turn' }`
-when no turn runs (nothing is stored, the caller sends a prompt).
+when no turn runs (nothing is stored, the caller sends a prompt). The same 409
+answers a message pi's prompt path must run: an extension command
+(`pi.registerCommand`), `/skill:<name>` or a prompt template at the start of the
+text (`promptPathOnly` in `pi/runtime.ts`). A steer hands the model the text as
+it is, so apps/api's steer fallback sends it as the next turn, after the
+running one, and the turn runs the command as a direct prompt does. Rows behind
+it wait for it, so the session's order holds. A `no_reply` message of that kind
+runs as a turn for the same reason.
 The route drops a steer's `system`: the turn keeps its prompt's `system` to the
 end.
 
@@ -869,8 +902,8 @@ end.
   on its queue for the next turn. A steer the API's Stop settle withdrew first
   is not reported.
 - **Gaps.** A steered message keeps the turn's model, agent and variant. It
-  does not run extension `input` handlers, `/skill:` or prompt-template
-  expansion (a prompt does). Unread steered messages live in memory: a daemon
+  does not run extension `input` handlers (a prompt does). A command, a
+  `/skill:` or a template is never steered (above). Unread steered messages live in memory: a daemon
   restart loses them.
 
 ## Retract
@@ -895,7 +928,7 @@ fix too.
 > **pi is the only harness.** OpenCode is deleted ("OpenCode is deleted"
 > above). What pi does not serve is listed at the end of this section.
 
-pi (`@earendil-works/pi-agent-core` and `pi-coding-agent`, 1.4.0) is bundled
+pi (`@earendil-works/pi-agent-core` and `pi-coding-agent`, 1.10.0) is bundled
 into the daemon binary and runs INSIDE the daemon process. There is no child
 process, no port, no RPC and no second sandbox: pi-coding-agent's built-in
 `bash`/`read`/`write`/`edit` run on `/workspace` in this process, Kortix adds
@@ -932,10 +965,10 @@ fetches it again after each turn. Images carry no catalog file.
 pi-only: `KORTIX_PI_STATE_DIR`.
 
 `KORTIX_AGENT_NAME` (else the config's `default_agent`) is the session's
-agent. A prompt that picks a primary agent of the compiled config runs its
+agent. A prompt that picks an enabled agent of the compiled config runs its
 turn on that agent: its prompt, permission policy, tool switches, sampling and
 variant, and its `model` when the prompt names none. A prompt that picks none
-runs on the session's agent. A pick of a subagent, a disabled
+runs on the session's agent. A pick of a disabled
 agent or an unknown name is logged and runs on the session's agent. pi
 packages and extensions stay the ones the session booted with.
 
@@ -977,6 +1010,27 @@ supervisor restarts it.
 apart, `startRuntimeAtBoot`). After the last failure readiness reports
 `runtime_start_failed` with the message, not `pi_not_ready`.
 
+### How agents write (`HOW_YOU_WRITE`)
+
+Every agent's system prompt, root and subagent, carries a `## How you write`
+section (`HOW_YOU_WRITE`, `pi/runtime.ts`), placed after `## Runtime
+capabilities` and before `## Act before you ask`. Only the watcher prompt
+leaves it out. It asks for direct, concise, warm and professional answers:
+the answer first, plain words, specific numbers, formatting only when it
+helps, and no filler openers, closing offers or common AI tics such as em
+dashes. Its last rule gives way: the agent's own instructions, a loaded skill
+or the person set a different voice, length or format. My Kortix keeps its
+"Your voice" section (brand decision D31). A brand-voice skill keeps its
+rules. Claude subscription models get it too, appended to the Claude Code
+preset (`pi/claude/sessions.ts`).
+
+It also forbids writing the result of a step the agent did not run. An A/B
+run on 2026-11-24 (`deepseek-v4.1-flash`, `glm-5.3-flash`, 8 prompts) showed
+why. Without that rule, "lead with the result" made glm invent a check's
+output in 1 to 2 of 9 answers, against 0 without the section. With the rule,
+each arm had 1 such answer in about 77. The section cut answer length by 25
+to 44 %, em dashes from 45 to 0, 64 to 9 and 45 to 9, and bold by about 70 %.
+
 ### kortix.yaml
 
 The compiled agent set (`KORTIX_COMPILED_AGENT_CONFIG`, `CompiledAgentSet`,
@@ -1002,7 +1056,7 @@ session. Every rule below holds for the working tree and for a config release.
   tool modules they may call (apps/api `toolsRelease`). pi scans no `skills/` folder. The agent's
   `permission.skill` allowlist still hides every skill it does not grant.
 - **Subagents.** A kortix.yaml set has no built-in `general` or `explore`. The `agent` tool offers
-  only declared, enabled agents with `mode` `subagent` or `all` that the
+  every declared, enabled agent (any `mode`) other than the caller that the
   calling agent's `permission.task` rule does not deny. The rule's subject is
   `subagent_type`, so a call to a denied name is refused before it runs.
   The tool also takes an inline ephemeral agent (no manifest entry): its
@@ -1055,12 +1109,53 @@ API's) is ignored: the release manifest records `config_dir: null`.
   entries, not historical releases. Retention does not authorize a fallback:
   boot still requires a proven pointer and verifies release content. Releases
   already removed by an older daemon are not restored by this retention rule.
+- **Session view.** Under path access the descriptor carries `view: { key }`,
+  and the descriptor request declares `config.view.v1`. When the key differs
+  from the one a kept release was built under or last cut to,
+  `purgeToView` (`services/config-provider/boot-config.ts`) cuts every kept
+  release to the new view. After the cut, no byte from outside the view stays
+  in the release store:
+  - each file the new release does not list is deleted, and the folders that
+    leaves empty go;
+  - each `<id>.json` is rewritten to the files that stay (stamped `view_key`),
+    so the release still verifies;
+  - a compiled governance other than the new release's is removed from the
+    manifest, with its re-point sentence. Such a release is marked
+    `governance_removed` and is never applied from its manifest again: boot
+    falls back past it to the image default, and the next convergence applies
+    the release a fresh descriptor names;
+  - quarantine reasons become one fixed sentence (the daemon's own error text
+    can name a hidden path);
+  - a release left with no listed file is removed whole, except the one the
+    runtime runs: its folder stays, emptied.
+
+  Paths the view still shows keep working through their old absolute paths.
+  Within one view nothing is cut. The cut runs at boot and at every
+  convergence whose descriptor names a release, before the apply, so a hidden
+  file leaves the box even when the apply waits for idle. With no `view`
+  field, nothing is cut and every manifest stays as before.
+  `viewPurgeMode()` is the switch for design OQ4 (AD34, decided
+  2026-12-11: `'files'`; `'releases'` removes kept releases whole).
+
+  Who guarantees what:
+  - **The API** sends `files` whenever the view key changes (PR7c). A
+    governance-only descriptor (`files: null`) names no path, so it can never
+    say what stays visible.
+  - **The daemon** cuts only to a file list. `files: null` under the view the
+    kept releases already hold changes nothing on disk. `files: null` under a
+    changed view is a protocol error: the convergence answers `failed`, boot
+    falls back to the last proven release, nothing is cut, the running release
+    stays, and the next convergence asks again.
 - **Boot.** The box never checks out the project repository. `/workspace`
   starts empty, and an agent that needs the files runs `kortix workspaces
   clone`. `lifecycle.start()` waits for the config only: the desired release
   (downloaded from the S3 project snapshot, else the API archive), then the
   last release this box proved (`current.json`), then the image default
-  (managed skills and the provisioned governance). Readiness has no
+  (managed skills and the provisioned governance). A release built from a
+  config volume version (descriptor `source_version`, `vc_…`) comes from disk
+  or its archive only, never from the snapshot or git: its `source_commit` is
+  a stand-in, not a commit. The box boots it with the Git proxy unreachable,
+  and the session notice names the version. Readiness has no
   repository gate. `/workspace` is read as config only when the box has no
   Kortix API, or an API from before config releases graduated answers
   `403 feature_disabled`. `sandbox.on_boot` reads `kortix.yaml` from the
@@ -1075,14 +1170,19 @@ API's) is ignored: the release manifest records `config_dir: null`.
   transcript restored. Nothing else restarts, and the answer carries
   `reload: null` either way. A turn in flight, or one admitted behind it
   (`PiRuntime.idle()`), defers the apply; it is asked again after the download,
-  right before the swap. A runtime that refuses the config keeps the previous
-  one, and the release is quarantined on the box.
+  right before the swap. One exception: under a session view, a release with
+  the same governance etag, the same start-only files and a file list that is
+  a subset of the running one (a narrowing) applies during the turn. The
+  release root moves, and `reconfigure` re-reads the skills when the turn
+  ends. Widening and every other change wait for idle. A runtime that refuses
+  the config keeps the previous one, and the release is quarantined on the box.
 - **Reporting.** Health carries the `config` block and `config_dir_sha`, and
   `harness.ready` requires `config.proven`. While a release
   owns the governance, a `/kortix/env` push of `KORTIX_COMPILED_AGENT_CONFIG`
   is dropped. The session notice (`/tmp/kortix/config-release.md`) is part of
   pi's system prompt while a release runs. It is rewritten only when its text
-  changes: the commit, the agent re-point, or the kortix.yaml issues.
+  changes: the commit or the config version, the agent re-point, or the
+  kortix.yaml issues.
 - **Discovery.** pi discovers nothing (`.pi/{extensions,skills,prompts}`,
   `.agents/skills`), in the release or in `/workspace`. On the image default a
   `./` pi package does not load.
@@ -1094,8 +1194,8 @@ Boot marks: `git-identity`, `proxy-up`, `llm-proxy-started`, `initial-turn-claim
 `config-release-published` (the release the API published and signed at
 session create, `KORTIX_CONFIG_RELEASE`: read from the store, no API call) or
 `config-release-fetched` (the descriptor route answered),
-`config-release-<disk|snapshot|archive|git>`,
-`config-release-proven`, `pi-ready`, `initial-prompt-delivered`,
+`config-release-<disk|snapshot|archive|git>` (a config volume release:
+`disk` or `archive` only), `config-release-proven`, `pi-ready`, `initial-prompt-delivered`,
 `initial-turn-accepted`, `runtime-ready`. The box clones no repository, so
 no boot mark names one. `/kortix/health` has no `repo_required`,
 `repo_ready` or `workspace_provider` field.
@@ -1188,6 +1288,35 @@ the hidden `kortix-turn`, which adds a prompt's `system` field for that turn (an
 `ultracode` line),
 the hidden `kortix-nested-calls` gate and `codemode`.
 
+### The harness (`pi/kortix-harness/`)
+
+Every session's agent runs on one harness, cloud-first. Only a
+space's watcher and a router keep their own prompts (`kortixHarness`).
+
+- **Prompt** (`kortix-harness/prompt.ts`): identity, `# Harness`,
+  `# Your computer` (the cloud sandbox, bash and monitor, the `kortix` CLI, agents and workflows,
+  the dev-environment note when /workspace is a volume), outward-facing actions and faithful
+  reporting, privacy, `# Skills` (one line per skill the agent may read, `name (dir/SKILL.md):
+  description`; read on demand, never inlined), `# Memory` (only the memory skills the agent has),
+  `# Context management` — then the agent's own kortix.yaml prompt. The session sections (ids,
+  temporary computer, who writes) and the turn's date and `system` text follow as before; the old
+  behavior sections (runtime capabilities, how you write, act before you ask) are not sent.
+- **Tools:** every tool the agent's grant allows, codemode beside them by default. `bash` keeps
+  pi's schema plus an optional plain-language `description`, which is the call's title in every
+  client, and a 120 s default timeout (`createHarnessBash`, sequential like pi's). `monitor` runs a
+  background command and posts its lines into the session as platform notices
+  (`kortix-harness/monitor.ts`, the API's `/task-notices` route). The platform is the `kortix` CLI
+  through bash: the API lists no `kortix_*` platform tool. My Kortix's memory of a person is
+  `kortix memory.me.agent.*` too.
+- **Effort and context:** `high` reasoning effort when the model offers it and neither the agent
+  nor the prompt picks a variant; threshold compaction.
+
+My Kortix is one agent on this harness like any other: its prompt is `MY_KORTIX_PROMPT`
+(apps/api), and its long guide is the managed skill `kortix-my-kortix`. In a session a person
+started, it hands work to the workspace agent made for it first (`PiRuntime.dispatches`): every
+turn reads the workspace's agents (`dispatchAgentsSection`, `front.ts`) and its `agent` tool says
+so. The sessions it starts do their own task and get neither.
+
 ### codemode
 
 pi-coding-agent's `createCodemodeExtension()` (`pi/codemode.ts`): one tool, `codemode`, whose
@@ -1214,7 +1343,10 @@ default: the other tools stay declared), `only` (requests declare codemode alone
   none, whatever the session's mode), `spawnSession` adds
   pi's tool (`childCodemodeTool`, reached by a relative path into pi's
   `dist/extensions/codemode/tool.js`) with the context pi's executor reads: `tools`,
-  `executeTool` and `sessionManager.getBranch()`. Each script call runs pi-agent-core's
+  `executeTool` and `sessionManager.getBranch()`. Since pi 1.10.0 pi lists the callable tools in a
+  `codemode` system-prompt section that only its extension writes, so with `only` (direct tools
+  hidden) the child's codemode description carries that section: every declaration, from
+  `codemodeSection` (`@earendil-works/pi-codemode/discovery`). Each script call runs pi-agent-core's
   `runToolCall` with the child's own `beforeToolCall` and `afterToolCall`: validation, the
   subagent's and the session's rules (`deny` blocks, `ask` asks), and the extension handlers,
   one call at a time — as the child's own direct calls run. The permission checks are identical,
@@ -1309,8 +1441,8 @@ own wire transcript served by `/session` (the root and its children),
 `/kortix/runtime/messages/:id`, and persisted in the root's dump so `task_id`
 resumes it after a restart. A call picks one of two sources. A named
 `subagent_type`: `general` (all workspace and Kortix tools), `explore`
-(`bash`/`read`/`glob`/`grep`), and every compiled agent with `mode: subagent`
-or `all`; a kortix.yaml set (`schema: 3`) has only the declared agents. The calling agent's
+(`bash`/`read`/`glob`/`grep`), and every enabled compiled agent but the caller, whatever
+its `mode`; a kortix.yaml set (`schema: 3`) has only the declared agents. The calling agent's
 `permission.task` rule (subject: `subagent_type`) removes a denied type from
 the list and refuses a call to it. Or an inline ephemeral agent `agent: {
 instructions, model?, tools?, description? }`, defined on the fly with no
@@ -1353,7 +1485,7 @@ Kortix an inline spec may also carry `connectors` and `secrets`: they ride as th
 create's `colleague_access`, and the API answers 409
 `COLLEAGUE_ACCESS_APPROVAL_REQUIRED` until a person allows that list
 (`apps/api/src/projects/lib/colleague-access.ts`). The tool then returns
-`<task_awaiting_approval>` with no task id, and its details carry
+`<task_awaiting_approval>` with the ask's Review link and no task id, and its details carry
 `awaitingApproval` and the `askId`. Any
 other spec prompt is a note beside the agent's own prompt in
 `initial_context`, which the child pastes into its first message. Every child, named ones included, gets the parent agent's
@@ -1368,13 +1500,17 @@ call started; compaction and context records do not count): a failed last
 assistant message is an error, an earlier turn's report is never returned,
 and an answer over 16,000 characters is cut with a `[truncated: …]` marker. `task_id` sends a follow-up through `POST …/sessions/:child/prompts`
 to a child of this session only. An aborted call, and a wait past the 30 min
-ceiling, stop the child. Guardrails: at most
-`KORTIX_PI_CLOUD_SUBAGENTS_MAX` (4) children wait at once per parent, and a
-session at depth `KORTIX_PI_CLOUD_SUBAGENTS_MAX_DEPTH` (2, from
-`kortix.subagent.depth`) starts no separate child. Both refuse the call with
-an error that names `session: "same"` as the way to run it here. A separate
-child runs its own pi with the `agent` tool, so it may delegate again up to
-that depth.
+ceiling, stop the child. There is no fixed count of children per parent: a
+launch is never refused for a count. A create or follow-up prompt that the
+API answers 408, 429, 502, 503 or 504 waits (`Retry-After`, else exponential
+backoff) and retries by itself until answered, the call aborts, or the wait
+ceiling passes. The one guardrail is depth: a session at
+`KORTIX_PI_CLOUD_SUBAGENTS_MAX_DEPTH` (2, from `kortix.subagent.depth`)
+starts no separate child and refuses with an error that names
+`session: "same"` as the way to run it here. A separate child runs its own pi
+with the `agent` tool, so it may delegate again up to that depth. Stopping
+the parent call stops its children, including a child created while the call
+was already aborting.
 
 **Background** (`run_in_background: true`, separate sessions only). The
 default is `true` for a separate call from a session at depth 0 (a session a
@@ -1391,9 +1527,8 @@ turn, source `system:subagent-finished`, holding a `session-report` element
 child's `<task_result>` or `<task_error>`. It wakes a stopped parent, so it
 survives this box restarting. A `task_id` follow-up to a background child
 returns at once too. A background call routed to `same` (asked for, or no
-control plane) waits, and the result says so. The live cap counts this box's
-slots plus the background children `GET …/sessions?parent=<this>` lists as
-provisioning or working.
+control plane) waits, and the result says so. A background launch does not
+read the child list unless it names a child to reuse.
 
 **Workflows.** The `workflow` tool (`pi/extensions/workflow.ts`) starts each
 `agent()` through the same spawn, with three more inputs: `stallMs` (a child
@@ -1552,6 +1687,17 @@ appends a `context_edit` that omits the failed attempt, as pi's own retry does.
 A child session has no loop to re-enter and keeps the out-of-loop retry
 (`transient-retry.ts`).
 
+A model call that answers resets the count: only failures in a row use up the
+retries, so a long turn whose connection drops now and then never runs out.
+
+A model call that sends nothing for `KORTIX_PI_MODEL_SILENCE_MS` (default 3 min,
+never above `KORTIX_PI_NO_PROGRESS_MS`) fails as a transient "timed out" error and is retried the same way
+(`model-stall.ts`). The gateway's keep-alives hold a silent upstream open, so pi
+is the only side that sees the stall. A call that writes more than 2,000 blank
+characters in a row into a tool call's arguments fails the same way: a stuck
+model sends those without end, so it is never silent. While a model call runs, the turn's
+no-progress watchdog stands down: it covers only the gaps between calls.
+
 A `/summarize` is a turn of its own, named by its compaction marker (the user
 message with the `compaction` part): when the compaction that
 `compact()` started begins, the runtime relays `turn_begin` with the marker id,
@@ -1604,8 +1750,7 @@ in the closed `harness` block ("Health and capabilities" above).
 
 ## Agents working together (`session.messaging`, `session.team_tasks`)
 
-Kortix's version of Claude Code's subagents, agent teams, cross-session
-messaging and dynamic workflows. The wire contract is
+Subagents, agent teams, cross-session messaging and dynamic workflows. The wire contract is
 `@kortix/api-contract/multi-agent`; the tools reach the API with the session's
 own token (`pi/extensions/control-plane.ts`), so every call acts as this
 session for its person. No tool waits on another session: each call is one
@@ -1618,6 +1763,10 @@ Every agent's system prompt carries a `## Session ids` section
 (`sessionIdsSection`, `pi/runtime.ts`): `session_id`, `project_id`,
 `parent_session_id` (the session that started it, `KORTIX_PARENT_SESSION_ID`)
 and `space_id`, plus the read command `kortix sessions log <session_id> -n 50`.
+When the box has `KORTIX_FRONTEND_URL`, it also carries the session's web link
+(`<origin>/workspaces/<project_id>/sessions/<session_id>`) and tells the agent
+to build every Kortix web link from that origin: without it the model guessed
+a host for the links it wrote in Slack.
 A subagent inside the session (`session: "same"`) names the session's main
 conversation as its parent. The ids never change during a session, so the
 section keeps the prompt cache valid.
@@ -1638,6 +1787,27 @@ box journals every 5 s during a turn.
 A person-set `parent_session_id` grants no read. `fork: true` (a full
 copy) stays opt-in: a copy is a large input, and it does not reuse the
 parent's prompt cache, because the `agent` tool text differs by depth.
+
+What a fork copies, at the moment of the call:
+
+- **The conversation.** The box flushes its session-log journal before the
+  create (`cloudSpawnSession` → `flushHistory`, at most
+  `FORK_HISTORY_FLUSH_MS` = 15 s), and the API copies the stored log
+  (`copySessionLog`). The copy ends with the step that called `agent`; that
+  call has no result in the fork. Without the flush the copy lagged up to 5 s
+  (the mid-turn journal): the fork lacked that step and made the same call
+  again, and a session whose first batch was not sent yet answered `409
+  Source history capture is incomplete`. Every fork gets `FORK_PROMPT`: the
+  system prompt of an inline fork, `initial_context` beside the prompt of a
+  named agent.
+- **`/workspace`.** A source with a `/workspace` volume (every Platinum
+  session but My Kortix) gives the fork a copy of it: apps/api commits the
+  source volume and forks it at that commit as `kws-<fork>`, in the source's
+  region (`workspace-volume.ts` `forkWorkspaceVolume`). A fork Platinum
+  refuses opens an empty volume. My Kortix has no volume: its fork gets the
+  conversation, and both sessions mount the same Drive folders.
+- **Not copied:** running processes, the box's memory, and anything outside
+  `/workspace`. The fork boots its own box.
 
 | Tool | Where | What |
 | --- | --- | --- |
@@ -1692,10 +1862,9 @@ bundled ones are listed; a saved workflow still runs by name from the API's proj
   within 60 s is dropped, a held message expires after 5 minutes, at most 100
   held, a `notify_when_idle` watch lapses after 12 hours.
 
-Kortix differs from Claude Code's design on purpose: separate children nest
-2 levels deep (not 3), a workflow runs 8 agents at once (not 16), every
-session and teammate is a cloud session on its own computer, and teams have
-no plan-approval step and no hooks.
+By design, separate children nest 2 levels deep, a workflow runs 8 agents at
+once, every session and teammate is a cloud session on its own computer, and
+teams have no plan-approval step and no hooks.
 
 ## Hosted tools
 
@@ -1707,9 +1876,9 @@ process.
 | Module | What |
 | --- | --- |
 | `services/tools/tool.ts` | The contract: a default export `{ description, parameters (JSON Schema), execute(args, context) }`, with `context` = `{ sessionId, agent, directory, env, signal }`. |
-| `services/tools/kortix/<name>.ts` | The Kortix tools, one self-contained module each: `web_search` (Tavily), `image_search` (Serper), `scrape_webpage` (Firecrawl), `show` (an entry whose `path` is an image file of at most 32 MiB gains `sha256`, hashed streamed and concurrently within 2 s; a read error or the deadline leaves it out), `image_gen` (any image model the project can use). Each follows the project tool contract and imports only `node:*`, so `kortix tools eject <name>` copies the file into a project unchanged (the CLI embeds the same bytes, `apps/cli/src/kortix-tools.generated.json`). The web tools read `KORTIX_API_URL` and `KORTIX_TOKEN` from `context.env` and call the API's billed router proxy (`/v1/router/{tavily,serper,firecrawl}`); a box with no control plane calls the upstream with the project's own key. `image_gen` takes 1–4 `prompts` and posts one request per prompt, all at once (`n: 1` each), to the LLM gateway (`KORTIX_LLM_BASE_URL` + `/images/{generations,edits}`, `KORTIX_TOKEN`); the platform picks the image model (`auto` or the one asked for) and resolves its credential. Each image is written under `<checkout>/output/images/<prompt slug>-<time>.{png,jpg,webp}` (the bytes decide the type; never overwriting). The output is `{ action, model, provider, images: [{ path, size, prompt, sha256 }], failed?: [{ prompt, error }] }` (`sha256`: hex digest of the saved bytes); when every prompt fails the call throws the first failure (`… [<code>]`). Code caps it at 10 images per turn and 50 per session, counted before the first await (a batch that would pass a cap is refused whole). The turn is `context.turnId` (pi: the turn's message id, `ToolContext.turnId` in `services/tools/tool.ts`), so direct, parallel, script, retried and subagent calls of one turn share the 10; a call that names no turn keys the turn cap on its abort signal; a reference image must be a real png/jpeg/webp inside the checkout. |
+| `services/tools/kortix/<name>.ts` | The Kortix tools, one self-contained module each: `web_search` (Tavily), `image_search` (Serper), `scrape_webpage` (Firecrawl), `show` (an entry whose `path` is an image file of at most 32 MiB gains `sha256`, hashed streamed and concurrently within 2 s; a read error or the deadline leaves it out), `image_gen` (any image model the project can use). Each follows the project tool contract and imports only `node:*`, so `kortix tools eject <name>` copies the file into a project unchanged (the CLI embeds the same bytes, `apps/cli/src/kortix-tools.generated.json`). The web tools read `KORTIX_API_URL` and `KORTIX_TOKEN` from `context.env` and call Kortix Toolbox (`web_search`, `image_search`, `scrape`) through the connector gateway (`POST /v1/connectors/call`, connector `kortix_toolbox`), so the workspace's rules, approvals, call log and credits apply; a box with no control plane calls the upstream with the project's own key. `/v1/router/{tavily,serper,firecrawl}` stays only for boxes on an older image and ejected copies. `image_gen` takes 1–4 `prompts` and posts one request per prompt, all at once (`n: 1` each), to the LLM gateway (`KORTIX_LLM_BASE_URL` + `/images/{generations,edits}`, `KORTIX_TOKEN`); the platform picks the image model (`auto` or the one asked for) and resolves its credential. Each image is written under `<checkout>/output/images/<prompt slug>-<time>.{png,jpg,webp}` (the bytes decide the type; never overwriting). The output is `{ action, model, provider, images: [{ path, size, prompt, sha256 }], failed?: [{ prompt, error }] }` (`sha256`: hex digest of the saved bytes); when every prompt fails the call throws the first failure (`… [<code>]`). Code caps it at 10 images per turn and 50 per session, counted before the first await (a batch that would pass a cap is refused whole). The turn is `context.turnId` (pi: the turn's message id, `ToolContext.turnId` in `services/tools/tool.ts`), so direct, parallel, script, retried and subagent calls of one turn share the 10; a call that names no turn keys the turn cap on its abort signal; a reference image must be a real png/jpeg/webp inside the checkout. |
 | `services/tools/host.ts` | `loadTools(root, compiled)`: the Kortix tools `CompiledAgentSet.kortix_tools` lists (all five when it is absent: no kortix.yaml `tools` key, or a config compiled before the key existed), then the project's (`project_tools`), imported from `root` (the working tree or the config release). A project tool replaces a Kortix tool of its name; a module that does not load is logged and skipped. `runTool` bounds the output (over 50 KB or 2000 lines: the whole text to a temp file, the head to the model). `sessionEnv` is `context.env`: the process env with the live agent env file over it. |
-| `services/tools/platform/<name>.ts` | The My Kortix platform tools, loaded only when `kortix_tools` names them (the platform's My Kortix config does). `kortix_agents`, `kortix_sessions`, `kortix_schedules`, `kortix_connectors`, `kortix_people`, `kortix_access`, `kortix_usage` run the in-box `kortix` CLI (`platform.ts`). `kortix_change_requests` `list` reads one page (`kortix cr ls --limit --cursor`; `limit` default 50, at most 100) and stops before its rows pass 36 KB of tool output, so `runTool` never cuts the JSON; `data.next_cursor` and `truncated` say more exist. `kortix_agents` `models` lists the models the session can run, plus `offered` (the enabled count `kortix models ls` reports), `not_runnable` (offered, provider not connected) and `default_runnable`. `kortix_schedules` keeps a long task alive: `follow_up` is a loop on this session (`kortix loop`), `wake_on` wakes this session on a merged change request, a webhook, a connector event or an App event (`kortix triggers add --on …`), `events` lists a connector's event types, `list` shows this session's follow-ups and wake-ons plus the project schedules, and `remove` routes `reminder.<hex>` to `kortix loops rm` and `trigger.<hex>` to `kortix triggers rm`. `kortix_memory` (`list`, `view`, `save`, `delete`) calls `/v1/workspaces/:id/memory/me/agent/mykortix[/pages/:name]` with `KORTIX_TOKEN`: one page per slug name in the session person's `/Users/<person>/Memory/mykortix`, refused in plain words when Files is off. `memory` was a Kortix tool until 2026-10-30; a project's ejected `tools/memory.ts` loads as a project tool. |
+| `services/tools/platform/<name>.ts` | The platform tools, loaded only when `kortix_tools` names them (no built-in agent does: My Kortix runs the CLI in bash). `kortix_agents`, `kortix_sessions`, `kortix_schedules`, `kortix_connectors`, `kortix_people`, `kortix_access`, `kortix_usage` run the in-box `kortix` CLI (`platform.ts`). `kortix_change_requests` `list` reads one page (`kortix cr ls --limit --cursor`; `limit` default 50, at most 100) and stops before its rows pass 36 KB of tool output, so `runTool` never cuts the JSON; `data.next_cursor` and `truncated` say more exist. `kortix_agents` `models` lists the models the session can run, plus `offered` (the enabled count `kortix models ls` reports), `not_runnable` (offered, provider not connected) and `default_runnable`. `kortix_schedules` keeps a long task alive: `follow_up` is a loop on this session (`kortix loop`), `wake_on` wakes this session on a merged change request, a webhook, a connector event or an App event (`kortix triggers add --on …`), `events` lists a connector's event types, `list` shows this session's follow-ups and wake-ons plus the project schedules, and `remove` routes `reminder.<hex>` to `kortix loops rm` and `trigger.<hex>` to `kortix triggers rm`. `kortix_connectors` `secret` runs `kortix secrets request <NAMES> --json` and makes its link the card's action, so the model never copies the ~600-character link. `kortix_memory` was one until 2026-12-09: My Kortix now runs `kortix memory.me.agent.get|pages.get|pages.set|pages.delete --agent mykortix` (`/v1/workspaces/:id/memory/me/agent/mykortix[/pages/:name]`). `memory` was a Kortix tool until 2026-10-30; a project's ejected `tools/memory.ts` loads as a project tool. |
 
 pi loads them at `start()` and registers each as an `AgentTool`
 (`pi/tools.ts` `createWorkspaceTools`); subagents get them too. A release that
@@ -1729,7 +1898,8 @@ outside `src/harness/`. It depends only on `src/lib/` and knows nothing about
 any harness. It reads the S3 project snapshot through
 `src/lib/project-snapshot/` into its own directory. It never reads
 `/workspace` (`obtainRelease`: disk, snapshot, archive, git; the archive
-first from the published release's signed store URL). The harness composes
+first from the published release's signed store URL; a config volume release:
+disk, archive). The harness composes
 it. No workspace provider exists: the daemon never clones the project
 repository.
 

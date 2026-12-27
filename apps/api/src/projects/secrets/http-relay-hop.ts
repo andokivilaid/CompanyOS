@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import * as relayContract from '@kortix/api-contract/secret-relay';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { config } from '../../config';
+import { masterKeysForReading } from '../../shared/master-key';
 import {
   type PresentedHandleRefusal,
   classifyPresentedHandles,
@@ -106,6 +106,8 @@ export interface RelaySessionGate {
   /** The agent token's secret-env grant, RAW — `authorizeSecretRelay`
    *  intersects it with the session allowlist itself. */
   agentGrantEnv: string[] | 'all';
+  /** The agent the token runs: My Kortix's `'all'` spends handles. */
+  agentName?: string | null;
 }
 
 /** The head-side context the framing passes down and the hop loop consumes. */
@@ -198,6 +200,7 @@ export async function prepareRelayRequest(
     accountId: gate.accountId,
     sessionId: gate.sessionId,
     agentGrantEnv: gate.agentGrantEnv,
+    agentName: gate.agentName,
     shape,
   });
 
@@ -333,7 +336,7 @@ async function frameRelayRequest(
     headers: Object.fromEntries(ctx.meta.headers),
     body: framing.bufferedBody,
   });
-  const refusals = classifyPresentedHandles(surface, ctx.authz.facts, config.API_KEY_SECRET);
+  const refusals = classifyPresentedHandles(surface, ctx.authz.facts, masterKeysForReading());
   if (refusals.length > 0) await auditRefusals(ctx.auditBase, refusals);
 
   return { ...framing, requestSubstituter, disposables, disposeAll, refusals };
@@ -351,7 +354,7 @@ function classifyRequestBodyPrefix(
 ) {
   if (prefix.byteLength === 0) return;
   const surface = requestSurfaceText({ url: '', headers: {}, body: prefix });
-  const found = classifyPresentedHandles(surface, facts, config.API_KEY_SECRET);
+  const found = classifyPresentedHandles(surface, facts, masterKeysForReading());
   if (found.length === 0) return;
   void auditRefusals(auditBase, found, 'request_body');
 }

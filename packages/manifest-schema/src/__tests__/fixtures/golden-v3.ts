@@ -37,17 +37,16 @@ extensions:
 agents:
   assistant:
     description: The project's main agent.
-    mode: primary
+    primary: true
     model: kortix/glm-5.3-flash
     prompt_file: agents/assistant.md
-    permission:
+    tool_permissions:
       bash:
         "*": allow
         "git push *": ask
       external_directory: deny
     tools: all
     skills: all
-    subagents: [researcher]
     commands: [weekly-report, summarize]
     extensions: [audit, web-access]
     codemode: on
@@ -56,9 +55,8 @@ agents:
     kortix_permissions: [project.session.start]
   researcher:
     description: Looks up an account's history.
-    mode: subagent
     prompt: You research accounts. Never edit files.
-    permission:
+    tool_permissions:
       edit: deny
     tools:
       exclude: [lookup_order]

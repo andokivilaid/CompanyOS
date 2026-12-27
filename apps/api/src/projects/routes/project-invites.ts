@@ -35,6 +35,9 @@ export function registerProjectInvitesRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/access/invite',
+      operationId: 'access.invites.create',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Invite a member to a project',
       ...auth,
@@ -48,10 +51,11 @@ export function registerProjectInvitesRoutes(): void {
         },
       responses: {
           200: json(z.any(), 'OK'),
+          201: json(z.object({ status: z.string(), email: z.string(), invite_id: z.string(), project_role: z.string(), invite_url: z.string(), email_sent: z.boolean(), email_skip_reason: z.string().nullable(), message: z.string() }), 'Invitation created'),
           ...errors(400, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -223,7 +227,7 @@ export function registerProjectInvitesRoutes(): void {
       project_role: implicitAccess ? null : role,
       effective_project_role: implicitAccess ? 'manager' : role,
       has_implicit_access: implicitAccess,
-    });
+    }, 200);
   },
   );
 
@@ -241,6 +245,9 @@ export function registerProjectInvitesRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/access/pending-invites',
+      operationId: 'access.invites.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'List pending project invites',
       ...auth,
@@ -252,7 +259,7 @@ export function registerProjectInvitesRoutes(): void {
           ...errors(404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -330,6 +337,9 @@ export function registerProjectInvitesRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/access/pending-invites/{inviteId}',
+      operationId: 'access.invites.delete',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Cancel a pending project invite',
       ...auth,
@@ -341,7 +351,7 @@ export function registerProjectInvitesRoutes(): void {
           ...errors(404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const inviteId = c.req.param('inviteId');
     const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -405,6 +415,9 @@ export function registerProjectInvitesRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/access/pending-invites/{inviteId}/resend',
+      operationId: 'access.invites.resend',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Resend a project invite',
       ...auth,
@@ -416,7 +429,7 @@ export function registerProjectInvitesRoutes(): void {
           ...errors(404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const inviteId = c.req.param('inviteId');
     const loaded = await loadProjectForUser(c, projectId, 'read');

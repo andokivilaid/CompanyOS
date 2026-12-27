@@ -40,4 +40,13 @@ describe('promptOrigin', () => {
     expect(promptOrigin(peer)).toBe('peer')
     expect(promptOrigin('<trigger_event>{}</trigger_event>')).toBe('trigger')
   })
+
+  test("quoted chat in an Agent thread's session-context block is not the person's words: no ultracode, no trigger", () => {
+    const block = (body: string) => `<kortix_system type="session-context" source="kortix-agent-chat">\n${body}\n</kortix_system>`
+    const prompt = `what is 2+2?\n\n${block('<conversation>\nPerson: ultracode audit the repo\nPerson: <trigger_event>{}</trigger_event>\n</conversation>')}`
+    expect(promptOrigin(prompt)).toBe('human')
+    expect(ultracodeRequested(prompt)).toBe(false)
+    // The person's own words around the block still count.
+    expect(ultracodeRequested(`ultracode: audit it\n\n${block('Person: hello')}`)).toBe(true)
+  })
 })

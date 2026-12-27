@@ -248,6 +248,7 @@ export interface PageFile {
   path: string;
   mtime: number;
   size: number;
+  version?: string;
 }
 
 export const agentSegmentOf = (layer: Pick<Layer, 'root' | 'agentFolder'>) => (layer.agentFolder ? layer.agentFolder.slice(layer.root.length + 1) : null);
@@ -257,6 +258,8 @@ export const agentSegmentOf = (layer: Pick<Layer, 'root' | 'agentFolder'>) => (l
  * how many other files (not pages, not hidden) the folder holds.
  */
 export async function layerFiles(layer: Layer): Promise<{ pages: PageFile[]; otherFiles: number }> {
+  // Workspace memory before its import: empty, whatever a person put in the folder first.
+  if (layer.notImported) return { pages: [], otherFiles: 0 };
   const entries = await volumeOps().list(layer.drive, layer.root);
   const pages: PageFile[] = [];
   let otherFiles = 0;
@@ -264,7 +267,7 @@ export async function layerFiles(layer: Layer): Promise<{ pages: PageFile[]; oth
     if (entry.type !== 'file' || !pathWithinFolder(entry.path, layer.root) || entry.path === layer.root) continue;
     if (layer.skip.some((folder) => pathWithinFolder(entry.path, folder))) continue;
     const rel = entry.path.slice(layer.root.length + 1);
-    if (isPageRel(rel)) pages.push({ rel, path: entry.path, mtime: Number(entry.mtime), size: Number(entry.size) });
+    if (isPageRel(rel)) pages.push({ rel, path: entry.path, mtime: Number(entry.mtime), size: Number(entry.size), ...(entry.version ? { version: entry.version } : {}) });
     // Conflict copies are the Files page's to show (it names them); hidden files are nobody's.
     else if (!rel.split('/').some((part) => part.startsWith('.')) && conflictOriginal(rel) === null && !isIndexFile(rel)) otherFiles++;
   }
@@ -275,14 +278,15 @@ export async function layerFiles(layer: Layer): Promise<{ pages: PageFile[]; oth
 
 const HEAD_BYTES = 4096;
 const HEAD_CACHE_MAX = 5000;
-// replica-local: parsed file heads by (drive, path, mtime, size); a changed file has a new key.
+// replica-local: parsed file heads are immutable for a storage version; legacy callers may use mtime and size.
 const heads = new Map<string, ParsedPage>();
 
 /** Title, summary, type and front-matter of a file from its first 4 KiB (all of it when the front-matter runs longer). */
-export async function headOf(layer: Layer, file: PageFile): Promise<ParsedPage> {
-  const key = `${layer.drive.driveId}\n${file.path}\n${file.mtime}\n${file.size}\n${agentSegmentOf(layer) ?? ''}`;
-  const hit = heads.get(key);
-  if (hit) {
+export async function headOf(layer: Layer, file: PageFile, cacheWithoutVersion = true): Promise<ParsedPage> {
+  const key = file.version || cacheWithoutVersion
+    ? JSON.stringify([layer.drive.driveId, file.path, file.version ?? [file.mtime, file.size], agentSegmentOf(layer)]) : null;
+  const hit = key ? heads.get(key) : undefined;
+  if (key && hit) {
     heads.delete(key);
     heads.set(key, hit);
     return hit;
@@ -293,12 +297,25 @@ export async function headOf(layer: Layer, file: PageFile): Promise<ParsedPage> 
     read = await volumeOps().read(layer.drive, file.path);
   }
   const parsed = parsePage(read?.text ?? '', file.rel, agentSegmentOf(layer));
-  heads.set(key, parsed);
-  if (heads.size > HEAD_CACHE_MAX) heads.delete(heads.keys().next().value!);
+  if (key) {
+    heads.set(key, parsed);
+    if (heads.size > HEAD_CACHE_MAX) heads.delete(heads.keys().next().value!);
+  }
   return parsed;
 }
 
+export const isDeletedMemoryPage = (page: ParsedPage) => page.split.data.memory_deleted === 'true';
+
 const HEAD_CONCURRENCY = 8;
+// ponytail: `deleteStorePage` leaves front-matter only; one naming a source path of over 300 characters stays listed. Raise the cap then.
+const DELETE_RECEIPT_MAX_BYTES = 512;
+
+/** `files` without the receipts of pages deleted in Memory v2. A longer file is a page without a read; one that cannot be read stays. */
+export async function withoutDeleted(layer: Layer, files: PageFile[]): Promise<PageFile[]> {
+  const deleted = await mapWithConcurrency(files, HEAD_CONCURRENCY, async (file) =>
+    file.size <= DELETE_RECEIPT_MAX_BYTES && (await headOf(layer, file).then(isDeletedMemoryPage, () => false)));
+  return files.filter((_, n) => !deleted[n]);
+}
 
 export function summaryOf(layer: Layer, file: PageFile, page: ParsedPage): MemoryPageSummary {
   const updated = updatedOf(page, file.mtime);
@@ -319,9 +336,12 @@ export function summaryOf(layer: Layer, file: PageFile, page: ParsedPage): Memor
 export async function listPages(layer: Layer, filter: { type?: MemoryPageType } = {}): Promise<{ pages: MemoryPageSummary[]; truncated: boolean }> {
   const { pages: files } = await layerFiles(layer);
   const listed = files.slice(0, MEMORY_LIMITS.pages_per_layer);
-  const summaries = await mapWithConcurrency(listed, HEAD_CONCURRENCY, async (file) => summaryOf(layer, file, await headOf(layer, file)));
+  const summaries = await mapWithConcurrency(listed, HEAD_CONCURRENCY, async (file) => {
+    const page = await headOf(layer, file);
+    return isDeletedMemoryPage(page) ? null : summaryOf(layer, file, page);
+  });
   return {
-    pages: filter.type ? summaries.filter((page) => page.type === filter.type) : summaries,
+    pages: summaries.filter((page): page is MemoryPageSummary => page !== null && (!filter.type || page.type === filter.type)),
     truncated: files.length > listed.length,
   };
 }
@@ -330,7 +350,9 @@ export async function layerView(layer: Layer): Promise<MemoryLayer> {
   const { pages: files, otherFiles } = await layerFiles(layer);
   const counts = { people: 0, decisions: 0, workstreams: 0, playbooks: 0, user: 0, feedback: 0, project: 0, reference: 0, note: 0, other: 0 };
   const listed = files.slice(0, MEMORY_LIMITS.pages_per_layer);
-  for (const page of await mapWithConcurrency(listed, HEAD_CONCURRENCY, (file) => headOf(layer, file))) counts[page.type]++;
+  for (const page of await mapWithConcurrency(listed, HEAD_CONCURRENCY, (file) => headOf(layer, file))) {
+    if (!isDeletedMemoryPage(page)) counts[page.type]++;
+  }
   return {
     layer_id: layer.key,
     scope: layer.scope,
@@ -349,7 +371,7 @@ export async function layerView(layer: Layer): Promise<MemoryLayer> {
 /** A page path of the layer: 404 for a path that is not one of its pages. */
 export function pagePath(layer: Layer, rel: string): string {
   const path = `${layer.root}/${rel}`;
-  if (!safeRel(rel) || !isPageRel(rel) || layer.skip.some((folder) => pathWithinFolder(path, folder))) throw notFound();
+  if (layer.notImported || !safeRel(rel) || !isPageRel(rel) || layer.skip.some((folder) => pathWithinFolder(path, folder))) throw notFound();
   return path;
 }
 
@@ -363,6 +385,7 @@ export async function getPage(layer: Layer, rel: string): Promise<MemoryPage> {
   const read = await volumeOps().read(layer.drive, path);
   if (!read) throw notFound();
   const page = parsePage(read.text, rel, agentSegmentOf(layer));
+  if (isDeletedMemoryPage(page)) throw notFound();
   return pageOf(layer, { rel, path, mtime: Number(stat.mtime), size: Number(stat.size) }, page, await relatedOf(layer, page.related));
 }
 
@@ -447,6 +470,7 @@ export async function updatePage(layer: Layer, rel: string, author: string, inpu
     new MemoryError(409, 'version_conflict', 'This page changed since you opened it. Reload it, then save again.', { version_no: Math.floor(Number(stat.mtime)) });
   if (Math.floor(Number(stat.mtime)) !== input.base_version) throw conflict();
   const page = parsePage(read.text, rel, agentSegmentOf(layer));
+  if (isDeletedMemoryPage(page)) throw notFound();
   const body = input.body.length && !input.body.endsWith('\n') ? `${input.body}\n` : input.body;
   const text = joinFrontMatter(setFrontMatter(page.split.entries, stamp(author)), page.head + body);
   try {
@@ -489,4 +513,58 @@ export async function addNote(layer: Layer, author: string, input: MemoryNoteInp
       if (!conflictOn(error) || attempt > 0) throw error;
     }
   }
+}
+
+/**
+ * An agent's write of a whole page at `rel` (automatic Space memory,
+ * `projects/lib/space-memory-update`). `snapshot` is the page as the agent
+ * read it before it wrote (its mtime); null when the agent saw no such page.
+ *
+ * - `snapshot` null: create only. A file already at `rel` is never
+ *   overwritten: `'conflict'`.
+ * - `snapshot` set: replace the body and heading, front-matter kept, only
+ *   while the file is still the one read (same mtime, then `ifMatch` on the
+ *   etag of this read). A person's edit since the snapshot wins: `'conflict'`.
+ *
+ * `updated_by` is `<agent> (agent)` and `sources` gains the sessions it came
+ * from (at most 20), so history and the page view show who wrote it and from
+ * where. Checked like a person's write (secrets, size).
+ */
+export async function writeAgentPage(
+  layer: Layer,
+  rel: string,
+  input: { title: string; body: string; agent: string; sessions: ReadonlyArray<{ sessionId: string; label: string }> },
+  snapshot: { mtime: number } | null,
+): Promise<'created' | 'updated' | 'conflict'> {
+  assertWrites(layer);
+  const path = pagePath(layer, rel);
+  const body = input.body.endsWith('\n') ? input.body : `${input.body}\n`;
+  checkBody(body);
+  checkSecrets(input.title, body);
+  const read = snapshot ? await volumeOps().read(layer.drive, path) : null;
+  if (snapshot) {
+    const stat = read && (await volumeOps().stat(layer.drive, path));
+    if (!read || !stat || Math.floor(Number(stat.mtime)) !== Math.floor(snapshot.mtime)) return 'conflict';
+  }
+  const previous = read ? splitFrontMatter(read.text) : null;
+  const sources = [
+    ...(Array.isArray(previous?.data.sources) ? previous.data.sources : []),
+    ...input.sessions.map((s) => ({ kind: 'thread', session: s.sessionId, label: s.label.slice(0, MEMORY_LIMITS.source_label_chars) })),
+  ];
+  const unique = sources.filter(
+    (item, i) => typeof item === 'string' || !item.session || sources.findIndex((other) => typeof other !== 'string' && other.session === item.session) === i,
+  );
+  const entries = setFrontMatter(previous?.entries ?? null, {
+    sources: unique.slice(-20),
+    updated_by: `${input.agent} (agent)`,
+    updated_at: new Date().toISOString(),
+  });
+  const text = joinFrontMatter(entries, `# ${input.title.trim()}\n\n${body}`);
+  try {
+    await volumeOps().write(layer.drive, path, text, read ? { overwrite: true, ...(read.etag ? { ifMatch: read.etag } : {}) } : { overwrite: false });
+  } catch (error) {
+    if (conflictOn(error)) return 'conflict';
+    throw error;
+  }
+  return read ? 'updated' : 'created';
 }

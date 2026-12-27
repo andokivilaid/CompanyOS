@@ -147,6 +147,42 @@ flow(
   },
 );
 
+// PROJ-50 — the onboarding chat before the signup trial. Kortix pays for its AI, so
+// a workspace that may not start the trial is refused before a model runs.
+flow(
+  'PROJ-50',
+  {
+    domain: 'projects',
+    routes: [
+      'POST /v1/workspaces/:workspaceId/onboarding/suggest',
+      'POST /v1/workspaces/:workspaceId/onboarding/draft',
+    ],
+  },
+  async (ctx) => {
+    const p = await ctx.fixtures.project();
+    const params = { projectId: p.id };
+    const calls = [
+      ['/v1/workspaces/:projectId/onboarding/suggest', { audience: 'company', website: 'example.com', work: 'Sales' }],
+      ['/v1/workspaces/:projectId/onboarding/draft', { job: 'Compare three CRMs' }],
+    ] as const;
+    await ctx.step('OWNER of a workspace without the signup trial → 403 onboarding_chat_unavailable, nothing generated', async () => {
+      for (const [path, body] of calls) {
+        const r = await ctx.client.as(ctx.P.OWNER).post(path, body, { params });
+        r.status(403).body().has('$.code', 'onboarding_chat_unavailable').has('$.jobs', undefined);
+      }
+    });
+    await ctx.step('a draft without a job → 400', async () => {
+      (await ctx.client.as(ctx.P.OWNER).post('/v1/workspaces/:projectId/onboarding/draft', { job: ' ' }, { params })).status(400);
+    });
+    await ctx.step('NONMEMBER → 403/404, ANON → 401', async () => {
+      for (const [path, body] of calls) {
+        (await ctx.client.as(ctx.P.NONMEMBER).post(path, body, { params })).status([403, 404]);
+        (await ctx.client.as(ctx.P.ANON).post(path, body, { params })).status(401);
+      }
+    });
+  },
+);
+
 // PROJ-12 — version-diff preview. Requires `from` + `into` query params (400
 // without). Same ref short-circuits to is_same_ref:true (200) with no git
 // round-trip; a real cross-ref diff may 400 if a ref can't be resolved.
@@ -194,6 +230,7 @@ flow(
     routes: [
       'POST /v1/workspaces/:projectId/oauth/:provider/start',
       'POST /v1/workspaces/:projectId/oauth/:provider/poll',
+      'POST /v1/workspaces/:projectId/oauth/:provider/complete',
       'GET /v1/workspaces/:projectId/oauth',
       'DELETE /v1/workspaces/:projectId/oauth/:provider',
     ],
@@ -239,6 +276,30 @@ flow(
           { params: { projectId: p.id, provider: 'openai' } },
         );
       r.status(200).body().has('$.status', 'expired');
+    });
+    // `complete` ends a redirect sign-in (Google AI Ultra) with the pasted address.
+    const complete = (who: typeof ctx.P.OWNER, body: Record<string, string>) =>
+      ctx.client.as(who).post('/v1/workspaces/:projectId/oauth/:provider/complete', body, {
+        params: { projectId: p.id, provider: 'openai' },
+      });
+    const flowId = '00000000-0000-4000-a000-000000000000';
+    const callbackUrl = 'http://127.0.0.1/?code=synthetic&state=synthetic';
+    await ctx.step('complete missing flow_id → 400', async () => {
+      const r = await complete(ctx.P.OWNER, { callback_url: callbackUrl });
+      r.status(400).body().has('$.error', 'flow_id is required');
+    });
+    await ctx.step('complete missing callback_url → 400', async () => {
+      const r = await complete(ctx.P.OWNER, { flow_id: flowId });
+      r.status(400).body().has('$.error', 'callback_url is required');
+    });
+    await ctx.step('complete for a device-flow provider → 400 (no redirect sign-in)', async () => {
+      const r = await complete(ctx.P.OWNER, { flow_id: flowId, callback_url: callbackUrl });
+      r.status(400).body().has('$.error', 'OAuth redirect sign-in is not available for "openai"');
+    });
+    await ctx.step('NONMEMBER complete → 404, ANON complete → 401', async () => {
+      const body = { flow_id: flowId, callback_url: callbackUrl };
+      (await complete(ctx.P.NONMEMBER, body)).status([403, 404]);
+      (await complete(ctx.P.ANON, body)).status(401);
     });
     await ctx.step('list configured OAuth → 200 items', async () => {
       const r = await ctx.client
@@ -617,6 +678,34 @@ flow(
         (await ctx.client.as(ctx.P.NONMEMBER).get(path, { params: { projectId: project.id, agentName: 'worker' } })).status(403).body().has('$.code', 'workspace_access_denied');
       },
     );
+    await ctx.step('a required workspace validator without a running sandbox returns 409 manifest_invalid and leaves the branch unchanged', async () => {
+      if (ctx.env.target !== 'local') throw new Error('This contract requires the local Git fixture');
+      const { execFileSync } = await import('node:child_process');
+      const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+      const { tmpdir } = await import('node:os');
+      const { join } = await import('node:path');
+      const repo = await withDb(ctx, async (db) => (await db.query<{ repo_url: string; default_branch: string }>(
+        'SELECT repo_url, default_branch FROM kortix.projects WHERE project_id = $1', [project.id],
+      )).rows[0]);
+      if (!repo || !repo.repo_url.startsWith('/')) throw new Error('missing local repository');
+      const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      const work = await mkdtemp(join(tmpdir(), 'workspace-validator-flow-'));
+      try {
+        git('clone', '-q', repo.repo_url, work);
+        const content = git('-C', work, 'show', 'HEAD:kortix.yaml');
+        await writeFile(join(work, 'kortix.yaml'), `config_validator: node scripts/policy.mjs\n${content}\n`);
+        git('-C', work, 'add', 'kortix.yaml');
+        git('-C', work, '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.test', 'commit', '-m', 'require validator');
+        git('-C', work, 'push', 'origin', `HEAD:${repo.default_branch}`);
+        const before = git('--git-dir', repo.repo_url, 'rev-parse', repo.default_branch);
+        const response = await ctx.client.as(ctx.P.OWNER).put('/v1/workspaces/:projectId/agents/:agentName/config',
+          { behavior: { description: 'refused candidate' } }, { params: { projectId: project.id, agentName: 'worker' } });
+        response.status(409).body().has('$.code', 'manifest_invalid');
+        if (!response.text().includes('no running project sandbox')) throw new Error(`validator diagnostic missing: ${response.text()}`);
+        if (git('--git-dir', repo.repo_url, 'rev-parse', repo.default_branch) !== before) throw new Error('refused config changed the branch');
+      } finally { await rm(work, { recursive: true, force: true }); }
+    });
+
   },
 );
 
@@ -973,6 +1062,17 @@ flow(
       const error = broken.json<{ issues: LegacyIssue[] }>().issues.find((i) => i.severity === 'error');
       if (error?.path !== 'default_agent' || error.line !== 2) throw new Error(`expected an error at default_agent, line 2: ${broken.text()}`);
     });
+    await ctx.step('a retired `provider: pipedream` connector → 200 valid:true with one connector-pipedream warning; the other connector stays', async () => {
+      type FixIssue = Issue & { fix?: string };
+      const r = await validate({
+        raw: 'connectors:\n  - slug: mail\n    provider: pipedream\n    app: gmail\n  - slug: docs\n    provider: mcp\n    url: https://mcp.example.test/mcp\n',
+      });
+      r.status(200).body().has('$.valid', true);
+      const issues = r.json<{ issues: FixIssue[] }>().issues;
+      if (issues.length !== 1 || issues[0]!.severity !== 'warning' || issues[0]!.fix !== 'connector-pipedream' || issues[0]!.path !== 'connectors[0]') {
+        throw new Error(`expected one connector-pipedream warning at connectors[0]: ${JSON.stringify(issues)}`);
+      }
+    });
     await ctx.step('NONMEMBER → 403/404', async () => {
       (await validate({ raw: 'agents: {}\n' }, ctx.P.NONMEMBER)).status([403, 404]);
     });
@@ -1065,10 +1165,9 @@ flow(
     });
     if (ctx.env.target !== 'local') {
       // The enabled set is deployment config (ALLOWED_SANDBOX_PROVIDERS with an
-      // API key): dev/staging/prod enable Platinum and the legacy Daytona
-      // fallback, a PR preview enables Platinum only. Read it from the project instead of assuming a
-      // provider, then prove a concrete pin works and a known-but-disabled
-      // provider is refused.
+      // API key): every deployment enables Platinum, the only provider. Read it
+      // from the project instead of assuming a provider, then prove a concrete
+      // pin works.
       let enabled: string[] = [];
       await ctx.step('read the enabled providers from the project → non-empty', async () => {
         const r = await ctx.client
@@ -1099,30 +1198,19 @@ flow(
           throw new Error(`unexpected sandbox-provider PATCH response: ${r.text()}`);
         }
       });
-      const disabled = ['platinum', 'daytona'].find((name) => !enabled.includes(name));
-      if (disabled) {
-        await ctx.step('pin to a known but disabled provider → 400', async () => {
-          const r = await ctx.client
-            .as(ctx.P.OWNER)
-            .patch(
-              '/v1/workspaces/:projectId/sandbox-provider',
-              { provider: disabled },
-              { params: { projectId: p.id } },
-            );
-          r.status(400);
-        });
-      }
     }
-    await ctx.step('pin to the discontinued e2b provider → 400', async () => {
-      const r = await ctx.client
-        .as(ctx.P.OWNER)
-        .patch(
-          '/v1/workspaces/:projectId/sandbox-provider',
-          { provider: 'e2b' },
-          { params: { projectId: p.id } },
-        );
-      r.status(400);
-    });
+    for (const removed of ['e2b', 'daytona']) {
+      await ctx.step(`pin to the removed ${removed} provider → 400`, async () => {
+        const r = await ctx.client
+          .as(ctx.P.OWNER)
+          .patch(
+            '/v1/workspaces/:projectId/sandbox-provider',
+            { provider: removed },
+            { params: { projectId: p.id } },
+          );
+        r.status(400);
+      });
+    }
     await ctx.step('clear the pin (null) → 200 (immediate, kind:project)', async () => {
       const r = await ctx.client
         .as(ctx.P.OWNER)
@@ -1156,10 +1244,9 @@ flow(
   },
 );
 
-// PROJ-44 — Daytona is deprecated: no customer may choose it. It runs on the
-// local profile (no managed Git, no sandbox): every refusal happens before a
-// repository or a sandbox is read. The local stack lists `daytona` among the
-// allowed providers, so the refusal is proven where Daytona is still configured.
+// PROJ-44 — Daytona is removed: no request may choose it, and a stored
+// `daytona` pin is ignored. It runs on the local profile (no managed Git, no
+// sandbox): every refusal happens before a repository or a sandbox is read.
 flow(
   'PROJ-44',
   {
@@ -1189,17 +1276,17 @@ flow(
         throw new Error(`daytona is offered: ${JSON.stringify(project.available_sandbox_providers)}`);
       }
     });
-    await ctx.step('pin to daytona → 400 with the deprecation message; the project stays unpinned', async () => {
+    await ctx.step('pin to daytona → 400 unknown or disabled provider; the project stays unpinned', async () => {
       const r = await owner.patch('/v1/workspaces/:projectId/sandbox-provider', { provider: 'daytona' }, params);
-      r.status(400).body().has('$.error', 'Daytona is deprecated. New sandboxes run on Platinum.');
+      r.status(400).body().has('$.error', 'Unknown or disabled sandbox provider: daytona');
       const project = await readProject();
       if (project.default_sandbox_provider !== null) {
         throw new Error(`a refused pin changed the project: ${project.default_sandbox_provider}`);
       }
     });
-    await ctx.step('a session that names daytona → 400 sandbox_provider_deprecated, and no session exists', async () => {
+    await ctx.step('a session that names daytona → 400 (the request schema offers platinum only), and no session exists', async () => {
       const r = await owner.post('/v1/workspaces/:projectId/sessions', { provider: 'daytona' }, params);
-      r.status(400).body().has('$.code', 'sandbox_provider_deprecated');
+      r.status(400);
       const list = await owner.get('/v1/workspaces/:projectId/sessions', params);
       list.status(200);
       const sessions = list.json<Array<{ session_id: string }>>();

@@ -110,3 +110,11 @@ describe('framing', () => {
     expect(nextConfig).not.toContain('X-Frame-Options');
   });
 });
+
+test('private media responses cannot execute as documents on the app origin', () => {
+  for (const kind of ['attachment', 'workspace']) {
+    const rule = slice(nextConfig, `source: '/api/session-${kind}-media/:path*'`, '],');
+    expect(rule).toContain("key: 'Content-Security-Policy'");
+    expect(rule).toContain(`value: "default-src 'none'; sandbox"`);
+  }
+});

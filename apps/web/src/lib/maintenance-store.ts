@@ -10,6 +10,7 @@ import {
   getMaintenanceConfig as sdkGetMaintenanceConfig,
   setMaintenanceConfig as sdkSetMaintenanceConfig,
 } from '@kortix/sdk';
+import { isStaleRolloutNotice } from '@kortix/shared/rollout-notice';
 import { createClient, type EdgeConfigClient } from '@vercel/edge-config';
 
 // ---------------------------------------------------------------------------
@@ -205,6 +206,15 @@ function normalOperation(): MaintenanceConfig {
   return { ...DEFAULT_CONFIG, updatedAt: new Date().toISOString() };
 }
 
+/**
+ * What readers see: a CI rollout notice past its lifetime reads as normal
+ * operation. `updatedAt` stays the stored one, so the served state is stable
+ * and the reconcile compares like with like.
+ */
+function served(config: MaintenanceConfig): MaintenanceConfig {
+  return isStaleRolloutNotice(config) ? { ...DEFAULT_CONFIG, updatedAt: config.updatedAt } : config;
+}
+
 /** Test-only. Clears the last-known Edge Config values. */
 export function __resetEdgeMaintenanceMemoryForTests(): void {
   lastKnownEdgeConfig.clear();
@@ -235,6 +245,11 @@ export function __resetMaintenanceCacheForTests(): void {
  * every RSC navigation). `inFlight` coalesces a cold-cache burst into one read.
  */
 export async function getMaintenanceConfig(): Promise<MaintenanceConfig> {
+  // Applied after every cache, so a cached rollout notice expires on time too.
+  return served(await readMaintenanceConfig());
+}
+
+async function readMaintenanceConfig(): Promise<MaintenanceConfig> {
   // The memory-store path does no I/O, so caching it would only add staleness.
   if (!process.env.EDGE_CONFIG) return { ...memoryStore };
 
@@ -339,7 +354,10 @@ export function reconcileMaintenanceEdgeConfig(): Promise<void> {
     try {
       const database = await readDatabaseMaintenanceConfig();
       const edge = await readEdgeConfig(key);
-      if (sameMaintenanceState(edge, database)) return;
+      // The API serves an expired rollout notice as normal operation; the raw
+      // Edge Config value still holds it. Compare what readers see, so expiry
+      // never turns into an Edge Config write.
+      if (sameMaintenanceState(edge && served(edge), database)) return;
       await writeEdgeConfig(key, database);
       lastKnownEdgeConfig.set(key, database);
       invalidateMaintenanceCache();

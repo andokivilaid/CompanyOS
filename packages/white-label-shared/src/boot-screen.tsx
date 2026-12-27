@@ -26,7 +26,7 @@ export function BootScreen({
       {failed ? (
         <div className="text-center">
           <p className="text-sm text-destructive">{reason || 'The session could not start.'}</p>
-          <Button variant="outline" size="sm" className="mt-4" onClick={onRetry}>
+          <Button variant="outline" className="mt-4" onClick={onRetry}>
             Try again
           </Button>
         </div>

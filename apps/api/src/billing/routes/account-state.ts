@@ -3,6 +3,8 @@ import type { Context } from 'hono';
 import type { AccountStateResponse, AppEnv } from '../../types';
 import { buildAccountState, buildMinimalAccountState, buildWorkspacelessAccountState } from '../services/account-state';
 import { claimedFreeGrantWorkspace } from '../services/free-grant';
+import { freeCreditClaimAccount } from '../services/free-credit-claims';
+import { signupTrialOffer } from '../services/subscriptions';
 import { hasDatabase } from '../../shared/db';
 import { config } from '../../config';
 import { resolveScopedAccountId } from '../../middleware/resolve-account';
@@ -79,13 +81,22 @@ export function gatingView(state: AccountStateResponse, readReason?: string) {
 async function viewFor(c: Context<AppEnv>, accountId: string, state: AccountStateResponse): Promise<Record<string, unknown>> {
   const { read, write, readReason } = await billingVerdicts(c, accountId);
   if (!read) return { ...gatingView(state, readReason), can_manage_billing: false };
+  const userId = c.get('userId');
   // Per caller: where THIS person's free credits are, read only for a
   // workspace that has none (the line the Plan tab and the modal show).
+  // `here`: the person's first workspace, which got no Free credits because
+  // the signup trial was on when it was created.
   if (state.credits.free_grant && !state.credits.free_grant.eligible) {
-    const claimed = await claimedFreeGrantWorkspace(c.get('userId')).catch(() => null);
-    state.credits.free_grant = { eligible: false, claimed_workspace_id: claimed };
+    const here = (await freeCreditClaimAccount(userId).catch(() => null)) === accountId;
+    const claimed = here ? null : await claimedFreeGrantWorkspace(userId).catch(() => null);
+    state.credits.free_grant = { eligible: false, claimed_workspace_id: claimed, ...(here ? { here: true } : {}) };
   }
-  return { ...state, can_manage_billing: write };
+  // Per caller: the signup trial this person may start here, for a client to
+  // offer instead of a paid plan. Starting it needs billing.write.
+  const signupTrial = write && !state.subscription.subscription_id && state.subscription.tier_key === 'free'
+    ? await signupTrialOffer(accountId, userId).catch(() => null)
+    : null;
+  return { ...state, can_manage_billing: write, signup_trial: signupTrial };
 }
 
 const AccountStateQuerySchema = z.object({
@@ -113,6 +124,9 @@ accountStateRouter.openapi(
   createRoute({
     method: 'get',
     path: '/',
+    operationId: 'billing.account_state.get',
+    'x-kortix-action': ACCOUNT_ACTIONS.BILLING_READ,
+    'x-kortix-exposure': 'agent',
     tags: ['billing'],
     summary: 'Authoritative account billing state',
     ...auth,
@@ -130,6 +144,9 @@ accountStateRouter.openapi(
   createRoute({
     method: 'get',
     path: '/minimal',
+    operationId: 'billing.account_state.minimal.get',
+    'x-kortix-action': ACCOUNT_ACTIONS.BILLING_READ,
+    'x-kortix-exposure': 'agent',
     tags: ['billing'],
     summary: 'Minimal authoritative account billing state',
     ...auth,

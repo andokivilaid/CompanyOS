@@ -5,11 +5,13 @@
  * real one, and if it were persisted as `metadata.name` it would freeze junk
  * into the sidebar. Session titles are now Kortix-owned (see
  * session-title-generate.ts), but historic rows may still carry this frozen
- * placeholder, so the serializer nulls it at read time. Shared predicate used by
+ * placeholder, so the serializer nulls it at read time. The same goes for a
+ * raw naming reply (`{"title":"Fern & K`), which an older generator saved when
+ * the reply was cut off: read as no name, the session is named again. Shared predicate used by
  * the serializer and the title generator.
  */
 export function isPlaceholderSessionTitle(title: string | null | undefined): boolean {
-  return typeof title === 'string' && /^new (?:session|agent)\b/i.test(title.trim());
+  return typeof title === 'string' && /^(?:new (?:session|agent)\b|\{\s*"title")/i.test(title.trim());
 }
 
 /**
@@ -18,7 +20,7 @@ export function isPlaceholderSessionTitle(title: string | null | undefined): boo
  * `[^[:alnum:]_]` is the POSIX spelling of JavaScript's `\b` word boundary.
  * Kept in lockstep by unit test.
  */
-export const PLACEHOLDER_TITLE_SQL_PATTERN = '^new (session|agent)([^[:alnum:]_]|$)';
+export const PLACEHOLDER_TITLE_SQL_PATTERN = '^(new (session|agent)([^[:alnum:]_]|$)|[{][[:space:]]*"title")';
 
 /**
  * The runtime's own title for a session's canonical ROOT conversation, read
@@ -55,11 +57,12 @@ export function runtimeRootTitleFromSnapshot(
 
 /**
  * `custom_name`, else the generated `name` (as the session lists read it); a
- * blank value is no title. `fallback` when neither is set.
+ * blank value or a placeholder `name` is no title. `fallback` when neither is set.
  */
 export function sessionTitleFromMetadata(metadata: unknown): string | null;
 export function sessionTitleFromMetadata(metadata: unknown, fallback: string): string;
 export function sessionTitleFromMetadata(metadata: unknown, fallback: string | null = null): string | null {
   const meta = (metadata && typeof metadata === 'object' ? metadata : {}) as Record<string, unknown>;
-  return [meta.custom_name, meta.name].find((v): v is string => typeof v === 'string' && !!v.trim()) ?? fallback;
+  const name = typeof meta.name === 'string' && isPlaceholderSessionTitle(meta.name) ? null : meta.name;
+  return [meta.custom_name, name].find((v): v is string => typeof v === 'string' && !!v.trim()) ?? fallback;
 }

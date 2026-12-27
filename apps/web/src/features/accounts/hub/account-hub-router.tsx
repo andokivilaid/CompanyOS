@@ -4,7 +4,7 @@
  * The account hub, as a router (Workspaces ux.md section 4).
  *
  * The hub used to be a full-screen modal over the page (`?accountId=`). Its
- * panes are sections of Workspace settings now (`/workspaces/<id>/admin/…`), so
+ * panes are sections of Workspace settings now (`/workspaces/<id>/settings/…`), so
  * this component draws nothing. It does two things:
  *
  * 1. registers the navigator `openAccountPanel` and `HubLink` use: a hub
@@ -26,6 +26,7 @@ import { contract, qk } from '@kortix/sdk/react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect } from 'react';
+import { settingsPageHrefForHubHref } from '@kortix/ui/workspace/admin/simple-settings';
 
 import {
   ACCOUNT_PANEL_PARAM,
@@ -110,11 +111,11 @@ export function AccountHubRouter() {
     setAccountHubNavigator((target: HubTarget) => {
       const projectId = pickFromCache(queryClient, target.accountId, routeProjectId);
       if (!projectId) return false;
-      router.push(workspaceSettingsHref(projectId, target));
+      router.push(settingsPageHrefForHubHref(pathname, projectId, workspaceSettingsHref(projectId, target)));
       return true;
     });
     return () => setAccountHubNavigator(null);
-  }, [queryClient, routeProjectId, router]);
+  }, [pathname, queryClient, routeProjectId, router]);
 
   // `?accountTab=` with no `accountId` (an old link) means the workspace on
   // screen.

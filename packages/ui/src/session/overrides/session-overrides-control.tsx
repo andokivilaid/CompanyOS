@@ -9,7 +9,7 @@ import { cn } from '../../lib/utils';
 import type { Icon } from '@phosphor-icons/react';
 import { GearSixIcon } from '@phosphor-icons/react';
 import { useTranslations } from '../../i18n';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useId, useState } from 'react';
 
 /**
  * One overridable axis of a session.
@@ -37,7 +37,7 @@ export interface SessionOverrideRow {
    * catalog can never hide the only way back to the default.
    */
   onReset?: () => void;
-  /** Names where the default comes from — "Reset to agent default" etc. */
+  /** Names where the default comes from — "Reset to Agent default" etc. */
   resetLabel?: string;
   /** Shown instead of the editor when the axis cannot be edited here. */
   readOnly?: boolean;
@@ -69,6 +69,8 @@ export interface SessionOverridesControlProps {
    * wait for Save; the pre-create sandbox choice applies with the next prompt.
    */
   hideSave?: boolean;
+  /** Id of the visible title; the popover names itself by it. */
+  titleId?: string;
 }
 
 /**
@@ -95,7 +97,10 @@ export function SessionOverridesControlContent({
   error,
   onSave,
   hideSave = false,
+  titleId: titleIdProp,
 }: SessionOverridesControlProps) {
+  const ownTitleId = useId();
+  const titleId = titleIdProp ?? ownTitleId;
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const t = useTranslations('threads');
   const tPooled = useTranslations('pooledSecrets');
@@ -110,10 +115,13 @@ export function SessionOverridesControlContent({
       // its first row slides off the top of the screen.
       className="flex h-[28rem] max-h-[var(--radix-popover-content-available-height,28rem)] flex-col overflow-hidden"
     >
+      <h2 id={titleId} className="border-border text-foreground shrink-0 border-b px-4 py-2.5 text-sm font-medium">
+        {t('chatReachTitle')}
+      </h2>
       <div className="border-border flex min-h-0 flex-1 flex-col sm:flex-row">
         <ul
           className="border-border flex shrink-0 gap-0.5 overflow-x-auto border-b p-1.5 sm:w-48 sm:flex-col sm:overflow-y-auto sm:border-r sm:border-b-0"
-          aria-label={t('sessionOverrides')}
+          aria-labelledby={titleId}
         >
           {rows.map((row) => {
             const RowIcon = row.icon;
@@ -125,7 +133,7 @@ export function SessionOverridesControlContent({
                   aria-current={active}
                   onClick={() => setFocusedId(row.id)}
                   className={cn(
-                    'focus-visible:ring-ring flex min-h-10 w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-2 text-left outline-none focus-visible:ring-2',
+                    'focus-visible:ring-ring flex min-h-10 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-2 text-left outline-none focus-visible:ring-2',
                     active ? 'bg-active' : 'hover:bg-hover',
                   )}
                 >
@@ -143,7 +151,7 @@ export function SessionOverridesControlContent({
                       {row.summary}
                     </span>
                     {row.overridden ? (
-                      <Badge variant="outline" size="xs" className="hidden shrink-0 sm:inline-flex">
+                      <Badge variant="outline" className="hidden shrink-0 sm:inline-flex">
                         {tI18nComplete.raw('text43bc0f5fc035')}
                       </Badge>
                     ) : null}
@@ -158,10 +166,10 @@ export function SessionOverridesControlContent({
           {focused ? (
             <>
               <h3 className="text-foreground text-sm font-medium text-balance">{focused.name}</h3>
-              <p className="text-muted-foreground mt-1 text-xs leading-relaxed text-pretty">
-                {focused.description}
-              </p>
-              <div className="mt-3">{focused.editor}</div>
+              {focused.description ? (
+                <p className="text-muted-foreground mt-0.5 max-w-prose text-xs text-pretty">{focused.description}</p>
+              ) : null}
+              <div className="mt-4">{focused.editor}</div>
               {focused.overridden && focused.onReset ? (
                 <ResetAxisButton
                   disabled={controlsDisabled}
@@ -185,7 +193,6 @@ export function SessionOverridesControlContent({
             type="button"
             disabled={controlsDisabled || saveDisabled}
             onClick={onSave}
-            size="sm"
           >
             {saving ? <Loading className="size-3.5 shrink-0" /> : null}
             {saving ? tPooled('saving') : tPooled('saveChanges')}
@@ -198,6 +205,7 @@ export function SessionOverridesControlContent({
 
 export function SessionOverridesControl({ onSave, ...contentProps }: SessionOverridesControlProps) {
   const t = useTranslations('threads');
+  const titleId = useId();
   const [open, setOpen] = useState(false);
   // Closing the panel is the visible result of a successful Save. A failed
   // save keeps it open — the error toast plus a still-open panel says
@@ -220,14 +228,13 @@ export function SessionOverridesControl({ onSave, ...contentProps }: SessionOver
           variant="ghost"
           size="icon"
           disabled={contentProps.saving}
-          aria-label={t('sessionOverrides')}
-          className="text-muted-foreground hover:text-foreground data-[state=open]:text-foreground hit-area-3"
+          aria-label={t('chatReachTitle')}
         >
           <GearSixIcon className="size-4 shrink-0" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        aria-label={t('sessionOverrides')}
+        aria-labelledby={titleId}
         onEscapeKeyDown={(event) => { if (contentProps.saving) event.preventDefault(); }}
         side="top"
         align="end"
@@ -239,10 +246,15 @@ export function SessionOverridesControl({ onSave, ...contentProps }: SessionOver
         // unguarded interaction there closes THIS panel under the user's cursor.
         onInteractOutside={(event) => {
           const target = event.target as HTMLElement | null;
-          if (contentProps.saving || target?.closest('[data-kortix-floating]')) event.preventDefault();
+          // A modal opened from inside (the ChatGPT accounts dialog) is outside
+          // the panel's DOM too: a click in it must not close the panel, which
+          // would unmount the modal with it.
+          if (contentProps.saving || target?.closest('[data-kortix-floating],[role="dialog"],[role="alertdialog"]')) {
+            event.preventDefault();
+          }
         }}
       >
-        <SessionOverridesControlContent {...contentProps} onSave={saveAndClose} />
+        <SessionOverridesControlContent {...contentProps} titleId={titleId} onSave={saveAndClose} />
       </PopoverContent>
     </Popover>
   );

@@ -66,7 +66,7 @@ export function AboutPage(): ReactNode {
             >
               <DitherField />
             </div>
-            <div className="bg-muted relative aspect-2/1 w-full overflow-hidden rounded-md border lg:aspect-21/9">
+            <div className="bg-muted relative aspect-2/1 w-full overflow-hidden rounded-lg border lg:aspect-21/9">
               <Image
                 src="/images/team.webp"
                 alt={hero.imageAlt}

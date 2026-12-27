@@ -11,7 +11,7 @@
     "start": "next start --port ${WHITELABEL_PORT:-3010}",
     "test": "node ../../../scripts/test-guard.mjs \"pnpm lint:sdk-boundary && bun test\"",
     "test:e2e": "pnpm lint:sdk-boundary && bun test tests/e2e",
-    "typecheck": "pnpm lint:sdk-boundary && tsgo --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsgo.tsbuildinfo"
+    "typecheck": "pnpm lint:sdk-boundary && tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc.tsbuildinfo"
   },
   "dependencies": {
     "@kortix/sdk": "workspace:*",
@@ -19,7 +19,7 @@
     "@kortix/white-label-shared": "workspace:*",
     "@phosphor-icons/react": "2.1.10",
     "@tanstack/react-query": "^5.75.2",
-    "next": "16.4.5",
+    "next": "16.5.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
@@ -28,9 +28,8 @@
     "@types/node": "^20",
     "@types/react": "^19.1.17",
     "@types/react-dom": "^19.1.0",
-    "@typescript/native-preview": "7.0.0-dev.20260707.2",
     "happy-dom": "^21.0.4",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "7.0.2"
   }
 }

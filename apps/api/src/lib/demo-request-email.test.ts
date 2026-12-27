@@ -76,10 +76,14 @@ describe('sendDemoRequestNotification', () => {
     expect(html).toContain('acme-corp.com (business)');
   });
 
-  test('labels a consumer-domain lead in the Domain row', async () => {
-    await sendDemoRequestNotification({ ...LEAD, email: 'ada@gmail.com' });
-    const html = JSON.parse(String(calls[0].init.body)).html as string;
-    expect(html).toContain('gmail.com (personal)');
+  test('labels consumer and regional-domain leads in the Domain row', async () => {
+    for (const domain of ['gmail.com', 'yahoo.es', 'mozmail.com']) {
+      await sendDemoRequestNotification({ ...LEAD, email: `ada@${domain}` });
+      const call = calls[calls.length - 1];
+      if (!call) throw new Error('Expected a Mailtrap call');
+      const html = JSON.parse(String(call.init.body)).html as string;
+      expect(html, domain).toContain(`${domain} (personal)`);
+    }
   });
 
   test('skips gracefully when the Mailtrap token is not configured', async () => {

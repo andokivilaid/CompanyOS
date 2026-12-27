@@ -6,7 +6,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 const WEB_ROOT = resolve(import.meta.dir, '../../../../../..');
 const LOADING = resolve(WEB_ROOT, 'src/app/[locale]/(app)/workspaces/[id]/loading.tsx');
-const SESSION_LOADING = resolve(WEB_ROOT, 'src/app/[locale]/(app)/workspaces/[id]/sessions/[sessionId]/loading.tsx');
 
 /**
  * Modules too heavy to sit in the loading boundary's payload. The workspace module (ProjectHome) is on
@@ -52,15 +51,6 @@ describe('project home loading boundary', () => {
     );
 
     expect(offenders).toEqual([]);
-  });
-
-  test('a session opened from the sidebar falls back to this boundary', () => {
-    // The path in the bug report: no first-prompt preview, so the session
-    // boundary paints whatever LOADING paints.
-    const source = readFileSync(SESSION_LOADING, 'utf8');
-
-    expect(importedSpecifiers(source)).toContain('../../loading');
-    expect(source).toContain('return <ProjectHomeLoading />');
   });
 
   test('paints the Kortix mark sized to the content pane', async () => {

@@ -47,9 +47,9 @@ const FORBIDDEN = [
 // Scoped to the (file, id) pair on purpose: any OTHER theme id in these files
 // is still a hit, so an exemption cannot quietly widen into a blind spot.
 const EXEMPT: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  // The glyph registry lists `horizon` as a search keyword for the
+  // The glyph search index lists `horizon` as a search keyword for the
   // RoadHorizon / SunHorizon icons, not as a Shiki theme.
-  [join(PKG_ROOT, 'src/primitives/glyph-registry.tsx'), new Set(['horizon'])],
+  [join(PKG_ROOT, 'src/primitives/glyph-search.ts'), new Set(['horizon'])],
   // A gradient wallpaper pattern (GRADIENT_PATTERNS), stored in a user's saved
   // wallpaper setting, not a Shiki theme.
   [join(PKG_ROOT, 'src/theme/wallpaper-gradients.ts'), new Set(['horizon'])],

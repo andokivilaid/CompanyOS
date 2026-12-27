@@ -953,7 +953,23 @@
     "every15Min": "Alle 15 Min",
     "everyHour": "Jede Stunde",
     "dailyAt9Am": "Täglich um 9 Uhr",
-    "weekdays9Am": "Wochentags 9 Uhr"
+    "weekdays9Am": "Wochentags 9 Uhr",
+    "pausedNotice": {
+      "title": "Trigger sind pausiert",
+      "bodyReminder": "Diese Erinnerung ist gespeichert, läuft aber erst, wenn die Trigger in diesem Workspace fortgesetzt werden.",
+      "bodyTrigger": "Dieser Trigger ist gespeichert, läuft aber erst, wenn die Trigger in diesem Workspace fortgesetzt werden.",
+      "bodyMany": "Diese Zeitpläne sind gespeichert, laufen aber erst, wenn die Trigger in diesem Workspace fortgesetzt werden.",
+      "resume": "Alle Trigger fortsetzen",
+      "runThisOne": "Nur diesen ausführen",
+      "runThese": "Nur diese ausführen",
+      "askOwner": "Ein Inhaber oder Admin kann sie fortsetzen.",
+      "askManager": "Alle, die diesen Workspace verwalten, können sie fortsetzen.",
+      "runningWhilePaused": "Läuft, während Trigger pausiert sind",
+      "confirmTitle": "Alle Trigger fortsetzen?",
+      "confirmDescription": "Einzeln pausierte Trigger bleiben pausiert. Ein während der Pause verpasster Zeitplan läuft einmal.",
+      "resumeFailed": "Trigger konnten nicht fortgesetzt werden. Versuche es erneut.",
+      "exemptFailed": "Konnte diesen nicht freigeben. Versuche es erneut."
+    }
   },
   "files": {
     "title": "Dateien",
@@ -1146,6 +1162,7 @@
   "account": {
     "title": "Konto",
     "preferences": "Einstellungen",
+    "personalPreferences": "Persönliche Einstellungen",
     "sounds": "Töne",
     "richAnswers": "Erweiterte Antworten",
     "workspace": "Workspace",
@@ -1200,13 +1217,21 @@
     "archivedView": "Archiviert",
     "archivedEmpty": "Sitzungen, die du archivierst, erscheinen hier.",
     "stoppedBy": "Gestoppt von {{name}}",
-    "stopNotAllowed": "Nur das Mitglied, das diesen Lauf gestartet hat, der Inhaber der Sitzung oder ein Manager des Workspace kann ihn stoppen."
+    "stopNotAllowed": "Nur das Mitglied, das diesen Lauf gestartet hat, der Inhaber der Sitzung oder ein Manager des Workspace kann ihn stoppen.",
+    "turnSources_one": "{{count}} Quelle",
+    "turnSources_other": "{{count}} Quellen"
   },
   "genui": {
     "call": "Anrufen",
     "chartTapHint": "Tippen, um einen Wert zu lesen",
     "checklistReady": "{{done}}/{{total}} erledigt",
     "closeMap": "Karte schließen",
+    "connectAdd": "Hinzufügen",
+    "connect": "Verbinden",
+    "connected": "Verbunden",
+    "connectFix": "Beheben",
+    "connectNeedsFix": "Mit diesem Konnektor stimmt etwas nicht.",
+    "connectSetUp": "Einrichten",
     "directions": "Route",
     "imageCount_one": "{{count}} Bild",
     "imageCount_other": "{{count}} Bilder",
@@ -1219,6 +1244,8 @@
     "pieOfTotal": "{{value}} von {{total}}",
     "showAllPlaces": "Alle Orte zeigen",
     "showData": "Daten anzeigen",
+    "showAll": "Alle {{count}} anzeigen",
+    "showLess": "Weniger anzeigen",
     "showOnMap": "Auf der Karte zeigen",
     "unavailable": "Dieser Inhalt konnte nicht angezeigt werden.",
     "website": "Website"
@@ -1260,6 +1287,7 @@
     "backToWorkspaces": "Zurück zu den Workspaces"
   },
   "approvals": {
+    "changeRequestAsk": "Diese Änderung genehmigen?",
     "waitingManagers": "Eine Person, die diesen Workspace verwaltet, kann den Aufruf genehmigen oder ablehnen.",
     "waitingTitle": "Wartet auf Genehmigung",
     "waitingWho": "Die Person, die diese Sitzung gestartet hat, oder eine Person, die diesen Workspace verwaltet, kann den Aufruf genehmigen oder ablehnen."
@@ -1324,18 +1352,21 @@
     "actionsNamed": "Workspace-Aktionen, {{workspace}}",
     "archive": "Workspace archivieren",
     "archiveConfirm": "„{{workspace}}“ archivieren?",
+    "archiveAction": "Archivieren",
     "archiveFailed": "Archivieren nicht möglich. Prüfe deine Verbindung und versuche es erneut.",
     "archiving": "Wird archiviert…",
     "archived": "Workspace archiviert",
     "delete": "Workspace löschen",
     "deleteBody": "Entfernt „{{workspace}}“ und alles darin, für alle Mitglieder. Das kann nicht rückgängig gemacht werden. Gib zur Bestätigung den Namen des Workspace ein.",
     "deleteTypeName": "Gib zur Bestätigung den Namen des Workspace ein",
-    "deleteConfirmTitle": "Diesen Workspace löschen?",
-    "deleteConfirmBody": "Entfernt „{{workspace}}“ für alle Mitglieder. Das kann nicht rückgängig gemacht werden.",
+    "deleteConfirmTitle": "„{{workspace}}“ löschen?",
+    "deleteConfirmBody": "Das kann nicht rückgängig gemacht werden.",
     "deleteFailed": "Der Workspace konnte nicht gelöscht werden",
     "name": "Name des Workspace",
     "billing": "Abrechnung",
     "billingAndMembers": "Abrechnung und Mitglieder",
+    "access": "Workspace-Zugriff",
+    "management": "Verwaltung",
     "onWeb": "Auf kortix.com",
     "members": "Mitglieder",
     "git": "Git",
@@ -1355,6 +1386,16 @@
       "serverTitle": "Dein Workspace konnte nicht geöffnet werden",
       "serverBody": "Versuche es erneut, oder öffne einen anderen Workspace.",
       "signInAgain": "Erneut anmelden"
+    },
+    "restoreFailed": "Arbeitsbereich konnte nicht wiederhergestellt werden",
+    "setUpFailed": "Arbeitsbereich konnte nicht eingerichtet werden",
+    "heardFrom": {
+      "title": "Wie haben Sie von Kortix erfahren?",
+      "google_search": "Google-Suche",
+      "ai_assistant": "KI-Assistent",
+      "friend_or_colleague": "Freunde oder Kollegen",
+      "other": "Woanders",
+      "skip": "Überspringen"
     }
   },
   "artifacts": {
@@ -1368,7 +1409,8 @@
     },
     "type": {
       "doc": "Dokument",
-      "html": "HTML"
+      "html": "HTML",
+      "file": "Datei"
     },
     "loadError": "Artefakte konnten nicht geladen werden.",
     "retry": "Erneut versuchen",
@@ -1382,7 +1424,7 @@
     "notFoundTitle": "Dieses Artefakt ist nicht verfügbar",
     "notFoundHint": "Es wurde gelöscht, oder der Inhaber teilt es nicht mehr.",
     "remove": "Nicht mehr teilen",
-    "removeTitle": "Dieses Artefakt nicht mehr teilen?",
+    "removeTitle": "„{{name}}“ nicht mehr teilen?",
     "removeHint": "Es verschwindet aus den Artefakten, und seine Links funktionieren nicht mehr. Die Dateien bleiben in Dateien erhalten.",
     "removed": "Wird nicht mehr geteilt",
     "shareLink": "Link teilen",
@@ -1397,6 +1439,273 @@
     "saving": "Wird gespeichert…",
     "openError": "Dieses Artefakt kann nicht geöffnet werden",
     "more": "Artefakt-Aktionen",
-    "unavailable": "Artefakte sind in diesem Workspace nicht verfügbar"
+    "unavailable": "Artefakte sind in diesem Workspace nicht verfügbar",
+    "moveToFolder": "In Ordner verschieben",
+    "folderRoot": "Kein Ordner",
+    "movedToFolder": "Verschoben nach {{name}}",
+    "moveFailed": "Artefakt konnte nicht verschoben werden",
+    "emptyFolder": "Keine Artefakte in diesem Ordner",
+    "emptyUnfiled": "Keine Artefakte ohne Ordner",
+    "askAgent": "KI fragen",
+    "askAgentRemove": "{{title}} entfernen",
+    "askAgentLoadError": "„{{title}}“ konnte nicht angehängt werden. Tippe darauf, um es erneut zu versuchen, oder entferne es.",
+    "askAgentLoading": "„{{title}}“ wird noch angehängt. Sende gleich noch einmal.",
+    "download": "Herunterladen",
+    "fileNoPreview": "Laden Sie die Datei herunter, um sie auf diesem Gerät zu öffnen."
+  },
+  "library": {
+    "title": "Bibliothek",
+    "search": "Bibliothek durchsuchen",
+    "kindSection": "Art",
+    "showSection": "Anzeigen",
+    "kind": {
+      "all": "Alle",
+      "doc": "Dokumente",
+      "slides": "Folien",
+      "sheet": "Tabellen",
+      "page": "Seiten",
+      "canvas": "Leinwände",
+      "app": "Apps"
+    },
+    "empty": "Deine Bibliothek ist noch leer",
+    "emptyFiltered": "Keine Treffer",
+    "loadError": "Bibliothek konnte nicht geladen werden.",
+    "openAppError": "App konnte nicht geöffnet werden",
+    "clearFilter": "Zeigt wieder alles"
+  },
+  "review": {
+    "risk": {
+      "level": {
+        "none": "Kein Risiko",
+        "low": "Geringes Risiko",
+        "medium": "Mittleres Risiko",
+        "high": "Hohes Risiko"
+      },
+      "reason": {
+        "governed_manifest": "Ändert, was ein Agent selbst tun oder starten darf",
+        "grant_change": "Ändert, was ein Agent tun darf",
+        "secret_found": "Enthält ein Passwort oder einen Schlüssel",
+        "scan_incomplete": "Kortix konnte die Sicherheitsprüfung nicht abschließen",
+        "steers_agent": "Ändert die Anweisungen eines Agenten",
+        "runs_code": "Ändert Code, der ausgeführt wird",
+        "config": "Ändert die Konfiguration",
+        "special_file": "Fügt einen Link oder eine ausführbare Datei hinzu",
+        "deletes_files_one": "Löscht {{count}} Datei",
+        "deletes_files_other": "Löscht {{count}} Dateien",
+        "large_one": "Große Änderung: {{count}} Datei",
+        "large_other": "Große Änderung: {{count}} Dateien",
+        "unknown_type": "Enthält einen Dateityp, den Kortix nicht bewertet"
+      },
+      "blocked": {
+        "conflict_one": "Bearbeitet dieselbe Datei wie eine neuere Änderung",
+        "conflict_other": "Bearbeitet dieselben {{count}} Dateien wie eine neuere Änderung",
+        "nothing_to_merge": "Bereits im Workspace",
+        "conflictNoCount": "Bearbeitet dieselben Dateien wie eine neuere Änderung"
+      }
+    },
+    "undo": "Rückgängig",
+    "reopenFailed": "Kortix konnte diese Änderung nicht wieder öffnen. Sie bleibt verworfen.",
+    "actionFailed": "Die Aktion wurde nicht abgeschlossen. Nichts wurde geändert.",
+    "mergeError": {
+      "conflict_one": "Diese und eine neuere Änderung bearbeiten dieselbe Datei. Nichts wurde zusammengeführt.",
+      "conflict_other": "Diese und eine neuere Änderung bearbeiten dieselben {{count}} Dateien. Nichts wurde zusammengeführt.",
+      "conflictNoCount": "Diese und eine neuere Änderung bearbeiten dieselben Dateien. Nichts wurde zusammengeführt.",
+      "headMoved": "Der Workspace hat sich während des Zusammenführens geändert. Nichts wurde zusammengeführt. Versuche es erneut.",
+      "alreadyMerged": "Diese Änderung ist bereits zusammengeführt. Nichts wurde geändert.",
+      "alreadyDismissed": "Diese Änderung wurde verworfen. Nichts wurde zusammengeführt.",
+      "notOpen": "Diese Änderung ist nicht mehr offen. Nichts wurde zusammengeführt.",
+      "nothingToMerge": "Diese Änderung ist bereits im Workspace. Nichts wurde geändert.",
+      "headGone": "Die Kopie dieser Änderung beim Agenten existiert nicht mehr. Nichts wurde zusammengeführt.",
+      "secret": "Diese Änderung enthält ein Passwort oder einen Schlüssel. Nichts wurde zusammengeführt.",
+      "manifestInvalid": "Diese Änderung macht kortix.yaml ungültig. Nichts wurde zusammengeführt.",
+      "governanceUnverified": "Kortix konnte nicht prüfen, was diese Änderung Agenten erlaubt. Nichts wurde zusammengeführt.",
+      "selfMerge": "Ein Agent kann seine eigene Änderung nicht zusammenführen. Nichts wurde zusammengeführt.",
+      "repoDisconnected": "Das Repository des Workspace ist getrennt. Nichts wurde zusammengeführt.",
+      "pushRejected": "Der Repository-Host hat die Änderung abgelehnt. Nichts wurde zusammengeführt.",
+      "gitUnavailable": "Kortix konnte das Repository nicht erreichen. Nichts wurde zusammengeführt. Versuche es erneut.",
+      "failed": "Das Zusammenführen ist fehlgeschlagen. Nichts wurde zusammengeführt.",
+      "riskNotLow": "Diese Änderung hat kein geringes Risiko mehr. Nichts wurde zusammengeführt.",
+      "forbidden": "Du darfst hier nicht zusammenführen. Nichts wurde zusammengeführt.",
+      "unknown": "Das Zusammenführen wurde nicht abgeschlossen. Aktualisiere, um zu sehen, ob es geklappt hat."
+    },
+    "dismissed": "Änderungsanfrage #{{number}} verworfen",
+    "dismissedNoNumber": "Änderungsanfrage verworfen",
+    "outputs": {
+      "whatChanged": "Was sich geändert hat",
+      "checked": "Was geprüft wurde",
+      "openPreview": "Vorschau öffnen",
+      "moreFiles_one": "{{count}} weitere Datei",
+      "moreFiles_other": "{{count}} weitere Dateien",
+      "previewFile": "Vorschau von {{name}}",
+      "position": "{{index}} von {{total}}",
+      "previous": "Vorherige Datei",
+      "next": "Nächste Datei",
+      "share": "Teilen",
+      "download": "Herunterladen",
+      "saved": "Gespeichert in {{folder}}",
+      "saveFailed": "Die Datei wurde nicht gespeichert. Versuche es erneut.",
+      "noPreview": "Keine Vorschau für diesen Dateityp",
+      "tooLarge": "Diese Datei ist zu groß für eine Vorschau",
+      "loadFailed": "Die Datei wurde nicht geladen",
+      "notFound": "Diese Datei ist nicht in der Änderung",
+      "tryAgain": "Erneut versuchen",
+      "emptyCsv": "Diese Datei hat keine Zeilen",
+      "csvTruncated_one": "Die erste {{count}} Zeile wird angezeigt",
+      "csvTruncated_other": "Die ersten {{count}} Zeilen werden angezeigt"
+    },
+    "v2": {
+      "composer": {
+        "label": "Dem Agenten antworten",
+        "placeholder": "Was soll der Agent als Nächstes tun?",
+        "ask": "Fragen",
+        "changes": "Änderungen anfordern",
+        "sent": "An die Sitzung gesendet",
+        "openSession": "Sitzung öffnen",
+        "noSession": "Diese Änderung hat keine Sitzung, an die geantwortet werden kann.",
+        "notOpen": "Diese Änderung ist nicht mehr offen.",
+        "failed": "Die Antwort konnte nicht gesendet werden. Versuche es erneut."
+      },
+      "choices": {
+        "title": "Auswählen",
+        "recommended": "Empfohlen",
+        "cannotMerge": "Du kannst diese Änderung nicht zusammenführen.",
+        "sentFallback": "Deine Auswahl wurde an den Agenten gesendet."
+      },
+      "risk": {
+        "title": "Risikostufe",
+        "setBy": "Festgelegt von {{name}}",
+        "setByPerson": "Von einer Person festgelegt"
+      },
+      "riskRefused": {
+        "notRated": "Kortix hat diese Änderung noch nicht bewertet. Versuche es gleich erneut.",
+        "highReason": "Diese Änderung betrifft Geheimnisse, Berechtigungen oder Konfiguration. Ihr Risiko kann nicht gesenkt werden.",
+        "notContent": "Nur bei einer Änderung an Dokumenten, Tabellen oder Bildern kann das Risiko gesenkt werden.",
+        "headMoved": "Der Agent hat diese Änderung aktualisiert. Öffne sie erneut.",
+        "generic": "Die Risikostufe konnte nicht geändert werden."
+      },
+      "dismiss": {
+        "title": "Warum brauchte das dich nicht?",
+        "reason": {
+          "agent_could_merge": "Der Agent hätte es zusammenführen können",
+          "not_my_area": "Nicht mein Bereich",
+          "duplicate": "Duplikat",
+          "not_wanted": "Nicht gewünscht"
+        },
+        "note": "Notiz hinzufügen (optional)",
+        "confirm": "Verwerfen"
+      },
+      "mergeConfirm": {
+        "title": "#{{number}} zusammenführen?",
+        "titleNoNumber": "Diese Änderung zusammenführen?",
+        "high": "Sie ist als hohes Risiko eingestuft: {{reason}}.",
+        "highNoReason": "Sie ist als hohes Risiko eingestuft.",
+        "merge": "Zusammenführen",
+        "cancel": "Abbrechen",
+        "notRated": "Sie ist noch nicht bewertet, ihr Risiko ist also unbekannt."
+      },
+      "undoMerge": {
+        "action": "Zusammenführen rückgängig machen",
+        "confirmTitle": "Zusammenführen von #{{number}} rückgängig machen?",
+        "confirmTitleNoNumber": "Dieses Zusammenführen rückgängig machen?",
+        "confirmDescription": "Rückgängig stellt die Dateien wieder her. Einen Trigger, der schon gelaufen ist, nimmt es nicht zurück.",
+        "undone": "Zusammenführen von #{{number}} rückgängig gemacht",
+        "undoneNoNumber": "Zusammenführen rückgängig gemacht",
+        "alsoReverted": "Auch rückgängig gemacht: {{numbers}}",
+        "failed": "Das Zusammenführen wurde nicht rückgängig gemacht."
+      },
+      "askedAnchor": {
+        "page": "Seite {{n}}",
+        "slide": "Folie {{n}}",
+        "line": "Zeile {{n}}"
+      }
+    }
+  },
+  "versions": {
+    "title": "Versionen",
+    "heldTitle": "Wartet auf eine Person",
+    "heldAutomerge": "Der Agent darf Konfigurationsänderungen nicht selbst übernehmen.",
+    "historyTitle": "Alle Versionen",
+    "current": "Aktuell",
+    "noMessage": "Keine Nachricht",
+    "showMore": "Mehr anzeigen",
+    "gitOnly": "Dieser Workspace speichert seine Konfiguration in Git. Seine Historie sind die Commits des Repositorys.",
+    "loadFailed": "Versionen konnten nicht geladen werden",
+    "detailFailed": "Diese Version konnte nicht geladen werden",
+    "filesChanged": "Geänderte Dateien",
+    "status": {
+      "added": "Hinzugefügt",
+      "removed": "Entfernt",
+      "changed": "Geändert"
+    },
+    "restoreVersion": "Version wiederherstellen",
+    "revertVersion": "Version rückgängig machen",
+    "restoreTitle": "Diese Version wiederherstellen?",
+    "restoreDescription": "Die Konfiguration kehrt zu dieser Version zurück, als eine neue Version.",
+    "restoreConfirm": "Wiederherstellen",
+    "revertTitle": "Diese Version rückgängig machen?",
+    "revertDescription": "Ihre Änderungen werden in der aktuellen Konfiguration rückgängig gemacht, als eine neue Version.",
+    "revertConfirm": "Rückgängig machen",
+    "restoredToast": "Version wiederhergestellt",
+    "revertedToast": "Version rückgängig gemacht",
+    "heldToast": "Wartet auf eine Person",
+    "noopToast": "Nichts geändert",
+    "restoreFailed": "Version konnte nicht wiederhergestellt werden",
+    "revertFailed": "Version konnte nicht rückgängig gemacht werden",
+    "openReviewHint": "Öffnet Review"
+  },
+  "bots": {
+    "section": "Agenten",
+    "needsYouLabel_one": "{{name}}, {{count}} Eintrag braucht dich",
+    "needsYouLabel_other": "{{name}}, {{count}} Einträge brauchen dich",
+    "workingLabel": "{{name}}, arbeitet",
+    "askLabel": "{{title}}, braucht dich",
+    "openFailed": "{{name}} konnte nicht geöffnet werden. Versuche es erneut.",
+    "needsYou": {
+      "title": "Braucht dich",
+      "buttonLabel_one": "Braucht dich, {{count}} Eintrag",
+      "buttonLabel_other": "Braucht dich, {{count}} Einträge",
+      "empty": "Nichts braucht dich",
+      "partial": "Einige Einträge wurden nicht geladen",
+      "resolvedToday": "Heute erledigt",
+      "loadFailed": "Konnte nicht geladen werden.",
+      "tryAgain": "Erneut versuchen",
+      "rowLabel": "{{kind}}, {{title}}, {{time}}",
+      "kind": {
+        "question": "Frage",
+        "permission": "Berechtigung",
+        "approval": "Aktion freigeben",
+        "access": "Zugriff",
+        "review": "Prüfung",
+        "change_request": "Änderungsanfrage",
+        "goal": "Ziel"
+      }
+    },
+    "chat": {
+      "placeholder": "Nachricht an {{name}}",
+      "empty": "Jede Nachricht beginnt einen Thread. {{name}} antwortet darin.",
+      "reply": "Antworten",
+      "replies_one": "{{count}} Antwort",
+      "replies_other": "{{count}} Antworten",
+      "replyLabel": "Im Thread antworten, {{replies}}",
+      "earlierReplies_one": "{{count}} frühere Antwort anzeigen",
+      "earlierReplies_other": "{{count}} frühere Antworten anzeigen",
+      "working": "Arbeitet",
+      "replyingTo": "Antwort auf „{{excerpt}}“",
+      "replyingInThread": "Antwort im Thread",
+      "cancelReply": "Antwort abbrechen",
+      "threadLimit": "{{name}} arbeitet bereits an 5 Threads. Antworte in einem davon oder versuche es erneut, wenn einer fertig ist.",
+      "sendFailed": "Senden fehlgeschlagen. Versuche es erneut.",
+      "loadFailed": "Dieser Chat konnte nicht geladen werden.",
+      "tryAgain": "Erneut versuchen",
+      "earlierConversation": "Frühere Unterhaltung",
+      "starting": "Startet…",
+      "viewWork": "Arbeit ansehen",
+      "notFoundTitle": "Dieser Agent ist nicht mehr da",
+      "notFoundDescription": "Er wurde entfernt, oder du kannst ihn nicht nutzen.",
+      "threadNeedsInput_one": "Ein Thread braucht deine Eingabe",
+      "threadNeedsInput_other": "{{count}} Threads brauchen deine Eingabe",
+      "answerInThread": "Antworten",
+      "answerFailed": "Antwort konnte nicht gesendet werden. Versuche es erneut."
+    }
   }
 }

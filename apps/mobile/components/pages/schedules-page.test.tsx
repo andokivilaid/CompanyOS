@@ -56,6 +56,8 @@ const fakes: Record<string, Record<string, unknown>> = {
   },
   '@/components/ui/text': { Text: host('Text') },
   '@/components/ui/button': { Button: host('Button') },
+  '@/components/ui/tabs': { Tabs: host('Tabs'), TabsList: host('TabsList'), TabsTrigger: host('TabsTrigger') },
+  '@/components/schedules/NativeDatePicker': { NATIVE_DATE_PICKER_AVAILABLE: false, NativeDatePicker: Empty },
   '@/components/kortix/page-header': {
     PageHeader: (props: any) => {
       header = props;

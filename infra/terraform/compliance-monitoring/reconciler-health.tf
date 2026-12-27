@@ -66,3 +66,22 @@ resource "aws_cloudwatch_metric_alarm" "use2_reconciler_errors" {
   ok_actions          = [local.reconciler_functions.use2.topic_arn]
   tags                = local.alarm_tags
 }
+
+resource "aws_cloudwatch_metric_alarm" "euc1_ec2_cpu_reconciler_errors" {
+  provider            = aws.euc1
+  alarm_name          = "kortix-compliance-${aws_lambda_function.euc1_ec2_cpu_reconciler.function_name}-errors"
+  alarm_description   = "SOC2 DCF-86: a compliance reconciler Lambda is failing; its alarms are no longer maintained"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  dimensions          = { FunctionName = aws_lambda_function.euc1_ec2_cpu_reconciler.function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  datapoints_to_alarm = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.euc1_alerts.arn]
+  ok_actions          = [aws_sns_topic.euc1_alerts.arn]
+  tags                = local.alarm_tags
+}

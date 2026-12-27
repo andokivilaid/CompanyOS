@@ -6,7 +6,6 @@ import {
   formatDate,
   formatExpiry,
   formatList,
-  formatRelative,
   isoToDateInputValue,
   pluralize,
   principalLabel,
@@ -95,29 +94,6 @@ describe('date helpers', () => {
     expect(formatDate(null)).toBe('—');
     expect(formatDate('garbage')).toBe('—');
     expect(formatDate('2026-08-18T00:00:00.000Z')).not.toBe('—');
-  });
-});
-
-describe('formatRelative', () => {
-  test('walks the minute → hour → day ladder', () => {
-    expect(formatRelative(new Date(Date.now() - 10_000))).toBe('just now');
-    expect(formatRelative(new Date(Date.now() - 5 * 60_000))).toBe('5m ago');
-    expect(formatRelative(new Date(Date.now() - 3 * 3_600_000))).toBe('3h ago');
-    expect(formatRelative(new Date(Date.now() - 4 * 86_400_000))).toBe('4d ago');
-  });
-
-  test('past 30 days it falls back to an absolute date', () => {
-    const old = new Date(Date.now() - 400 * 86_400_000);
-    expect(formatRelative(old)).not.toContain('ago');
-  });
-
-  test('accepts an ISO string as well as a Date', () => {
-    expect(formatRelative(new Date(Date.now() - 60_000).toISOString())).toBe('1m ago');
-  });
-
-  test('null and unparseable values degrade to an em dash', () => {
-    expect(formatRelative(null)).toBe('—');
-    expect(formatRelative('nope')).toBe('—');
   });
 });
 

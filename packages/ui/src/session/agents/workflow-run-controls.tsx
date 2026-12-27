@@ -60,9 +60,10 @@ export function workflowFileName(run: Pick<WorkflowRun, 'name' | 'title'>): stri
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
+    // The line above leaves no two hyphens in a row.
+    .replace(/^-|-$/g, '')
     .slice(0, 48)
-    .replace(/-+$/g, '');
+    .replace(/-$/, '');
   return base || 'workflow';
 }
 
@@ -166,7 +167,7 @@ export function WorkflowRunControls({ projectId, controlSessionId, ownerSessionI
         <Button
           type="button"
           variant="ghost"
-          size={text ? 'xs' : 'icon-xs'}
+          size={text ? 'default' : 'icon'}
           className={text ? textClass : undefined}
           aria-label={run.paused ? t('resume') : t('hold')}
           disabled={!!pending}
@@ -192,7 +193,7 @@ export function WorkflowRunControls({ projectId, controlSessionId, ownerSessionI
         <Button
           type="button"
           variant="ghost"
-          size={text ? 'xs' : 'icon-xs'}
+          size={text ? 'default' : 'icon'}
           className={text ? textClass : undefined}
           aria-label={t('stop')}
           disabled={!!pending}
@@ -217,7 +218,7 @@ export function WorkflowRunControls({ projectId, controlSessionId, ownerSessionI
         <Button
           type="button"
           variant="ghost"
-          size={text ? 'xs' : 'icon-xs'}
+          size={text ? 'default' : 'icon'}
           className={text ? textClass : undefined}
           aria-label={t('save')}
           onClick={(event) => {

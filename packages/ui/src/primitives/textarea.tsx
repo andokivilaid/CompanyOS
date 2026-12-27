@@ -164,7 +164,7 @@ export const Textarea = React.forwardRef<AutosizeTextAreaRef, AutosizeTextAreaPr
           inputFocusClasses,
           inputInvalidClasses,
           inputTransitionClasses,
-          'text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground flex w-full resize-none px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50',
+          'text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground flex w-full resize-none px-3 py-2 text-base md:text-sm disabled:cursor-not-allowed disabled:opacity-50',
           className,
         )}
         onChange={(e) => {

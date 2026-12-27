@@ -27,7 +27,7 @@ export async function parseOAuthStartRequest(
   cfg: { label: string; resourceProviderId: string; secretName: string },
   loaded: NonNullable<Awaited<ReturnType<typeof loadProjectForUser>>>,
   projectId: string,
-): Promise<{ request: OAuthStartRequest } | { response: Response }> {
+): Promise<{ request: OAuthStartRequest } | { response: Response & import('hono').TypedResponse<{ error: string }, 400 | 403 | 404, 'json'> }> {
   const resourceLabel = body.resource_label === undefined ? null :
     typeof body.resource_label === 'string' ? body.resource_label.trim() : '';
   if (resourceLabel !== null && (resourceLabel.length < 1 || resourceLabel.length > 100)) {

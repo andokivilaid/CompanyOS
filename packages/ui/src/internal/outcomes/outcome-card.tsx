@@ -154,7 +154,7 @@ export const OutcomeCard = memo(function OutcomeCard({
         {media ?? (
           <span
             className={cn(
-              'flex size-9 shrink-0 items-center justify-center rounded-sm ring-1',
+              'flex size-9 shrink-0 items-center justify-center rounded-md ring-1',
               tint.ring,
               tint.bg,
             )}
@@ -188,7 +188,7 @@ export const OutcomeCard = memo(function OutcomeCard({
 
       <ItemActions>
         {linkHref ? (
-          <Button asChild variant={actionVariant} size="sm" className="active:scale-[0.96]">
+          <Button asChild variant={actionVariant} className="active:scale-[0.96]">
             <Link href={linkHref} target="_blank" rel="noopener noreferrer">
               {outcome.action.label}
             </Link>
@@ -196,7 +196,6 @@ export const OutcomeCard = memo(function OutcomeCard({
         ) : (
           <Button
             variant={actionVariant}
-            size="sm"
             className="active:scale-[0.96]"
             disabled={pending}
             onClick={() => onOpen(outcome)}

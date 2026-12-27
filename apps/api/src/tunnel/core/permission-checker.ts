@@ -11,11 +11,21 @@ export interface PermissionCheckResult {
   reason?: string;
 }
 
+export interface ScopeCheckOptions {
+  /**
+   * The request names no path: the computer link. A file grant allows it when
+   * it allows the operation; the computer checks every path it then serves
+   * against the same grant.
+   */
+  pathless?: boolean;
+}
+
 export async function checkPermission(
   tunnelId: string,
   capability: TunnelCapability,
   operation: string,
   args: Record<string, unknown>,
+  options: ScopeCheckOptions = {},
 ): Promise<PermissionCheckResult> {
   const permissions = await db
     .select()
@@ -51,6 +61,7 @@ export async function checkPermission(
       validatedScope.sanitized as TunnelPermissionScope,
       operation,
       args,
+      options,
     );
     if (scopeResult.allowed) {
       return { allowed: true, permissionId: perm.permissionId };
@@ -68,6 +79,7 @@ export function validateScopeForOperation(
   scope: TunnelPermissionScope | null,
   operation: string,
   args: Record<string, unknown>,
+  options: ScopeCheckOptions = {},
 ): PermissionCheckResult {
   if (!scope || Object.keys(scope).length === 0) {
     return { allowed: true };
@@ -75,7 +87,7 @@ export function validateScopeForOperation(
 
   switch (capability) {
     case 'filesystem':
-      return validateFilesystemScope(scope as TunnelFilesystemScope, operation, args);
+      return validateFilesystemScope(scope as TunnelFilesystemScope, operation, args, options);
     case 'shell':
       return validateShellScope(scope as TunnelShellScope, operation, args);
     // Desktop is one grant ("Screen & keyboard"). A legacy `features` list
@@ -95,6 +107,7 @@ function validateFilesystemScope(
   scope: TunnelFilesystemScope,
   operation: string,
   args: Record<string, unknown>,
+  options: ScopeCheckOptions,
 ): PermissionCheckResult {
   if (scope.operations && scope.operations.length > 0) {
     if (!scope.operations.includes(operation as any)) {
@@ -104,6 +117,8 @@ function validateFilesystemScope(
       };
     }
   }
+
+  if (options.pathless) return { allowed: true };
 
   const targetPath = typeof args.path === 'string' ? args.path : '';
   if (!targetPath) {

@@ -14,7 +14,7 @@
  */
 
 import { parse as parseToml } from 'smol-toml';
-import { parse as parseYaml } from 'yaml';
+import { parseYamlText, YAML_TEXT_MAX_CHARS, yamlTextTooLargeMessage } from './yaml-text';
 import { EVERY_GRANT, EVERY_GRANT_KEYS, isEveryGrant, KORTIX_TOOL_NAMES, kortixToolRef, REGISTRY_NAME_RE, selectedKortixTools } from './constants';
 import { fixManifestText } from './deprecations';
 import { parseManifestText, serializeManifestObject } from './format';
@@ -52,12 +52,29 @@ export interface LegacyConversion {
 
 const LEGACY_OPENCODE_CONFIG_DIR = '.kortix/opencode';
 const OPENCODE_CONFIG_DIR = 'harnesses/opencode';
-const BEHAVIOR_KEYS = ['description', 'mode', 'model', 'variant', 'temperature', 'top_p', 'steps', 'options', 'color', 'hidden'];
+/** The folders of an OpenCode config folder that hold agent prompts, one `<name>.md` per agent. */
+const OPENCODE_AGENT_FOLDERS = ['agents', 'agent'];
+
+/**
+ * Every file a legacy OpenCode folder can hold the prompt of the agent `name`
+ * in: `agents/<name>.md` and `agent/<name>.md` in the default folders
+ * (`harnesses/opencode`, `.kortix/opencode`) and in the folder the manifest
+ * names (`opencode.config_dir`, `configDir`). A conversion reads an agent's
+ * prompt from one of them, from `agents/<name>.md`, or from the file its block
+ * names (`file:`). `--fix` deletes only the files it moves: the others stay in
+ * the repository with the agent's text.
+ */
+export function legacyAgentPromptFiles(name: string, configDir?: string | null): string[] {
+  const dirs = new Set([OPENCODE_CONFIG_DIR, LEGACY_OPENCODE_CONFIG_DIR, ...(configDir ? [configDir] : [])]);
+  return [...dirs].flatMap((dir) => OPENCODE_AGENT_FOLDERS.map((folder) => `${dir}/${folder}/${name}.md`));
+}
+
+const BEHAVIOR_KEYS = ['primary', 'description', 'mode', 'model', 'variant', 'temperature', 'top_p', 'steps', 'options', 'color', 'hidden'];
 const KEEP_KEYS = ['enabled', 'connectors', 'connectors_required', 'secrets', 'apps', 'kortix_permissions', 'sandbox', 'network_egress'];
 /** The agent block keys the conversion reads; every other key is kept as written. */
 const CONVERTED_BLOCK_KEYS = new Set([...KEEP_KEYS, 'file', 'harnesses', 'repository_access', 'workspace', 'disable', 'kortix_cli', 'connectors_personal', 'skills', 'tools']);
 const TOP_LEVEL_ORDER = ['project', 'default_agent', 'runtime', 'imports', 'env', 'sandbox', 'skills', 'tools', 'commands', 'extensions', 'connectors', 'apps', 'policy', 'policies', 'approvals', 'agents', 'triggers'];
-const AGENT_ORDER = [...BEHAVIOR_KEYS, 'prompt_file', 'permission', 'enabled', 'tools', 'skills', 'subagents', 'commands', 'extensions', 'codemode', 'connectors', 'connectors_required', 'secrets', 'apps', 'kortix_permissions', 'sandbox', 'network_egress'];
+const AGENT_ORDER = [...BEHAVIOR_KEYS, 'prompt_file', 'tool_permissions', 'enabled', 'tools', 'skills', 'commands', 'extensions', 'codemode', 'connectors', 'connectors_required', 'secrets', 'apps', 'kortix_permissions', 'sandbox', 'network_egress'];
 const SCHEMA_LINE = '# yaml-language-server: $schema=https://kortix.com/schema/kortix.schema.json';
 
 const table = (value: unknown): Table | null => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Table) : null);
@@ -74,9 +91,27 @@ export function legacyFormatOf(raw: unknown): 1 | 2 | null {
   return version === 1 || version === '1' ? 1 : version === 2 || version === '2' ? 2 : null;
 }
 
-/** Parse a `kortix.toml`. Throws the TOML syntax error. */
+/**
+ * Parse a `kortix.toml`. Throws the TOML syntax error, and for text past
+ * `YAML_TEXT_MAX_CHARS` (the bound of every manifest read) throws before it
+ * parses anything.
+ */
 export function parseLegacyToml(text: string): Table {
+  if (text.length > YAML_TEXT_MAX_CHARS) throw new Error(yamlTextTooLargeMessage(YAML_TEXT_MAX_CHARS));
   return table(parseToml(text)) ?? {};
+}
+
+/** A Markdown file's frontmatter block (`---` lines) and the text after it. */
+const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/;
+
+/**
+ * The text after a Markdown file's frontmatter, without parsing the
+ * frontmatter: the body `splitFrontmatter` returns. A file without
+ * frontmatter is all body.
+ */
+export function frontmatterBody(text: string): string {
+  const match = FRONTMATTER_RE.exec(text);
+  return match ? match[2]!.replace(/^\s*\n/, '') : text;
 }
 
 /**
@@ -85,11 +120,11 @@ export function parseLegacyToml(text: string): Table {
  * `loose` says so.
  */
 export function splitFrontmatter(text: string): { frontmatter: Table; body: string; loose?: true } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/.exec(text);
+  const match = FRONTMATTER_RE.exec(text);
   if (!match) return { frontmatter: {}, body: text };
   const body = match[2]!.replace(/^\s*\n/, '');
   try {
-    return { frontmatter: table(parseYaml(match[1]!)) ?? {}, body };
+    return { frontmatter: table(parseYamlText(match[1]!)) ?? {}, body };
   } catch {
     const frontmatter: Table = {};
     for (const line of match[1]!.split(/\r?\n/)) {
@@ -176,17 +211,6 @@ function toolsGrant(value: unknown, removed: string[]): unknown {
   return { exclude: [...exclude, ...removed.filter((name) => !exclude.includes(name))] };
 }
 
-/** `permission.task` as a `subagents` grant: undefined (none) when it denies every agent. */
-function subagentsGrant(task: unknown): unknown {
-  if (task === undefined || task === 'allow' || task === 'ask') return EVERY_GRANT;
-  if (task === 'deny') return undefined;
-  const rules = table(task);
-  if (!rules) return EVERY_GRANT;
-  const named = Object.entries(rules).filter(([name, action]) => name !== '*' && action !== 'deny').map(([name]) => name);
-  if (rules['*'] !== undefined && rules['*'] !== 'deny') return EVERY_GRANT;
-  return named.length > 0 ? named : undefined;
-}
-
 /**
  * v2 `workspace` / `repository_access` set to give the repository. Explicit only:
  * v2 also cloned when the key was omitted, but an imported file is read through the
@@ -240,9 +264,18 @@ function tree(repo: LegacyRepo) {
   return { exists, list, read };
 }
 
+/**
+ * The OpenCode folder a legacy manifest names (`opencode.config_dir`), as a
+ * repository path; null when it names none or the value is not a safe path.
+ * The conversion reads its agents, commands, skills and `opencode.json[c]`.
+ */
+export function legacyOpencodeConfigDir(raw: unknown): string | null {
+  return safeRepoPath(table(table(raw)?.opencode)?.config_dir) ?? null;
+}
+
 /** v1 `[[agents]]` (and the agents its OpenCode folder defines) in the v2 shape the conversion reads. */
 function v1AsV2(raw: Table, repo: ReturnType<typeof tree>): Table {
-  const dir = safeRepoPath(table(raw.opencode)?.config_dir) ?? LEGACY_OPENCODE_CONFIG_DIR;
+  const dir = legacyOpencodeConfigDir(raw) ?? LEGACY_OPENCODE_CONFIG_DIR;
   const agents: Record<string, Table> = {};
   for (const entry of repo.list(`${dir}/agents`)) if (!entry.dir && entry.name.endsWith('.md')) agents[entry.name.slice(0, -3)] = {};
   for (const entry of list(raw.agents)) {
@@ -277,7 +310,7 @@ interface Conversion {
 
 /** Where the OpenCode config lives, and where the legacy folder (explicit or default) is. */
 function resolveOpencodeDirs(raw: Table, fs: ReturnType<typeof tree>) {
-  const explicitDir = safeRepoPath(table(raw.opencode)?.config_dir);
+  const explicitDir = legacyOpencodeConfigDir(raw);
   const dirCandidates = explicitDir ? [explicitDir] : [OPENCODE_CONFIG_DIR, LEGACY_OPENCODE_CONFIG_DIR];
   const opencodeDir = dirCandidates.find(fs.exists) ?? dirCandidates[0]!;
   const legacyDir = explicitDir ?? LEGACY_OPENCODE_CONFIG_DIR;
@@ -288,7 +321,7 @@ function resolveOpencodeDirs(raw: Table, fs: ReturnType<typeof tree>) {
 function collectFolderAgents(raw: Table, opencodeDir: string, ctx: Conversion) {
   const agents: Table = { ...(table(raw.agents) ?? {}) };
   const folderAgents = new Map<string, string>();
-  for (const sub of ['agents', 'agent']) {
+  for (const sub of OPENCODE_AGENT_FOLDERS) {
     for (const entry of ctx.fs.list(`${opencodeDir}/${sub}`)) {
       const name = entry.name.replace(/\.md$/, '');
       if (entry.dir || !entry.name.endsWith('.md') || agents[name] !== undefined) continue;
@@ -436,12 +469,12 @@ function convertAgentBlock(name: string, block: Table, parts: AgentParts, ctx: C
     if (target !== mdPath) changes.push({ path: mdPath, action: 'delete', note: `moved to ${target}` });
   }
   for (const key of BEHAVIOR_KEYS) if (frontmatter[key] !== undefined) next[key] = frontmatter[key];
+  // An OpenCode frontmatter's `permission` is the agent's `tool_permissions` (AD93).
   const permission = frontmatter.permission ?? projectPermission;
   const permissionTable = table(permission);
-  next.permission = permissionTable ? Object.fromEntries(Object.entries(permissionTable).filter(([key]) => key !== 'skill' && key !== 'task')) : permission;
-  if (permissionTable && Object.keys(next.permission as Table).length === 0) next.permission = undefined;
-  if (next.permission === 'allow') next.permission = undefined;
-  next.subagents = subagentsGrant(permissionTable?.task);
+  next.tool_permissions = permissionTable ? Object.fromEntries(Object.entries(permissionTable).filter(([key]) => key !== 'skill' && key !== 'task')) : permission;
+  if (permissionTable && Object.keys(next.tool_permissions as Table).length === 0) next.tool_permissions = undefined;
+  if (next.tool_permissions === 'allow') next.tool_permissions = undefined;
   for (const key of KEEP_KEYS) if (block[key] !== undefined) next[key] = block[key];
   if (frontmatter.disable === true || block.disable === true) next.enabled = false;
   if (block.kortix_cli !== undefined && next.kortix_permissions === undefined) next.kortix_permissions = block.kortix_cli;

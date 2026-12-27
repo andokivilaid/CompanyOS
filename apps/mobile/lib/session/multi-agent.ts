@@ -1,28 +1,13 @@
 /**
  * MyKortix multi-agent messaging and team tools, as mobile draws them: the
  * labels and glyphs of web's English locale (`multiAgent.tools`,
- * `multiAgent.peer`, `multiAgent.strip`). The result parsers and the message
+ * `multiAgent.strip`). The result parsers and the message
  * rules are the SDK's (`@kortix/sdk`: `parsePeerSend`, `peerMessagePreview`,
  * `heldMessages`, …).
  */
 
-import type { PeerMessageKind } from '@kortix/shared';
 import type { PeerMessageStatus, SessionBoardState, TeamTaskRow } from '@kortix/sdk';
 import type { SessionDisplayStatus } from '@/lib/session/session-list';
-
-/** Web `multiAgent.peer`: the headline a delivered message draws. */
-export function peerHeadline(kind: PeerMessageKind, from: string): string {
-  switch (kind) {
-    case 'idle_notice':
-      return `${from} finished`;
-    case 'shutdown_request':
-      return `Shutdown request from ${from}`;
-    case 'shutdown_response':
-      return `Shutdown answer from ${from}`;
-    default:
-      return `Message from ${from}`;
-  }
-}
 
 /** Web `multiAgent.tools.peerStatus`. */
 export const PEER_STATUS_LABEL: Record<PeerMessageStatus, string> = {

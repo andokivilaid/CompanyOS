@@ -3,6 +3,7 @@
 import {
   FileContentRenderer as BaseFileContentRenderer,
   FileSourceProvider,
+  type FileSource,
   getFileCategory,
   getLanguageFromExt,
   type FileCategory,
@@ -14,11 +15,14 @@ import { workspaceFileSource } from '../file-source';
 export { getFileCategory, getLanguageFromExt };
 export type { FileCategory, FileContentRendererProps };
 
-/** The shared file viewer, bound to the live sandbox workspace. */
-export function FileContentRenderer(props: FileContentRendererProps) {
+/**
+ * The shared file viewer, bound to the live sandbox workspace, or to `source`
+ * (an embedded child session's read-only files) when one is given.
+ */
+export function FileContentRenderer({ source = workspaceFileSource, ...props }: FileContentRendererProps & { source?: FileSource }) {
   return (
-    <FileSourceProvider value={workspaceFileSource}>
-      <BaseFileContentRenderer {...props} />
+    <FileSourceProvider value={source}>
+      <BaseFileContentRenderer key={source.id} {...props} />
     </FileSourceProvider>
   );
 }

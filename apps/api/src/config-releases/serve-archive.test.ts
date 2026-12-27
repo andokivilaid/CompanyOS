@@ -1,10 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildConfigArchive, readComposedRelease, resolveReleaseTreeSource } from './builder';
+import { buildConfigArchive, readComposedRelease, resolveReleaseTreeSource, treeJobs, TreeJobBusyError, TreeJobTimeoutError } from './builder';
 import { publicDownloadTarget, serveConfigArchive, storageOriginIsPublic } from './serve-archive';
 import { configArchiveKey } from './store';
 import { MemoryConfigArchiveStore } from './__tests__/fakes';
@@ -117,6 +117,43 @@ describe('serveConfigArchive', () => {
     }
   });
 
+  test.each(['public', 'private'])('%s store hit never starts an unavailable mirror', async (visibility) => {
+    const store = new MemoryConfigArchiveStore();
+    const archive = await buildConfigArchive(repo, tree);
+    const key = configArchiveKey(project.projectId, tree);
+    const signed = visibility === 'public' ? 'https://store.example.test/archive?signature=test' : 'http://127.0.0.1/archive';
+    const lookups: Array<[string, number]> = [];
+    store.downloadUrl = async (requested, ttl) => {
+      lookups.push([requested, ttl]);
+      return signed;
+    };
+    let mirrorCalls = 0;
+    const unavailable = async () => {
+      mirrorCalls += 1;
+      throw new Error('isolated upstream unavailable');
+    };
+    const response = await serveConfigArchive(project, tree, unavailable, unavailable, {
+      store,
+      publicOverride: null,
+      fetch: async () => new Response(new Uint8Array(archive)),
+    });
+    expect(mirrorCalls).toBe(0);
+    expect(lookups).toEqual([[key, 900]]);
+    if (visibility === 'public') {
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe(signed);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    } else {
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/gzip');
+      expect(response.headers.get('content-length')).toBe(String(archive.length));
+      expect(response.headers.get('cache-control')).toBe('private, max-age=31536000, immutable');
+      expect(response.headers.get('etag')).toBe(`"${tree}"`);
+      expect(response.headers.get('x-kortix-config-archive-source')).toBe('store');
+      expect(Buffer.from(await response.arrayBuffer()).equals(archive)).toBe(true);
+    }
+  });
+
   test('private storage: streams the stored bytes', async () => {
     const store = new MemoryConfigArchiveStore();
     const archive = await buildConfigArchive(repo, tree);
@@ -174,6 +211,26 @@ describe('serveConfigArchive', () => {
     expect(response.headers.get('location')).toBe('https://box.example.com/storage/v1/s3/b/k?X-Amz-Signature=t');
   });
 
+  test.each([503, 200])('private download failure (%i) falls back after one store lookup', async (status) => {
+    const store = new MemoryConfigArchiveStore();
+    let lookups = 0;
+    store.downloadUrl = async () => {
+      lookups += 1;
+      return 'http://127.0.0.1/archive';
+    };
+    const m = mirrors();
+    const response = await serveConfigArchive(project, tree, m.mirror, m.forced, {
+      store,
+      ...PRIVATE,
+      fetch: async () => new Response(null, { status }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-kortix-config-archive-source')).toBe('mirror');
+    expect(Buffer.from(await response.arrayBuffer()).equals(await buildConfigArchive(repo, tree))).toBe(true);
+    expect(lookups).toBe(1);
+    expect(m.calls).toEqual({ warm: 1, forced: 0 });
+  });
+
   test('public storage, store down: streams a mirror build', async () => {
     const store = new MemoryConfigArchiveStore();
     store.failWith = new Error('store down');
@@ -202,9 +259,7 @@ describe('serveConfigArchive', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('x-kortix-config-archive-source')).toBe('store');
     expect(Buffer.from(await response.arrayBuffer()).equals(archive)).toBe(true);
-    // Both the warm and the forced mirror were consulted and missed, exactly
-    // like the plain-404 case, before the store fallback ran.
-    expect(m.calls.forced).toBe(1);
+    expect(m.calls).toEqual({ warm: 0, forced: 0 });
   });
 
   test('CFG-7: a tree neither the mirror nor the store has is still 404', async () => {
@@ -216,6 +271,24 @@ describe('serveConfigArchive', () => {
     });
     expect(response.status).toBe(404);
     expect(m.calls.forced).toBe(1);
+  });
+
+  test.each([TreeJobBusyError, TreeJobTimeoutError])('a store miss preserves %p as 503 for mirror and composed builds', async (ErrorType) => {
+    const error = new ErrorType(project.projectId);
+    const build = spyOn(treeJobs, 'run').mockRejectedValue(error);
+    try {
+      for (const id of [tree, 'd'.repeat(40)]) {
+        const store = new MemoryConfigArchiveStore();
+        const lookup = spyOn(store, 'downloadUrl');
+        const m = mirrors();
+        const response = await serveConfigArchive(project, id, m.mirror, m.forced, { store, ...PRIVATE }, commit);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({ error: error.message });
+        expect(lookup).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      build.mockRestore();
+    }
   });
 
   test('a tree over the archive limit is 413', async () => {

@@ -281,15 +281,15 @@ describe('the space a new session is filed into', () => {
         } as unknown as Parameters<typeof resolveRequestedSessionGroup>[0]);
       const outsider = crypto.randomUUID();
 
-      expect(await resolve(creator, { fork_from_session_id: source })).toEqual({ groupId: space.groupId });
-      expect(await resolve(outsider, { fork_from_session_id: source })).toEqual({ groupId: null });
+      expect(await resolve(creator, { fork_from_session_id: source })).toEqual({ groupId: space.groupId, privateGroup: true });
+      expect(await resolve(outsider, { fork_from_session_id: source })).toEqual({ groupId: null, privateGroup: false });
       // Naming the space outright stays a 404 for the outsider, as before.
       expect(await resolve(outsider, { fork_from_session_id: source, group_id: space.groupId })).toMatchObject({
         error: { status: 404, body: { code: 'group_not_found' } },
       });
 
       await db.insert(projectSessionGroupMembers).values({ groupId: space.groupId, userId: outsider, addedBy: creator });
-      expect(await resolve(outsider, { fork_from_session_id: source })).toEqual({ groupId: space.groupId });
+      expect(await resolve(outsider, { fork_from_session_id: source })).toEqual({ groupId: space.groupId, privateGroup: true });
     } finally {
       await removeSeeded([target]);
     }

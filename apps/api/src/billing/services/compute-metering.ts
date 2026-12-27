@@ -66,6 +66,16 @@ const PARTIAL_BILL_INTERVAL_MS = 5 * 60 * 1000;
 // writes — a full backlog just drains over several ticks instead.
 const RECONCILE_MISSING_BATCH_SIZE = 100;
 
+/**
+ * What a compute window meters: a provider workload (`SandboxWorkloadType`),
+ * or `browser`, a Browser connector account's Platinum browser
+ * (connectors/kortix-agent/browser/usage.ts). A browser is a fixed-size
+ * Platinum sandbox that Kortix does not create through a provider, so it is no
+ * provider workload; its runtime row is `browser_account_runs` (`run_id` IS
+ * the window's `sandbox_id`).
+ */
+export type ComputeWorkloadType = SandboxWorkloadType | 'browser';
+
 export interface StartComputeOpts {
   sandboxId: string;
   accountId: string;
@@ -81,8 +91,34 @@ export interface StartComputeOpts {
    * needed for it (unlike `app_runtime_id`, which exists because an App runtime
    * id and its compute row's sandbox id were allowed to diverge).
    */
-  workloadType?: SandboxWorkloadType;
+  workloadType?: ComputeWorkloadType;
   appRuntimeId?: string | null;
+  /**
+   * When the provider says the box started, if the caller knows it: the window
+   * opens there instead of at this call (a Platinum browser bills from its
+   * sandbox's start, seconds before its create answers). Never later than now,
+   * never earlier than the end of this sandbox id's previous window, and never
+   * more than {@link MAX_BACKDATED_START_MS} back.
+   */
+  startedAt?: Date | null;
+}
+
+/**
+ * The furthest back a window may open from a provider's start time: a Platinum
+ * browser's longest life (its 240-minute cap plus the 10-minute hard-stop
+ * margin), so a browser found only at its deletion is charged whole.
+ */
+export const MAX_BACKDATED_START_MS = 250 * 60_000;
+
+/** The instant a new window opens: now, or the provider's start, clamped (see {@link StartComputeOpts.startedAt}). */
+async function windowStart(opts: StartComputeOpts, now: Date): Promise<Date> {
+  const asked = opts.startedAt?.getTime();
+  if (asked === undefined || !Number.isFinite(asked) || asked >= now.getTime()) return now;
+  const previous = await getLatestComputeSession(opts.sandboxId);
+  const previousEnd = previous
+    ? Math.max(previous.endedAt ? new Date(previous.endedAt).getTime() : -Infinity, new Date(previous.lastBilledAt).getTime())
+    : -Infinity;
+  return new Date(Math.max(asked, previousEnd, now.getTime() - MAX_BACKDATED_START_MS));
 }
 
 /**
@@ -129,7 +165,7 @@ export async function startComputeSession(opts: StartComputeOpts): Promise<strin
   // PostgreSQL defaults retain microseconds, but JavaScript Date reads only
   // milliseconds. Pin both timestamps to one JavaScript instant so the first
   // billing window cannot include a sub-millisecond interval before started_at.
-  const startedAt = new Date().toISOString();
+  const startedAt = (await windowStart(opts, new Date())).toISOString();
   const row = await insertComputeSession({
     accountId: opts.accountId,
     sandboxId: opts.sandboxId,
@@ -384,19 +420,40 @@ export async function reopenComputeForSandbox(
   sessionId?: string | null,
   actorUserId?: string | null,
   provider?: ProviderName,
+  /**
+   * The size the provider just resized the box to (`metadata.resizedSize`,
+   * projects/session-resize). The window bills it instead of the last
+   * window's size, which is the size before the resize.
+   */
+  resizedTo?: { cpu: number; memoryGb: number; diskGb: number } | null,
 ): Promise<string | null> {
   const last = await getLatestComputeSession(sandboxId);
-  const spec: SandboxSpec = last
+  const lastSpec: SandboxSpec = last
     ? { cpuCores: last.cpuCores, memoryGb: last.memoryGb, diskGb: last.diskGb, gpuCount: last.gpuCount }
     : { cpuCores: 2, memoryGb: 4, diskGb: 20, gpuCount: 0 };
+  const spec: SandboxSpec = resizedTo
+    ? { cpuCores: resizedTo.cpu, memoryGb: resizedTo.memoryGb, diskGb: resizedTo.diskGb, gpuCount: lastSpec.gpuCount }
+    : lastSpec;
   return startComputeSession({
     sandboxId,
     accountId,
     sessionId,
     actorUserId,
-    provider: (last?.provider as ProviderName | undefined) ?? provider ?? 'platinum',
+    // A window from a removed provider (the box was replaced) does not name the new box's provider.
+    provider: (last && isProviderName(last.provider) ? last.provider : undefined) ?? provider ?? 'platinum',
     spec,
   });
+}
+
+/**
+ * The size of the sandbox's newest compute window: the size its box was
+ * created or last resized at. Null when it never had one.
+ */
+export async function latestComputeSize(
+  sandboxId: string,
+): Promise<{ cpu: number; memoryGb: number; diskGb: number } | null> {
+  const last = await getLatestComputeSession(sandboxId);
+  return last ? { cpu: Number(last.cpuCores), memoryGb: Number(last.memoryGb), diskGb: Number(last.diskGb) } : null;
 }
 
 /**

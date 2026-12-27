@@ -6,6 +6,7 @@ import type {
   FileNode,
   GitFileStatus,
 } from '../../internal/files/types';
+import type { RequestAccessInput } from '@kortix/sdk';
 import type { FileSource } from '../viewer';
 import { createContext, useContext, type ReactNode } from 'react';
 
@@ -38,6 +39,9 @@ export interface ExplorerCapabilities {
   hiddenToggle: boolean;
   /** Per-file git-status chip in the preview modal header. */
   gitStatusChip: boolean;
+  /** True when the paths are the open session's: a Paste stops once the page
+   *  shows another session. Absent: a session switch changes nothing here. */
+  followsSession?: boolean;
   /** "New file" in the New menu (an empty file). Off where people only upload. */
   newFile?: boolean;
   /** False for a folder that holds folders only (Files' top level and `/Users`):
@@ -46,6 +50,10 @@ export interface ExplorerCapabilities {
   /** True for a folder that holds the tree together (Files' `Company`, `Users`,
    *  a person's own folder): no rename, cut or delete. Absent means none. */
   fixedAt?: (path: string) => boolean;
+  /** True for a folder that is a drive of its own (Files: a shared Drive, a
+   *  person's own folder): it lists apart from folders, as a drive, and a
+   *  folder made where it answers true is made as one. Absent means none. */
+  driveAt?: (path: string) => boolean;
   /** Largest file an upload takes, in bytes; null takes any size. Absent means
    *  `MAX_UPLOAD_BYTES` (50 MB), the limit of a sandbox's own upload. */
   maxUploadBytes?: number | null;
@@ -156,6 +164,20 @@ export interface FileExplorerSource {
   };
   /** Download a single file to the user's machine. */
   useDownloadFile: () => (filePath: string, fileName?: string) => Promise<void>;
+
+  /**
+   * Drive-style access ("Can list", AD82): where an item the caller sees by
+   * name only (`FileNode.listOnly`) asks for access. Opening such an item
+   * shows "Request access" instead of the file. Optional: without it, or
+   * when it answers null, nothing is listed by name only.
+   */
+  useListedAccessRequest?: () => ListedAccessRequest | null;
+}
+
+/** The workspace a listed item asks in, and the request for one item. */
+export interface ListedAccessRequest {
+  workspaceId: string;
+  requestFor: (node: FileNode) => RequestAccessInput;
 }
 
 const FileExplorerSourceContext = createContext<FileExplorerSource | null>(null);

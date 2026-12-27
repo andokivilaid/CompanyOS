@@ -1,4 +1,4 @@
-import { parseTriggerReaders } from '@kortix/manifest-schema';
+import { parseTriggerReaders, type TriggerReaders } from '@kortix/manifest-schema';
 import type { TriggerSessionAccess } from '@kortix/api-contract';
 import { qualifiedColumn } from '../shared/sql-qualified-column';
 import {
@@ -8,12 +8,22 @@ import {
   projectTriggerRuntime,
   projectTriggerSessionAccessGrants,
 } from '@kortix/db';
-import { and, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNotNull, ne, notInArray, sql } from 'drizzle-orm';
 import { db } from '../shared/db';
 import { accountMembersAmong } from '../iam/membership-read';
 import { groupRows } from '../iam/group-read';
 import { resolveAgentRunAttribution } from './session-lifecycle/actor';
 import { triggerSessionAccessToVisibility } from './trigger-session-access-policy';
+
+/**
+ * The reach mark (drives/session-reach.ts) of a trigger session whose sharing
+ * this writes, set once: shared before the write (the SET reads the old row,
+ * so a share an API replica from before the mark wrote counts) or by it.
+ * Making it private keeps the mark.
+ */
+function markWhenShared(visibility: string) {
+  return sql`coalesce(${projectSessions.reachedByOthersAt}, case when ${projectSessions.visibility} <> 'private' or ${visibility !== 'private'} then now() end)`;
+}
 
 export {
   PRIVATE_TRIGGER_SESSION_ACCESS,
@@ -219,6 +229,7 @@ export async function setTriggerSessionAccess(input: {
         .update(projectSessions)
         .set({
           visibility: triggerSessionAccessToVisibility(input.access),
+          reachedByOthersAt: markWhenShared(triggerSessionAccessToVisibility(input.access)),
           updatedAt: new Date(),
         })
         .where(inArray(projectSessions.sessionId, sessionIds));
@@ -248,6 +259,51 @@ export async function setTriggerSessionAccess(input: {
       }
     }
   });
+}
+
+/** The reader policy a trigger's stored spec gives its next run. */
+function currentReaders(spec: Record<string, unknown> | null | undefined): TriggerReaders | null {
+  const parsed = parseTriggerReaders(spec?.sessionReaders ?? spec?.defaultSessionReaders);
+  return 'readers' in parsed ? parsed.readers : null;
+}
+
+/**
+ * Take the members' read off the runs whose trigger no longer grants it: a run
+ * keeps the reader policy it started with, so narrowing the trigger never
+ * reaches it. A trigger that is gone grants nobody. The agents on the stamp,
+ * the run's own sharing and `updated_at` (its place in the session list) stay.
+ * Deleted runs are included, or a restore would bring the members back.
+ *
+ * No lock: a run is stamped while it holds its trigger's runtime row
+ * (`applyTriggerSessionAccess`), so once this reads a narrowed policy, every
+ * run stamped under the wider one is committed.
+ */
+export async function revokeStaleMemberReaders(
+  projectId: string,
+  options: { dryRun: boolean },
+): Promise<Array<{ slug: string; sessions: number }>> {
+  const triggers = await db
+    .select({ slug: projectTriggerRuntime.slug, scheduleSpec: projectTriggerRuntime.scheduleSpec })
+    .from(projectTriggerRuntime)
+    .where(eq(projectTriggerRuntime.projectId, projectId));
+  const granting = triggers.filter((trigger) => currentReaders(trigger.scheduleSpec)?.humans === 'members').map((trigger) => trigger.slug);
+  const slug = sql<string>`${projectSessions.metadata} ->> 'trigger_slug'`;
+  const stale = and(
+    eq(projectSessions.projectId, projectId),
+    sql`${projectSessions.metadata} -> 'trigger_session_readers' ->> 'humans' = 'members'`,
+    granting.length ? notInArray(slug, granting) : isNotNull(slug),
+  );
+  if (options.dryRun) {
+    return db.select({ slug, sessions: count() }).from(projectSessions).where(stale).groupBy(slug).orderBy(slug);
+  }
+  const revoked = await db
+    .update(projectSessions)
+    .set({ metadata: sql`jsonb_set(${projectSessions.metadata}, '{trigger_session_readers,humans}', '"none"')` })
+    .where(stale)
+    .returning({ slug });
+  const counts = new Map<string, number>();
+  for (const row of revoked) counts.set(row.slug, (counts.get(row.slug) ?? 0) + 1);
+  return [...counts].map(([name, sessions]) => ({ slug: name, sessions })).sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
 /** Resolve the current policy at execution time and apply it to one new session. */
@@ -324,10 +380,9 @@ export async function applyTriggerSessionAccess(input: {
           }
         : { mode, memberIds: [], groupIds: [] };
     const grants = grantsFor(access);
-    const stored = runtime?.scheduleSpec;
-    const readers = parseTriggerReaders(stored?.sessionReaders ?? stored?.defaultSessionReaders);
-    const readerMetadata = row.spaceKind !== 'dm' && 'readers' in readers
-      ? { trigger_session_readers: readers.readers }
+    const readers = currentReaders(runtime?.scheduleSpec);
+    const readerMetadata = row.spaceKind !== 'dm' && readers
+      ? { trigger_session_readers: readers }
       : {};
     await tx
       .update(projectSessions)
@@ -335,6 +390,7 @@ export async function applyTriggerSessionAccess(input: {
         metadata: sql`${projectSessions.metadata} || ${JSON.stringify(readerMetadata)}::jsonb`,
         createdBy: serviceAccountId,
         visibility: triggerSessionAccessToVisibility(access),
+        reachedByOthersAt: markWhenShared(triggerSessionAccessToVisibility(access)),
         updatedAt: new Date(),
       })
       .where(eq(projectSessions.sessionId, input.sessionId));

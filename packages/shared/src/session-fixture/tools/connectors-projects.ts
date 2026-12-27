@@ -27,7 +27,7 @@ export const CONNECTORS_PROJECTS_TOOL_GROUP: FixtureToolGroup = {
   reasoning:
     'I need a project for acme-dashboard before anything can be scheduled against it, so I will check the existing projects and create one. Slack and GitHub must be configured as connectors, and I will verify the Slack post action with a real call before a trigger depends on it. The digest is a cron trigger at 0 9 * * 1-5 with a prompt that reads GitHub activity and posts to Slack.',
   summary:
-    'The acme-dashboard project exists (proj-7f3a9c21e4) and is the selected project. Slack and GitHub are configured through Pipedream, and a test post to #acme-dashboard returned ok. The daily-build-digest cron trigger runs at 08:30 UTC on weekdays and passed a test run. The github-push webhook trigger is active, and the unused weekly-deps-audit trigger is deleted.',
+    'The acme-dashboard project exists (proj-7f3a9c21e4) and is the selected project. Slack and GitHub are configured through Composio, and a test post to #acme-dashboard returned ok. The daily-build-digest cron trigger runs at 08:30 UTC on weekdays and passed a test run. The github-push webhook trigger is active, and the unused weekly-deps-audit trigger is deleted.',
   specs: [
     // ─── Projects ────────────────────────────────────────────────────────────
     {
@@ -148,8 +148,8 @@ export const CONNECTORS_PROJECTS_TOOL_GROUP: FixtureToolGroup = {
         '',
         '| Name | Description | Source |',
         '|------|-------------|--------|',
-        '| slack | Post messages and read channels in the Acme workspace | pipedream |',
-        '| github | Issues, pull requests, and Actions for acme-inc | pipedream |',
+        '| slack | Post messages and read channels in the Acme workspace | composio |',
+        '| github | Issues, pull requests, and Actions for acme-inc | composio |',
         '| linear | Issue tracking for the Acme product team | mcp |',
       ].join('\n'),
       error: 'Error: connectors directory is unreadable: EACCES: permission denied, scandir \'/workspace/.kortix/connectors\'',
@@ -161,18 +161,18 @@ export const CONNECTORS_PROJECTS_TOOL_GROUP: FixtureToolGroup = {
       tool: 'connector_setup',
       input: {
         connectors: [
-          { name: 'slack', source: 'pipedream', app: 'slack', env: 'SLACK_BOT_TOKEN' },
-          { name: 'github', source: 'pipedream', app: 'github', env: 'GITHUB_TOKEN' },
+          { name: 'slack', source: 'composio', app: 'slack', env: 'SLACK_BOT_TOKEN' },
+          { name: 'github', source: 'composio', app: 'github', env: 'GITHUB_TOKEN' },
         ],
       },
       output: [
         'Created/updated 2 connectors:',
-        'slack (pipedream)',
-        'github (pipedream)',
+        'slack (composio)',
+        'github (composio)',
         '',
         'Connect the accounts in Settings → Connectors to finish authorization.',
       ].join('\n'),
-      error: 'Error: Pipedream app "githb" not found',
+      error: 'Error: Composio app "githb" not found',
       durationMs: 2100,
       note: '`oc-` alias. `parseConnectorSetupOutput` needs "Created/updated N connectors" for the count and one `name (source)` line per connector. The renderer ignores the input.',
     },
@@ -183,7 +183,7 @@ export const CONNECTORS_PROJECTS_TOOL_GROUP: FixtureToolGroup = {
       output: [
         'name: slack',
         'description: Post messages and read channels in the Acme workspace',
-        'source: pipedream',
+        'source: composio',
         'env: SLACK_BOT_TOKEN',
         'notes:',
         'The bot is invited to #eng-alerts and #acme-dashboard. Invite it before posting to any other channel.',
@@ -201,8 +201,8 @@ export const CONNECTORS_PROJECTS_TOOL_GROUP: FixtureToolGroup = {
       output: JSON.stringify(
         {
           connectors: [
-            { slug: 'slack', name: 'Slack', provider: 'pipedream', status: 'active', tools: 14 },
-            { slug: 'github', name: 'GitHub', provider: 'pipedream', status: 'active', tools: 32 },
+            { slug: 'slack', name: 'Slack', provider: 'composio', status: 'active', tools: 14 },
+            { slug: 'github', name: 'GitHub', provider: 'composio', status: 'active', tools: 32 },
             { slug: 'linear', name: 'Linear', provider: 'mcp', status: 'disabled', tools: 0 },
           ],
         },

@@ -5,6 +5,8 @@ import type { DropFirst } from './binding-types';
 export function bindProjectPlatformSecurity(projectId: string) {
   return {
     channels: {
+      /** Each channel install's last delivery outcome and open failure streak. */
+      health: () => P.getChannelDeliveryHealth(projectId),
       slack: {
         installation: () => P.getSlackInstallation(projectId),
         connect: (input: Parameters<typeof P.connectSlack>[1]) => P.connectSlack(projectId, input),
@@ -75,6 +77,17 @@ export function bindProjectPlatformSecurity(projectId: string) {
           add: (input: Parameters<typeof P.addEmailInbox>[1]) => P.addEmailInbox(projectId, input),
           update: (...a: DropFirst<Parameters<typeof P.updateEmailInbox>>) => P.updateEmailInbox(projectId, ...a),
           remove: (connectionId: string) => P.removeEmailInbox(projectId, connectionId),
+        },
+      },
+      phone: {
+        /** Numbers for sale on the server's carrier account. */
+        available: (input?: Parameters<typeof P.searchAvailablePhoneNumbers>[1]) => P.searchAvailablePhoneNumbers(projectId, input),
+        /** The numbers: accounts of the phone connector. */
+        numbers: {
+          list: () => P.listPhoneNumbers(projectId),
+          add: (input: Parameters<typeof P.addPhoneNumber>[1]) => P.addPhoneNumber(projectId, input),
+          update: (...a: DropFirst<Parameters<typeof P.updatePhoneNumber>>) => P.updatePhoneNumber(projectId, ...a),
+          remove: (connectionId: string) => P.removePhoneNumber(projectId, connectionId),
         },
       },
     },

@@ -1,6 +1,7 @@
 'use client';
 
 import { useTranslations } from '@/i18n/use-translations';
+import { stripePublishableKey } from '@/lib/env-config';
 
 import { Button } from '@kortix/ui/button';
 import Loading from '@kortix/ui/loading';
@@ -97,7 +98,7 @@ function CheckoutContent() {
     // Initialize Stripe checkout
     const initCheckout = async () => {
       try {
-        const stripeKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || '';
+        const stripeKey = stripePublishableKey();
 
         if (typeof window.Stripe === 'undefined') {
           throw new Error('Stripe not loaded on window');

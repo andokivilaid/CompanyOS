@@ -26,7 +26,7 @@ export function OtaUpdateManager() {
   const { isUpdateAvailable, isUpdatePending, isDownloading } = Updates.useUpdates();
   const isChecking = useRef(false);
   // The native launch check counts as the first check.
-  const lastCheckAt = useRef(Date.now());
+  const lastCheckAt = useRef<number | null>(null);
 
   // The launch check found an update the native module has not fetched yet.
   useEffect(() => {
@@ -40,11 +40,12 @@ export function OtaUpdateManager() {
   }, [isUpdateAvailable, isDownloading, isUpdatePending]);
 
   useEffect(() => {
+    if (lastCheckAt.current === null) lastCheckAt.current = Date.now();
     if (__DEV__ || !Updates.isEnabled) return;
 
     const checkInBackground = async () => {
       if (isChecking.current) return;
-      if (Date.now() - lastCheckAt.current < FOREGROUND_CHECK_INTERVAL_MS) return;
+      if (Date.now() - (lastCheckAt.current ?? 0) < FOREGROUND_CHECK_INTERVAL_MS) return;
       isChecking.current = true;
       lastCheckAt.current = Date.now();
       try {

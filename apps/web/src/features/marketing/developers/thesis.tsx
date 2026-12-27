@@ -131,7 +131,7 @@ function Timeline({ steps }: { steps: { title: string; detail: string }[] }) {
 
 function Diff({ file, lines }: { file: string; lines: readonly string[] }) {
   return (
-    <div className="border-border bg-card overflow-hidden rounded-lg border">
+    <div className="border-border bg-card overflow-hidden rounded-xl border">
       <div className="border-border flex items-center justify-between gap-4 border-b px-4 py-3 font-mono text-sm">
         <span className="text-foreground truncate">{file}</span>
         <span className="flex shrink-0 gap-2 text-xs">
@@ -166,7 +166,7 @@ function Hosts({ from, to }: { from: string; to: string }) {
   const shimmer = useId();
   const reduce = useReducedMotion();
   return (
-    <div className="bg-muted text-foreground flex items-center justify-center rounded-lg px-4 py-10">
+    <div className="bg-muted text-foreground flex items-center justify-center rounded-xl px-4 py-10">
       <svg viewBox="0 0 440 200" fill="none" aria-hidden className="w-full max-w-lg">
         <defs>
           <pattern id={dots} width="5" height="5" patternUnits="userSpaceOnUse">

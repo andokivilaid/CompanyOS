@@ -1,6 +1,6 @@
 // KRTX-4792 regression (G9 item on PR #12557, head d46c247): the quota GC's
 // org-listing failure never reached the maintenance sweep's `.catch` — the
-// pass RESOLVES with `observationStatus: 'org_list_failed'` — so a Daytona
+// pass RESOLVES with `observationStatus: 'org_list_failed'` — so a provider
 // org listing that answers 401 escalated nothing (`org_list_failed,
 // captured: 0`, the reviewer's probe). The fix escalates inside the listing
 // catch, where the failure is actually observed.
@@ -34,21 +34,24 @@ mock.module('../lib/logger', () => ({
 }));
 
 const { reconcileSnapshotQuota } = await import('./quota-gc');
+const { platinumOrgBudget } = await import('./quota-gc-select');
 const { __resetProviderAuthOutageForTest } = await import('../shared/provider-auth');
 
-/** The Daytona SDK's real 401 shape: statusCode 401 ("Invalid credentials"). */
-function daytona401(): Error {
+/** The Platinum adapter's 401 shape: `.status` 401. */
+function platinum401(): Error {
   return Object.assign(new Error('Invalid credentials'), {
-    name: 'DaytonaAuthenticationError',
-    statusCode: 401,
+    name: 'PlatinumHttpError',
+    status: 401,
   });
 }
 
 /** The quota GC's IO with only the listing failing — never touches a real provider. */
 function ioWithFailingList(): Parameters<typeof reconcileSnapshotQuota>[1] {
   return {
+    provider: 'platinum',
+    budget: platinumOrgBudget(100),
     isConfigured: () => true,
-    listSnapshots: async () => { throw daytona401(); },
+    listSnapshots: async () => { throw platinum401(); },
     loadReferencedSnapshotNames: async () => new Set<string>(),
     deleteSnapshotById: async () => true,
   };
@@ -71,18 +74,20 @@ describe('reconcileSnapshotQuota auth-outage escalation', () => {
     const event = captured[0];
     if (!event) throw new Error('expected one captured event');
     const message = event.error instanceof Error ? event.error.message : '';
-    expect(message).toContain('[daytona] API rejects every call');
-    expect(message).toContain('DAYTONA_API_KEY');
+    expect(message).toContain('[platinum] API rejects every call');
+    expect(message).toContain('PLATINUM_API_KEY');
     expect(errorLogs.length).toBe(1);
     const log = errorLogs[0];
     if (!log) throw new Error('expected one error log line');
-    expect(log.message).toContain('DAYTONA_API_KEY');
+    expect(log.message).toContain('PLATINUM_API_KEY');
   });
 
   test('a referenced-name (DB) failure is not a provider auth outage and never escalates', async () => {
     const result = await reconcileSnapshotQuota(
       { now: 1_700_000_000_000 },
       {
+        provider: 'platinum',
+        budget: platinumOrgBudget(100),
         isConfigured: () => true,
         listSnapshots: async () => [],
         loadReferencedSnapshotNames: async () => {

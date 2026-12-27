@@ -5,18 +5,12 @@
  */
 
 export {
-  type ConnectorEntry,
   type ConnectorGetData,
   type ConnectorSetupData,
-  type ProjectCreateData,
-  type ProjectEntry,
-  type ProjectGetData,
-  type ProjectSelectData,
   parseConnectorGetOutput,
   parseConnectorListOutput,
   parseConnectorSetupOutput,
   parseProjectCreateOutput,
-  parseProjectGetOutput,
   parseProjectListOutput,
   parseProjectSelectOutput,
 } from '@kortix/shared/tool-output';

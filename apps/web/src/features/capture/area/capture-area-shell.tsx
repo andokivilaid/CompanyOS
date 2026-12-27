@@ -78,7 +78,7 @@ export function CaptureAreaShell({
           size="sm"
           title={t('loadFailed')}
           action={
-            <Button variant="outline" size="sm" onClick={() => area.workspace.refetch()}>
+            <Button variant="outline" onClick={() => area.workspace.refetch()}>
               {t('tryAgain')}
             </Button>
           }
@@ -123,7 +123,6 @@ function CaptureOff({
       />
       {canManage ? (
         <Button
-          size="sm"
           disabled={setEnabled.isPending}
           onClick={() => setEnabled.mutate(true, { onError: () => errorToast(t('off.failed')) })}
         >
@@ -149,7 +148,7 @@ function CaptureTopBar({ accountId }: { accountId: string }) {
         <Hint label={t('backToKortix')}>
           <Link
             href="/workspaces"
-            className="text-muted-foreground hover:bg-hover hover:text-foreground flex h-8 items-center gap-2 rounded-md px-2 text-sm font-medium transition-colors"
+            className="text-muted-foreground hover:bg-hover hover:text-foreground flex h-8 items-center gap-2 rounded-lg px-2 text-sm font-medium transition-colors"
           >
             <KortixLogo variant="icon" size={14} />
             {t('kortix')}
@@ -175,7 +174,7 @@ function CaptureTopBar({ accountId }: { accountId: string }) {
                 href={captureHref(accountId, item)}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'flex h-8 items-center rounded-md px-3 text-sm font-medium transition-colors',
+                  'flex h-8 items-center rounded-lg px-3 text-sm font-medium transition-colors',
                   active
                     ? 'bg-active text-foreground'
                     : 'text-muted-foreground hover:bg-hover hover:text-foreground',
@@ -217,7 +216,7 @@ function ProfileMenu({ accountId }: { accountId: string }) {
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
-            size="icon-base"
+            size="icon"
             className="rounded-full"
             aria-label={t('signedInAs', { email })}
           >
@@ -265,7 +264,6 @@ function AccountSwitcher({ accountId }: { accountId: string }) {
       <DropdownMenuTrigger asChild>
         <Button
           variant="outline"
-          size="sm"
           className="max-w-56 gap-1.5"
           aria-label={t('switchOrg')}
         >

@@ -115,12 +115,14 @@ export function burstSummaryLabel(summary: BurstSummary, running: boolean): stri
 }
 
 /**
- * What a settled burst did, in one line: "Ran 3 commands, read 2 files · 1 failed".
+ * What a settled burst did, in one line: "Ran 3 commands, read 2 files · 1 failed", or with
+ * more families "Ran 56 commands, 8 scripts and 8 more · 1 failed".
  *
  * The row in an opened "Worked for" fold sits between two sentences of the
  * agent's own narration, so it names the work instead of counting it. Calls
- * group by family across the whole burst (`narrateStep` per family, in order of
- * first call); thinking and plumbing never make a clause. A burst with no
+ * group by family across the whole burst (`narrateStep` per family); the two
+ * largest families make the clauses and the other calls are counted after them.
+ * Thinking and plumbing never make a clause. A burst with no
  * visible call keeps `burstSummaryLabel`.
  */
 export function burstWorkLabel(parts: ReadonlyArray<Part>): string {
@@ -134,11 +136,19 @@ export function burstWorkLabel(parts: ReadonlyArray<Part>): string {
     if (partOutcome(part) !== 'ok') failed += 1;
   }
   if (families.size === 0) return burstSummaryLabel(burstSummary(parts), false);
-  const label = [...families]
-    .map(([family, calls], i) => {
-      const sentence = narrateStep(family, calls);
-      return i === 0 ? sentence : sentence.charAt(0).toLowerCase() + sentence.slice(1);
-    })
-    .join(', ');
+  // The two largest families name the work; a tie keeps call order (a stable sort over the
+  // first-call order the map already holds). Four or five clauses read as a log, not a line.
+  const ranked = [...families].sort((a, b) => b[1].length - a[1].length);
+  const named = ranked.slice(0, 2).map(([family, calls]) => narrateStep(family, calls));
+  const rest = ranked.slice(2).reduce((sum, [, calls]) => sum + calls.length, 0);
+  let label = named[0];
+  if (named[1]) {
+    const [verb, ...tail] = named[1].split(' ');
+    // "Ran 6 commands, ran 2 scripts" says "ran" twice: the second clause drops the shared verb.
+    const shared = tail.length > 0 && named[0].startsWith(`${verb} `);
+    const second = shared ? tail.join(' ') : named[1].charAt(0).toLowerCase() + named[1].slice(1);
+    label += shared && rest === 0 ? ` and ${second}` : `, ${second}`;
+  }
+  if (rest > 0) label += ` and ${rest} more`;
   return failed > 0 ? `${label} · ${failed} failed` : label;
 }

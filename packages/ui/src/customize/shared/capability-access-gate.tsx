@@ -1,6 +1,6 @@
 'use client';
 
-import { uiRoutes } from '../../lib/routes';
+import { adminPath, uiRoutes } from '../../lib/routes';
 import { useEffect, type ReactNode } from 'react';
 import { useUiPathname, useUiRouter } from '../../providers/ui-provider';
 
@@ -46,11 +46,18 @@ export function CapabilityAccessGate({
   // on an unrelated tab. Never mount the inventory while access is denied.
   const remindersDisabled = key === 'reminders' && !reminders.isLoading && !reminders.enabled;
   const allowed = !key || tabs.includes(key);
+  // Agent-centric (`kortix_v2_ux`): Agents is not in Workspace settings, so a
+  // denied tab falls back to `/admin`, which opens the first row it lists.
+  const v2 = useFeatureFlag(projectId, 'kortix_v2_ux');
 
   useEffect(() => {
-    if (!settled || allowed || remindersDisabled) return;
-    router.replace(tabs[0] ? capabilityTabHref(projectId, tabs[0]) : uiRoutes().project(projectId));
-  }, [settled, allowed, remindersDisabled, tabs, projectId, router]);
+    if (!settled || allowed || remindersDisabled || v2.isLoading) return;
+    if (!tabs[0]) {
+      router.replace(uiRoutes().project(projectId));
+      return;
+    }
+    router.replace(v2.enabled ? adminPath(projectId) : capabilityTabHref(projectId, tabs[0]));
+  }, [settled, allowed, remindersDisabled, v2.isLoading, v2.enabled, tabs, projectId, router]);
 
   // `/customize` itself (no tab) is a redirect page that waits on its own.
   if (!key) return children;

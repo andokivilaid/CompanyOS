@@ -165,10 +165,17 @@ export function workflowCardModel(run: WorkflowRun, opts: { live: boolean; now: 
   const phaseTally = phase ? countAgents(run.agents.filter((agent) => agent.phase === phase.title)) : null;
   const phaseLine = phase && phaseTally && phaseTally.total > 0 ? `${phase.title} ${progressLine(phaseTally.done, phaseTally.total)}` : undefined;
   const paused = run.paused ? 'Paused' : undefined;
+  // A live child works; a launch still starting without a session waits (paused or at capacity).
+  const working = run.agents.filter((agent) => agent.status === 'running' || (agent.status === 'starting' && Boolean(agent.sessionId))).length;
+  const waiting = run.agents.filter((agent) => agent.status === 'starting' && !agent.sessionId).length;
+  const activity =
+    run.status === 'running'
+      ? join(working > 0 ? `${working} working` : undefined, waiting > 0 ? `${waiting} waiting` : undefined)
+      : undefined;
 
   const subtitle =
     run.status === 'running'
-      ? join(paused ?? (opts.settled || run.background ? 'Running in the background' : undefined), phaseLine ?? progress, failedPart, elapsed)
+      ? join(paused ?? (opts.settled || run.background ? 'Running in the background' : undefined), phaseLine ?? progress, failedPart, activity, elapsed)
       : run.status === 'done'
         ? join('Done', counts.total > 0 ? `${counts.total} ${counts.total === 1 ? 'agent' : 'agents'}` : undefined, elapsed)
         : run.status === 'failed'

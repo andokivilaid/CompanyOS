@@ -4,17 +4,22 @@ import { CopyButton } from '../copy-button';
 import { languageLabel } from '../unified-markdown-utils';
 import { cn } from '../../lib/utils';
 import { useIsDark } from '../../hooks/use-is-dark';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 
 import { CODE_SETTLE_MS, useSettledValue } from '../../lib/settle';
 import {
+  getCachedHighlight,
   highlightAsync,
   highlightSync,
+  isLangReady,
   SHIKI_RESET,
   SHIKI_THEME_DARK,
   SHIKI_THEME_LIGHT,
   type CodeThemeName,
 } from './shiki-highlighter';
+
+/** Blocks larger than this render plain first and highlight asynchronously in idle time. */
+const SYNC_HIGHLIGHT_MAX_CHARS = 2048;
 
 interface HighlightResult {
   code: string;
@@ -57,26 +62,57 @@ export function HighlightedCode({
   const target = useSettledValue(code, isStreaming, CODE_SETTLE_MS);
   const [result, setResult] = useState<HighlightResult | null>(null);
 
+  // Small blocks and cache hits highlight synchronously during render so a
+  // remount never flashes plain -> colour. Uncached large blocks (> 2KB)
+  // paint plain on frame 1 and highlight asynchronously so opening a
+  // code-heavy session never blocks the main thread.
+  const syncHtml =
+    target === null
+      ? null
+      : target.length <= SYNC_HIGHLIGHT_MAX_CHARS
+        ? highlightSync(target, language, theme, opts)
+        : getCachedHighlight(target, language, theme, opts);
+
   useEffect(() => {
-    if (target === null) return;
-    if (highlightSync(target, language, theme, opts)) return; // rendered synchronously below
+    if (target === null || syncHtml !== null) return;
     let alive = true;
-    highlightAsync(target, language, theme, opts).then((html) => {
-      if (alive && html)
-        setResult({ code: target, language, theme, html, unbounded: !!opts.unbounded });
-    });
+    let cancelScheduled: (() => void) | undefined;
+
+    const run = () => {
+      if (!alive) return;
+      highlightAsync(target, language, theme, opts).then((html) => {
+        if (!alive || !html) return;
+        startTransition(() => {
+          setResult({ code: target, language, theme, html, unbounded: !!opts.unbounded });
+        });
+      });
+    };
+
+    // When the grammar is already loaded for a large block, defer the CPU
+    // tokenization past paint via requestIdleCallback / setTimeout(0). When
+    // the grammar still needs async chunk loading, start immediately.
+    if (target.length > SYNC_HIGHLIGHT_MAX_CHARS && isLangReady(language) && typeof window !== 'undefined') {
+      if ('requestIdleCallback' in window) {
+        const id = window.requestIdleCallback(run, { timeout: 150 });
+        cancelScheduled = () => window.cancelIdleCallback(id);
+      } else {
+        const id = setTimeout(run, 0);
+        cancelScheduled = () => clearTimeout(id);
+      }
+    } else {
+      run();
+    }
+
     return () => {
       alive = false;
+      cancelScheduled?.();
     };
-  }, [target, language, theme, opts]);
+  }, [target, language, theme, opts, syncHtml]);
 
-  // A settled block reads its HTML synchronously from the cache (or the loaded
-  // grammar) during render, so a remount never flashes plain → colour. Only a
-  // grammar that is not loaded yet goes through the async result above.
   const html =
     target === null
       ? null
-      : (highlightSync(target, language, theme, opts) ??
+      : (syncHtml ??
         (result &&
         result.code === target &&
         result.language === language &&
@@ -91,7 +127,7 @@ export function HighlightedCode({
   return <code className="font-mono text-sm leading-[1.65] whitespace-pre">{children}</code>;
 }
 
-// Flat code card: rounded-lg surface, dashed header (language + copy), highlighted body.
+// Flat code card: rounded-xl surface, dashed header (language + copy), highlighted body.
 export function CodeBlock({
   code,
   language,
@@ -138,7 +174,7 @@ export function CodeBlock({
   return (
     <figure
       className={cn(
-        'group not-prose bg-card dark:bg-muted relative my-5 overflow-hidden rounded-md border',
+        'group not-prose bg-card dark:bg-muted relative my-5 overflow-hidden rounded-lg border',
         className,
       )}
     >
@@ -155,7 +191,7 @@ export function CodeBlock({
         ref={scrollRef}
         className={cn(
           'bg-popover max-h-[520px] overflow-auto px-4 py-2.5 tracking-tight',
-          'text-foreground rounded-t-sm font-mono text-xs leading-[1.65]',
+          'text-foreground rounded-t-md font-mono text-xs leading-[1.65]',
           '[&_code]:border-none [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-xs',
           '[&_.shiki]:!bg-transparent [&_span]:border-none [&_span]:!bg-transparent [&_span]:outline-none',
         )}

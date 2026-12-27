@@ -101,7 +101,7 @@ describe('sandbox template provider coverage presentation', () => {
     });
   });
 
-  test('shows Platinum readiness only: a deprecated provider is never offered', () => {
+  test('shows Platinum readiness only: Daytona coverage from an older API is never offered', () => {
     const html = renderProviderPresentation({
       coverage: [
         coverageEntry({ provider: 'daytona', status: 'ready' }),
@@ -185,7 +185,6 @@ describe('SandboxTabView', () => {
         }}
       />,
     );
-    expect(out).toContain('Свака сесија почиње у');
     expect(out).toContain('Још нема шаблона.');
     expect(out).not.toContain('Every session starts');
   });
@@ -224,13 +223,10 @@ describe('SandboxTabView', () => {
     expect(out).toContain('permission denied');
   });
 
-  test('loading state shows a skeleton, not the manifest hint', () => {
-    // Pinned to the live lead sentence, not a stale one — a `not.toContain` on
-    // copy the component no longer renders passes for the wrong reason and can
-    // never fail again. Assert the positive case too so the pairing is real.
-    const lead = 'Every session starts from a sandbox template';
+  test('the manifest hint is the header description, so it stays put while the list loads', () => {
+    const lead = 'Add one below or declare it as';
     expect(renderToStaticMarkup(<SandboxTabView isEmpty={false} />)).toContain(lead);
-    expect(renderToStaticMarkup(<SandboxTabView isLoading />)).not.toContain(lead);
+    expect(renderToStaticMarkup(<SandboxTabView isLoading />)).toContain(lead);
   });
 
   test('the loading state is flat frames — no skeleton nested inside a skeleton', () => {

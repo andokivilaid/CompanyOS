@@ -1,4 +1,4 @@
-/** LLM provider OAuth device flow (ChatGPT via Codex, OpenCode Zen and Go via the OpenCode Console): start, poll, status, disconnect. */
+/** LLM provider OAuth sign-in (ChatGPT via Codex and OpenCode Zen and Go via the OpenCode Console by device flow; a Google AI Ultra plan by a pasted redirect): start, poll or complete, status, disconnect. */
 import { parseSharingIntent } from '../../connectors/share';
 import { createHash, randomUUID } from 'node:crypto';
 import { PROJECT_ACTIONS } from '../../iam';
@@ -14,6 +14,13 @@ import {
   startOpencodeDeviceAuth,
 } from '../../llm-gateway/credentials/opencode-console';
 import { DeviceAuthUnavailableError } from '../../llm-gateway/credentials/codex-core';
+import {
+  completeGooglePlanSignIn,
+  googlePlanClient,
+  parseGooglePlanLogin,
+  startGooglePlanSignIn,
+} from '../../llm-gateway/credentials/google-plan';
+import { requireFeatureFlag } from '../../feature-flags/http-gate';
 import { resolveCatalogUpstream } from '../../llm-gateway/models/provider-registry';
 import { requestPersonalOwner } from '../lib/personal-resources';
 import {
@@ -24,6 +31,7 @@ import {
 import { propagateProjectSecretsToActiveSandboxes } from '../lib/sandbox-env-sync';
 import { isGatewayManagedEnv } from '../../llm-gateway/sandbox-credentials';
 import { createRoute, z } from '@hono/zod-openapi';
+import type { Context } from 'hono';
 import { accountSecretGrants } from '@kortix/db';
 import { reconnectProviderAccount, writeProviderAccount } from '../../secrets/provider-accounts';
 import { deleteNamedCopiesOfLegacySecrets } from '../../secrets/llm-credential-ledger';
@@ -68,14 +76,18 @@ import { workspaceIdParam } from '../../shared/route-params';
 // connection. `secretName` is read lazily: the OpenCode names come from the
 // runtime catalog (a Console login is stored as the provider's own key secret,
 // see llm-gateway/credentials/opencode-console.ts).
+type SignInResult = { status: 'failed'; error: string } | { status: 'authorized'; authJson: string };
+
 interface OAuthProvider {
   label: string;
   secretName: string;
   resourceProviderId: string;
-  start: () => Promise<{ verificationUrl: string; userCode: string; handle: string; intervalMs: number }>;
-  poll: (handle: string, userCode: string) => Promise<
-    { status: 'pending' } | { status: 'failed'; error: string } | { status: 'authorized'; authJson: string }>;
-  /** Whether a stored value is this login (an OpenCode key secret may hold a plain API key). */
+  start: () => Promise<{ verificationUrl: string; userCode: string | null; handle: string; intervalMs: number }>;
+  /** A device flow: ask the provider whether the member approved yet. */
+  poll?: (handle: string, userCode: string) => Promise<{ status: 'pending' } | SignInResult>;
+  /** A redirect flow: exchange the address the member pasted after approving. */
+  complete?: (handle: string, callback: string) => Promise<SignInResult>;
+  /** Whether a stored value is this login (an OpenCode or Google key secret may hold a plain API key). */
   isLogin: (value: string) => boolean;
 }
 
@@ -89,6 +101,22 @@ function oauthProvider(provider: string): OAuthProvider | null {
       },
       poll: (handle, userCode) => pollCodexDeviceAuth({ deviceAuthId: handle, userCode }),
       isLogin: () => true,
+    };
+  }
+  if (provider === 'google') {
+    // A Google AI Ultra plan login, stored as the Gemini key secret. Off until
+    // this deployment has its Google OAuth client.
+    const client = googlePlanClient();
+    const secretName = client ? resolveCatalogUpstream(provider)?.envVar : null;
+    if (!client || !secretName) return null;
+    return {
+      label: 'Google AI Ultra', secretName, resourceProviderId: provider,
+      start: async () => {
+        const started = startGooglePlanSignIn(client);
+        return { verificationUrl: started.authorizeUrl, userCode: null, handle: started.handle, intervalMs: 0 };
+      },
+      complete: (handle, callback) => completeGooglePlanSignIn(client, handle, callback),
+      isLogin: (value) => parseGooglePlanLogin(value) !== null,
     };
   }
   const secretName = OPENCODE_CONSOLE_PROVIDERS[provider] ? resolveCatalogUpstream(provider)?.envVar : null;
@@ -145,6 +173,104 @@ function authExpiresInMs(authJson: string): number | null {
   return null;
 }
 
+type LoadedProject = NonNullable<Awaited<ReturnType<typeof loadProjectForUser>>>;
+
+/** A sealed sign-in flow: `d` the provider handle, `u` the device user code (null for a redirect flow). */
+interface FlowState {
+  p?: string; d: string; u?: string | null; s?: unknown; uid?: string; e?: number; i?: number; l?: string; rid?: string; rc?: number;
+}
+
+/** The 403 when a flagged sign-in is off for this project, else null. */
+function flagOff(c: Context, loaded: LoadedProject, provider: string) {
+  return provider === 'google' ? requireFeatureFlag(c, loaded.row.metadata, 'google_ai_ultra') : null;
+}
+
+/**
+ * Opens the flow handle `start` sealed. Only the member who started it may
+ * continue it, only for the provider it was started for (handles sealed
+ * before `p` existed are ChatGPT), and only before it expires.
+ */
+async function openFlow(
+  loaded: LoadedProject, projectId: string, provider: string, flowId: string,
+): Promise<FlowState | { status: 'expired' } | { status: 'failed'; error: string }> {
+  // The key is project-scoped, so a handle from another project — or a
+  // tampered one — simply won't decrypt → expired.
+  let state: Partial<FlowState>;
+  try {
+    state = JSON.parse(decryptProjectSecret(projectId, flowId));
+  } catch {
+    return { status: 'expired' };
+  }
+  if (
+    !state.d || (state.p ?? 'openai') !== provider ||
+    state.uid !== loaded.userId ||
+    typeof state.e !== 'number' || Date.now() > state.e
+  ) {
+    return { status: 'expired' };
+  }
+  if ((state.l || state.rc) && state.rid) {
+    const [member] = await accountMemberRow(loaded.row.accountId, loaded.userId);
+    if (!member) return { status: 'failed', error: 'Account membership is required' };
+  }
+  return { ...state, d: state.d };
+}
+
+/** Persists an authorized sign-in as the flow asked: reconnect, a new named account, or the legacy unnamed login. Returns the response body. */
+async function saveSignIn(
+  c: Context, loaded: LoadedProject, projectId: string, provider: string, cfg: OAuthProvider, state: FlowState, authJson: string,
+) {
+  if (state.rc && state.rid) {
+    const reconnected = await reconnectProviderAccount({
+      secretId: state.rid, accountId: loaded.row.accountId, userId: loaded.userId,
+      projectId, value: authJson, kind: accountKind(cfg),
+    });
+    if (!reconnected) {
+      return { status: 'failed', error: `This ${cfg.label} account is no longer available. Add it again.` };
+    }
+    capturePersonEvent(c, loaded, projectId, 'provider_configured', { provider: String(provider), method: 'oauth' });
+    return { status: 'success', credential: {
+      provider_id: cfg.resourceProviderId, secret_id: reconnected.secretId, label: reconnected.label,
+      expires_in_ms: authExpiresInMs(authJson), updated_at: new Date().toISOString(),
+    } };
+  }
+
+  // The sealed resource id makes a completed device flow idempotent. A new
+  // device flow gets a new resource; it never overwrites another user's login.
+  if (state.l && state.rid) {
+    const secretId = await writeProviderAccount({
+      secretId: state.rid, accountId: loaded.row.accountId, userId: loaded.userId,
+      label: state.l, value: authJson, projectId, kind: accountKind(cfg),
+      sharing: state.s ? (parseSharingIntent(state.s, loaded.userId) ?? undefined) : undefined,
+    });
+    capturePersonEvent(c, loaded, projectId, 'provider_configured', { provider: String(provider), method: 'oauth' });
+    return { status: 'success', credential: {
+      provider_id: cfg.resourceProviderId, secret_id: secretId, label: state.l,
+      expires_in_ms: authExpiresInMs(authJson), updated_at: new Date().toISOString(),
+    } };
+  }
+
+  // No label sent (an older client): the login is still a named account,
+  // the one store of provider credentials (secrets/llm-credential-move.ts),
+  // with the product's name as its label. `sharing` keeps its old meaning:
+  // none or `project` is the whole workspace, `private` only the caller.
+  const sharing = state.s ? (parseSharingIntent(state.s, loaded.userId) ?? undefined) : undefined;
+  await writeProviderAccount({
+    // One id per device flow, so a repeated completion writes one row.
+    secretId: flowSecretId(state.d), accountId: loaded.row.accountId, userId: loaded.userId,
+    label: cfg.label, value: authJson, projectId, kind: accountKind(cfg), sharing,
+  });
+
+  capturePersonEvent(c, loaded, projectId, 'provider_configured', { provider: String(provider), method: 'oauth' });
+  return {
+    status: 'success',
+    credential: {
+      provider_id: provider,
+      expires_in_ms: authExpiresInMs(authJson),
+      updated_at: new Date().toISOString(),
+    },
+  };
+}
+
 export function registerProviderOauthRoutes(): void {
   // ─── POST /v1/projects/:projectId/oauth/:provider/start ────────────────────
   // Kick the device flow in a detached background task; return the challenge.
@@ -152,6 +278,9 @@ export function registerProviderOauthRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/oauth/{provider}/start',
+      operationId: 'oauth.provider_logins.start',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SECRET_WRITE,
+      'x-kortix-exposure': 'human',
       tags: ['secrets'],
       summary: 'Start an LLM provider OAuth login',
       ...auth,
@@ -168,12 +297,14 @@ export function registerProviderOauthRoutes(): void {
           ...errors(400, 401, 403, 404, 502, 503),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const provider = c.req.param('provider');
     const body = await readJsonObject(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
+    const off = flagOff(c, loaded, provider);
+    if (off) return off;
 
     const cfg = oauthProvider(provider);
     if (!cfg) {
@@ -250,6 +381,9 @@ export function registerProviderOauthRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/oauth/{provider}/poll',
+      operationId: 'oauth.provider_logins.poll',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'human',
       tags: ['secrets'],
       summary: 'Poll an LLM provider OAuth login',
       ...auth,
@@ -264,7 +398,7 @@ export function registerProviderOauthRoutes(): void {
           ...errors(400, 401, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const provider = c.req.param('provider');
     const body = await readJsonObject(c);
@@ -274,30 +408,10 @@ export function registerProviderOauthRoutes(): void {
     const flowId = normalizeString(body.flow_id);
     if (!flowId) return c.json({ error: 'flow_id is required' }, 400);
     const cfg = oauthProvider(provider);
-    if (!cfg) return c.json({ error: `OAuth device flow is not available for "${provider}"` }, 400);
-
-    // Decrypt the opaque flow handle. The key is project-scoped, so a handle from
-    // another project — or a tampered one — simply won't decrypt → expired.
-    let state: { p?: string; d?: string; u?: string; s?: unknown; uid?: string; e?: number; i?: number; l?: string; rid?: string; rc?: number };
-    try {
-      state = JSON.parse(decryptProjectSecret(projectId, flowId));
-    } catch {
-      return c.json({ status: 'expired' });
-    }
-    // Only the member who started it may poll it, only for the provider it was
-    // started for (handles sealed before `p` existed are ChatGPT), and only
-    // before it expires.
-    if (
-      !state.d || !state.u || (state.p ?? 'openai') !== provider ||
-      state.uid !== loaded.userId ||
-      typeof state.e !== 'number' || Date.now() > state.e
-    ) {
-      return c.json({ status: 'expired' });
-    }
-    if ((state.l || state.rc) && state.rid) {
-      const [member] = await accountMemberRow(loaded.row.accountId, loaded.userId);
-      if (!member) return c.json({ status: 'failed', error: 'Account membership is required' });
-    }
+    if (!cfg?.poll) return c.json({ error: `OAuth device flow is not available for "${provider}"` }, 400);
+    const state = await openFlow(loaded, projectId, provider, flowId);
+    if ('status' in state) return c.json(state);
+    if (!state.u) return c.json({ status: 'expired' });
 
     const result = await cfg.poll(state.d, state.u);
     if (result.status === 'pending') {
@@ -308,57 +422,57 @@ export function registerProviderOauthRoutes(): void {
     if (result.status === 'failed') {
       return c.json({ status: 'failed', error: result.error });
     }
+    return c.json(await saveSignIn(c, loaded, projectId, provider, cfg, state, result.authJson));
+  },
+  );
 
-    if (state.rc && state.rid) {
-      const reconnected = await reconnectProviderAccount({
-        secretId: state.rid, accountId: loaded.row.accountId, userId: loaded.userId,
-        projectId, value: result.authJson, kind: accountKind(cfg),
-      });
-      if (!reconnected) {
-        return c.json({ status: 'failed', error: `This ${cfg.label} account is no longer available. Add it again.` });
-      }
-      capturePersonEvent(c, loaded, projectId, 'provider_configured', { provider: String(provider), method: 'oauth' });
-      return c.json({ status: 'success', credential: {
-        provider_id: cfg.resourceProviderId, secret_id: reconnected.secretId, label: reconnected.label,
-        expires_in_ms: authExpiresInMs(result.authJson), updated_at: new Date().toISOString(),
-      } });
-    }
-
-    // The sealed resource id makes a completed device flow idempotent. A new
-    // device flow gets a new resource; it never overwrites another user's login.
-    if (state.l && state.rid) {
-      const secretId = await writeProviderAccount({
-        secretId: state.rid, accountId: loaded.row.accountId, userId: loaded.userId,
-        label: state.l, value: result.authJson, projectId, kind: accountKind(cfg),
-        sharing: state.s ? (parseSharingIntent(state.s, loaded.userId) ?? undefined) : undefined,
-      });
-      capturePersonEvent(c, loaded, projectId, 'provider_configured', { provider: String(provider), method: 'oauth' });
-      return c.json({ status: 'success', credential: {
-        provider_id: cfg.resourceProviderId, secret_id: secretId, label: state.l,
-        expires_in_ms: authExpiresInMs(result.authJson), updated_at: new Date().toISOString(),
-      } });
-    }
-
-    // No label sent (an older client): the login is still a named account,
-    // the one store of provider credentials (secrets/llm-credential-move.ts),
-    // with the product's name as its label. `sharing` keeps its old meaning:
-    // none or `project` is the whole workspace, `private` only the caller.
-    const sharing = state.s ? (parseSharingIntent(state.s, loaded.userId) ?? undefined) : undefined;
-    await writeProviderAccount({
-      // One id per device flow, so a repeated completion writes one row.
-      secretId: flowSecretId(state.d), accountId: loaded.row.accountId, userId: loaded.userId,
-      label: cfg.label, value: result.authJson, projectId, kind: accountKind(cfg), sharing,
-    });
-
-    capturePersonEvent(c, loaded, projectId, 'provider_configured', { provider: String(provider), method: 'oauth' });
-    return c.json({
-      status: 'success',
-      credential: {
-        provider_id: provider,
-        expires_in_ms: authExpiresInMs(result.authJson),
-        updated_at: new Date().toISOString(),
+  // ─── POST /v1/projects/:projectId/oauth/:provider/complete ─────────────────
+  // A redirect sign-in (Google AI Ultra): the member pastes the address the
+  // provider sent the browser to after approving. Any replica; persists the
+  // secret on success. A failure stores nothing.
+  projectsApp.openapi(
+    createRoute({
+      method: 'post',
+      path: '/{workspaceId}/oauth/{provider}/complete',
+      operationId: 'oauth.provider_logins.complete',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'human',
+      tags: ['secrets'],
+      summary: 'Complete an LLM provider OAuth login with the pasted redirect',
+      ...auth,
+        request: {
+          params: z.object({ workspaceId: z.string(), provider: z.string() }),
+          body: { content: { 'application/json': { schema: lenientBody({
+              flow_id: z.string().openapi({ description: 'Flow id returned by start.' }),
+              callback_url: z.string().openapi({ description: 'The address the provider opened after the approval.' }),
+            }) } } },
+        },
+      responses: {
+          200: json(z.any(), 'Sign-in result'),
+          ...errors(400, 401, 403, 404),
       },
-    });
+    }),
+    async (c) => {
+    const projectId = workspaceIdParam(c);
+    const provider = c.req.param('provider');
+    const body = await readJsonObject(c);
+    const loaded = await loadProjectForUser(c, projectId, 'read');
+    if (!loaded) return c.json({ error: 'Not found' }, 404);
+    const off = flagOff(c, loaded, provider);
+    if (off) return off;
+
+    const flowId = normalizeString(body.flow_id);
+    if (!flowId) return c.json({ error: 'flow_id is required' }, 400);
+    const callback = normalizeString(body.callback_url);
+    if (!callback) return c.json({ error: 'callback_url is required' }, 400);
+    const cfg = oauthProvider(provider);
+    if (!cfg?.complete) return c.json({ error: `OAuth redirect sign-in is not available for "${provider}"` }, 400);
+    const state = await openFlow(loaded, projectId, provider, flowId);
+    if ('status' in state) return c.json(state);
+
+    const result = await cfg.complete(state.d, callback);
+    if (result.status === 'failed') return c.json({ status: 'failed', error: result.error });
+    return c.json(await saveSignIn(c, loaded, projectId, provider, cfg, state, result.authJson));
   },
   );
 
@@ -368,6 +482,9 @@ export function registerProviderOauthRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/oauth',
+      operationId: 'oauth.provider_logins.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['secrets'],
       summary: 'List connected LLM provider logins',
       ...auth,
@@ -377,7 +494,7 @@ export function registerProviderOauthRoutes(): void {
           ...errors(401, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -419,6 +536,9 @@ export function registerProviderOauthRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/oauth/{provider}',
+      operationId: 'oauth.provider_logins.delete',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['secrets'],
       summary: 'Disconnect an LLM provider login',
       ...auth,
@@ -428,7 +548,7 @@ export function registerProviderOauthRoutes(): void {
           ...errors(401, 403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const provider = c.req.param('provider');
     const loaded = await loadProjectForUser(c, projectId, 'read');

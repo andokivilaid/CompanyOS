@@ -1,5 +1,5 @@
 import type { PromptAttachment } from '@kortix/sdk';
-import type { PastedContent } from '@kortix/shared';
+import { type PastedContent, utf8Bytes } from '@kortix/shared';
 import type { JSONContent } from '@tiptap/core';
 
 import type { AttachedFile } from '../types';
@@ -11,6 +11,21 @@ import type { AttachedFile } from '../types';
  * when this tab still holds the File.
  */
 export type StoredUpload = PromptAttachment & { isImage: boolean; drivePath?: string };
+
+/**
+ * A paste the draft names and does not hold: its text is in IndexedDB under
+ * `id` (`pasted-text-store.ts`). With a `filename` it is a paste that goes out
+ * as a `.txt` file, and `upload` is that file's handle once it finished; the
+ * text can upload again without one. Without a `filename` it is an inline tile
+ * too large for the draft.
+ */
+export interface StoredPaste {
+  id: string;
+  /** UTF-8 bytes. */
+  size: number;
+  filename?: string;
+  upload?: StoredUpload;
+}
 
 /**
  * What a persisted composer draft is keyed by.
@@ -79,6 +94,8 @@ export interface StoredDraft {
   pastes?: PastedContent[];
   /** Finished uploads, in tray order. Optional, no version bump, written only when non-empty — as `quotes`. */
   uploads?: StoredUpload[];
+  /** The pastes whose text is in IndexedDB, in order. Optional, no version bump, written only when non-empty — as `quotes`. */
+  storedPastes?: StoredPaste[];
 }
 
 /** The `<kind>:<id>` half of the storage key. The family prefix is the store's. */
@@ -109,6 +126,7 @@ export function serializeDraft(input: {
   quotes?: readonly string[];
   pastes?: readonly PastedContent[];
   uploads?: readonly StoredUpload[];
+  storedPastes?: readonly StoredPaste[];
   userId: string;
 }): StoredDraft | null {
   if (!input.userId) return null;
@@ -116,12 +134,14 @@ export function serializeDraft(input: {
   const quotes = input.quotes ?? [];
   const pastes = input.pastes ?? [];
   const uploads = input.uploads ?? [];
+  const storedPastes = input.storedPastes ?? [];
   if (
     input.documentIsEmpty &&
     files.length === 0 &&
     quotes.length === 0 &&
     pastes.length === 0 &&
-    uploads.length === 0
+    uploads.length === 0 &&
+    storedPastes.length === 0
   )
     return null;
   const draft: StoredDraft = {
@@ -132,12 +152,15 @@ export function serializeDraft(input: {
     ...(quotes.length > 0 ? { quotes: [...quotes] } : {}),
     ...(pastes.length > 0 ? { pastes: [...pastes] } : {}),
     ...(uploads.length > 0 ? { uploads: [...uploads] } : {}),
+    ...(storedPastes.length > 0 ? { storedPastes: [...storedPastes] } : {}),
   };
   if (JSON.stringify(draft).length <= MAX_DRAFT_BYTES) return draft;
-  // Over the cap: drop the pastes (the likeliest bulk) and keep the typed text.
+  // Over the cap: the pastes are the likeliest bulk, and their texts are in IndexedDB. Name them only.
   if (draft.pastes) {
-    const { pastes: _dropped, ...rest } = draft;
-    if (JSON.stringify(rest).length <= MAX_DRAFT_BYTES) return rest;
+    const { pastes: held, ...rest } = draft;
+    const named = held.map(({ id, text }) => ({ id, size: utf8Bytes(text) }));
+    const lighter: StoredDraft = { ...rest, storedPastes: [...named, ...storedPastes] };
+    if (JSON.stringify(lighter).length <= MAX_DRAFT_BYTES) return lighter;
   }
   return null;
 }
@@ -174,6 +197,7 @@ export function deserializeDraft(raw: unknown, currentUserId: string): StoredDra
     const upload = storedUpload(value);
     return upload ? [upload] : [];
   });
+  const named: unknown[] = Array.isArray(candidate.storedPastes) ? candidate.storedPastes : [];
   return {
     v: candidate.v,
     u: candidate.u,
@@ -182,7 +206,20 @@ export function deserializeDraft(raw: unknown, currentUserId: string): StoredDra
     quotes: [...quotes],
     pastes,
     uploads,
+    storedPastes: named.flatMap((value) => {
+      const paste = storedPaste(value);
+      return paste ? [paste] : [];
+    }),
   };
+}
+
+/** A named paste that is whole. An expired upload goes; the paste stays, its text uploads again. */
+function storedPaste(value: unknown): StoredPaste | null {
+  const { id, size, filename, upload } = (value ?? {}) as Partial<StoredPaste>;
+  if (typeof id !== 'string' || !id || typeof size !== 'number') return null;
+  if (typeof filename !== 'string' || !filename) return { id, size };
+  const finished = storedUpload(upload);
+  return { id, size, filename, ...(finished ? { upload: finished } : {}) };
 }
 
 /** A stored upload that is whole and not yet expired; anything else is dropped. */

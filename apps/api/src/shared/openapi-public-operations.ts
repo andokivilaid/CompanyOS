@@ -7,8 +7,14 @@
  * carry `auth`; `unit-openapi-public-operations` fails on an unlisted one.
  */
 export const PUBLIC_OPERATIONS: ReadonlySet<string> = new Set([
-  'get /health',
+  'get /v1/connectors/oauth2/client-metadata.json',
+  'post /v1/qualiloop/chat', // External evaluation protocol; verifies X-Agent-Secret, not a bearer token.
+  'get /health', // The unversioned /health/live and /health/ready are plain probes, outside the spec.
   'get /v1/health',
+  'get /v1/health/live',
+  'get /v1/health/ready',
+  'get /v1/artifacts/meta/{artifactId}',
+  'get /v1/p/public-share/{token}',
   'get /v1/clients/mobile',
   'get /v1/system/status',
   'get /v1/system/maintenance',
@@ -26,6 +32,8 @@ export const PUBLIC_OPERATIONS: ReadonlySet<string> = new Set([
   'post /v1/auth/sign-in/oauth',
   'post /v1/auth/oauth/exchange',
   'post /v1/auth/refresh',
+  'post /v1/auth/mobile-handoff/issue', // Verifies the session bearer itself; returns a sealed one-time code.
+  'post /v1/auth/mobile-handoff/exchange', // Redeems the one-time PKCE-bound code; no bearer exists yet.
   'post /v1/auth/sign-in/sso',
   'post /v1/auth/password/reset',
   'get /v1/router/health',
@@ -36,6 +44,7 @@ export const PUBLIC_OPERATIONS: ReadonlySet<string> = new Set([
   'post /v1/notifications/device-token/release',
   'get /v1/platform',
   'get /v1/platform/sandbox/version',
+  'get /v1/platform/regions', // The create form reads it before a workspace exists; deployment configuration only.
   'get /v1/platform/sandbox/version/latest',
   'get /v1/platform/sandbox/version/all',
   'get /v1/platform/sandbox/version/changelog',
@@ -45,12 +54,14 @@ export const PUBLIC_OPERATIONS: ReadonlySet<string> = new Set([
   'get /v1/platform/github-app/oauth/callback',
   'get /v1/projects/{projectId}/.well-known/openid-configuration',
   'get /v1/projects/{projectId}/jwks.json',
-  'post /v1/connectors/webhook/pipedream',
   'post /v1/webhooks/projects/{projectId}/{slug}',
   'post /v1/webhooks/events/{provider}',
   'get /v1/webhooks/slack/oauth/callback',
   'post /v1/webhooks/slack',
   'post /v1/webhooks/slack/interactivity',
+  'get /v1/webhooks/teams/oauth/callback',
+  'post /v1/webhooks/teams/messages',
+  'post /v1/webhooks/teams/{projectId}/messages',
   'post /v1/webhooks/slack/commands',
   'post /v1/webhooks/slack/{projectId}',
   'post /v1/webhooks/slack/{projectId}/commands',
@@ -62,8 +73,9 @@ export const PUBLIC_OPERATIONS: ReadonlySet<string> = new Set([
   'get /v1/webhooks/discord/oauth/callback',
   'post /v1/webhooks/discord',
   'post /v1/webhooks/email/resend',
+  'post /v1/webhooks/phone/telnyx',
+  'post /v1/webhooks/imessage',
   'post /v1/webhooks/auth/send-email',
-  'post /v1/webhooks/sandbox/daytona',
   'get /v1/access/signup-status',
   'get /v1/access/branding',
   'post /v1/access/check-email',

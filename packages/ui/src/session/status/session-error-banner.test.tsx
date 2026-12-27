@@ -148,21 +148,23 @@ describe('TurnErrorDisplay routes a Kortix entitlement sentence to the upgrade c
   });
 });
 
-// A failed turn is a checkpoint row in the activity lane, like "Thought for
-// 1s": an outline red glyph, "Stopped", the SDK's sentence, and a caret that
-// opens the technical detail through the same disclosure the activity rows use.
+// A failed turn is a destructive Callout in the activity lane: a red left
+// rule (no glyph, no filled box), "Stopped", the SDK's sentence, and a caret
+// that opens the technical detail through the same disclosure the activity
+// rows use.
 describe('TurnErrorDisplay checkpoint row', () => {
   const sentence = 'The response from glm-5.3-flash could not be read.';
   const raw =
     'JSON parsing failed: Text: {"object":"chat.completion.chunk","model":"glm-5.3-flash"}. ' +
     'Error message: JSON Parse error';
 
-  test('closed: Stopped and the sentence, no box, detail not rendered', () => {
+  test('closed: Stopped and the sentence on a red rule, no box, detail not rendered', () => {
     const html = renderToStaticMarkup(<TurnErrorDisplay errorText={sentence} errorRaw={raw} />);
     expect(html).toContain('role="alert"');
     expect(html).toContain('>Stopped<');
     expect(html).toContain(sentence);
-    expect(html).toContain('text-kortix-red');
+    // The red signal is the destructive Callout's rule (`CALLOUT_RULE`).
+    expect(html).toMatch(/data-slot="callout"[^>]*class="[^"]*\bborder-kortix-red\b/);
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('data-slot="item"');
     expect(html).not.toContain('chat.completion.chunk');
@@ -331,5 +333,16 @@ describe('TurnErrorDisplay — a provider key the provider refused', () => {
     );
     expect(html).toContain('No openai API key is connected.');
     expect(html).not.toContain('key was rejected');
+  });
+});
+
+describe('TurnErrorDisplay placeholder diagnostics', () => {
+  test('does not offer an unknown-only disclosure', () => {
+    const html = renderToStaticMarkup(
+      <TurnErrorDisplay errorText="The provider usage limit was reached." errorRaw="unknown" defaultDetailsOpen />,
+    );
+    expect(html).toContain('The provider usage limit was reached.');
+    expect(html).not.toContain('aria-expanded');
+    expect(html).not.toContain('>unknown<');
   });
 });

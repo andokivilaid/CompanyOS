@@ -33,15 +33,24 @@ describe('promptModelOverride', () => {
     ).toEqual({ providerID: 'anthropic', modelID: 'claude-sonnet-5' });
   });
 
-  test('an EXPLICIT pin is not injected — a human chose it and the box was pushed', () => {
-    // `PUT /model` writes `explicit` and pushes to the box itself. Injecting
-    // here would keep overriding a model the user may since have changed.
-    expect(
-      promptModelOverride(null, {
-        model: 'kortix/kimi-k3',
-        model_source: 'explicit',
-      }),
-    ).toBeNull();
+  test('an explicit saved pin reaches the next turn even when the stopped computer kept its old model', () => {
+    for (const modelID of ['synthetic-a', 'synthetic-b', 'synthetic-a']) {
+      expect(promptModelOverride(null, {
+        model: `kortix/${modelID}`, model_source: 'explicit',
+      })).toEqual({ providerID: 'kortix', modelID });
+    }
+  });
+
+  test('a saved Claude subscription pin keeps its native provider', () => {
+    expect(promptModelOverride(null, {
+      model: 'claude-agent/opus', model_source: 'explicit',
+    })).toEqual({ providerID: 'claude-agent', modelID: 'opus' });
+  });
+
+  test('an explicit turn override still wins over the saved session pin', () => {
+    expect(promptModelOverride({ providerID: 'kortix', modelID: 'synthetic-turn' }, {
+      model: 'kortix/synthetic-pin', model_source: 'explicit',
+    })).toEqual({ providerID: 'kortix', modelID: 'synthetic-turn' });
   });
 
   test('a PLATFORM pin is not injected — nothing was repaired', () => {

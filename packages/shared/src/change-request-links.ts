@@ -9,6 +9,11 @@ export function changeRequestReviewPath(
   return `/workspaces/${encodeURIComponent(workspaceId)}/review?${selected}`;
 }
 
+/** The session that opened a change request, with the request's diff open over it (`?cr=`). */
+export function changeRequestSessionPath(workspaceId: string, sessionId: string, crId: string): string {
+  return `/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}?${new URLSearchParams({ cr: crId })}`;
+}
+
 /** Match the UUID / int4 display-number references the authorized CR API accepts. */
 export function normalizeChangeRequestRef(ref: string): string | null {
   // Next's rewritten dynamic segments can retain percent encoding. Decode once only.

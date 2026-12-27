@@ -56,7 +56,7 @@ function Highlighted({ text, quote }: { text: string; quote: string }) {
   return (
     <>
       {text.slice(0, at)}
-      <mark className="rounded-sm bg-lamp/30 px-0.5 text-foreground">{text.slice(at, at + quote.length)}</mark>
+      <mark className="rounded-md bg-lamp/30 px-0.5 text-foreground">{text.slice(at, at + quote.length)}</mark>
       {text.slice(at + quote.length)}
     </>
   );
@@ -65,7 +65,7 @@ function Highlighted({ text, quote }: { text: string; quote: string }) {
 export function CitationCard({ c, n }: { c: Pick<CitationView, 'filename' | 'page' | 'status' | 'quote' | 'text'>; n: number }) {
   const s = CITATION_STATUS[c.status];
   return (
-    <figure className="rounded-lg border border-border bg-background p-3" data-testid="citation">
+    <figure className="rounded-xl border border-border bg-background p-3" data-testid="citation">
       <figcaption className="mb-1.5 flex items-center gap-2 text-xs">
         <span className="grid size-5 place-items-center rounded-full bg-muted font-mono text-[11px]">{n}</span>
         <span className="min-w-0 truncate font-medium">{c.filename}</span>

@@ -9,41 +9,49 @@
  * colleague, across every session they may decide. Connector approvals keep
  * their full parameter review in the inbox list below the deck. Each card
  * shows what is asked, who asked and the exact command, call or access list.
- * Yes / No decide it, Skip moves it to the back.
+ * A question is the session's own card: pick or type an answer, Submit or
+ * Skip it (the agent decides); Next moves it to the back. A permission or
+ * access card is Yes / No; Skip moves it to the back.
  *
- * Keyboard: → or Y yes, ← or N no, S skip (the inbox list below owns j/k,
- * the arrows up and down, and 1–3). Touch:
- * swipe right yes, left no. A decision waits `UNDO_MS` before it is sent, so
- * Undo takes it back; leaving the page sends what waits.
+ * Keyboard: S moves the card to the back; on a Yes / No card → or Y yes, ← or
+ * N no. An ask opened from the Review list leaves ← → to that list, which
+ * steps through its items with them: there only Y and N decide.
+ * Touch, on a Yes / No card: swipe right yes, left no. A decision waits
+ * `UNDO_MS` before it is sent, so Undo takes it back; leaving the page sends
+ * what waits.
  */
 
 import { resolveApproval, type SessionAsk } from '@kortix/sdk';
 import { qk, useAnswerSessionAsk, useSessionAsks } from '@kortix/sdk/react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowUpIcon, CheckIcon, ShieldWarningIcon } from '@phosphor-icons/react';
+import { CheckIcon, LinkBreakIcon, ShieldWarningIcon } from '@phosphor-icons/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { useTranslations } from '../../i18n';
+import { agentDisplayName } from '@kortix/shared';
+import { useLocale, useTranslations } from '../../i18n';
+import { AgentMark } from '../../internal/components/agent-mark';
+import { timeAgo } from '../../internal/lib/relative-time';
+import { reviewItemLink, uiRoutes } from '../../lib/routes';
+import { CopyButton } from '../../markdown/copy-button';
 import { cn } from '../../internal/lib/utils';
+import { foreignDialogOpen, hasOpenFloatingLayer } from '../../lib/z-stack';
 import { Button } from '../../primitives/button';
 import { EmptyState } from '../../primitives/empty-state';
 import { Kbd } from '../../primitives/kbd';
 import { Skeleton } from '../../primitives/skeleton';
 import { errorToast, undoToast } from '../../primitives/toast';
 import type { PermissionRequest, QuestionRequest } from '../../internal/session-types';
-import { COMPOSER_INPUT_SLOT_CLASS } from '../../session/composer/composer';
-import { QuestionPrompt, type QuestionAction, type QuestionPromptHandle } from '../../session/prompts/question-prompt';
+import { askPreview } from './ask-preview';
+import { AskFiles } from './ask-files';
+import { ASK_DECK_TRAY_CLASS, DECK_KINDS, deckOrder } from './ask-deck-model';
+import { QuestionPrompt } from '../../session/prompts/question-prompt';
 import { SessionPermissionPrompt } from '../../session/prompts/session-permission-prompt';
-import { SessionAccessNotice } from '../../session/prompts/session-access-prompt';
+import { SessionAccessNotice, SessionGrantNotice } from '../../session/prompts/session-access-prompt';
+export { DECK_KINDS, deckOrder } from './ask-deck-model';
 
 /** How long a decision waits for Undo before it is sent. */
 const UNDO_MS = 5_000;
 /** How far a card moves before a swipe decides it. */
 const SWIPE_PX = 96;
-/**
- * The kinds a deck card draws. A connector approval stays in the inbox list.
- * A kind this build does not know is left out, never drawn as an empty card.
- */
-export const DECK_KINDS: ReadonlySet<SessionAsk['kind']> = new Set(['question', 'permission', 'access']);
 
 type Verdict = 'yes' | 'no' | 'always';
 
@@ -54,45 +62,30 @@ interface Staged {
   timer: ReturnType<typeof setTimeout>;
 }
 
-function relativeTime(iso: string): string {
-  const seconds = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours}h` : `${Math.round(hours / 24)}d`;
-}
-
-/** The deck's order: oldest first, skipped asks after the rest. Pure; exported for tests. */
-export function deckOrder(asks: readonly SessionAsk[], skipped: readonly string[], hidden: ReadonlySet<string>): SessionAsk[] {
-  const open = asks.filter((ask) => !hidden.has(ask.id));
-  const rank = new Map(skipped.map((id, i) => [id, i]));
-  return [...open].sort((a, b) => {
-    const ra = rank.get(a.id);
-    const rb = rank.get(b.id);
-    if (ra !== undefined || rb !== undefined) return (ra ?? -1) - (rb ?? -1);
-    return a.asked_at < b.asked_at ? -1 : a.asked_at > b.asked_at ? 1 : 0;
-  });
-}
-
 export function AskDeck({
   projectId,
   onOpenSession,
   empty,
   paused = false,
+  keysOff = false,
   selectedAskId,
+  visibleAskIds,
   onClearSelection,
   onHiddenAskIdsChange,
   onCurrentAskChange,
 }: {
   projectId: string;
   selectedAskId?: string | null;
+  /** A host with its own queue supplies the visible IDs in display order. */
+  visibleAskIds?: readonly string[];
   onClearSelection?: () => void;
   onHiddenAskIdsChange?: (ids: ReadonlySet<string>) => void;
   onCurrentAskChange?: (id: string | null) => void;
   /** The host shows something else over the deck: it draws nothing and its
    *  keys answer nothing, but stays mounted so staged answers keep Undo. */
   paused?: boolean;
+  /** The host's own keys are in charge (its list is in select mode): the card stays, its keys answer nothing. */
+  keysOff?: boolean;
   onOpenSession?: (sessionId: string) => void;
   /** Drawn once no card is left, in place of the deck's own "Nothing waits on
    *  you" (a host that shows other waiting items beside the deck). */
@@ -112,10 +105,22 @@ export function AskDeck({
 
   // Connector approvals keep the full parameter review in the inbox list below.
   const deck = useMemo(
-    () => deckOrder((data?.asks ?? []).filter((ask) => DECK_KINDS.has(ask.kind)), skipped, hidden),
-    [data, skipped, hidden],
+    () => deckOrder((data?.asks ?? []).filter((ask) => DECK_KINDS.has(ask.kind)), skipped, hidden, visibleAskIds),
+    [data, skipped, hidden, visibleAskIds],
   );
-  const current = deck.find((ask) => ask.id === selectedAskId) ?? deck[0] ?? null;
+  // The linked ask decided here, while the host clears its link
+  // (`onClearSelection`): the deck moves on to the next card meanwhile. Only
+  // until the link changes: the same link opened again later is gone like
+  // any other.
+  const [leaving, setLeaving] = useState<string | null>(null);
+  if (leaving !== null && leaving !== selectedAskId) setLeaving(null);
+  // A Review link names one exact ask. Once that ask is answered elsewhere,
+  // expired or out of the viewer's reach, say so: never draw another ask in
+  // its place.
+  const linkGone = Boolean(selectedAskId && selectedAskId !== leaving && !deck.some((ask) => ask.id === selectedAskId));
+  const current = linkGone ? null : (deck.find((ask) => ask.id === selectedAskId) ?? deck[0] ?? null);
+  // A host that serves no Review page offers no link.
+  const reviewPath = uiRoutes().review?.(projectId) ?? null;
   useEffect(() => {
     onCurrentAskChange?.(paused ? null : current?.id ?? null);
   }, [current?.id, paused, onCurrentAskChange]);
@@ -133,7 +138,7 @@ export function AskDeck({
             askId: entry.ask.id,
             answer: entry.verdict === 'no' || !entry.answers ? { dismiss: true } : { answers: entry.answers },
           });
-        } else if (entry.ask.kind === 'access') {
+        } else if (entry.ask.kind === 'access' || entry.ask.kind === 'grant') {
           await answer.mutateAsync({
             askId: entry.ask.id,
             answer: { decision: entry.verdict === 'no' ? 'deny' : 'allow' },
@@ -206,16 +211,32 @@ export function AskDeck({
   const skip = useCallback((ask: SessionAsk) => setSkipped((prev) => [...prev.filter((id) => id !== ask.id), ask.id]), []);
 
   if (paused) return null;
-  if (isLoading) return <Skeleton className="h-64 w-full rounded-lg" />;
+  if (isLoading) return <Skeleton className="h-64 w-full rounded-xl" />;
   if (isError) {
     return (
       <EmptyState
         icon={ShieldWarningIcon}
         title={t('loadFailed')}
         action={
-          <Button size="sm" variant="outline" onClick={() => void refetch()}>
+          <Button variant="outline" onClick={() => void refetch()}>
             {t('retry')}
           </Button>
+        }
+      />
+    );
+  }
+  if (linkGone) {
+    return (
+      <EmptyState
+        icon={LinkBreakIcon}
+        title={t('unavailableTitle')}
+        description={t('unavailableDescription')}
+        action={
+          onClearSelection ? (
+            <Button variant="outline" onClick={onClearSelection}>
+              {t('showAll')}
+            </Button>
+          ) : undefined
         }
       />
     );
@@ -224,18 +245,26 @@ export function AskDeck({
     if (empty !== undefined) return empty;
     return <EmptyState icon={CheckIcon} title={t('emptyTitle')} description={t('emptyDescription')} />;
   }
+  // Opened from the host's list: ← → step through that list, so they never decide here.
+  const arrows = !selectedAskId;
   return (
     <section aria-label={t('label')} className="flex w-full flex-col gap-3">
       <div className="text-muted-foreground flex items-center justify-between text-xs">
         <span>{t('remaining', { count: deck.length })}</span>
-        <span className="hidden items-center gap-2 sm:flex">
-          <Kbd>←</Kbd> {t('no')} <Kbd>→</Kbd> {t('yes')} <Kbd>S</Kbd> {t('skip')}
-        </span>
+        {current.kind === 'question' ? null : (
+          <span className="hidden items-center gap-2 sm:flex">
+            <Kbd>{arrows ? '←' : 'N'}</Kbd> {t('no')} <Kbd>{arrows ? '→' : 'Y'}</Kbd> {t('yes')} <Kbd>S</Kbd> {t('skip')}
+          </span>
+        )}
       </div>
       <AskCard
         key={current.id}
+        projectId={projectId}
         ask={current}
+        arrows={arrows}
+        keysOff={keysOff}
         onDecide={(verdict, answers) => {
+          if (onClearSelection && current.id === selectedAskId) setLeaving(current.id);
           onClearSelection?.();
           decide(current, verdict, answers);
         }}
@@ -244,40 +273,46 @@ export function AskDeck({
           skip(current);
         }}
         onOpenSession={onOpenSession}
+        link={reviewPath ? reviewItemLink(reviewPath, current.id) : null}
       />
     </section>
   );
 }
 
 /**
- * One ask, drawn exactly as the session draws it: the docked strip holds the
- * session's own `QuestionPrompt`, `SessionPermissionPrompt` or
- * `SessionAccessNotice`, and the card
- * under it is the composer's answer line (`composer.tsx` / `ComposerCard`).
- * Only the context row (where it was asked, Skip) is the deck's own.
+ * One ask, drawn exactly as the session draws it: the session's own
+ * `QuestionPrompt` (its answer row and Skip / Submit footer inside the card),
+ * `SessionPermissionPrompt` or `SessionAccessNotice`. Only the context row
+ * under it (where it was asked, Skip) is the deck's own. A question needs a
+ * chosen answer, so only a yes/no card takes the swipe and the yes/no keys.
  */
 function AskCard({
+  projectId,
   ask,
+  arrows,
+  keysOff,
   onDecide,
   onSkip,
   onOpenSession,
+  link,
 }: {
+  projectId: string;
   ask: SessionAsk;
+  /** ← → decide too, beside Y and N. */
+  arrows: boolean;
+  keysOff: boolean;
   onDecide: (verdict: Verdict, answers?: string[][]) => void;
   onSkip: () => void;
   onOpenSession?: (sessionId: string) => void;
+  /** The ask's Review link, to pass to whoever decides it; null when the host has no Review page. */
+  link: string | null;
 }) {
   const t = useTranslations('hardcodedUi.askDeck');
+  const locale = useLocale();
   const tCommon = useTranslations('common');
-  const promptRef = useRef<QuestionPromptHandle>(null);
-  const [typed, setTyped] = useState('');
-  const [action, setAction] = useState<{ action: QuestionAction; canAct: boolean }>({ action: 'send', canAct: true });
   const [drag, setDrag] = useState(0);
   const dragStart = useRef<number | null>(null);
-  // Stable, and a no-op when nothing changed: `QuestionPrompt` reports from an effect keyed on it.
-  const onActionChange = useCallback((next: QuestionAction, canAct: boolean) => {
-    setAction((prev) => (prev.action === next && prev.canAct === canAct ? prev : { action: next, canAct }));
-  }, []);
+  const card = useRef<HTMLElement>(null);
 
   const question = useMemo<QuestionRequest | null>(
     () =>
@@ -302,45 +337,33 @@ function AskCard({
   );
 
   const access = ask.kind === 'access' && ask.access ? ask : null;
-
-  // The composer's send button, as the session wires it: typed text is an
-  // answer; with nothing typed it steps the question (Next) or submits it.
-  const canSend = question ? typed.trim().length > 0 || (action.action !== 'send' && action.canAct) : false;
-  const send = useCallback(() => {
-    const prompt = promptRef.current;
-    if (!prompt) return;
-    if (typed.trim()) {
-      if (!prompt.acceptsCustom) return;
-      prompt.submitCustomAnswer(typed);
-      setTyped('');
-      return;
-    }
-    if (prompt.canAct) prompt.performAction();
-  }, [typed]);
-
-  const yes = useCallback(() => {
-    if (permission || access) onDecide('yes');
-    else if (canSend) send();
-  }, [permission, access, onDecide, canSend, send]);
+  const grant = ask.kind === 'grant' && ask.grant ? ask.grant : null;
+  const yesNo = Boolean(permission || access || grant);
 
   useEffect(() => {
+    if (keysOff) return;
     const onKey = (event: KeyboardEvent) => {
+      // A held key decides one card, never the ones behind it.
+      if (event.repeat || event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (target && (target.tagName === 'VIDEO' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      // An open menu or dialog owns its keys.
+      if (hasOpenFloatingLayer() || foreignDialogOpen(card.current)) return;
       const key = event.key.toLowerCase();
-      if (key === 'arrowright' || key === 'y') yes();
-      else if (key === 'arrowleft' || key === 'n') onDecide('no');
-      else if (key === 's') onSkip();
+      if (key === 's') onSkip();
+      else if (!yesNo) return;
+      else if ((arrows && key === 'arrowright') || key === 'y') onDecide('yes');
+      else if ((arrows && key === 'arrowleft') || key === 'n') onDecide('no');
       else return;
       event.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [yes, onDecide, onSkip]);
+  }, [yesNo, arrows, keysOff, onDecide, onSkip]);
 
   const onPointerDown = (event: ReactPointerEvent) => {
-    if (event.pointerType === 'touch') dragStart.current = event.clientX;
+    if (yesNo && event.pointerType === 'touch') dragStart.current = event.clientX;
   };
   const onPointerMove = (event: ReactPointerEvent) => {
     if (dragStart.current !== null) setDrag(event.clientX - dragStart.current);
@@ -348,17 +371,17 @@ function AskCard({
   const onPointerUp = () => {
     if (dragStart.current === null) return;
     dragStart.current = null;
-    if (drag > SWIPE_PX) yes();
+    if (drag > SWIPE_PX) onDecide('yes');
     else if (drag < -SWIPE_PX) onDecide('no');
     setDrag(0);
   };
 
   const fromWorker = ask.session_id !== ask.surface_session_id;
-  const sendLabel = action.action === 'next' ? tCommon('next') : t('send');
 
   return (
     <article
-      className="flex w-full touch-pan-y flex-col transition-transform duration-fast ease-out"
+      ref={card}
+      className={cn(ASK_DECK_TRAY_CLASS, 'touch-pan-y transition-transform duration-fast ease-out')}
       style={drag ? { transform: `translateX(${drag}px) rotate(${drag / 40}deg)` } : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -368,16 +391,16 @@ function AskCard({
         setDrag(0);
       }}
     >
-      {/* The docked strip, as above the session composer. */}
-      <div className={cn(COMPOSER_INPUT_SLOT_CLASS, 'bg-background ring-muted/15 ring-3 [clip-path:inset(-8px_-8px_0_-8px)]')}>
+      {/* The docked ask and the context row under it share the session's muted tray. */}
+      <div className="flex w-full flex-col">
         {question ? (
           <QuestionPrompt
             key={question.id}
-            ref={promptRef}
             request={question}
+            renderPreview={(file) => askPreview(projectId, file)}
+            renderFiles={(files) => <AskFiles projectId={projectId} files={files} />}
             onReply={(_id, answers) => onDecide('yes', answers)}
             onReject={() => onDecide('no')}
-            onActionChange={onActionChange}
           />
         ) : permission ? (
           <SessionPermissionPrompt
@@ -395,54 +418,35 @@ function AskCard({
             onSelect={() => undefined}
             onDecide={(_ask, decision) => onDecide(decision === 'allow' ? 'yes' : 'no')}
           />
+        ) : grant ? (
+          <SessionGrantNotice ask={ask} shortcuts onDecide={(decision) => onDecide(decision === 'allow' ? 'yes' : 'no')} />
         ) : null}
       </div>
-      {/* The composer card under it: the answer line for a question, where it was asked for both. */}
-      <div className="bg-background border-border ring-muted/15 ring-3 [clip-path:inset(0_-8px_-8px_-8px)] flex w-full flex-col rounded-b-xl border">
-        {question ? (
-          <div className="flex items-end gap-2 px-3 pt-3 pb-2">
-            <textarea
-              rows={1}
-              value={typed}
-              placeholder={t('typeAnswer')}
-              aria-label={t('typeAnswer')}
-              onChange={(event) => setTyped(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  send();
-                }
-              }}
-              className="text-foreground placeholder:text-muted-foreground max-h-40 min-h-6 flex-1 resize-none bg-transparent text-sm leading-6 outline-none"
-            />
-            <Button
-              size="sm"
-              disabled={!canSend}
-              onClick={send}
-              aria-label={sendLabel}
-              className="shrink-0 rounded-full"
-            >
-              {action.action === 'next' && !typed.trim() ? sendLabel : <ArrowUpIcon weight="bold" className="size-3.5" />}
-            </Button>
-          </div>
+      <div className="bg-background border-border text-muted-foreground flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-xs">
+        {ask.agent_name ? (
+          // The agent that asks: its pixel mark and name, before the task it asks from.
+          <span className="text-foreground flex shrink-0 items-center gap-1.5">
+            <AgentMark slug={ask.agent_name} size={14} />
+            {agentDisplayName(ask.agent_name)}
+          </span>
         ) : null}
-        <div className={cn('text-muted-foreground flex items-center gap-2 px-3 pb-2 text-xs', !question && 'pt-2')}>
-          {ask.session_title ? (
-            <button
-              type="button"
-              className="hover:text-foreground min-w-0 truncate underline-offset-2 hover:underline"
-              onClick={() => onOpenSession?.(ask.surface_session_id)}
-            >
-              {ask.session_title}
-            </button>
-          ) : null}
-          <span className="shrink-0">{t('askedAgo', { time: relativeTime(ask.asked_at) })}</span>
-          {fromWorker ? <span className="shrink-0">· {t('fromWorker')}</span> : null}
-          <Button size="xs" variant="ghost" className="text-muted-foreground ml-auto" onClick={onSkip}>
-            {t('skip')}
-            <Kbd className="ml-1">S</Kbd>
-          </Button>
-        </div>
+        {ask.session_title ? (
+          <button
+            type="button"
+            className="hover:text-foreground min-w-0 truncate underline-offset-2 hover:underline"
+            onClick={() => onOpenSession?.(ask.surface_session_id)}
+          >
+            {ask.session_title}
+          </button>
+        ) : null}
+        <span className="shrink-0">{t('askedAgo', { time: timeAgo(ask.asked_at, locale) })}</span>
+        {fromWorker ? <span className="shrink-0">· {t('fromWorker')}</span> : null}
+        {/* A question's own Skip lets the agent decide: this one only moves the card back. */}
+        {link ? <CopyButton code={link} label={t('copyLink')} size="sm" hintSide="top" className="text-muted-foreground ml-auto" /> : null}
+        <Button variant="ghost" className={cn('text-muted-foreground', !link && 'ml-auto')} onClick={onSkip}>
+          {question ? tCommon('next') : t('skip')}
+          <Kbd className="ml-1">S</Kbd>
+        </Button>
       </div>
     </article>
   );

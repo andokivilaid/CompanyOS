@@ -237,8 +237,8 @@ describe('status and links', () => {
   });
 
   test('links to the connector detail on the Connectors page', () => {
-    expect(connectorHref('p1', 'github')).toBe('/workspaces/p1/admin/connectors?c=github');
-    expect(connectorHref('p1')).toBe('/workspaces/p1/admin/connectors');
+    expect(connectorHref('p1', 'github')).toBe('/workspaces/p1/settings/connectors?c=github');
+    expect(connectorHref('p1')).toBe('/workspaces/p1/settings/connectors');
   });
 });
 
@@ -369,6 +369,10 @@ describe('describeEventSource', () => {
     expect(describeEventSource(eventOf({ source: 'mcp', provider: 'mcp' }), testUiTranslator, githubIndex)).toBe('GitHub');
     expect(describeEventSource(eventOf({ provider: 'mcp' }), testUiTranslator, githubIndex)).toBe('GitHub');
     expect(eventSourceName({ source: 'mcp' })).toBeNull();
+  });
+  test('names no adapter for channel: Kortix receives the Slack message itself', () => {
+    expect(describeEventSource(eventOf({ source: 'channel', provider: 'channel' }), testUiTranslator, githubIndex)).toBe('GitHub');
+    expect(eventSourceName({ source: 'channel' })).toBeNull();
   });
   test('adds the connector when it is a different profile, and the account it runs as', () => {
     expect(

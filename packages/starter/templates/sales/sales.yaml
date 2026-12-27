@@ -4,10 +4,17 @@
 # Remove the template: delete this file, `sales.json`, `agents/sales.md`, the `skills/sales-*/` folders,
 # and its line under `imports:` in kortix.yaml.
 
+# The machine this template's agent works on. Every session starts with the
+# repository cloned on its own branch; the network is open (no `network` key).
+environments:
+  sales:
+    repos:
+      - path: /workspace
+
 agents:
   sales:
     description: "The Sales Factory: researches every signup and inbound lead, scores it against the ICP, drafts outreach and meeting briefs, keeps the CRM clean. Never sends a message itself."
-    mode: primary
+    primary: true
     prompt_file: agents/sales.md
     skills:
       - sales-loop
@@ -22,10 +29,6 @@ agents:
     secrets: "*"
     connectors: "*"
     tools: "*"
-    # Every session starts with the repository cloned on its own branch.
-    workspace:
-      repos:
-        - path: /workspace
     kortix_permissions:
       - workspace.gitops.read
       - workspace.read
@@ -34,6 +37,7 @@ agents:
       - workspace.connector.read
       - workspace.review.read
       - workspace.review.submit
+    environment: sales
 
 skills:
   sales-loop: skills/sales-loop
@@ -117,7 +121,7 @@ triggers:
         Load the `sales-loop` skill and read sales.json, then run one pass of
         references/sources/crm-changes.md. Write nothing when nothing changed.
 
-  # ── Loops: the work that keeps the pipeline moving ───────────────────────────
+  # ── Scheduled triggers: the work that keeps the pipeline moving ──────────────
 
   - slug: sales-meeting-prep
     name: "Sales: a brief for every external meeting today"

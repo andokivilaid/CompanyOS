@@ -27,12 +27,21 @@ describe('attention badge', () => {
     }
   });
 
-  it('puts a 16 x 16 dot on the Windows taskbar icon and removes it at 0', () => {
+  it('puts a 16 x 16 dot on the Windows taskbar icon, caches the image, and removes it at 0', () => {
     const { calls, shell } = fakeShell('win32');
+    let allocations = 0;
+    const origCreate = shell.nativeImage.createFromBitmap;
+    shell.nativeImage.createFromBitmap = (...args) => {
+      allocations += 1;
+      return origCreate(...args);
+    };
     setAttentionBadge(shell, 2);
+    setAttentionBadge(shell, 5);
     setAttentionBadge(shell, 0);
+    expect(allocations).toBe(1);
     expect(calls).toEqual([
       ['overlay', '16x16', '2 finished sessions you have not seen'],
+      ['overlay', '16x16', '5 finished sessions you have not seen'],
       ['overlay', null, ''],
     ]);
   });

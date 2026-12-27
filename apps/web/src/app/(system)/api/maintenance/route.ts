@@ -8,7 +8,7 @@ import {
   type MaintenanceLevel,
 } from '@/lib/maintenance-store';
 import { createClient } from '@/lib/supabase/server';
-import { getUserRolesWithToken } from '@kortix/sdk';
+import { getUserRolesWithToken, HostBoundaryError } from '@kortix/sdk';
 import { after, NextRequest, NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
@@ -118,6 +118,12 @@ export async function PUT(request: NextRequest) {
     const saved = await setMaintenanceConfig(updated, accessToken);
     return NextResponse.json(saved);
   } catch (err) {
+    // A refusal from the API (403 `admin_mfa_required`, 400, 404) is the
+    // caller's answer: pass its status and body through, so the admin console
+    // can ask for the TOTP step-up and a script logs the real reason.
+    if (err instanceof HostBoundaryError && err.status >= 400 && err.status < 500) {
+      return NextResponse.json(err.body ?? { error: err.message }, { status: err.status });
+    }
     console.error('[api/maintenance] PUT error:', err);
     return NextResponse.json({ error: 'Failed to update maintenance config' }, { status: 500 });
   }

@@ -15,14 +15,14 @@ import { mapStyleUrl } from '@/lib/genui/map-style';
 /** The bar and line plot. */
 export const CHART_PLOT = 160;
 /** Every pie layout (treemap, stack, gauge, focus, donut, ring) fills this block. */
-export const PIE_BLOCK = 200;
+export const PIE_BLOCK = 168;
 /**
  * Bar / line: p-4 16 + header 24 + 8 + one-row legend (a 20pt line in py-0.5) 24 + 8 + plot 160 + 8
  * + x labels 20 + p-4 16 = 284. A wrapped legend, a tapped value row, or a larger text size grows it.
  */
 export const CHART_CARD_HEIGHT = 284;
-/** Pie: p-4 16 + header 24 + 8 + PIE_BLOCK 200 + p-4 16 = 264. A pie has no series legend row. */
-export const PIE_CARD_HEIGHT = 264;
+/** Pie: p-4 16 + header 24 + 8 + PIE_BLOCK 168 + p-4 16 = 232. A pie has no series legend row. */
+export const PIE_CARD_HEIGHT = 232;
 /** The inline map's reserved height. */
 export const MAP_HEIGHT = 320;
 /**

@@ -141,7 +141,11 @@ describe('renderHTML output', () => {
   test('carries the exact class string, the data-mention kind, and the aria-label', () => {
     const node = PMNode.fromJSON(schema, mentionJSON('file', 'README.md'));
     const toDOM = schema.nodes.mention.spec.toDOM!;
-    const [tag, attrs, content] = toDOM(node) as [string, Record<string, string>, string];
+    const spec = toDOM(node) as unknown as [string, Record<string, string>, ...unknown[]];
+    const [tag, attrs] = spec;
+    // The glyph sits before the text; the text is the last child.
+    const content = spec.at(-1);
+    expect(Array.isArray(spec[2]) && String((spec[2] as unknown[])[0]).endsWith(' svg')).toBe(true);
 
     expect(tag).toBe('span');
     expect(attrs['data-mention']).toBe('file');
@@ -157,7 +161,7 @@ describe('renderHTML output', () => {
     // that used to be asserted here resolved to the identical rule.
     expect(attrs.class).not.toContain('dark:bg-primary/[0.08]');
     expect(attrs.class).toContain('align-baseline');
-    expect(content).toBe('@README.md');
+    expect(content).toBe('README.md');
   });
 
   test('a session mention carries its own kind and label in the aria-label', () => {
@@ -175,9 +179,14 @@ describe('renderHTML output', () => {
     // would be indistinguishable from a mention of a file with that name.
     const node = PMNode.fromJSON(schema, mentionJSON('command', 'deep-research'));
     const toDOM = schema.nodes.mention.spec.toDOM!;
-    const [, attrs, content] = toDOM(node) as [string, Record<string, string>, string];
+    const spec = toDOM(node) as unknown as [string, Record<string, string>, ...unknown[]];
+    const attrs = spec[1];
+    const content = spec.at(-1);
+    // A skill's glyph takes a chalk colour from its name; the chip keeps the plain tint.
+    expect(attrs.style).toBeUndefined();
+    expect(JSON.stringify(spec[2])).toContain('color: light-dark(');
 
-    expect(content).toBe('/deep-research');
+    expect(content).toBe('deep-research');
     expect(attrs['data-mention']).toBe('command');
     expect(attrs['aria-label']).toBe('command: /deep-research');
     // Commands and mentions now share one tint; the `/` prefix above is the

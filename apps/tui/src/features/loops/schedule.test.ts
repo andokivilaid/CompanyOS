@@ -27,7 +27,7 @@ describe('parseSchedule', () => {
   test('every under 5 minutes is refused with the API rule', () => {
     expect(parseSchedule('every 2m')).toEqual({
       ok: false,
-      reason: 'A loop runs at most once every 5m.',
+      reason: 'A repeating trigger runs at most once every 5m.',
     });
   });
 

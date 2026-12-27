@@ -1,14 +1,17 @@
 // Which Claude account the gateway uses for Claude Code's model calls
 // (`resolveClaudeCredentials`): the session's selected accounts, else the
 // personal-key owner's own, else one shared with the project. A private account
-// serves only its creator; a refused one is skipped.
+// serves only its creator; a refused one is skipped, and so is one Anthropic
+// forbade (403) within the last 15 minutes.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { accountMembers, accountSecretResources, accounts, projectSessions, projects, sessionProviderSecretPools } from '@kortix/db';
 import { eq, sql } from 'drizzle-orm';
-import { CLAUDE_ACCOUNT, claudeCredentialsForGateway, countUsableClaudeAccounts, markClaudeAccountRefused, resolveClaudeCredentials } from '../claude-subscription/accounts';
+import { CLAUDE_ACCOUNT, claudeCredentialsForGateway, countUsableClaudeAccounts, markClaudeAccountForbidden, markClaudeAccountRefused, resolveClaudeCredentials } from '../claude-subscription/accounts';
 import { coolDownAccountSecret } from '../secrets/account-resource';
-import { writeProviderAccount } from '../secrets/provider-accounts';
+import { reconnectProviderAccount, writeProviderAccount } from '../secrets/provider-accounts';
+import { recordSubscriptionUsage } from '../llm-gateway/subscription-usage';
+import { missingClaudeSubscription } from '../projects/claude-subscription/gate';
 import { isModelServableForAccount } from '../llm-gateway/resolution/default-model';
 import { resolveCandidates } from '../llm-gateway/resolution/resolve-candidates';
 import { db } from '../shared/db';
@@ -121,6 +124,70 @@ describe('the Claude account a request uses', () => {
     await db.update(projectSessions).set({ metadata: {} }).where(eq(projectSessions.sessionId, SESSION));
   });
 
+  test('a paused account and one at the usage limit set on it are skipped; with none left the refusal says which, and when one is back', async () => {
+    const resetsAt = new Date(Date.now() + 3 * 3_600_000).toISOString();
+    const usage = (percent: number) => ({
+      windows: [{ id: 'five_hour', window_minutes: 300, used_percent: percent, resets_at: resetsAt }],
+      limited: false, observed_at: new Date().toISOString(), source: 'response',
+    });
+    const set = (secretId: string, values: Partial<typeof accountSecretResources.$inferInsert>) =>
+      db.update(accountSecretResources).set(values).where(eq(accountSecretResources.secretId, secretId));
+    const refusal = (p: ReturnType<typeof principal>) => resolveClaudeCredentials(p).then(() => null, (err: { code?: string; message?: string; restSeconds?: number }) => err);
+    const shared = principal(null);
+    await db.update(projectSessions).set({ metadata: {} }).where(eq(projectSessions.sessionId, SESSION));
+    try {
+      // Paused: skipped, the other shared account serves.
+      await set(SHARED, { pausedAt: new Date(), pausedBy: OWNER });
+      expect(await ids(shared)).toEqual([SELECTED]);
+      // At or above its limit: skipped too. Below it: serves.
+      await set(SELECTED, { usage: usage(79), usageLimitPercent: 80 });
+      expect(await ids(shared)).toEqual([SELECTED]);
+      await set(SELECTED, { usage: usage(80) });
+      const limited = await refusal(shared);
+      expect(limited?.code).toBe('provider_pool_rate_limited');
+      expect(limited?.message).toMatch(/reached the usage limit set on them in Kortix\. The first is back in 3 hours\./);
+      expect(limited?.restSeconds).toBeGreaterThan(3 * 3600 - 60);
+
+      // Every account paused: "paused", never "connect".
+      await set(SELECTED, { pausedAt: new Date(), pausedBy: OWNER });
+      const paused = await refusal(shared);
+      expect(paused?.code).toBe('provider_not_connected');
+      expect(paused?.message).toBe('All Claude accounts shared with this project are paused.');
+
+      // The turn gate says "paused", never "connect your Claude subscription". OTHER created both accounts.
+      const gate = await missingClaudeSubscription({ accountId: ACCOUNT, projectId: PROJECT, userId: OTHER, model: 'claude-agent/opus' });
+      expect(gate?.message).toBe('Your Claude accounts are paused. Resume one under Models → Providers, or choose another model.');
+
+      // OWNER prompts OTHER's private session, which reaches OTHER's own accounts: their pause stays OTHER's to see.
+      await db.update(projectSessions).set({ createdBy: OTHER }).where(eq(projectSessions.sessionId, SESSION));
+      const prompter = await missingClaudeSubscription({ accountId: ACCOUNT, projectId: PROJECT, sessionId: SESSION, userId: OWNER, model: 'claude-agent/opus' });
+      expect(prompter?.message).not.toContain('paused');
+      await db.update(projectSessions).set({ createdBy: OWNER }).where(eq(projectSessions.sessionId, SESSION));
+
+      // The owner's own account at its limit: a shared account would serve, none does, so its own words.
+      await set(OWN, { usage: usage(95), usageLimitPercent: 90 });
+      expect((await refusal(principal(OWNER)))?.message).toMatch(/^Your Claude accounts reached the usage limit/);
+      await set(OWN, { pausedAt: new Date(), pausedBy: OWNER });
+      expect((await refusal(principal(OWNER)))?.message).toBe('Your Claude accounts are paused.');
+
+      // A session's selection: the same holds.
+      await db.insert(sessionProviderSecretPools).values({ sessionId: SESSION, providerId: 'claude-agent', secretIds: [SHARED], updatedAt: new Date() });
+      expect((await refusal(principal(null, { sessionId: SESSION })))?.message).toBe('All selected Claude accounts are paused.');
+      // Resumed: it serves again.
+      await set(SHARED, { pausedAt: null, pausedBy: null });
+      expect(await ids(principal(null, { sessionId: SESSION }))).toEqual([SHARED]);
+      await db.delete(sessionProviderSecretPools).where(eq(sessionProviderSecretPools.sessionId, SESSION));
+
+      // The window resets: the account at its limit serves again by itself.
+      await set(SELECTED, { pausedAt: null, pausedBy: null, usage: { ...usage(95), windows: [{ id: 'five_hour', window_minutes: 300, used_percent: 95, resets_at: new Date(Date.now() - 1000).toISOString() }] } });
+      expect(await ids(shared)).toEqual([SHARED, SELECTED]);
+    } finally {
+      for (const secretId of [OWN, SHARED, SELECTED]) await set(secretId, { pausedAt: null, pausedBy: null, usage: null, usageLimitPercent: null });
+      await db.delete(sessionProviderSecretPools).where(eq(sessionProviderSecretPools.sessionId, SESSION));
+      await db.update(projectSessions).set({ metadata: {} }).where(eq(projectSessions.sessionId, SESSION));
+    }
+  });
+
   test("a session's Claude step sent to the gateway while every Claude account rests is a resting pool, so the project's chain serves it", async () => {
     const session = { ...principal(null), sessionId: SESSION };
     const refusal = async () => resolveCandidates(session, 'claude-agent/opus').then(() => null, (err: { code?: string; restSeconds?: number }) => err);
@@ -142,6 +209,76 @@ describe('the Claude account a request uses', () => {
 
     await db.update(accountSecretResources).set({ cooldownUntil: null, cooldownProbeAt: null }).where(eq(accountSecretResources.accountId, ACCOUNT));
     expect(await servable(false)).toBe(true);
+  });
+
+  test('an account Anthropic forbade (403) is skipped with its reason for 15 minutes, named when none is left, and cleared by its next served answer or a reconnect', async () => {
+    const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+    const ORG_OFF = 'Your organization has disabled Claude subscription access for Claude Code.';
+    const state = async (secretId: string) => {
+      const [row] = await db.select({ status: accountSecretResources.verifyStatus, message: accountSecretResources.verifyMessage, at: accountSecretResources.verifiedAt })
+        .from(accountSecretResources).where(eq(accountSecretResources.secretId, secretId));
+      return row!;
+    };
+    const usage = (observedAt: Date) => ({
+      windows: [{ id: 'weekly', window_minutes: 10080, used_percent: 18, resets_at: new Date(Date.now() + 86_400_000).toISOString() }],
+      limited: false, observed_at: observedAt.toISOString(), source: 'response' as const,
+    });
+
+    // Only the token Anthropic forbade is marked.
+    expect(await markClaudeAccountForbidden(ACCOUNT, SHARED, digest('an older token'), ORG_OFF)).toBe(false);
+    expect(await markClaudeAccountForbidden(ACCOUNT, SHARED, digest(token('shared')), ORG_OFF)).toBe(true);
+    expect(await state(SHARED)).toMatchObject({ status: 'invalid', message: ORG_OFF });
+
+    // An unattended run skips it for the other shared account.
+    expect(await ids(principal(null))).toEqual([SELECTED]);
+
+    // Every shared account forbidden: the answer names them, Anthropic's reason and the fix.
+    expect(await markClaudeAccountForbidden(ACCOUNT, SELECTED, digest(token('selected')), ORG_OFF)).toBe(true);
+    const none = await claudeCredentialsForGateway(principal(null), 'claude-opus-5-5');
+    expect(none).toEqual({ error: {
+      status: 400, code: 'provider_reauth_required',
+      message: `Anthropic refuses 2 Claude accounts ("Team", "Selected"): ${ORG_OFF}`,
+      suggestion: 'An admin of their Claude organization must turn Claude Code back on, or share another Claude account with everyone in this workspace.',
+      retryAfterSeconds: undefined,
+    } });
+
+    // The turn gate says the same, not "Connect your Claude subscription". OWNER's own account still serves OWNER.
+    expect(await missingClaudeSubscription({ accountId: ACCOUNT, projectId: PROJECT, userId: OTHER, model: 'claude-agent/opus' })).toEqual({
+      model: 'claude-agent/opus',
+      message: `Anthropic refuses the Claude account "Selected": ${ORG_OFF} An admin of its Claude organization must turn Claude Code back on, or connect another Claude account.`,
+    });
+    expect(await missingClaudeSubscription({ accountId: ACCOUNT, projectId: PROJECT, userId: OWNER, model: 'claude-agent/opus' })).toBeNull();
+    // A private session of OTHER resolves OTHER's own accounts. OTHER sees the reason;
+    // OWNER, prompting it (a Space-shared private session), never sees OTHER's account named.
+    const othersSession = randomUUID();
+    await db.insert(projectSessions).values({ sessionId: othersSession, accountId: ACCOUNT, projectId: PROJECT, branchName: othersSession, createdBy: OTHER, visibility: 'private' });
+    expect((await missingClaudeSubscription({ accountId: ACCOUNT, projectId: PROJECT, sessionId: othersSession, userId: OTHER, model: 'claude-agent/opus' }))?.message)
+      .toContain('Anthropic refuses the Claude account "Selected"');
+    expect(await missingClaudeSubscription({ accountId: ACCOUNT, projectId: PROJECT, sessionId: othersSession, userId: OWNER, model: 'claude-agent/opus' })).toEqual({
+      model: 'claude-agent/opus', message: 'Connect your Claude subscription to use Claude models.',
+    });
+    await db.delete(projectSessions).where(eq(projectSessions.sessionId, othersSession));
+
+    // After the 15-minute hold the account is tried again.
+    await db.update(accountSecretResources).set({ verifiedAt: sql`now() - interval '16 minutes'` }).where(eq(accountSecretResources.secretId, SHARED));
+    expect(await ids(principal(null))).toEqual([SHARED]);
+
+    // A usage-endpoint read, and an answer observed before the 403, clear nothing.
+    await recordSubscriptionUsage(SHARED, ACCOUNT, usage(new Date()));
+    expect((await state(SHARED)).status).toBe('invalid');
+    await recordSubscriptionUsage(SHARED, ACCOUNT, usage(new Date(Date.now() - 30 * 60_000)), { served: true });
+    expect((await state(SHARED)).status).toBe('invalid');
+    // A model answer on it after the 403 clears the reason.
+    await recordSubscriptionUsage(SHARED, ACCOUNT, usage(new Date()), { served: true });
+    expect(await state(SHARED)).toEqual({ status: null, message: null, at: null });
+
+    // A reconnect signs in a new login: the old login's 403 reason goes, and the old token marks nothing.
+    expect(await reconnectProviderAccount({ secretId: SELECTED, accountId: ACCOUNT, userId: OTHER, projectId: PROJECT, value: token('selected-2'), kind: CLAUDE_ACCOUNT })).not.toBeNull();
+    expect(await state(SELECTED)).toEqual({ status: null, message: null, at: null });
+    expect(await markClaudeAccountForbidden(ACCOUNT, SELECTED, digest(token('selected')), ORG_OFF)).toBe(false);
+    // Both serve again, most room first: the reconnect cleared SELECTED's usage, SHARED reported 18 %.
+    expect(await ids(principal(null))).toEqual([SELECTED, SHARED]);
+    await db.update(accountSecretResources).set({ usage: null }).where(eq(accountSecretResources.accountId, ACCOUNT));
   });
 
   test('the gateway answer: tokens to try, the provider turned off, or no account', async () => {

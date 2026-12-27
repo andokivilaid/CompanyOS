@@ -145,6 +145,7 @@ describe('renderDriveNotes', () => {
     const live = renderDriveNotes([{ ...own, live: true }], []);
     expect(live).toContain('These folders are live');
     expect(live).toContain('the last write wins');
+    expect(live).toContain('kortix drive history');
     expect(live).not.toContain('(conflict <date> <time>)');
     expect(live).not.toContain('synced both ways');
   });

@@ -101,7 +101,7 @@ export async function runProjectConnectorSweep(): Promise<{
       async (project) => {
         try {
           const result = await withTimeout(
-            syncProjectConnectors(project.projectId, project.accountId, { reuseManifestAtTip: true }),
+            syncProjectConnectors(project.projectId, project.accountId, { reuseManifestAtTip: true, sweep: true }),
             connectorProjectTimeoutMs(),
             `sync connectors ${project.projectId}`,
           );

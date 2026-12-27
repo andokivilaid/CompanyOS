@@ -56,6 +56,17 @@ describe('turnWaitingInPending: does the turn on a root conversation wait on a p
     expect(turnWaitingInPending(pendingDoc({ statuses: {} }), 'ses_root')).toBe('unknown');
   });
 
+  test('an idle root can wait on a running child, but idle and missing askers do not count', () => {
+    const doc = pendingDoc({ statuses: { ses_root: 'idle', ses_child: 'busy', ses_idle: 'idle' }, questions: ['ses_child'], permissions: ['ses_idle', 'ses_missing'] });
+    expect(turnWaitingInPending(doc, 'ses_root')).toBe('question');
+  });
+
+  test('the last ask on a thread wins, with permissions after questions', () => {
+    const doc = pendingDoc({ statuses: { ses_root: 'busy', ses_child: 'compacting' }, questions: ['ses_child', 'ses_child'], permissions: ['ses_child'] });
+    expect(turnWaitingInPending(doc, 'ses_root')).toBe('permission');
+    expect(turnWaitingInPending(pendingDoc({ questions: ['ses_root'], permissions: ['ses_root'] }), 'ses_root')).toBe('permission');
+  });
+
   test('a malformed answer: unknown', () => {
     expect(turnWaitingInPending({}, 'ses_root')).toBe('unknown');
     expect(turnWaitingInPending(null, 'ses_root')).toBe('unknown');

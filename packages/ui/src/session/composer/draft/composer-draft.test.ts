@@ -228,7 +228,7 @@ describe('reply quotes in the draft envelope', () => {
 
   test('an envelope written before quotes existed loads with an empty list', () => {
     const old = { v: DRAFT_ENVELOPE_VERSION, u: USER, doc: TEXT_DOC, files: [] };
-    expect(deserializeDraft(old, USER)).toEqual({ ...old, quotes: [], pastes: [], uploads: [] });
+    expect(deserializeDraft(old, USER)).toEqual({ ...old, quotes: [], pastes: [], uploads: [], storedPastes: [] });
   });
 
   test('malformed quotes are dropped, not trusted', () => {
@@ -307,7 +307,7 @@ describe('pasted tiles in the draft envelope', () => {
     expect(back?.pastes).toEqual([paste, second]);
   });
 
-  test('over the cap, the pastes go and the typed text stays', () => {
+  test('over the cap, the draft names the pastes, and the typed text stays', () => {
     const huge = { id: 'c9d0e1f2', text: 'x'.repeat(MAX_DRAFT_BYTES) };
     const draft = serializeDraft({
       doc: TEXT_DOC,
@@ -318,6 +318,7 @@ describe('pasted tiles in the draft envelope', () => {
     });
     expect(draft?.doc).toEqual(TEXT_DOC);
     expect(draft && 'pastes' in draft).toBe(false);
+    expect(draft?.storedPastes).toEqual([{ id: huge.id, size: MAX_DRAFT_BYTES }]);
   });
 
   test('no tiles writes no key', () => {

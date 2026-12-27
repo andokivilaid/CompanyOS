@@ -4,8 +4,11 @@ import { KortixLoader } from '../../../primitives/kortix-loader';
 import { cn } from '../../../lib/utils';
 import { WarningIcon as AlertTriangle } from '@phosphor-icons/react';
 import { useTranslations } from '../../../i18n';
-import { useEffect, useState } from 'react';
-import { PDFViewer } from './pdf-viewer';
+import { lazy, Suspense, useEffect, useState } from 'react';
+
+const PDFViewer = lazy(() =>
+  import('./pdf-viewer').then((mod) => ({ default: mod.PDFViewer })),
+);
 
 export function base64PdfContentToBlob(fileContent: string): Blob {
   const binaryString = atob(fileContent);
@@ -28,8 +31,8 @@ interface PdfRendererProps {
    *  before the file menu — so a caller adds actions to the ONE header this
    *  viewer already has, instead of stacking a second one above it. */
   toolbarActions?: React.ReactNode;
-  /** Start the zoom plugin at fit-to-page instead of the numeric default. */
-  fitOnOpen?: boolean;
+  /** Start the zoom plugin at fit-to-page (`width`: fit-to-width) instead of the numeric default. */
+  fitOnOpen?: boolean | 'width';
   /** Search for this text once the document opens: highlighted, first hit in view. */
   findText?: string;
   /** False when the host's own toolbar already has the Download button, so the
@@ -116,16 +119,24 @@ export function PdfRenderer({
   }
 
   return (
-    <PDFViewer
-      src={pdfUrl}
-      fileName={fileName}
-      showToolbar={!compact}
-      showDownload={showDownload}
-      showUpload={false}
-      className={cn('h-full w-full', className)}
-      toolbarActions={toolbarActions}
-      fitOnOpen={fitOnOpen}
-      findText={findText}
-    />
+    <Suspense
+      fallback={
+        <div className={cn('flex h-full w-full items-center justify-center', className)}>
+          <KortixLoader size="medium" />
+        </div>
+      }
+    >
+      <PDFViewer
+        src={pdfUrl}
+        fileName={fileName}
+        showToolbar={!compact}
+        showDownload={showDownload}
+        showUpload={false}
+        className={cn('h-full w-full', className)}
+        toolbarActions={toolbarActions}
+        fitOnOpen={fitOnOpen}
+        findText={findText}
+      />
+    </Suspense>
   );
 }

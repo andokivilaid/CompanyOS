@@ -7,7 +7,22 @@ import { CreateBucketCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
 import { config } from '../config';
 import { ObjectStore } from '../object-store/s3';
 
-export const captureStore = new ObjectStore(() => ({
+export const PLATINUM_CAPTURE_ENDPOINT = 'https://s3.platinum.dev';
+
+export function usesPlatinumCapture(): boolean {
+  return Boolean(config.KORTIX_CAPTURE_PLATINUM_VOLUME_ID.trim());
+}
+
+export const captureStore = new ObjectStore(() => usesPlatinumCapture() ? {
+  name: 'capture',
+  bucket: config.KORTIX_CAPTURE_PLATINUM_VOLUME_ID,
+  region: 'auto',
+  endpoint: PLATINUM_CAPTURE_ENDPOINT,
+  forcePathStyle: true,
+  checksumsWhenRequired: true,
+  accessKeyId: config.KORTIX_CAPTURE_PLATINUM_ACCESS_KEY_ID,
+  secretAccessKey: config.KORTIX_CAPTURE_PLATINUM_SECRET_ACCESS_KEY,
+} : ({
   name: 'capture',
   bucket: config.KORTIX_CAPTURE_S3_BUCKET ?? '',
   region: config.KORTIX_CAPTURE_S3_REGION,

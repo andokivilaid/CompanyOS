@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ROLLOUT_NOTICE_MAX_AGE_MS } from '../../packages/shared/src/rollout-notice';
 import { readWorkflow as read } from '../src/fixtures/repo';
 
 /** Split a workflow into `{ jobId: text }` using the 2-space job keys under `jobs:`. */
@@ -33,14 +34,38 @@ describe('deploy-prod rollout banner', () => {
 
   it('raises the banner only after the same gates as deploy-ecs', () => {
     const on = all['maintenance-banner-on'];
-    for (const gate of ['retag-images', 'verify-image-commits', 'migrate-db', 'terraform-prod-api', 'terraform-prod']) {
+    for (const gate of ['retag-images', 'verify-image-commits', 'migrate-db', 'terraform-prod-api']) {
       expect(on).toMatch(new RegExp(`needs: \\[[^\\]]*\\b${gate}\\b[^\\]]*\\]`));
     }
     expect(on).toContain("needs.migrate-db.result == 'success'");
   });
 
-  it('never fails the run when the banner endpoint is down', () => {
+  it('never fails the run when the database is unreachable', () => {
+    expect(all['maintenance-banner-on']).toMatch(/Raise rollout banner\n\s+if: [^\n]+\n\s+continue-on-error: true/);
     expect(all['maintenance-banner-off']).toMatch(/Lower rollout banner\n\s+if: [^\n]+\n\s+continue-on-error: true/);
+  });
+
+  // KRTX-5520: the admin write PUT /v1/system/maintenance refuses every token
+  // without TOTP (#13938), so a CI token there fails both steps. The jobs write
+  // the row with the prod database credential instead; integration-ci-rollout-notice.test.ts
+  // proves the script against the row the API reads.
+  it('writes the notice with the prod database credential, never through the admin API', () => {
+    for (const [job, command] of [
+      ['maintenance-banner-on', 'bun scripts/ci-rollout-notice.ts on '],
+      ['maintenance-banner-off', 'bun scripts/ci-rollout-notice.ts off'],
+    ]) {
+      expect(all[job]).toContain('DATABASE_URL=kortix-prod-env:DATABASE_URL?');
+      expect(all[job]).toContain(command);
+      expect(all[job]).not.toMatch(/MAINTENANCE_TOKEN|api\/maintenance/);
+    }
+  });
+
+  it('readers keep a rollout notice longer than the longest raise-to-lower path', () => {
+    // The roll after the raise, then the lower: the notice must not expire mid-rollout.
+    const path = ['deploy-ecs', 'verify-live-version', 'deploy-web-vercel', 'frontend-auth-proof', 'maintenance-banner-off'];
+    const minutes = path.reduce((sum, job) => sum + Number(/^ {4}timeout-minutes: (\d+)$/m.exec(all[job])?.[1]), 0);
+    expect(minutes).toBeGreaterThan(0);
+    expect(ROLLOUT_NOTICE_MAX_AGE_MS).toBeGreaterThan(minutes * 60_000);
   });
 });
 
@@ -68,13 +93,6 @@ describe('deploy workflows bound every job', () => {
 describe('web Terraform root does not gate the API roll', () => {
   const needsOf = (text: string) => /^ {4}needs: \[([^\]]*)\]/m.exec(text)?.[1] ?? '';
 
-  it('prod: deploy-ecs skips terraform-prod, deploy-web-ecs waits for it', () => {
-    const all = jobs(read('deploy-prod.yml'));
-    expect(needsOf(all['deploy-ecs'])).not.toContain('terraform-prod,');
-    expect(needsOf(all['deploy-ecs']).split(', ')).not.toContain('terraform-prod');
-    expect(needsOf(all['deploy-web-ecs']).split(', ')).toContain('terraform-prod');
-  });
-
   it('dev: deploy-api-ecs skips terraform-dev, deploy-web-ecs waits for it', () => {
     const all = jobs(read('deploy-dev.yml'));
     expect(needsOf(all['deploy-api-ecs']).split(', ')).not.toContain('terraform-dev');
@@ -84,20 +102,22 @@ describe('web Terraform root does not gate the API roll', () => {
 
 /**
  * 2026-10-12: staging rolled web only after the API and gateway (7.4 + 3.5 min
- * serial). Staging now rolls them in parallel; prod keeps web after API.
+ * serial). Staging now rolls them in parallel; prod deploys web only after
+ * verify-live-version proves the API serves the release.
  */
 describe('web rollout order', () => {
   const needs = (job: string) => /^ {4}needs: \[(.*)\]$/m.exec(job)?.[1].split(', ') ?? [];
 
   it('staging rolls web in parallel with the API, and verify still waits for the API', () => {
     const staging = jobs(read('deploy-staging.yml'));
-    expect(needs(staging['deploy-web-ecs'])).not.toContain('deploy-ecs');
     expect(needs(staging['deploy-web-vercel'])).not.toContain('deploy-ecs');
     expect(needs(staging.verify)).toContain('deploy-ecs');
     expect(needs(staging['promote-staging-channel'])).toContain('verify');
   });
 
   it('prod keeps web after the API roll', () => {
-    expect(needs(jobs(read('deploy-prod.yml'))['deploy-web-ecs'])).toContain('deploy-ecs');
+    const prod = jobs(read('deploy-prod.yml'));
+    expect(needs(prod['deploy-web-vercel'])).toContain('verify-live-version');
+    expect(needs(prod['verify-live-version'])).toContain('deploy-ecs');
   });
 });

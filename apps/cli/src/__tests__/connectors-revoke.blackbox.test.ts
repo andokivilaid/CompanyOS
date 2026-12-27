@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,7 +52,7 @@ test.each([
   const cwd = mkdtempSync(join(tmpdir(), 'kortix-revoke-'));
   try {
     const proc = Bun.spawn({
-      cmd: [process.execPath, join(import.meta.dir, '../index.ts'), 'connectors', 'connections', 'revoke', CONNECTION_ID, '--json'],
+      cmd: [...cliCommand, 'connectors', 'connections', 'revoke', CONNECTION_ID, '--json'],
       cwd,
       env: {
         ...process.env,

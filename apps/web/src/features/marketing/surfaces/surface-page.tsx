@@ -143,7 +143,7 @@ function OtherSurfaces({ current }: { current: SurfaceId }) {
                 className="group/cell outline-ring flex h-full flex-col gap-6 p-6 focus-visible:outline-2 focus-visible:-outline-offset-2 lg:p-8"
               >
                 <span className="flex items-center justify-between">
-                  <span className="text-foreground flex size-10 items-center justify-center rounded-md border">
+                  <span className="text-foreground flex size-10 items-center justify-center rounded-lg border">
                     <SurfaceMark id={surface.id} />
                   </span>
                   <ArrowRightIcon

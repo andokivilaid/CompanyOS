@@ -48,7 +48,7 @@ export interface CustomWallpaperCopy {
 /** A palette as one horizontal strip, a segment per colour. */
 function PaletteStrip({ colors }: { colors: readonly string[] }) {
   return (
-    <span aria-hidden className="flex h-full w-full overflow-hidden rounded-sm">
+    <span aria-hidden className="flex h-full w-full overflow-hidden rounded-md">
       {colors.map((color, index) => (
         // Index keys: a palette may repeat a colour.
         <span key={index} className="h-full flex-1" style={{ backgroundColor: color }} />
@@ -106,7 +106,7 @@ export function CustomWallpaperColors({
                   aria-label={copy.paletteLabel(index + 1)}
                   onClick={() => onChange([...palette])}
                   className={cn(
-                    'duration-fast focus-visible:ring-kortix-blue flex h-7 cursor-pointer rounded-md p-1 transition-colors focus-visible:ring-1 focus-visible:outline-none',
+                    'duration-fast focus-visible:ring-kortix-blue flex h-7 cursor-pointer rounded-lg p-1 transition-colors focus-visible:ring-1 focus-visible:outline-none',
                     selected ? 'bg-foreground/[0.08]' : 'hover:bg-foreground/[0.05]',
                   )}
                 >
@@ -204,7 +204,7 @@ export function CustomWallpaperColors({
         </div>
 
         {onReset ? (
-          <Button type="button" variant="ghost" size="sm" className="w-full" onClick={onReset}>
+          <Button type="button" variant="ghost" className="w-full" onClick={onReset}>
             <ArrowCounterClockwiseIcon className="size-3.5" />
             {copy.resetColors}
           </Button>

@@ -5,6 +5,7 @@
 // (and from ./types). Keep all shared mutable state in THIS module so there is
 // a single mirror cache across the whole feature.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -12,6 +13,7 @@ import { mkdir, mkdtemp, readdir, rm, stat, utimes } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { validateRef } from '../git-ref';
+import { isRepositoryDisconnectedError } from '../../shared/repository-health';
 import { invalidateBranchList } from './branch-list-cache';
 import { resolveRefSha } from './read-cache';
 import {
@@ -28,6 +30,9 @@ import {
 import type { GitBackedProject } from './types';
 import { getRequestContext } from '../../lib/request-context';
 import { timeStage } from '../../lib/server-timing';
+import { registerGitStore } from '../../lib/config-git-reads';
+import { traceGitCall } from '../../lib/git-trace';
+import { canonicalTreePath } from '../../shared/config-folders';
 
 export const execFileAsync = promisify(execFile);
 
@@ -51,7 +56,7 @@ const DEFAULT_OBJECT_FETCH_MAX_BYTES = 64 * 1024 * 1024;
 /** How many missing objects one git command may fault in before it fails. */
 const MAX_FAULTS_PER_COMMAND = 32;
 
-const refreshLocks = new Map<string, { promise: Promise<string>; forced: boolean; epoch: number }>();
+const refreshLocks = new Map<string, { promise: Promise<string>; forced: boolean; epoch: number; expiry: number }>();
 /** When the last whole-mirror fetch landed. Unforced reads fetch again once it is an interval old. */
 const lastRefreshAt = new Map<string, number>();
 /**
@@ -77,6 +82,9 @@ const invalidations = new Map<string, number>();
 // replica-local: `invalidateProjectMirror` sets it, and the base-move
 // broadcast runs that in every process.
 const invalidatedAt = new Map<string, number>();
+/** Per project: how often a caller asked for its next read to fetch ({@link expireProjectMirror}). */
+// replica-local: it only orders this process's own fetches.
+const expiries = new Map<string, number>();
 /** Bumped by every session-branch push: a whole-mirror fetch in flight across one does not mark the mirror fresh. */
 // replica-local: a push reaches only the process that proxied it.
 const sessionPushes = new Map<string, number>();
@@ -139,9 +147,10 @@ function publishTipProof(projectId: string, repoPath: string, ref: string, asked
  */
 export type MirrorRefresh = boolean | 'tip-proof';
 
-function tipProven(projectId: string, ref: string): boolean {
+/** `ref` was proven at the remote's tip inside the refresh interval, and not before `since`. */
+function tipProven(projectId: string, ref: string, since = 0): boolean {
   const at = Math.max(baseRefsProvenAt.get(projectId) ?? 0, tipProvenAt.get(projectId)?.get(ref) ?? 0);
-  return Date.now() - at < refreshIntervalMs();
+  return at >= since && Date.now() - at < refreshIntervalMs();
 }
 
 function recordTipProof(projectId: string, ref: string, at: number): void {
@@ -222,6 +231,7 @@ export async function ensureMirrorAccess(project: GitBackedProject): Promise<Res
     const resolved = await resolveProjectGitAccessById(project.projectId);
     if (resolved) return resolved;
   } catch (err) {
+    if (isRepositoryDisconnectedError(err)) throw err;
     console.warn(
       `[git-mirror] lazy auth resolve failed for ${project.projectId}:`,
       err instanceof Error ? err.message : err,
@@ -236,7 +246,10 @@ function cacheRoot() {
 
 export function repoCachePath(project: GitBackedProject) {
   const id = createHash('sha256').update(project.projectId).digest('hex').slice(0, 32);
-  return join(cacheRoot(), `${id}.git`);
+  const repoPath = join(cacheRoot(), `${id}.git`);
+  // The one place a store path is made: the git read count names the project by it.
+  registerGitStore(repoPath, project.projectId);
+  return repoPath;
 }
 
 function sessionBranchWorkRoot() {
@@ -523,6 +536,29 @@ export function isTransientGitMirrorError(err: unknown): err is GitOperationErro
   return TRANSIENT_MIRROR_ERROR_PATTERN.test(text);
 }
 
+/**
+ * git's own words for a ref the remote refused, or a lease it rejected; and
+ * for a push the remote refused before it read any ref: the credentials
+ * (HTTP 401 or 403, "Authentication failed", "Permission ... denied") or a
+ * repository it does not serve ("Repository not found").
+ */
+const PUSH_REFUSAL_PATTERN =
+  /\[(?:remote )?rejected\]|stale info|requested url returned error: 40[13]\b|authentication failed|permission (?:to \S+ )?denied|repository not found|repository '[^']*' not found/i;
+
+/**
+ * A push the remote answered with a refusal: a ref it rejected for any
+ * reason (a branch rule, its own server error), a lease it rejected, or a
+ * push it refused before reading a ref (the credentials, a repository it does
+ * not serve). That push did not land. Any other failure says nothing about the
+ * remote. A `push` only: the same words from another git command say nothing
+ * about a push.
+ */
+export function isPushRefusal(err: unknown): boolean {
+  if (!isGitOperationError(err) || err.gitArgs[0] !== 'push') return false;
+  const text = `${err.message}\n${err.stderr}\n${err.stdout}`;
+  return PUSH_REFUSAL_PATTERN.test(text) || REMOTE_PUSH_POLICY_REJECTION_PATTERN.test(text);
+}
+
 /** Grant-resolution wrappers retain the original git failure via Error.cause. */
 export function transientGitMirrorCause(err: unknown): GitOperationError | null {
   const seen = new Set<unknown>();
@@ -548,6 +584,17 @@ export function transientGitMirrorCause(err: unknown): GitOperationError | null 
  * `FEATURE_NOT_SUPPORTED_CODE`).
  */
 export const GIT_MIRROR_UNAVAILABLE_CODE = 'git_mirror_unavailable';
+
+/** The body of that 503, for every route that answers it. */
+export const GIT_MIRROR_UNAVAILABLE_BODY = {
+  error: true,
+  code: GIT_MIRROR_UNAVAILABLE_CODE,
+  message: 'git mirror is temporarily unavailable',
+  status: 503,
+} as const;
+
+/** The `Retry-After` of that 503, in seconds. */
+export const GIT_MIRROR_RETRY_AFTER_S = '10';
 
 /**
  * GitHub rejects a push that a repository rule, branch protection or a
@@ -703,6 +750,7 @@ export async function runGitBuffer(
   const faulted = new Set<string>();
   for (;;) {
     try {
+      traceGitCall(args, cwd);
       const result = await timeStage('git', () => execFileAsync('git', args, {
         cwd,
         encoding: 'buffer',
@@ -774,15 +822,17 @@ export async function runGitCapture(
   extraEnv?: Record<string, string>,
   authHost = 'github.com',
   authHeaders?: Record<string, string>,
+  timeoutMs: number = GIT_DEFAULT_TIMEOUT_MS,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const faulted = new Set<string>();
   for (;;) {
     try {
+      traceGitCall(args, cwd);
       const result = await timeStage('git', () => execFileAsync('git', args, {
         cwd,
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...gitAuthEnv(authToken, authHost, authHeaders), ...(extraEnv || {}), ...NO_LAZY_FETCH_ENV },
         maxBuffer: 10 * 1024 * 1024,
-        timeout: 30_000,
+        timeout: timeoutMs,
       }));
       return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), exitCode: 0 };
     } catch (error) {
@@ -798,6 +848,24 @@ export async function runGitCapture(
   }
 }
 
+/**
+ * The blobs of a `git ls-tree -z` output: NUL-separated records, each name as
+ * it is (never quoted). A blob id is 40 hex (SHA-1) or 64 hex (SHA-256), as
+ * the push manifest check reads one. The import reader and its prefetch, the
+ * object fetches, the commit writer's revision check and the push manifest
+ * check parse here. A reader that passes paths runs `--literal-pathspecs
+ * ls-tree -z`: a name from a manifest, an import or a request is never a
+ * pathspec and never quoted.
+ */
+export function lsTreeBlobs(stdout: string): Array<{ path: string; revision: string }> {
+  const entries: Array<{ path: string; revision: string }> = [];
+  for (const record of stdout.split('\0')) {
+    const match = /^\d+ blob ([0-9a-f]{40}(?:[0-9a-f]{24})?)\t([\s\S]+)$/.exec(record);
+    if (match?.[1] && match[2]) entries.push({ path: match[2], revision: match[1] });
+  }
+  return entries;
+}
+
 /** Re-export so callers that spawn directly (archive streaming) share one import surface. */
 export { spawn };
 
@@ -807,6 +875,29 @@ export interface EnsureObjectsOptions {
   /** Bytes the fetch may transfer. Over it: `ObjectFetchTooLargeError`, nothing kept. */
   maxBytes?: number;
   timeoutMs?: number;
+}
+
+/**
+ * Download the objects a failed git command in `repoPath` named in `stderr`,
+ * as `runGitCapture` does for its own commands: for one a config release tree
+ * thread ran (`config-releases/tree-jobs.ts`). True when any was fetched.
+ */
+export async function faultInFromGitError(repoPath: string, stderr: string): Promise<boolean> {
+  return faultInMissingObjects(repoPath, stderr, new Set());
+}
+
+/**
+ * `ensureStoreObjects`, remembering a fetch over `maxBytes` per store and
+ * `what` (a tree, as `ensureTreeContents` names it): the same fetch is not
+ * tried again with a bound it already passed.
+ */
+export async function ensureStoreObjectsRemembered(
+  repoPath: string,
+  what: string,
+  oids: readonly string[],
+  options: EnsureObjectsOptions = {},
+): Promise<number> {
+  return withOverLimitMemo(repoPath, what, options, () => ensureStoreObjects(repoPath, oids, options));
 }
 
 /**
@@ -826,13 +917,13 @@ export async function ensureStoreObjects(
   if (missing.length === 0) return 0;
   const access = await ensureMirrorAccess(project);
   try {
-    const { receivedBytes } = await timeStage('git', () =>
+    const { receivedBytes } = await timeStage('git_objects', () => timeStage('git', () =>
       fetchObjects(repoPath, missing, {
         env: gitAuthEnv(access.token, hostFromRepoUrl(access.repoUrl), access.headers),
         maxBytes: options.maxBytes ?? DEFAULT_OBJECT_FETCH_MAX_BYTES,
         timeoutMs: options.timeoutMs,
       }),
-    );
+    ));
     return receivedBytes;
   } catch (error) {
     // The remote no longer serves an object the store still points at. Typed as
@@ -886,11 +977,7 @@ export async function ensurePathObjects(
   // Literal: a path from a repository-controlled manifest is never a pathspec.
   const listed = await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', rev, '--', ...paths], repoPath);
   if (listed.exitCode !== 0) return;
-  const blobs = listed.stdout
-    .split('\0')
-    .map((record) => /^\d+ blob ([0-9a-f]{40})\t/.exec(record)?.[1])
-    .filter((id): id is string => Boolean(id));
-  await ensureStoreObjects(repoPath, blobs, options);
+  await ensureStoreObjects(repoPath, lsTreeBlobs(listed.stdout).map((entry) => entry.revision), options);
 }
 
 /**
@@ -915,10 +1002,7 @@ export async function ensureTreeContents(
   const tree = (await runGitCapture(['rev-parse', '--verify', '--quiet', `${treeish}^{tree}`], repoPath)).stdout.trim();
   const listed = await runGitCapture(['ls-tree', '-r', '-z', treeish], repoPath);
   if (listed.exitCode !== 0) return;
-  const blobs = listed.stdout
-    .split('\0')
-    .map((record) => /^\d+ blob ([0-9a-f]{40})\t/.exec(record)?.[1])
-    .filter((id): id is string => Boolean(id));
+  const blobs = lsTreeBlobs(listed.stdout).map((entry) => entry.revision);
   await withOverLimitMemo(repoPath, `tree:${tree || treeish}`, options, () => ensureStoreObjects(repoPath, blobs, options));
 }
 
@@ -955,37 +1039,6 @@ async function withOverLimitMemo<T>(
 }
 
 /**
- * Make every object reachable from `revArgs` (`rev-list` arguments such as
- * `[tip, '^root']`) present: what `git bundle` and `pack-objects` read.
- * Trees arrive first, then the files they name, each in one request.
- */
-export async function ensureRangeObjects(
-  repoPath: string,
-  revArgs: readonly string[],
-  options: EnsureObjectsOptions = {},
-): Promise<void> {
-  if (!storeOwners.has(repoPath)) return;
-  const commits = (await runGitCapture(['rev-parse', ...revArgs], repoPath)).stdout.trim().replace(/\s+/g, ' ');
-  await withOverLimitMemo(repoPath, `range:${commits || revArgs.join(' ')}`, options, () => fetchRange(repoPath, revArgs, options));
-}
-
-async function fetchRange(repoPath: string, revArgs: readonly string[], options: EnsureObjectsOptions): Promise<void> {
-  // The trees of excluded commits first: without them `rev-list` cannot see
-  // which files the range shares with them, and would fetch those too.
-  const excluded = revArgs.filter((arg) => arg.startsWith('^')).map((arg) => arg.slice(1));
-  if (excluded.length > 0) await ensureCommitTrees(repoPath, excluded);
-  // Trees, then files, in separate requests: under `--filter=blob:none` a
-  // file asked for in the same request as a tree that contains it is left out.
-  await ensureRangeTrees(repoPath, revArgs);
-  const listed = await runGitCapture(['rev-list', '--objects', '--missing=print', '--no-object-names', ...revArgs], repoPath);
-  const missing = listed.stdout
-    .split('\n')
-    .filter((line) => line.startsWith('?'))
-    .map((line) => line.slice(1).trim());
-  if (missing.length > 0) await ensureStoreObjects(repoPath, missing, options);
-}
-
-/**
  * Make every tree reachable from `revArgs` present, and no file: what a
  * path-limited `git log`, `diff-tree` and `diff --name-status` over a range
  * read. At most three rounds (a fetched tree can reveal subtrees it did not
@@ -1005,6 +1058,22 @@ export async function ensureRangeTrees(repoPath: string, revArgs: readonly strin
     if (missing.length === 0) return;
     await ensureStoreObjects(repoPath, missing);
   }
+}
+
+/**
+ * Where the partial project store at `repoPath` fetches what it lacks, and the
+ * credential for it, for a temporary repository over the store that fetches
+ * on its own: the push check's quarantine, whose `git index-pack --fix-thin`
+ * fetches a thin pack's missing bases from this upstream
+ * (push-manifest-check.ts). The credential is an environment (`GIT_CONFIG_*`
+ * extra headers, as every fetch of the store sends it), never a file. Null for
+ * a store that is not partial (it holds every object) or not a project store.
+ */
+export async function partialStoreUpstream(repoPath: string): Promise<{ url: string; env: Record<string, string> } | null> {
+  const project = storeOwners.get(repoPath);
+  if (!project || !(await isPartialStore(repoPath))) return null;
+  const access = await ensureMirrorAccess(project);
+  return { url: access.repoUrl, env: gitAuthEnv(access.token, hostFromRepoUrl(access.repoUrl), access.headers) };
 }
 
 /** Is `repoPath` a partial store (cloned with a filter)? */
@@ -1112,9 +1181,14 @@ async function fetchBranchTip(
  * current inside the refresh interval (see `MirrorRefresh`). Null otherwise:
  * the caller asks the remote. Saves the `ls-remote` a caller would run right
  * after a `'tip-proof'` read of the same branch.
+ *
+ * `provenSince`: a proof recorded before this time does not count. A caller
+ * that has just fetched passes the time its fetch started: a failed fetch
+ * returns the old mirror and records no proof, and an older proof does not
+ * see a move made since.
  */
-export async function provenMirrorTip(project: GitBackedProject, ref: string): Promise<string | null> {
-  if (!tipProven(project.projectId, ref)) return null;
+export async function provenMirrorTip(project: GitBackedProject, ref: string, provenSince = 0): Promise<string | null> {
+  if (!tipProven(project.projectId, ref, provenSince)) return null;
   const repoPath = existingProjectMirrorPath(project);
   if (!repoPath) return null;
   const local = await runGitCapture(
@@ -1132,7 +1206,10 @@ async function doRefreshMirror(
   branchOnly = false,
 ) {
   const epoch = invalidations.get(project.projectId) ?? 0;
-  const unmoved = () => (invalidations.get(project.projectId) ?? 0) === epoch;
+  const expiry = expiries.get(project.projectId) ?? 0;
+  // A fetch that began before a base move, or before a caller asked for a fresh read, proves nothing.
+  const unmoved = () =>
+    (invalidations.get(project.projectId) ?? 0) === epoch && (expiries.get(project.projectId) ?? 0) === expiry;
   const pushes = sessionPushes.get(project.projectId) ?? 0;
   const noSessionPush = () => (sessionPushes.get(project.projectId) ?? 0) === pushes;
   const repoPath = repoCachePath(project);
@@ -1284,7 +1361,19 @@ export function allowStaleMirrorReads(): void {
   if (ctx) ctx[STALE_MIRROR_READS] = true;
 }
 
+const staleReadScope = new AsyncLocalStorage<true>();
+
+/**
+ * {@link allowStaleMirrorReads} for the reads of `run` alone. For a request
+ * that shows a name from the config and also decides access from it: the
+ * decision keeps reading the fresh mirror.
+ */
+export function withStaleMirrorReads<T>(run: () => T): T {
+  return staleReadScope.run(true, run);
+}
+
 function staleMirrorReadsAllowed(): boolean {
+  if (staleReadScope.getStore()) return true;
   const ctx = getRequestContext() as ({ [STALE_MIRROR_READS]?: boolean } & object) | undefined;
   return ctx?.[STALE_MIRROR_READS] === true;
 }
@@ -1410,6 +1499,24 @@ async function mirrorHoldingCommit(project: GitBackedProject, commit: string): P
 }
 
 /**
+ * The mirror path when it holds `base`, `head` and their merge base, else null.
+ * Two commits never change, so a read between them needs no fetch then, and does
+ * not queue behind another reader's.
+ */
+export async function mirrorHoldingRange(project: GitBackedProject, base: string, head: string): Promise<string | null> {
+  const repoPath = repoCachePath(project);
+  if (!looksLikeBareMirror(repoPath) || existsSync(join(repoPath, 'shallow'))) return null;
+  // Fails when either commit, or one between them and the merge base, is not here.
+  const found = await runGitCapture(['merge-base', base, head], repoPath).catch(() => null);
+  if (found?.exitCode !== 0) return null;
+  // The diff may still fetch trees and file content of these commits (`ensureStoreObjects`).
+  recordStoreOwner(repoPath, project);
+  const now = new Date();
+  void utimes(repoPath, now, now).catch(() => {});
+  return repoPath;
+}
+
+/**
  * The mirror path when `ref` is proven at the remote's tip without a fetch:
  * this process proved it inside the interval, or another process did and
  * this mirror holds the same commit. Else null. The same checks
@@ -1420,7 +1527,9 @@ async function provenWithoutFetch(project: GitBackedProject, ref: string): Promi
   if (!looksLikeBareMirror(repoPath) || existsSync(join(repoPath, 'shallow'))) return null;
   if (tipProven(project.projectId, ref)) return repoPath;
   const epoch = invalidations.get(project.projectId) ?? 0;
-  const unmoved = () => epoch === (invalidations.get(project.projectId) ?? 0);
+  const expiry = expiries.get(project.projectId) ?? 0;
+  const unmoved = () =>
+    epoch === (invalidations.get(project.projectId) ?? 0) && expiry === (expiries.get(project.projectId) ?? 0);
   return (await adoptSharedTipProof(project, repoPath, ref, unmoved)) ? repoPath : null;
 }
 
@@ -1429,6 +1538,8 @@ async function lockedRefreshMirror(
   force: MirrorRefresh,
   opts?: { freshRef?: string; branchOnly?: boolean },
   epochRetries = 0,
+  // Fixed when the caller arrives: later expiries belong to later callers.
+  wanted = expiries.get(project.projectId) ?? 0,
 ): Promise<string> {
   // A ref-scoped refresh may skip the fetch, so it must not satisfy a caller
   // that forced a full one: it registers as unforced, and such a caller waits
@@ -1444,10 +1555,16 @@ async function lockedRefreshMirror(
     const proven = await provenWithoutFetch(project, opts.freshRef);
     if (proven) return proven;
   }
+  // The fetch in flight began before this caller, or one ahead of it, asked for
+  // a fresh read. Let it settle, then share or run a newer one.
+  if (current && current.expiry < wanted) {
+    await timeStage('git_wait', () => timeStage('git', () => current.promise)).catch(() => {});
+    return lockedRefreshMirror(project, force, opts, epochRetries, wanted);
+  }
   if (current) {
     if (!force || current.forced) {
       // Timed as git: a request that waits out another caller's fetch shows the wait.
-      const repoPath = await timeStage('git', () => current.promise);
+      const repoPath = await timeStage('git_wait', () => timeStage('git', () => current.promise));
       if (current.epoch === (invalidations.get(project.projectId) ?? 0)) return repoPath;
       if (epochRetries >= MIRROR_EPOCH_MAX_ATTEMPTS) throw new GitOperationError({ kind: 'busy', message: 'Project mirror changed repeatedly during refresh', gitArgs: [] });
       return refreshMirror(project, force, opts, epochRetries + 1);
@@ -1457,11 +1574,12 @@ async function lockedRefreshMirror(
     // held. Its failure is not this caller's. Wait for it to settle, then run
     // this caller's own forced refresh — rethrowing it failed the first
     // session on a new project with 503 git_mirror_unavailable.
-    await timeStage('git', () => current.promise).catch(() => {});
+    await timeStage('git_wait', () => timeStage('git', () => current.promise)).catch(() => {});
     return refreshMirror(project, force, opts, epochRetries);
   }
   const epoch = invalidations.get(project.projectId) ?? 0;
-  const next = doRefreshMirror(project, force, opts?.freshRef, opts?.branchOnly)
+  const expiry = expiries.get(project.projectId) ?? 0;
+  const next = timeStage('git_refresh', () => doRefreshMirror(project, force, opts?.freshRef, opts?.branchOnly))
     .then(async (repoPath) => {
       // Bump the mirror dir's mtime on EVERY access (warm hits included) — the
       // size-budget reaper below uses it as the LRU signal, and a warm read
@@ -1475,7 +1593,7 @@ async function lockedRefreshMirror(
         refreshLocks.delete(project.projectId);
       }
     });
-  refreshLocks.set(project.projectId, { promise: next, forced: lockForced, epoch });
+  refreshLocks.set(project.projectId, { promise: next, forced: lockForced, epoch, expiry });
   return next;
 }
 
@@ -1570,10 +1688,22 @@ export async function reapGitCacheOverBudget(
  * upstream change.
  */
 export function invalidateProjectMirror(projectId: string): void {
+  expireProjectMirror(projectId);
+  invalidations.set(projectId, (invalidations.get(projectId) ?? 0) + 1);
+}
+
+/**
+ * The next read of this project fetches, and a fetch already running proves
+ * nothing. No base moved, so no read in flight starts over. For a caller that
+ * needs its own reads fresh: a session reload. A merge makes every running
+ * session reload; when each one counted as a base move, about 50 of them in
+ * 20 s failed the next merge with `busy`, every time (2026-12-25).
+ */
+export function expireProjectMirror(projectId: string): void {
   lastRefreshAt.delete(projectId);
   baseRefsProvenAt.delete(projectId);
   tipProvenAt.delete(projectId);
-  invalidations.set(projectId, (invalidations.get(projectId) ?? 0) + 1);
+  expiries.set(projectId, (expiries.get(projectId) ?? 0) + 1);
   invalidatedAt.set(projectId, Date.now());
   missingBranches.delete(projectId);
   invalidateBranchList(projectId);
@@ -1626,10 +1756,10 @@ export async function mirrorHoldsBranch(project: GitBackedProject, branch: strin
  * without leading or trailing `/`. '' is the root. Every check that matches a
  * caller's path against repo paths (the resource denier) must use this, the
  * same function the git reads use, or a respelled path slips past the check.
+ * It lives in shared/config-folders.ts, where the config volume's reads and
+ * the AD49 walk read it too.
  */
-export function canonicalTreePath(input: string): string {
-  return input.split('/').filter((segment) => segment !== '' && segment !== '.').join('/');
-}
+export { canonicalTreePath };
 
 /** `canonicalTreePath` of a caller's path; null for the root. Throws on an absolute or traversal path. */
 export function normalizeTreePath(input?: string | null) {
@@ -1640,8 +1770,8 @@ export function normalizeTreePath(input?: string | null) {
 
 /**
  * Materialize a subtree of the repo at a commit into a fresh local
- * directory — the snapshot builder feeds this to Daytona's Image API
- * which expects a local Dockerfile + context. Archives to a temporary tarball
+ * directory — the snapshot builder stages it as a local Dockerfile +
+ * context for the provider build. Archives to a temporary tarball
  * before extraction so Bun child-process stream backpressure cannot truncate
  * large trees under load.
  *

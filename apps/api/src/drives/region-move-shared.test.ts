@@ -48,7 +48,10 @@ async function fakeStorage(path: string, init: RequestInit = {}): Promise<Respon
   return Response.json({ code: 'not_found' }, { status: 404 });
 }
 
+// Spread the real module: a hand-listed stub loses every export added later.
+const realPlatinum = await import('../shared/platinum');
 mock.module('../shared/platinum', () => ({
+  ...realPlatinum,
   isPlatinumConfigured: () => true,
   platinumRegionControlPlane: () => 'http://storage',
   platinumFetch: fakeStorage,

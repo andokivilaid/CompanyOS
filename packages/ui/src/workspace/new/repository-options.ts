@@ -18,6 +18,9 @@
  * The form state does not change shape for this: `source` + `installationId`
  * already encode "which owner, which action". These helpers only translate
  * between that pair and the two controls.
+ *
+ * The choice is off by default (`GIT_ACCOUNT_CHOICE_ENABLED`): the form then
+ * shows neither control and creates a Kortix-managed repository.
  */
 
 import { githubOwnerKind } from '../../internal/lib/github-installations';
@@ -26,6 +29,31 @@ import { withRepositoryChoice } from './github-source';
 import type { NewWorkspaceFormState, RepositorySource } from './new-workspace-form';
 
 export const MANAGED_ACCOUNT_VALUE = 'managed';
+
+/**
+ * Whether `/workspaces/new` asks for a git account at all.
+ *
+ * Off since 2026-11-30, to make the first create one decision (the name).
+ * Every new workspace gets a Kortix-managed repository. A workspace moves to
+ * GitHub later in Workspace settings › Git › Git repo › Change, and
+ * `kortix ship` still creates a workspace on a GitHub repository.
+ *
+ * An instance without managed git still shows the choice
+ * (`showGitAccountChoice`): with nothing to default to, nobody there could
+ * create a workspace. Set this to `true` to bring the choice back everywhere.
+ */
+export const GIT_ACCOUNT_CHOICE_ENABLED: boolean = false;
+
+/**
+ * Whether the form shows the git account choice. Hidden while the managed
+ * backend read is in flight, so a page that will hide it never paints a
+ * placeholder first. A failed read counts as "not configured" and shows the
+ * choice, the same fallback the options list uses.
+ */
+export function showGitAccountChoice(managed: { loading: boolean; configured: boolean }): boolean {
+  if (GIT_ACCOUNT_CHOICE_ENABLED) return true;
+  return !managed.loading && !managed.configured;
+}
 
 export interface GitAccountOption {
   /** The `<Select>` value. A GitHub installation id, or `managed`. */

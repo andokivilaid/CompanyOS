@@ -47,6 +47,7 @@ const MARKETING_SOURCES = {
   companyos: 'apps/web/src/app/[locale]/(public)/(marketing)/companyos/page.tsx',
   about: 'apps/web/src/app/[locale]/(public)/(seo)/about/page.tsx',
   contact: 'apps/web/src/app/[locale]/(public)/(marketing)/contact/page.tsx',
+  'working-session': 'apps/web/src/app/[locale]/(public)/(marketing)/working-session/page.tsx',
   developers: 'apps/web/src/app/[locale]/(public)/(marketing)/developers/page.tsx',
   enterprise: 'apps/web/src/app/[locale]/(public)/(marketing)/enterprise/page.tsx',
   pricing: 'apps/web/src/app/[locale]/(public)/(marketing)/pricing/page.tsx',

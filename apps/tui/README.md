@@ -14,7 +14,7 @@ file is the operator's guide.
 command typed into its input: `/sessions` picks another session, `/new`
 starts one, `/drive` opens Drive, `/help` lists everything. With no session
 open, the first prompt you type creates one. The sidebar is optional: it
-starts hidden, `/sidebar` (or `Alt+B`) shows it, and the choice is saved in
+starts hidden, `/ui` (or `/sidebar`) shows it, and the choice is saved in
 `tui.json` beside the CLI's `config.json`. The chords are accelerators for the
 same commands.
 
@@ -27,7 +27,8 @@ kortix t                # same thing, short
 kortixt                 # one word — installed beside `kortix`; bind it to a key
 
 # A cloud engineering desk in one keystroke: a fresh session in one workspace,
-# the workspace's agent (or --agent <name>), the sandbox shell open and focused.
+# the workspace's agent (or --agent <name>), and its sandbox shell full screen
+# in this terminal. Alt+J returns to the TUI, Alt+K opens the shell again.
 kortixt --project <workspace-id> --new --terminal
 ```
 
@@ -133,8 +134,10 @@ except `KORTIX_TOKEN`, which the CLI reads too (see Troubleshooting).
 | `KORTIX_PROJECT_ID` | The older name of `KORTIX_WORKSPACE_ID` (the platform injects it in a session box), read when `KORTIX_WORKSPACE_ID` is unset. |
 | `KORTIX_SESSION_ID` | Open this session at boot. |
 | `KORTIX_CONFIG_FILE` | Read hosts from this file instead of `~/.config/kortix/config.json`. |
-| `KORTIX_TUI_THEME` | `dark` or `light`. Otherwise `COLORFGBG` decides, defaulting to dark. |
+| `KORTIX_TUI_COMPUTER_GATE` | `0` turns off the gate that waits for one of your computers to be live before the chat input takes text. |
+| `KORTIX_TUI_THEME` | `dark` or `light`. Otherwise `COLORFGBG` decides, else the terminal's own answer (OSC 11, asked at boot for at most 120 ms: Ghostty and iTerm2 set no `COLORFGBG`), defaulting to dark. |
 | `KORTIX_TUI_SIDEBAR` | `1` shows the sidebar, `0` hides it, for this run. Unset: the saved `/sidebar` choice (hidden the first time). |
+| `KORTIX_TUI_TERMINAL` | `1` opens the session terminal full screen at boot (`kortixt --terminal` sets it). Needs a session: `KORTIX_SESSION_ID`, or `KORTIX_TUI_NEW=1`. See [The terminal, full screen](#the-terminal-full-screen). |
 | `KORTIX_TUI_VERSION` | Printed on the boot screen. `kortix tui` sets it to the CLI's version; a source run prints `dev`. |
 | `KORTIX_TUI_AUTO_FORWARD` | `0` disables auto-forwarding a sandbox port the moment it's noticed (see [Ports](#ports)). Default: on. |
 
@@ -154,10 +157,10 @@ is left out of the sidebar.
 | `/artifacts` | Docs and pages the agents published: read, rename, pin, stop sharing. | a Drive (Platinum) |
 | `/inbox` | Notifications, newest first: open, mark read, mark all read. | a workspace |
 | `/approvals` | Approvals, outputs and decisions waiting on a person: approve, reject, ask for changes, answer. | a workspace |
-| `/goals` | Goals and their progress: start one, answer its question, stop it. | flag `goals` |
+| `/goals` | Existing goals and their progress: answer a question, pause, stop. Hidden from the menus and with no way to start one, unless `KORTIX_TUI_STANDALONE_GOALS_ENABLED=1`. | flag `goals` |
 | `/memory` | Company memory pages: read and search. | flag `chat` |
 | `/spaces` | Channels and DMs and their threads; a thread opens as the session. | flag `chat` |
-| `/loops` | This session's loops: prompts on a schedule. New, pause, run now, delete. | a session, flag `reminders` |
+| `/triggers` | This session's triggers: scheduled or event-driven prompts. New, pause, run now, delete. | a session, flag `reminders` |
 | `/audit` | This session's audit events and the approvals waiting. History needs the Enterprise audit entitlement. | a session |
 | `/review` | Open change requests and their diffs. | a workspace |
 | `/apps` | The workspace's deployed apps, their status and URLs. | — |
@@ -166,6 +169,17 @@ is left out of the sidebar.
 | `/help` | Every command and binding, generated from the command table and the keymap. | — |
 | `/ports` | Sandbox ports noticed in the transcript/terminal, and every local forward. See [Ports](#ports). | a session |
 | `/links` | Every URL in the transcript or on the terminal screen, wrapped ones rejoined. See [Links](#links). | a session |
+
+## Shell calls in the transcript
+
+Each shell command the agent ran is one closed row: its status (a spinner while
+it runs, `✓`, or a red `✗` with the exit code), its description or `Shell`, its
+first command line, and how many lines it printed:
+`▸ ✓ Shell · ls -la /workspace · 12 lines`. Open it to read the whole command
+and the whole output: click the row, or move the cursor to it with `J`/`K` and
+press `Enter` or `Space` (the transcript takes the keys when it has focus;
+`Tab` reaches it while the sidebar shows). Open again to close it. Inside an
+open "Completed N steps" run, each command is its own row the same way.
 
 ## What the session showed you
 
@@ -222,6 +236,12 @@ banner) is auto-forwarded to the same local port — or the next free one — th
 moment it's noticed in the transcript or the terminal panel's output. A toast
 confirms it: `Forwarded localhost:3000 → sandbox:3000`. Set
 `KORTIX_TUI_AUTO_FORWARD=0` to turn this off and forward only by hand.
+
+With this computer linked to the session (`/computer`), the link already puts
+every sandbox port on this computer's `localhost`, as PTXP does: kortixt then
+lists a noticed port and opens no second forward (which would take the next
+number and leave two URLs for one server). The Ports panel says so, and `a`
+still forwards one by hand.
 
 Detection ignores ports 1-1023 except 80 and 443 (a sandboxed dev server
 essentially never binds a privileged port; treating a `host:port`-shaped match
@@ -288,14 +308,182 @@ mouse to the terminal for the whole run: its own selection, copy-on-select and
 
 ### Alt on a Mac
 
-macOS terminals (Terminal.app, iTerm2, Ghostty) send Option+key as a symbol,
-not as Alt, unless "Use Option as Meta" / `macos-option-as-alt` is on. The TUI
-reads those symbols as Alt on a US layout: Option+B (`∫`) shows the sidebar,
+In the input, Option does what macOS does: Option+← / Option+→ move one word,
+Option+Backspace deletes one, and Option+key types its character (`∫`, `π`, and
+`@` `[` `“` on other layouts). The TUI never takes those keys there.
+
+Outside the input, macOS terminals (Terminal.app, iTerm2, Ghostty) send
+Option+key as a symbol, not as Alt, unless "Use Option as Meta" /
+`macos-option-as-alt` is on. The TUI reads those symbols as Alt on a US layout:
 Option+T (`†`) the terminal, Option+[ / ] (`“` `‘`) switch tabs, and so on.
 Option+E, I, N and U are dead keys there and send nothing, so `/effort`,
-`/info` and `/account` are the way to those. Ctrl alternates exist where the
-input does not already use the key: `Ctrl+T` (terminal), `Ctrl+PageUp/PageDown`
-(tabs); the input keeps the emacs keys (`Ctrl+A/E/B/F/W/K/U/D`).
+`/info` and `/account` are the way to those. From the input, use the slash
+command or the Ctrl alternate: `Ctrl+T` (terminal), `Ctrl+PageUp/PageDown`
+(tabs); the input keeps the emacs keys (`Ctrl+A/E/B/F/W/K/U/D`). The layout
+(sidebar, info panel, tabs) changes only through `/ui` and its slash commands,
+never through a key.
+
+### Keys inside the terminal panel
+
+A focused terminal panel owns the keyboard. Every key goes to the shell,
+except the chords in the second table.
+
+| Key | Bytes the shell receives |
+| --- | --- |
+| `Tab` | `\t` (completion) |
+| `Shift+Tab` | `ESC [ Z` (a coding agent switches modes with it) |
+| `F1`–`F4` | `ESC O P` / `Q` / `R` / `S` |
+| `F5`–`F12` | `ESC [ 15 ~`, `17~`, `18~`, `19~`, `20~`, `21~`, `23~`, `24~` |
+| `Shift`/`Alt`/`Ctrl` + `F1`–`F12` | the xterm modifier form: `ESC [ 1 ; 2 P`, `ESC [ 15 ; 5 ~` |
+| `Alt` + a character | `ESC` + the character: `Alt+B` is `ESC b`, `Alt+.` is `ESC .` |
+| `Alt+Backspace` | `ESC DEL` (`0x1b 0x7f`) |
+| `Ctrl+C` | `0x03`. It never quits the TUI from here. |
+
+A program that turns on the kitty keyboard protocol gets the kitty form
+instead: `Alt+B` is `CSI 98 ; 3 u`.
+
+| Chord the app keeps | Action |
+| --- | --- |
+| `Alt+J` | Move focus back to the chat input. The panel stays open and the shell keeps running. `Tab` from the input returns. |
+| `Alt+K` | Open this shell full screen. See [The terminal, full screen](#the-terminal-full-screen). |
+| `Alt+T` | Close the panel. |
+| `Alt+P` / `Alt+L` | Open the Ports panel / the Links panel. |
+| `Alt+Y` / `Alt+X` / `Alt+Enter` | Copy the connect command / close the panel / reconnect. |
+| `Ctrl+Q` | Quit the TUI. |
+
+A program in the shell never receives the chords in the second table. Claude
+Code binds `Alt+P` (model) and `Alt+T` (thinking): use its `/model` and
+`/config` commands there. On a stock macOS terminal without Option as Meta, Option+B reaches the
+shell as `∫`, not as `Alt+B`. `F13` and above are not sent.
+
+### The terminal, full screen
+
+The panel is an emulator in 40 % of the window. For a day of work, `Alt+K`,
+`/terminal full` or `kortixt … --terminal` hands your whole terminal to the
+session's shell. The TUI suspends: it leaves the alternate screen, turns mouse
+reporting off and releases the keyboard. The attach client of
+`kortix sessions shell` then runs in the same process, with no emulator in
+between:
+
+- Bytes pass unchanged in both directions. Your own terminal draws the output,
+  so its scrollback, selection, links and fonts work.
+- The shell has the size of the whole window (`stty size`), and a resize
+  reaches it.
+- A lost connection reconnects and continues at the exact byte. The window
+  title names the state (reconnecting, asleep, waking, not answering). Nothing
+  is printed into the stream.
+- It is the shell the panel and `kortix sessions shell <id>` attach to: the
+  session's first running terminal, or a new one when none runs.
+- Opening it again continues where you left. Your main screen still shows the
+  earlier output, so the shell sends only the bytes printed since, the side
+  panel's included, and nothing is printed twice. A full-screen program that
+  is still running repaints. A shell that was replaced meanwhile starts as a
+  first open.
+
+| Key | Action |
+| --- | --- |
+| `Alt+J` | Return to the TUI. The chat input has the keyboard and the shell keeps running. |
+| `exit`, `Ctrl+D` | The shell ends. The TUI returns and shows the exit code. |
+| `Ctrl+C` twice within 2 s | Return to the TUI, only while the session is not live (asleep, not answering). |
+
+Every other key is the shell's: `Alt+K`, `Alt+T` and `Ctrl+Q` included. The
+first open of a terminal prints one dim line that names `Alt+J`, then the
+recent output. A later open prints no such line.
+
+`Alt+J` is read from the raw input, in the three encodings a terminal sends
+for it: `ESC j`, the kitty form `CSI 106 ; 3 u`, and the modifyOtherKeys form
+`CSI 27 ; 3 ; 106 ~`. It counts only as one read of exactly those bytes. `Esc`
+and then `j` are two key presses for the shell (vim: leave insert mode, move
+down), however close together.
+
+While the full screen is open the panel is closed: two clients of one shell
+would both answer the queries a program sends. It opens again on return. A
+sandbox whose daemon does not list `terminal.resume` gets the previous
+protocol: the full screen works, without the exact resume. Before the session
+is ready the request waits, and the terminal opens when the runtime is up.
+
+### Files from this computer in a prompt
+
+A session runs in a cloud sandbox, so a path on this computer means nothing
+there. The TUI reads the file here and uploads it with the prompt (the web
+composer's prompt attachments). The sandbox gets it under
+`/workspace/uploads/`, and the model sees an image or a PDF directly. The path
+stays in the text.
+
+- **Paste or drag a path** (`/var/folders/…/Screenshot.png`, `~/Downloads/x.pdf`,
+  `'…'`, `file://…`, `\ ` escapes): the file is read and its upload starts at
+  once, so a screenshot thumbnail's temp file that macOS deletes seconds later
+  still goes out.
+- **Type a path**: it is read when you press `Enter`.
+- **`Ctrl+v`** with an image on the clipboard: `[Image #1]` lands in the draft.
+
+The row above the input lists what is attached. A pasted path or `[Image #n]`
+deleted from the draft is not sent; `Esc` drops everything. Only files in your
+own folders count (home, temp folders, `/Volumes`), and never keys, logins or
+env files (`~/.ssh`, `~/.aws`, `.env*`, `*.pem`): `/etc/hosts is broken`
+stays text. Up to 20 files, 50 MiB each.
+
+With this computer connected (below), a private session also opens the same
+path live, for a change to the real file.
+
+### Connect this computer: `/computer`
+
+Your private sessions can use the computer the TUI runs on: its files at
+their own paths (`/Users/you/…`), its clipboard (an image paste into Claude
+Code in the session terminal included), `open <url>`, notifications (not on a
+Mac) and its localhost. That needs the computer agent, the same one `kortix computer
+connect` and the Kortix desktop app install.
+
+Kortix works best with your own computer linked, so until one of your
+computers is live for the TUI's host (`GET /tunnel/connections`, polled every
+5 s), the chat input waits behind a gate that takes the keyboard:
+
+| Gate | When | Enter |
+| --- | --- | --- |
+| Connect this computer | nothing of yours is live, and this is your own machine | connects it: the TUI suspends, and the agent shows its code and opens the approval page |
+| This computer is not online | this computer is paired with the host, but its agent is paused or stopped | resumes it |
+| Connect your own computer | nothing of yours is live, and this is a remote machine (a PTXP box: `PT_BOX`; SSH: `SSH_CONNECTION`) | checks again; open Kortix or run `kortix computer connect` on your own computer |
+
+`s` skips the gate for this run. The gate lifts by itself as soon as one of
+your computers comes online, and never shows inside a Kortix session, without
+a terminal, or with `KORTIX_TUI_COMPUTER_GATE=0`.
+
+`/computer` shows this computer's state for the host (the API it is paired
+with, the access mode, an allow in force, keep awake, its switches) and the
+open session's link (`GET /kortix/computer`), with `Enter` to connect while it
+is not connected. Below this computer it lists your other computers from the
+server (`GET /tunnel/connections`, live first: online or offline, access mode,
+a request waiting there). On a remote machine (a PTXP box: `PT_BOX`; SSH) it
+says so, lists your computers, and offers no `Enter`: a box is not your
+computer (`kortix computer connect` on it still pairs it, by hand).
+Connected, it is the desktop app's tray. Each key runs the
+same agent command the tray runs, so the TUI, `kortix computer` and the app
+change one agent and one set of files (`~/.agent-tunnel`, or
+`AGENT_TUNNEL_HOME`). The rows read those files again every second:
+
+| Key | Action | Agent command |
+| --- | --- | --- |
+| `a` | Access: Ask each time → Always → Off | `access <mode>` |
+| `g` | Allow for 24 h | `access --allow-for 1440` |
+| `r` | End an allow | `access --revoke` |
+| `w` | Keep this computer awake, or let it sleep | `keep-awake on\|off` |
+| `p` | Pause (also after login), or resume | `stop` / `start` |
+| `d` `d` | Disconnect (the second `d` confirms) | `logout` |
+
+**Ask each time.** A session that needs this computer waits up to 20 s for an
+answer. While the TUI runs, a sheet shows the request over whatever is open:
+`y` allows for 24 h, `n` refuses for 10 minutes, `Esc` leaves it to the desktop
+app or to `kortix computer allow`. The same answers are
+`kortix computer allow [minutes]` and `kortix computer deny`.
+
+A request on another of your computers (your Mac, while the TUI runs on a PTXP
+box) shows as a toast once: "<computer> asks to use Files: answer in the Kortix
+app on <computer>". Only that computer can allow it: the API refuses a wider
+access from anywhere else (`409 computer_access_unconfirmed`).
+
+`kortix sessions shell` prints one dim line before an interactive attach when
+this computer is not connected: at most once a day per host, never in
+`-- <command>` mode or without a TTY.
 
 ### Layout: `/ui`
 
@@ -306,9 +494,9 @@ Every region around the chat is a module, off until you turn it on:
 | Header | `/header` | — | The session title, and its state while it is not ready. On by default. |
 | Tray | `/tray` | — | One row under the input: host · workspace, then what the session showed you (`▣ 2 outputs · Q3 report`), its agents, model · agent · context used. On by default. |
 | Terminal title | `/title` | — | The terminal window's title follows the open session. On by default. |
-| Sidebar | `/sidebar`, `Alt+B` | left, right | The workspace, every screen, the session list. Rows are clickable. |
+| Sidebar | `/ui`, `/sidebar` | left, right | The workspace, every screen, the session list. Rows are clickable. |
 | Session tabs (experimental) | `/tabs` | top, bottom | The sessions opened in this run. Click a tab, or `Alt+[` / `Alt+]` (`Ctrl+PageUp/PageDown`); `/close` closes. |
-| Info panel (experimental) | `/info`, `Alt+I` | right, left | Title, state, context tokens and % used, model, session, forwarded ports. |
+| Info panel (experimental) | `/ui`, `/info` | right, left | Title, state, context tokens and % used, model, session, forwarded ports. |
 
 `/ui` opens the picker above the input: three presets (Minimal, Sidebar,
 Full (experimental)) and every module with its side. `Enter` toggles, `←`/`→` moves a module
@@ -317,7 +505,7 @@ start opens it as the welcome step; `Esc` there keeps Minimal. The choice is
 saved in `tui.json` (`{ "ui": …, "onboarded": true }`); the old
 `{ "sidebar": true }` file still reads.
 
-The sidebar is optional and starts hidden. `/sidebar` or `Alt+B` toggles it
+The sidebar is optional and starts hidden. `/ui` or `/sidebar` toggles it
 and saves the choice in `tui.json` (beside `config.json`), so the next run
 opens the same way. `kortix tui --sidebar` / `--no-sidebar`
 (`KORTIX_TUI_SIDEBAR=1` / `0`) override it for one run. Without the sidebar,
@@ -333,7 +521,9 @@ with the reason, and Enter on it says why. An unknown `/word` is refused and
 kept; a path such as `/etc/hosts is broken` is sent as a prompt. `Esc` three
 times within 4 s stops a running turn, the same rule as the web chat. With the
 sidebar hidden, `Tab` never leaves the input (an open terminal is the one
-exception); `PgUp`/`PgDn` scroll the transcript from it.
+exception); `PgUp`/`PgDn` scroll the transcript from it. Inside the terminal
+panel `Tab` is the shell's, and `Alt+J` gives the keyboard back to the input
+(see [Keys inside the terminal panel](#keys-inside-the-terminal-panel)).
 
 The `?` overlay (`/help`) prints these tables live: they are generated from
 `src/commands/registry.ts`, `src/keymap.ts` and every feature's `keys.ts`, so a
@@ -366,6 +556,9 @@ is `/feedback`.
 | `/archive` |  | Session: Archive this session, or bring it back. |
 | `/share <team\|private>` |  | Session: Let the whole workspace open this session, or only you. |
 | `/reload` |  | Session: Reload kortix.yaml, agents and skills into this session. |
+| `/find [text]` |  | Session: Find text in this conversation: the newest match first, /find again for older ones. |
+| `/queue` | `/queued` | Session: Prompts waiting for the agent: send one now, edit it, or delete it. |
+| `/editor` | `/edit` `Ctrl+g` | Session: Write the prompt in your editor ($VISUAL or $EDITOR). |
 | `/copy` |  | Session: Copy the last reply to the clipboard. |
 | `/link` | `/id` | Session: Copy the session web link. |
 | `/shown` | `Alt+o` | Session: What this session showed you: open, reference or copy an artifact, page or file. |
@@ -378,13 +571,13 @@ is `/feedback`.
 | `/effort` | `/thinking` `Alt+e` | Model and agent: Pick the thinking effort. |
 | `/agent` | `Alt+g` | Model and agent: Pick the agent. |
 | `/ui` | `/layout` `/tui` | Panels: Pick the layout: presets, and every panel on or off, left or right. |
-| `/sidebar` | `Alt+b` | Panels: Show or hide the sidebar. The choice is remembered. |
-| `/info` | `/panel` `Alt+i` | Panels: Show or hide the info panel: title, context, model, ports. |
+| `/sidebar` |  | Panels: Show or hide the sidebar. The choice is remembered. |
+| `/info` | `/panel` | Panels: Show or hide the info panel: title, context, model, ports. |
 | `/tabs` |  | Panels: Show or hide the session tabs. |
 | `/header` | `/titlebar` | Panels: Show or hide the title row above the transcript. |
 | `/tray` | `/statusline` | Panels: Show or hide the row under the input. |
 | `/title` |  | Panels: Let the terminal window's title follow the session, or not. |
-| `/terminal` | `/shell` `Alt+t / Ctrl+t` | Panels: Open or close a shell in this session's sandbox. |
+| `/terminal [full]` | `/shell` `Alt+t / Ctrl+t` | Panels: Open or close a shell in this session's sandbox. `full` takes the whole terminal; Alt+J returns. |
 | `/ports` | `Alt+p` | Panels: Forward sandbox ports to this machine. |
 | `/links` | `Alt+l` | Panels: Open a URL from the transcript or the terminal. |
 | `/files [path]` | `Alt+f` | Screens: Browse this session's files. |
@@ -396,7 +589,7 @@ is `/feedback`.
 | `/goals` |  | Screens: Outcomes the agents work toward, and their progress. |
 | `/memory` | `/knowledge` | Screens: Read and search company memory pages. |
 | `/spaces` | `/channels` `/dm` | Screens: Channels and DMs, and the threads in them. |
-| `/loops` | `/reminders` `/schedule` | Screens: This session's loops: prompts that run on a schedule. |
+| `/triggers` | `/loops` `/reminders` `/schedule` | Screens: This session's triggers: scheduled or event-driven prompts. |
 | `/audit` | `/activity` | Screens: What happened in this session, and approvals waiting. |
 | `/review` | `/changes` `/pr-comments` `Alt+r` | Screens: Review change requests. |
 | `/apps` | `Alt+a` | Screens: List and deploy Apps. |
@@ -405,32 +598,33 @@ is `/feedback`.
 | `/connectors [app]` | `/connector` `/integrations` | Screens: Connect apps and tools: browse the catalogue, add accounts, sign in, and share them. |
 | `/connect [provider or app]` |  | Screens: Connect a model provider or a connector. |
 | `/members` | `/account` `/billing` `/usage` `Alt+u` | Screens: Workspace members, invites, roles, credits. |
+| `/computer` |  | App: Whether this computer serves your private sessions: its files, clipboard and localhost. Connect it. |
 | `/status` | `/doctor` `/whoami` | App: Host, workspace, session, runtime and version. |
 | `/feedback` | `/bug` | App: Report a bug or an idea on GitHub. |
 | `/life` |  | App: Play Conway's Game of Life from the Kortix symbol. Clicking the symbol does too. |
 | `/help` | `/keys` `/?` `?` | App: Show every command and key. |
 | `/quit` | `/exit` `/q` `Ctrl+c / Ctrl+q` | App: Leave the TUI. |
 
-_60 commands._
+_64 commands._
 
 ### Anywhere
 
 | Keys | Action |
 | --- | --- |
+| `Ctrl+z` | Suspend to the shell, as any terminal program does; `fg` brings it back. Inside the terminal panel Ctrl+Z belongs to the shell. |
 | `Ctrl+c / Ctrl+q` | Quit. Ctrl+C asks once, then quits on the second press. Inside the terminal panel Ctrl+C belongs to the shell and only Ctrl+Q quits. |
 | `?` | Show this help. Not while a text input or the terminal has focus. |
-| `Tab` | Focus the next region: sidebar → transcript → composer → terminal. With the sidebar hidden, Tab stays in the input (or moves to an open terminal). |
-| `Shift+Tab` | Focus the previous region. |
+| `Tab` | Focus the next region: sidebar → transcript → composer → terminal. With the sidebar hidden, Tab stays in the input (or moves to an open terminal). Inside the terminal panel Tab belongs to the shell; Alt+J leaves the panel. |
+| `Shift+Tab` | Focus the previous region. Inside the terminal panel it belongs to the shell. |
 | `Ctrl+p` | Pick a session above the input. Same as /sessions. |
 | `Ctrl+n` | Start a new session. Same as /new. |
 | `Alt+t / Ctrl+t` | Toggle the terminal panel. |
-| `Alt+b` | Show or hide the sidebar. Same as /sidebar; the choice is remembered. |
-| `Alt+i` | Show or hide the info panel. Same as /info. |
+| `Alt+k` | Open the session terminal full screen: your own terminal, attached to the same shell as the panel. Alt+J returns. Same as /terminal full. |
 | `Alt+[ / Ctrl+PgUp` | Open the previous session tab. |
 | `Alt+] / Ctrl+PgDn` | Open the next session tab. |
 | `Alt+l` | Open the Links panel: every URL in the transcript and on the terminal screen, wrapped ones rejoined. Enter opens one in the browser. |
 | `Alt+p` | Open the Ports panel: sandbox ports detected in output, and every local forward. |
-| `Alt+f` | Open the files screen. |
+| `Alt+f` | Open the files screen. Not in the input: there Option+→ (Alt+F) moves one word forward. |
 | `Alt+r` | Open the review screen. |
 | `Alt+a` | Open the apps screen. |
 | `Alt+c` | Open the customize screen. |
@@ -489,12 +683,16 @@ _60 commands._
 
 | Keys | Action |
 | --- | --- |
+| `↑` | Recall an earlier prompt of this session: from the start of the draft (a second ↑ there walks further back). |
+| `↓` | Walk forward through recalled prompts, back to the unsent draft: from the end of the text. |
 | `Enter` | Send the draft. While the agent works, queue it instead. |
 | `Ctrl+j / Alt+Enter / Shift+Enter` | Insert a newline. Shift+Enter needs the kitty keyboard protocol. |
 | `Esc` | Clear the draft, or close the command menu. Empty and busy: press it 3 times within 4 s to stop the turn. |
 | `/` | Type / at the start of the input to list every command. Keep typing to filter; /name args runs one. |
 | `↑ / ↓ / Ctrl+p / Ctrl+n` | Move the selection in the command menu. |
 | `Tab` | Complete the selected command in the menu. |
+| `Ctrl+g` | Write the prompt in your editor ($VISUAL or $EDITOR), as in Claude Code. /editor does the same. |
+| `Ctrl+v` | Attach the image on the clipboard (a screenshot) as [Image #n]. |
 | `Alt+m` | Pick the model. |
 | `Alt+e` | Pick the thinking effort. |
 | `Alt+g` | Pick the agent. |
@@ -504,10 +702,11 @@ _60 commands._
 
 | Keys | Action |
 | --- | --- |
+| `Alt+j` | Move focus back to the chat input. The panel stays open. |
 | `Alt+y` | Copy `kortix sessions shell <id>` to the clipboard. |
 | `Alt+x` | Close the terminal panel. |
 | `Alt+Enter` | Reconnect the terminal now. |
-| `any other key` | Every other key goes to the remote shell, Ctrl+C included. Quit the TUI with Ctrl+Q; Tab, Alt+T, Alt+P and Alt+L still move focus, toggle the panel, and open the Ports and Links panels. |
+| `any other key` | Every other key goes to the remote shell: Ctrl+C, Tab, Shift+Tab, F1–F12 and Alt chords included. Quit the TUI with Ctrl+Q; Alt+K, Alt+T, Alt+P and Alt+L still open the full screen, toggle the panel and open the Ports and Links panels. |
 
 ### Files
 
@@ -651,9 +850,11 @@ _60 commands._
 | `g` | Go to the top. |
 | `G` | Go to the bottom. |
 | `Enter` | Open the goal, or the linked session under the cursor. |
-| `n` | Start a goal: describe the outcome, a new session writes it. |
+| `n` | Start a goal: describe the outcome; the agent writes the done criteria. |
 | `a` | Answer the goal's question (wakes its owner session). |
 | `s` | Stop the goal (asks first). |
+| `p` | Pause the goal, or resume a paused one. |
+| `R` | Start a stopped goal again. |
 | `o` | Open the goal in the browser. |
 | `r` | Reload the goals. |
 | `y / Enter` | Confirm. |
@@ -691,20 +892,20 @@ _60 commands._
 | `r` | Reload the list. |
 | `Esc` | Leave the threads, or leave the screen. |
 
-### Loops
+### Triggers
 
 | Keys | Action |
 | --- | --- |
 | `j / ↓` | Move down. |
 | `k / ↑` | Move up. |
-| `g` | Go to the first loop. |
-| `G` | Go to the last loop. |
-| `Enter` | Show the full prompt and the last run of the loop. |
-| `n` | Create a loop in this session. |
-| `Space` | Pause or resume the selected loop. |
-| `x` | Run the selected loop now. The schedule does not move. |
-| `d` | Delete the selected loop (asks first). |
-| `r` | Reload the loops. |
+| `g` | Go to the first trigger. |
+| `G` | Go to the last trigger. |
+| `Enter` | Show the full prompt and the last run of the trigger. |
+| `n` | Create a trigger in this session. |
+| `Space` | Pause or resume the selected trigger. |
+| `x` | Run the selected trigger now. The schedule does not move. |
+| `d` | Delete the selected trigger (asks first). |
+| `r` | Reload the triggers. |
 | `y` | Confirm the delete. |
 | `n` | Decline the delete. |
 | `Tab` | In the create form: switch between prompt and schedule. |
@@ -880,15 +1081,17 @@ _60 commands._
 | --- | --- |
 | `j / ↓` | Move down the host list. |
 | `k / ↑` | Move up the host list. |
-| `Enter` | Use the selected host. A host with no token opens the token form. |
-| `n` | Add a host: name, API URL, and a token. |
-| `e` | Replace the selected host's token. |
+| `Enter` | Use the selected host. A host with no token opens the browser to sign in. |
+| `n` | Add a host: name and API URL, then sign in with the browser (or paste a token). |
+| `e` | Sign in to the selected host again with the browser. |
 | `d` | Remove the selected host (asks first). |
 | `y` | Confirm the removal. |
 | `n` | Decline the removal. |
 | `Tab` | Next form field. |
 | `Shift+Tab` | Previous form field. |
 | `Enter` | Submit the form. |
+| `o` | While signing in: open the sign-in page in the browser again. |
+| `t` | While signing in: paste a token instead of using the browser. |
 | `Esc` | Leave the form, the confirm, or the screen. |
 | `Ctrl+c / Ctrl+q` | Quit from the login screen at once. There is no app behind it to arm. |
 
@@ -922,7 +1125,7 @@ _60 commands._
 | `PgUp` | Page up. |
 | `Enter` | Open the row. |
 
-_369 bindings._
+_378 bindings._
 
 ## Tests
 
@@ -1059,9 +1262,11 @@ boot and drops to the login screen with this line; the fix is
   `arm64`/`x64` Bun is the usual cause.
 - **`Ctrl+C` does nothing inside the terminal panel.** That is deliberate: the
   shell owns `Ctrl+C`, and a shell without it is not a shell. Leave the TUI with
-  `Ctrl+Q`, or `Alt+X` to close the panel first. `Tab`, `Shift+Tab`, `Alt+T`,
-  `Alt+P` and `Ctrl+Q` are the only five chords the app keeps while the shell
-  has focus.
+  `Ctrl+Q`, or `Alt+X` to close the panel first.
+- **`Tab` does not leave the terminal panel.** That is deliberate too: the
+  shell completes with `Tab`. `Alt+J` moves focus back to the chat input and
+  keeps the panel open. See
+  [Keys inside the terminal panel](#keys-inside-the-terminal-panel).
 - **A session sits on `provisioning` for minutes.** A cold sandbox boot is
   minutes, not seconds. The header prints the live `/start` stage; the terminal
   panel and the files screen wait for `ready` rather than failing.

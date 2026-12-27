@@ -135,50 +135,50 @@ describe('prompt', () => {
 describe('selectFrom', () => {
   test('renders the numbered menu with the default marker, then asks', async () => {
     const { stdin, text } = attachTty();
-    const answer = selectFrom('Sandbox provider', ['daytona', 'platinum'] as const, 'platinum');
+    const answer = selectFrom('Reachability', ['domain', 'tunnel'] as const, 'tunnel');
     stdin.write('\n');
-    expect(await answer).toBe('platinum');
-    expect(text()).toContain('  Sandbox provider\n    1) daytona\n    2) platinum (default)\n');
-    expect(text()).toContain('Enter a number or name [platinum]: ');
+    expect(await answer).toBe('tunnel');
+    expect(text()).toContain('  Reachability\n    1) domain\n    2) tunnel (default)\n');
+    expect(text()).toContain('Enter a number or name [tunnel]: ');
   });
 
   test('accepts the option name, case-insensitive and trimmed', async () => {
     const { stdin } = attachTty();
-    const answer = selectFrom('Sandbox provider', ['daytona', 'platinum'] as const, 'platinum');
-    stdin.write('  DAYTONA \n');
-    expect(await answer).toBe('daytona');
+    const answer = selectFrom('Reachability', ['domain', 'tunnel'] as const, 'tunnel');
+    stdin.write('  DOMAIN \n');
+    expect(await answer).toBe('domain');
   });
 
   test('accepts the option number', async () => {
     const { stdin } = attachTty();
-    const answer = selectFrom('Sandbox provider', ['daytona', 'platinum'] as const, 'platinum');
+    const answer = selectFrom('Reachability', ['domain', 'tunnel'] as const, 'tunnel');
     stdin.write('1\n');
-    expect(await answer).toBe('daytona');
+    expect(await answer).toBe('domain');
   });
 
   test('blank input takes the default', async () => {
     const { stdin } = attachTty();
-    const answer = selectFrom('Sandbox provider', ['daytona', 'platinum'] as const, 'platinum');
+    const answer = selectFrom('Reachability', ['domain', 'tunnel'] as const, 'tunnel');
     stdin.write('\n');
-    expect(await answer).toBe('platinum');
+    expect(await answer).toBe('tunnel');
   });
 
   test('re-asks on an unknown value', async () => {
     const { stdin, text } = attachTty();
-    const answer = selectFrom('Sandbox provider', ['daytona', 'platinum'] as const, 'platinum');
+    const answer = selectFrom('Reachability', ['domain', 'tunnel'] as const, 'tunnel');
     stdin.write('nope\n');
     await tick();
     await tick();
     stdin.write('2\n');
-    expect(await answer).toBe('platinum');
-    expect(text()).toContain('  Pick one of: daytona, platinum\n');
+    expect(await answer).toBe('tunnel');
+    expect(text()).toContain('  Pick one of: domain, tunnel\n');
   });
 
   test('end of input takes the default instead of hanging', async () => {
     const { stdin } = attachTty();
-    const answer = selectFrom('Sandbox provider', ['daytona', 'platinum'] as const, 'platinum');
+    const answer = selectFrom('Reachability', ['domain', 'tunnel'] as const, 'tunnel');
     stdin.end();
     expect(await settlesWithin(answer)).toBe('settled');
-    expect(await answer).toBe('platinum');
+    expect(await answer).toBe('tunnel');
   });
 });

@@ -123,10 +123,10 @@ function WaitingRow({
       </TableCell>
       <TableCell className="pr-4 text-right">
         <span className="inline-flex items-center gap-1">
-          <Button variant="outline-ghost" size="sm" onClick={() => setConfirm(true)}>
+          <Button variant="outline" onClick={() => setConfirm(true)}>
             {t('deny')}
           </Button>
-          <Button size="sm" onClick={onApprove}>
+          <Button onClick={onApprove}>
             {t('approve')}
           </Button>
         </span>
@@ -194,11 +194,10 @@ function ApproveModal({
           />
         </ModalBody>
         <ModalFooter className="sm:justify-between">
-          <Button variant="ghost" size="sm" onClick={close}>
+          <Button variant="ghost" onClick={close}>
             {t('cancel')}
           </Button>
           <Button
-            size="sm"
             disabled={approve.isPending}
             aria-busy={approve.isPending}
             onClick={() =>

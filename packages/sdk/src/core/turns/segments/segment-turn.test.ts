@@ -181,6 +181,15 @@ describe('segmentTurn', () => {
     expect(segments.map((segment) => segment.kind)).toEqual(['burst', 'standalone', 'burst']);
   });
 
+  test('a request_human call stands alone, so its take-over card is not folded into a burst', () => {
+    const segments = segmentTurn([
+      tool('1', 'bash', { command: 'agent-browser snapshot -i' }),
+      tool('2', 'bash', { command: `kortix connectors call kortix-browser request_human '{"reason":"Sign in to Example"}'` }),
+    ]);
+
+    expect(segments.map((segment) => segment.kind)).toEqual(['burst', 'standalone']);
+  });
+
   test('a sign-in call that errored stays in its burst: no sign-in waits on the person', () => {
     const command = 'kortix connectors connect gmail';
     const failed = {

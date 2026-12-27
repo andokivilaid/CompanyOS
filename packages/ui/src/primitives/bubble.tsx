@@ -5,11 +5,11 @@ import { cn } from '../lib/utils';
 
 /**
  * Bubble: the surface of one conversational message. The default variant is
- * the Kortix user bubble (`bg-muted`, `rounded-lg`, the session transcript's
+ * the Kortix user bubble (`bg-muted`, `rounded-xl`, the session transcript's
  * BUBBLE_SURFACE). `align` pulls it to the row edge and squares the corner
  * that points at the speaker.
  */
-const bubbleVariants = cva('relative w-fit max-w-[85%] rounded-lg px-3.5 py-2.5 text-sm', {
+const bubbleVariants = cva('relative w-fit max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm', {
   variants: {
     variant: {
       default: 'bg-muted text-foreground',
@@ -19,8 +19,8 @@ const bubbleVariants = cva('relative w-fit max-w-[85%] rounded-lg px-3.5 py-2.5 
       destructive: 'bg-destructive/10 text-foreground',
     },
     align: {
-      start: 'mr-auto rounded-bl-sm',
-      end: 'ml-auto rounded-br-sm',
+      start: 'mr-auto rounded-bl-md',
+      end: 'ml-auto rounded-br-md',
     },
   },
   defaultVariants: { variant: 'default', align: 'start' },

@@ -3,7 +3,7 @@
  * is project-wide visible (no per-connector member/agent scoping); the
  * credential is always the one shared project credential (`per_user` was
  * removed 2026-07-05) via resolveCredential. Covers success, not-found,
- * needs-auth, audit, pipedream, and policy enforcement.
+ * needs-auth, audit, and policy enforcement.
  */
 import { describe, expect, test } from 'bun:test';
 import {
@@ -342,129 +342,6 @@ describe('handleCall — upstream + errors', () => {
   });
 });
 
-describe('handleCall — pipedream path', () => {
-  const PD: GatewayConnector = {
-    connectorId: 'conn-gmail',
-    slug: 'gmail',
-    provider: 'pipedream',
-    baseUrl: null,
-    auth: { type: 'none', in: 'header', name: null, prefix: null },
-    hasAuth: true,
-    credentialMode: 'shared',
-    enabled: true,
-  };
-  const SEND: GatewayAction = {
-    path: 'gmail.send_email',
-    relPath: 'send_email',
-    inputSchema: { type: 'object', properties: { to: {} } },
-    risk: 'write',
-    binding: { kind: 'pipedream', app: 'gmail', actionKey: 'gmail-send-email' },
-  };
-
-  test('routes to executePipedream with the shared account binding (not HTTP)', async () => {
-    const { deps, fetchCalls, credentialCalls } = makeDeps({
-      connector: PD,
-      action: SEND,
-      secret: 'apn_abc123',
-    });
-    let captured: any = null;
-    deps.executePipedream = async (input) => {
-      captured = input;
-      return { status: 200, ok: true, data: { sent: true } };
-    };
-    const res = await handleCall(deps, {
-      ...baseInput,
-      connectorSlug: 'gmail',
-      actionPath: 'send_email',
-      args: { to: 'a@b.com' },
-    });
-    expect(res).toEqual({
-      status: 'ok',
-      data: { sent: true },
-      risk: 'write',
-      binding: 'pipedream',
-      output: { sent: true },
-      upstreamStatus: 200,
-    });
-    expect(fetchCalls).toHaveLength(0);
-    expect(credentialCalls[0]).toEqual({ connectorId: 'conn-gmail', userId: null }); // shared
-    expect(captured).toMatchObject({
-      app: 'gmail',
-      actionKey: 'gmail-send-email',
-      accountId: 'apn_abc123',
-      userId: null,
-    });
-  });
-
-  test('connection-bound Pipedream execution uses the same connection-specific OAuth identity', async () => {
-    const connectionId = 'a4bbec83-32e5-4c2d-a5af-1dca4911d70f';
-    const { deps } = makeDeps({
-      connector: { ...PD, connectionId, connectionIsDefault: false },
-      action: SEND,
-      secret: 'apn_connection',
-    });
-    let captured: any = null;
-    deps.executePipedream = async (input) => {
-      captured = input;
-      return { status: 200, ok: true, data: { sent: true } };
-    };
-    await handleCall(deps, {
-      ...baseInput,
-      connectorSlug: 'gmail',
-      actionPath: 'send_email',
-      args: { to: 'owner@example.test' },
-    });
-    expect(captured).toMatchObject({
-      accountId: 'apn_connection',
-      userId: connectionId,
-    });
-  });
-
-  test('routes a pipedream_proxy `request` binding to executePipedreamProxy (Connect Proxy)', async () => {
-    const REQUEST: GatewayAction = {
-      path: 'gmail.request',
-      relPath: 'request',
-      inputSchema: {
-        type: 'object',
-        properties: { method: {}, url: {} },
-        required: ['method', 'url'],
-      },
-      risk: 'write',
-      binding: { kind: 'pipedream_proxy', app: 'gmail' },
-    };
-    const { deps, fetchCalls } = makeDeps({ connector: PD, action: REQUEST, secret: 'apn_abc123' });
-    let captured: any = null;
-    deps.executePipedreamProxy = async (input) => {
-      captured = input;
-      return { status: 201, ok: true, data: { id: 1 } };
-    };
-    const res = await handleCall(deps, {
-      ...baseInput,
-      connectorSlug: 'gmail',
-      actionPath: 'request',
-      args: { method: 'POST', url: 'https://gmail.googleapis.com/x', body: { a: 1 } },
-    });
-    expect(res).toEqual({
-      status: 'ok',
-      data: { id: 1 },
-      risk: 'write',
-      binding: 'pipedream_proxy',
-      output: { id: 1 },
-      upstreamStatus: 201,
-    });
-    expect(fetchCalls).toHaveLength(0); // proxy path, not the HTTP builder
-    expect(captured).toMatchObject({ app: 'gmail', accountId: 'apn_abc123' });
-    expect(captured.args).toMatchObject({ method: 'POST', url: 'https://gmail.googleapis.com/x' });
-  });
-
-  test('denied (needs_auth) when this member has not connected', async () => {
-    const { deps } = makeDeps({ connector: PD, action: SEND, secret: null });
-    expect(
-      await handleCall(deps, { ...baseInput, connectorSlug: 'gmail', actionPath: 'send_email' }),
-    ).toEqual({ status: 'denied', reason: 'needs_auth' });
-  });
-});
-
 describe('handleCall — policy layer', () => {
   test('allow-all when enforcePolicies is false even with a block rule', async () => {
     const { deps } = makeDeps({
@@ -510,11 +387,13 @@ describe('handleCall — policy layer', () => {
       return 'approved';
     };
     const res = await handleCall(deps, baseInput);
+    // In a session the approval card is where a person decides: no link to repost.
     expect(res).toEqual({
       status: 'pending_approval',
       reason: 'policy_require_approval',
       executionId: 'exec-new',
       retryable: false,
+      approvalInstructions: expect.stringContaining('A person approves or denies it on the approval card in this session.'),
     });
     expect(fetchCalls).toHaveLength(0);
     expect(polled).toBe(false);
@@ -540,11 +419,13 @@ describe('handleCall — policy layer', () => {
       ...baseInput,
       approvalExecutionId: 'exec-existing',
     });
+    // In a session the approval card is where a person decides: no link to repost.
     expect(res).toEqual({
       status: 'pending_approval',
       reason: 'policy_require_approval',
       executionId: 'exec-existing',
       retryable: false,
+      approvalInstructions: expect.stringContaining('A person approves or denies it on the approval card in this session.'),
     });
     expect(waitedOn).toBeUndefined();
     expect(matched).toMatchObject({

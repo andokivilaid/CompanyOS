@@ -18,10 +18,10 @@ this page says.
 A layer is a set of folders, not a folder. The shared layer is `src/lib/` plus
 `src/types/`; `eslint.config.mjs` names that set `{sharedLayer}`.
 
-Why the harness is a layer of its own: it composes the services. It imports 9
+Why the harness is a layer of its own: it composes the services. It imports 10
 of them (`config-provider`, `runtime-assets`,
 `sandbox-env`, `event-bus`, `llm-proxy`, `egress-shim`, `resources`, `skills`,
-`tools`), and no service imports it. It sits above the services for the same
+`tools`, `workspace-view`), and no service imports it. It sits above the services for the same
 reason the services sit above the shared layer. It is also where two services
 meet: the boot provides the workspace first and hands its path to the config
 provider, so neither service imports the other.
@@ -39,6 +39,7 @@ provider, so neither service imports the other.
 | `src/services/config-provider/` | services | Provides the config release a boot needs: the store outside the repository, its descriptor, notice and API calls. `obtain.ts` builds a release from the store, the checkout, the project snapshot (`src/lib/project-snapshot/`) or the API archive. `compiled-agent-config.ts` reads and writes the compiled agent config in env, raw or gzip-encoded, for every harness and route. |
 | `src/services/runtime-assets/` | services | CLI, agent, skill-overlay and harness-asset convergence (self-update); the runtime-truth ledger. `port.ts` is the contract a harness implements. |
 | `src/services/chrome/` | services | Kortix in Chrome, sandbox side: the bridge socket the user's Chrome extension dials through the preview proxy, and the loopback CDP endpoint `127.0.0.1:9333` it serves to `agent-browser --cdp 9333`. Protocol: `.agents/skills/kortix-chrome/references/protocol.md`. |
+| `src/services/computer-link/` | services | The person's computer, sandbox side. `link.ts`: the socket the computer agent dials through the preview proxy (`/kortix/link`, signed user context and the current ticket; the newest link wins) and the `ComputerFs` over it. `requester.ts`: the link request to the API (`POST /v1/computer/link`) and its backoff. `index.ts`: daemon start (`main.ts`): the `/computer` FUSE mount (`mount.ts`, `fuse/`) with the computer's paths mapped at their own path (`/Users`), the shims and the `kortixd local` socket (`local-socket.ts`, `local-command.ts`). `shims.ts`: `xclip`, `wl-paste`, `open` and the rest; `terminal-env.ts`: the shims, `claude` and its gateway login, on a person's terminal only. Ports: `ports.ts` (listeners from `/proc/net/tcp{,6}` and the gate), `port-watch.ts` (PORTS to the computer, a new listener asks for a link), `streams.ts` (one TCP connection per stream, flow-controlled), `reverse.ts` (`kortixd local port`). `service.ts`: composes them and builds the status `GET /kortix/computer` and `kortixd local status` answer. Wire: `@kortix/api-contract/computer-link`. |
 | `src/services/egress-shim/` | services | The in-guest egress proxy that substitutes secret handles. |
 | `src/services/llm-proxy/` | services | The localhost credential-injecting proxy to the LLM gateway; the inline-image window. |
 | `src/services/sandbox-env/` | services | The project env store and the secret-capability instruction file. |
@@ -46,6 +47,8 @@ provider, so neither service imports the other.
 | `src/services/static-web/` | services | The static file server on port 3211. |
 | `src/services/tools/` | services | The hosted tools: the Kortix tools (`kortix/`: `web_search`, `image_search`, `scrape_webpage`, `memory`, `show`) and the project's kortix.yaml `tools`, one module each, run the same way by every harness. The My Kortix platform tools (`platform/`: `kortix_agents`, `kortix_sessions`, `kortix_schedules`, `kortix_connectors`, `kortix_people`, `kortix_access`, `kortix_usage`, `kortix_change_requests`) are typed fronts for the in-sandbox `kortix` CLI. They share `platform/platform.ts`, are not ejectable, and load only when the compiled config names them in `kortix_tools`. Every Kortix tool loads unless the compiled set lists `kortix_tools` (then only those), and each agent's `tools` grant hides tools. |
 | `src/services/event-bus/` | services | The daemon event sequencer. |
+| `src/services/workspace-view/` | services | The workspace view: `/opt/kortix/workspace`, one read-only overlay laid out like the workspace repository, of the running config release and the session's Files folders (`/Project`, with `memory/` and `apps/` under their repository names, and each folder shared at write bound in read-write). `plan.ts` decides the layers and binds from the release, the API's folder list (`/drives/.kortix-mounts.json`) and `/proc/self/mountinfo`; `mount.ts` mounts it through `sudo -n`; `index.ts` follows both inputs every 2 s, mounts the view again when pi admits a prompt (the overlay keeps old lookups of `/Project`: a file made after a lookup, or made executable later), and writes the note pi appends to the system prompt. The runtime never loads config from it. |
+| `src/services/workspace-tree/` | services | The session tree (flag `config_one_tree`): the workspace files this session may read, laid out writable in `/workspace`. `index.ts` runs the sync of `@kortix/shared/workspace-tree-fs` at boot and when a turn starts, retries it, and says what the prompt says of it; `memory.ts` and `memory-mount.ts` bind the Memory folder's mount at `memory/`. Nothing in it saves, and the runtime never loads config from it. |
 | `src/services/resources/` | services | Box resource telemetry (memory, cgroup, load, disk, RSS). |
 | `src/lib/config/` | shared | Host env parsing (`loadHostConfig`), manifest reads, the runtime state directory, the managed-skills directory. |
 | `src/lib/log/` | shared | The daemon logger and log tailing. |
@@ -65,7 +68,7 @@ provider, so neither service imports the other.
 | --- | --- | --- |
 | `src/types/**` | `src/types/**` | none, and no runtime code at all |
 | `src/lib/**` | the shared layer | none |
-| `src/services/<name>/**` | its own folder, the shared layer | `egress-shim`: `node-forge`, `@kortix/api-contract`. `config-provider`, `runtime-assets`, `tools`: `@kortix/api-contract` |
+| `src/services/<name>/**` | its own folder, the shared layer | `egress-shim`: `node-forge`, `@kortix/api-contract`. `config-provider`, `runtime-assets`, `tools`: `@kortix/api-contract`. `workspace-tree`: `@kortix/api-contract` and `@kortix/shared/workspace-tree{,-client,-fs}`. `sandbox-env`: only `@kortix/api-contract/secret-env-value`. `chrome`: only `@kortix/api-contract/websocket-auth` |
 | `src/harness/harness.ts` | the harness, all services, the shared layer | none |
 | `src/harness/pi/**` | its own folder, `harness.ts`, `contract/`, `shared/`, all services, the shared layer | `@kortix/api-contract`, `@earendil-works/*`, `typebox`, `quickjs-wasi`, `@silvia-odwyer/photon-node`, `@anthropic-ai/claude-agent-sdk` and `@modelcontextprotocol/sdk` (Claude subscription models, `pi/claude/`), `@kortix/sdk/wire-message-id`, `@kortix/shared/peer-message-prompt` (the prompt envelope a turn's origin is read from) |
 | `src/harness/{contract,shared}/**` | `harness.ts`, `contract/`, `shared/`, all services, the shared layer | `@kortix/api-contract` (the daemon-to-API wire, `runtime-relay`), `@kortix/sdk/wire-message-id` (the session-log boot's restore note) |

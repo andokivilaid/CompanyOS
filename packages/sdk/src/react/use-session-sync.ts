@@ -13,26 +13,15 @@ import {
   loadSessionExportMessages,
   loadSessionRuntimeStatus,
   resetSessionSyncControllersForSession,
-  retainSessionSyncController,
 } from '../browser/session-sync/session-sync-registry';
 import { parseKortixSessionScope } from '../browser/session-sync/session-scope';
 import { type SessionLogPage, loadSessionLogPage, readFirstSessionLogAnswer } from '../core/session-log/source';
-import { transcriptIsFragment } from '../core/session-sync/fragment';
-import { onTabVisible } from '../browser/session-sync/visibility';
-import { useSandboxConnectionStore } from '../browser/stores/sandbox-connection-store';
 import { useSyncStore } from '../browser/stores/sync-store';
 import { useCurrentRuntime } from './use-current-runtime';
 import { selectSessionRows } from './session-transcript-subscription';
 import { canQueryRuntimeSession } from './use-runtime-sessions';
 
 export { loadSessionExportMessages, loadSessionRuntimeStatus };
-
-/** The two store slices the fragment check reads. Local so this file does not
- *  depend on the store's full published shape. */
-interface SyncStoreShape {
-  messages: Record<string, unknown[] | undefined>;
-  wasTranscriptEvicted: (sessionID: string) => boolean;
-}
 
 type FileDiff = Omit<import('../core/runtime/runtime-types').SnapshotFileDiff, 'patch'> & {
   patch?: string;
@@ -173,19 +162,13 @@ export function useSessionSync(sessionId: string, options: UseSessionSyncOptions
   const {
     kortixSessionScope,
     working,
-    serverHoldsTurn,
     mirror,
     subscribeMessages = true,
     savedChild = false,
   } = options;
-  // The session log holds the transcript (`runtime.log.v1`, every box past the runtime floor), so
-  // no mount of this hook (an export dialog, a sub-agent view) reads the box's transcript routes
-  // or polls them, whatever `networkEnabled` asks.
-  const networkEnabled = false;
   const scopeSessionId = parseKortixSessionScope(kortixSessionScope)?.sessionId;
   const logHeld = useSyncStore((state) => !!scopeSessionId && state.sessionLogs[scopeSessionId] !== undefined);
   const sessionLog = options.sessionLog === true || logHeld;
-  const runtimeHealthy = useSandboxConnectionStore((state) => state.healthy === true);
   const runtimeScope = useCurrentRuntime((state) => state.sandboxId) ?? 'none';
   const cacheOwnerScope = resolveSessionCacheOwnerScope(runtimeScope, kortixSessionScope);
   const currentOwner = getSessionCacheOwnership(sessionId);
@@ -202,12 +185,6 @@ export function useSessionSync(sessionId: string, options: UseSessionSyncOptions
   // Reference-count the mounted consumers of this session's transcript so the
   // store can free it once the last one is gone — without this, every session
   // opened in the tab stays resident for the tab's lifetime.
-  //
-  // Deliberately NOT folded into the `retainSessionSyncController` call below.
-  // That hold is also gated on `networkEnabled` + `runtimeHealthy`, and a
-  // session read while its sandbox is still booting is precisely the case the
-  // disk paint exists for: eviction there would blank the transcript the user
-  // is looking at. Consumers are consumers whether or not the runtime is up.
   useEffect(() => {
     if (!canQueryRuntimeSession(sessionId)) return;
     return useSyncStore.getState().retainSession(sessionId);
@@ -282,78 +259,9 @@ export function useSessionSync(sessionId: string, options: UseSessionSyncOptions
   // `open-turn.ts` reads as STILL RUNNING: on the next cold paint the stopped
   // turn shimmered and every message the user sent after it dimmed to "Queued".
   //
-  // The cold-open cost is real and known — see `session-sync-registry`'s
-  // `reconcile('initial')` below, which is now the only thing that fills the
-  // transcript. If the blank wake is worth solving again, it needs a mirror
-  // whose freshness test reads the MESSAGE, not its shape.
-  // ASK AS SOON AS WE KNOW WHICH SANDBOX — not when a probe agrees.
-  //
-  // This read used to wait for `runtimeHealthy === true`, and that one
-  // condition is what hung the session page. `resolveSessionContentState` keeps
-  // the web app on its "Waking the agent" loader while there are no messages,
-  // and this read is the only thing that produces messages. So the page's ONLY
-  // exit was a health probe — the least reliable signal in the system — and a
-  // box that was up while failing its probe showed a spinner over a session
-  // that could have been read the whole time. The sidebar, reading the session
-  // list instead, showed the same session as live: one page, two answers.
-  //
-  // The read IS the liveness check. If the runtime is not up the request fails
-  // and the controller retries with backoff until it lands, so readiness
-  // becomes a byproduct of asking for what we wanted anyway.
-  useEffect(() => {
-    if (!networkEnabled || !canQueryRuntimeSession(sessionId) || runtimeScope === 'none') return;
-    resetSessionSyncControllersForSession(sessionId, runtimeScope);
-    const release = retainSessionSyncController(sessionId, runtimeScope);
-    // The ONLY thing that fills the transcript. One bounded tail, so events
-    // produced while this route was inactive are not skipped.
-    void controller.reconcile('initial');
-    return release;
-  }, [controller, networkEnabled, runtimeScope, sessionId]);
-
-  // A transcript the live stream rebuilt after an eviction starts
-  // mid-conversation, and nothing else will correct it: the mount already ran,
-  // so no `initial` read is coming, and the liveness poll only turns on while
-  // the session is working. Removing the IndexedDB mirror (5a7a43517f) named
-  // this exact hole and left it open — "no reconcile is keyed on eviction …
-  // can sit on a partial transcript until a reload".
-  //
-  // Subscribed rather than checked once, because the refill happens while this
-  // component is already mounted. `hydrate` clears the mark, so the successful
-  // read is what disarms this.
-  useEffect(() => {
-    if (!networkEnabled || !canQueryRuntimeSession(sessionId)) return;
-    let repairing = false;
-    const check = (state: SyncStoreShape) => {
-      if (repairing) return;
-      if (
-        !transcriptIsFragment({
-          hasMessages: (state.messages[sessionId]?.length ?? 0) > 0,
-          wasEvicted: state.wasTranscriptEvicted(sessionId),
-        })
-      ) {
-        return;
-      }
-      repairing = true;
-      void controller.reconcile('eviction').finally(() => {
-        repairing = false;
-      });
-    };
-    check(useSyncStore.getState() as unknown as SyncStoreShape);
-    return useSyncStore.subscribe((state) => check(state as unknown as SyncStoreShape));
-  }, [controller, networkEnabled, sessionId]);
-
-  // Coming back to the tab is a moment of MAXIMUM uncertainty, so it is a
-  // moment to re-read. A backgrounded tab has its timers clamped (Chrome: about
-  // one tick a minute), so the 10s liveness poll effectively stops, and the SSE
-  // connection can be dropped with no visible error. Whatever the transcript
-  // shows on return was assembled from a stream nobody was watching. One
-  // bounded tail read settles it.
-  useEffect(() => {
-    if (!networkEnabled || !canQueryRuntimeSession(sessionId)) return;
-    return onTabVisible(() => {
-      void controller.reconcile('visible');
-    });
-  }, [controller, networkEnabled, sessionId]);
+  // The cold-open cost is real and known; the session log's first paint above
+  // is what fills the transcript now. If the blank wake is worth solving
+  // again, it needs a mirror whose freshness test reads the MESSAGE, not its shape.
 
   // `subscribeMessages: false` selects a constant, so the store never
   // re-renders the caller for a row change; the rows are read once per render.
@@ -411,15 +319,12 @@ export function useSessionSync(sessionId: string, options: UseSessionSyncOptions
     return () => controller.setStreamReliable(false);
   }, [controller, options.streamConnected]);
 
+  // The session log holds the transcript (`runtime.log.v1`, every box past the runtime floor), so
+  // no mount of this hook reads the box's transcript routes or polls them, whatever
+  // `networkEnabled` asks: the controller never goes busy, so no poll and no turn-end read start.
   useEffect(() => {
-    // No runtime session to read (`''` under `useSession({ chatEngine: false })`):
-    // the controller never goes busy, so no poll and no turn-end read start.
-    const readable = canQueryRuntimeSession(sessionId);
-    controller.setBusy(
-      readable && livenessBusy({ networkEnabled, runtimeHealthy, working, streamBusy, serverHoldsTurn }),
-      networkEnabled && readable && runtimeScope !== 'none',
-    );
-  }, [controller, streamBusy, networkEnabled, runtimeHealthy, working, serverHoldsTurn, sessionId, runtimeScope]);
+    controller.setBusy(false, false);
+  }, [controller]);
 
   // Older history is the runtime's here; a session's saved history pages through
   // its log (`useSessionLogOlder`). No v1 window is paged (P8.3).

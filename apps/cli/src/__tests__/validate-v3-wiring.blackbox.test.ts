@@ -1,3 +1,4 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,6 @@ import { dirname, join } from 'node:path';
  * must be declared.
  */
 
-const cli = join(import.meta.dir, '../index.ts');
 let cwd: string;
 
 const MANIFEST = `default_agent: lead
@@ -18,7 +18,7 @@ env:
   required: [HELPDESK_TOKEN]
 connectors:
   - slug: crm
-    provider: pipedream
+    provider: composio
     app: hubspot
 skills:
   triage: support/skills/triage
@@ -72,7 +72,7 @@ function validate(): { exitCode: number; issues: Array<{ path: string; message: 
   delete env.KORTIX_TOKEN;
   delete env.KORTIX_SESSION_ID;
   delete env.KORTIX_API_URL;
-  const result = Bun.spawnSync([process.execPath, cli, 'validate', '--json', '--no-dockerfile-lint'], { cwd, env });
+  const result = Bun.spawnSync([...cliCommand, 'validate', '--json', '--no-dockerfile-lint'], { cwd, env });
   const parsed = JSON.parse(result.stdout.toString()) as { issues: Array<{ path: string; message: string; severity: string }> };
   return { exitCode: result.exitCode ?? -1, issues: parsed.issues.filter((issue) => issue.severity === 'error') };
 }

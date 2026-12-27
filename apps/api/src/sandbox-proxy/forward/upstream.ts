@@ -68,6 +68,26 @@ export function forwardsClientEncoding(port: number, remainingPath: string): boo
 // loses nothing.
 const previewUseThrottle = createExtendThrottle(60_000);
 
+/**
+ * A person typed in a terminal of this box. The proxy carried the frame, so
+ * the box cannot forge it: the same control-plane observation as preview use.
+ * It earns the same grant through the same throttle, so every terminal socket
+ * and every preview request of one box share one deadline write per minute.
+ *
+ * Fire-and-forget: the caller never waits and never sees a failure. The caller
+ * gates on the frame being input and on the principal not being the sandbox
+ * (`resolvePreviewWsUpstream`).
+ */
+export function extendDeadlineOnTerminalInput(sandboxId: string): void {
+  if (!previewUseThrottle.take(sandboxId)) return;
+  void extendSandboxDeadline({ externalId: sandboxId }, previewGrantMs()).catch((err) =>
+    logger.warn('[deadline] terminal-input extend failed', {
+      sandboxId,
+      error: err instanceof Error ? err.message : String(err),
+    }),
+  );
+}
+
 /** The connect timer's abort reason (see `sendUpstreamAttempt`). `retry.ts`
  *  matches this exact message to tell the proxy's own connect timeout from any
  *  other TimeoutError — a client abort reuses the DOMException name with a
@@ -119,8 +139,8 @@ export function buildUpstreamRequestHeaders(
   // Re-originate the request to the upstream so the sandbox dev server sees a
   // CONSISTENT origin/host pair. The browser's Origin reflects OUR public proxy
   // host (p3000-<id>.localhost:8008 or the path-based API host), but the upstream
-  // is reached at `previewUrl` and — behind Daytona — sees a `host`/`x-forwarded-host`
-  // of the Daytona proxy (3000-<id>.daytonaproxy01.net). Frameworks that enforce
+  // is reached at `previewUrl` and — behind a provider edge — sees a `host`/`x-forwarded-host`
+  // of that edge. Frameworks that enforce
   // same-origin on mutations (Next.js Server Actions, SvelteKit, Remix, Django CSRF)
   // reject that mismatch as "Invalid Server Actions request." Rewriting Origin (and
   // pinning x-forwarded-host for single-hop upstreams) to the upstream
@@ -262,14 +282,37 @@ export async function respondFromUpstream(
   recordDaemonTiming(upstream.headers);
   // A 2xx confirms acceptance. A 5xx on a non-replayable turn is ambiguous:
   // the runtime may hold the message even though the response was lost. Both
-  // cases must preserve the turn. A definitive 4xx abandons delivery.
-  if (upstream.ok || (turnIdentity && upstream.status >= 500)) {
+  // cases must preserve the turn. A definitive 4xx abandons delivery, and so
+  // does a 502/503 the provider's edge answered itself: it never proxied the
+  // request, so the box holds no message (retry.ts, CFG-12).
+  const edgeRefused =
+    (upstream.status === 502 || upstream.status === 503) && upstream.headers.has('x-pt-edge-verdict');
+  if (upstream.ok || (turnIdentity && upstream.status >= 500 && !edgeRefused)) {
+    // Server-originated prompts need not supply an id. pi returns the id it
+    // minted at admission, including prompts queued behind a running turn.
+    // Bind that exact receipt before acceptance instead of waiting for a
+    // turn_begin event that can arrive while another turn is still open.
+    const request = classifyRuntimeRequest(method, remainingPath);
+    if (turnIdentity && !turnIdentity.messageId && upstream.status === 202 &&
+        request.kind === 'turn-start' && request.verb === 'prompt' &&
+        upstream.headers.get('content-type')?.includes('application/json')) {
+      try {
+        const receipt: unknown = await upstream.clone().json();
+        if (receipt && typeof receipt === 'object' && 'message_id' in receipt &&
+            typeof receipt.message_id === 'string' && receipt.message_id.trim()) {
+          turnIdentity.messageId = receipt.message_id;
+        }
+      } catch {
+        // Acceptance remains valid without a receipt; daemon evidence and the
+        // reaper retain the existing recovery path for an unreadable body.
+      }
+    }
     await turn.accept();
   } else {
     await turn.abandon();
-    // A definitive 4xx never reached the runtime's queue: free the claim so a
-    // same-key retry delivers instead of answering `duplicate` for 10 minutes.
-    if (promptDedupeKey && upstream.status < 500) releasePromptDelivery(promptDedupeKey);
+    // Neither reached the runtime's queue: free the claim so a same-key retry
+    // delivers instead of answering `duplicate` for 10 minutes.
+    if (promptDedupeKey && (upstream.status < 500 || edgeRefused)) releasePromptDelivery(promptDedupeKey);
   }
   if (promptDelivery) {
     ptl.mark('turn-accept');

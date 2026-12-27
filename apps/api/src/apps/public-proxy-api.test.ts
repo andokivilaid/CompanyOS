@@ -32,6 +32,9 @@ mock.module('./access', () => ({
 }));
 
 const { appApiProxyResponse } = await import('./public-proxy-api');
+// The App cookie is refused when it predates a password change (#14178); that read needs a database. No change recorded here.
+const { __setPasswordChangeLoaderForTests } = await import('../shared/password-change');
+__setPasswordChangeLoaderForTests(async () => null);
 
 function appRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -188,6 +191,26 @@ describe('the App API path', () => {
     });
     expect(ownWrite.status).toBe(200);
     expect(forwarded).toHaveLength(1);
+  });
+
+  test('the API\'s MFA refusal tells the App how to proceed, and keeps its code', async () => {
+    const request = new Request(`https://${HOST}/_kortix/api/v1/projects/p/sessions`, { headers: sameOrigin() });
+    const response = await appApiProxyResponse(request, new URL(request.url), HOST, appRow(), async () =>
+      Response.json(
+        { error: 'This workspace requires multi-factor authentication. Verify your second factor and retry.', code: 'account_mfa_required', action: 'project.sessions.read' },
+        { status: 403 },
+      ));
+    expect(response.status).toBe(403);
+    const body = await response.json();
+    expect(body.code).toBe('account_mfa_required');
+    expect(body.action).toBe('project.sessions.read');
+    expect(body.reopen_required).toBe(true);
+    expect(body.error).toContain('Open the App again from Kortix');
+
+    // Any other 403 passes through unchanged.
+    const other = await appApiProxyResponse(request, new URL(request.url), HOST, appRow(), async () =>
+      Response.json({ error: 'Forbidden', code: 'forbidden' }, { status: 403 }));
+    expect(await other.json()).toEqual({ error: 'Forbidden', code: 'forbidden' });
   });
 
   test('forwards /v1/* only, never /v1/oauth or an MCP endpoint', async () => {

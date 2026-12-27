@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { runWithContext } from '../../lib/request-context';
+import { rosterFor } from '../lib/needs-you/roster';
+import type { ProjectRow } from '../lib/serializers';
 import { allowStaleMirrorReads, invalidateProjectMirror, refreshMirror } from './mirror';
 import type { GitBackedProject } from './types';
 
@@ -129,6 +131,50 @@ describe('page-view mirror reads', () => {
     await refreshMirror(project);
 
     expect(await mirrorTip(repoPath)).toBe(pushed);
+  });
+});
+
+describe('the agent names of Needs you', () => {
+  const manifest = (name: string) => `kortix_version: 2\ndefault_agent: ${name}\nagents:\n  ${name}: {}\n`;
+  const defaultAgent = async () => {
+    const row: ProjectRow = {
+      ...project,
+      accountId: 'synthetic-account',
+      name: 'Synthetic project',
+      status: 'active',
+      secretDefaultStrategy: 'runtime',
+      metadata: {},
+      idempotencyKey: null,
+      sandboxProviderGeneration: 0,
+      lastOpenedAt: null,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      splitPending: false,
+    };
+    return (await rosterFor(row)).defaultAgent;
+  };
+
+  test('come from the warm mirror, while another read of the same request still fetches', async () => {
+    await commit(manifest('first'));
+    await runWithContext('GET', '/v1/workspaces/x/needs-you', async () => {
+      const repoPath = await refreshMirror(project);
+      expect(await defaultAgent()).toBe('first');
+      const pushed = await commit(manifest('second'));
+
+      expect(await defaultAgent()).toBe('first');
+      await refreshMirror(project);
+      expect(await mirrorTip(repoPath)).toBe(pushed);
+      expect(await defaultAgent()).toBe('second');
+    });
+  });
+
+  test('are read after a fetch once a base-branch move was announced', async () => {
+    await commit(manifest('first'));
+    expect(await defaultAgent()).toBe('first');
+    await commit(manifest('second'));
+    invalidateProjectMirror(project.projectId);
+
+    expect(await defaultAgent()).toBe('second');
   });
 });
 

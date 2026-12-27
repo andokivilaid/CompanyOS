@@ -13,18 +13,6 @@ const ENVIRONMENTS = {
     apiHost: 'dev-api.kortix.com',
     protected: true,
   },
-  staging: {
-    canonicalHost: 'staging.kortix.com',
-    ecsHost: 'staging-fe-ecs.kortix.com',
-    apiHost: 'staging-api.kortix.com',
-    protected: true,
-  },
-  prod: {
-    canonicalHost: 'kortix.com',
-    ecsHost: 'prod-fe-ecs.kortix.com',
-    apiHost: 'api.kortix.com',
-    protected: false,
-  },
 };
 
 const OPTIONAL_KEYS = [
@@ -44,6 +32,8 @@ const OPTIONAL_KEYS = [
   'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY',
   // /services and /case-studies: "true" on dev only until they ship.
   'KORTIX_PUBLIC_SERVICES_PAGES_ENABLED',
+  // Goals: "true" brings back the standalone Goals list, creation and navigation.
+  'KORTIX_PUBLIC_STANDALONE_GOALS_ENABLED',
   // Loopmaxxing: ENABLED serves the developer landing; ANNOUNCED adds the announcement bar and lets it be indexed.
   'KORTIX_PUBLIC_LOOPMAXXING_ENABLED',
   'KORTIX_PUBLIC_LOOPMAXXING_ANNOUNCED',

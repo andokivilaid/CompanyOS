@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // KRTX-2825: inside a sandbox, the project-member form of `access grant` acted
 // on the project the CLI config names (a `.kortix/link.json`, or the selected
@@ -10,7 +11,6 @@ import { join, resolve } from 'node:path';
 // "Not found". Both forms must resolve the same project with the same
 // credential.
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const STORED_PROJECT = '11111111-1111-4111-8111-111111111111';
 const MEMBER = '22222222-2222-4222-8222-222222222222';
 
@@ -93,7 +93,7 @@ function sandboxEnv(): Record<string, string> {
 
 async function runCli(args: string[]) {
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env: sandboxEnv(),
     stdout: 'pipe',

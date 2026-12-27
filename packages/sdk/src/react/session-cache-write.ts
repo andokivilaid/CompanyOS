@@ -37,7 +37,7 @@ import { qk } from './query-keys';
  * `['list-paged', scope, filters]`, `['list-children', parentId, q]`, and
  * `[sessionId]`. Anything longer or different is not a session.
  */
-function isSessionCacheKey(projectId: string, query: Query): boolean {
+export function isSessionCacheKey(projectId: string, query: Query): boolean {
   const prefix = qk.project.sessionsScope(projectId);
   const rest = query.queryKey.slice(prefix.length);
   if (rest[0] === 'list') return rest.length === 2;
@@ -148,6 +148,7 @@ export function applyToCachedSessionShape(cached: unknown, update: ProjectSessio
     // cached list, and most of them do not hold that session.
     let changed = false;
     const pages = cached.pages.map((page) => {
+      if (!Array.isArray(page?.items)) return page;
       const items = update(page.items);
       if (items === page.items) return page;
       changed = true;

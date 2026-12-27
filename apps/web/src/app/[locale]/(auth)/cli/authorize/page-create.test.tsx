@@ -97,6 +97,10 @@ setGlobal('fetch', async (url: string, init: { body: string }) => {
 type Outcome = { ok: true; accountId: string; workspaceId: string; name: string } | { ok: false; message: string };
 let outcomes: Outcome[] = [];
 const creates: string[] = [];
+// The managed-git status read: the `@kortix/sdk` mock above does not name it.
+mock.module('@kortix/ui/workspace/new/use-git-account-choice', () => ({
+  useGitAccountChoiceShown: () => false,
+}));
 mock.module('@kortix/ui/workspace/new/use-create-workspace', () => ({
   useCreateWorkspace: (options: { enterProject: (id: string, project: unknown) => void }) => {
     const [status, setStatus] = useState<'idle' | 'creating' | 'error'>('idle');

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { cardImageShape, cardListLayout, masonryColumns } from './genui-layout';
+import { barRowsFit, cardImageShape, cardListLayout, cellLink, checklistKey, foldedCount, masonryColumns, numericColumns, statTone } from './genui-layout';
 
 describe('genui layout', () => {
   test('masonry puts each image in the shorter column, so a tall image never leaves a hole beside a short one', () => {
@@ -35,5 +35,63 @@ describe('genui layout', () => {
     expect(cardListLayout(undefined, [photo, photo, logo])).toBe('grid');
     expect(cardListLayout(undefined, [photo, logo])).toBe('list');
     expect(cardListLayout(undefined, [logo, logo, logo])).toBe('list');
+  });
+});
+
+describe('genui reading rules', () => {
+  test('a delta is colored by what it means; without a tone, by its direction', () => {
+    // Fewer open bugs is good news: the arrow points down and the color says good.
+    expect(statTone({ delta: '-9 this week', tone: 'good' })).toEqual({ trend: 'down', tone: 'good' });
+    expect(statTone({ delta: '+12%', trend: 'up', tone: 'bad' })).toEqual({ trend: 'up', tone: 'bad' });
+    expect(statTone({ delta: '+12%' })).toEqual({ trend: 'up', tone: 'good' });
+    expect(statTone({ delta: '\u22123 pts' })).toEqual({ trend: 'down', tone: 'bad' });
+    expect(statTone({ delta: '0', trend: 'flat' })).toEqual({ trend: 'flat', tone: 'neutral' });
+    expect(statTone({ delta: 'vs last week' })).toEqual({ trend: null, tone: 'neutral' });
+  });
+
+  test('a column of prices, percentages, or amounts reads as numbers; dates, times, and names do not', () => {
+    const one = (...cells: unknown[]) => numericColumns(['x'], cells.map((cell) => [cell]))[0];
+    expect(one('$1,200', '$90', '$15,400')).toBe(true);
+    expect(one('8,400 EUR', '4,100 EUR')).toBe(true);
+    expect(one('+4%', '-2%', '0%')).toBe(true);
+    expect(one(120, '\u2014', '', 64)).toBe(true);
+    expect(one('1.2M', '900K')).toBe(true);
+    expect(one('07:00', '09:30')).toBe(false);
+    expect(one('2026-01-05', '2026-01-06')).toBe(false);
+    expect(one('10 am', '2 pm')).toBe(false);
+    expect(one('v1.2.3')).toBe(false);
+    expect(one('Alpha', 12)).toBe(false);
+    expect(one('', null)).toBe(false);
+  });
+
+  test('a long list folds, and never hides only one or two rows', () => {
+    expect(foldedCount(12, 10)).toBe(12);
+    expect(foldedCount(13, 10)).toBe(10);
+    expect(foldedCount(3, 5)).toBe(3);
+  });
+
+  test('bars turn into rows when their names do not fit under them', () => {
+    const long = ['Search engine optimization', 'Paid social campaigns', 'Partner referrals', 'Email newsletter'];
+    expect(barRowsFit(long, [[1, 2, 3, 4]], 350)).toBe(true);
+    expect(barRowsFit(['Q1', 'Q2', 'Q3', 'Q4'], [[1, 2, 3, 4]], 350)).toBe(false);
+    // Dates run left to right, and a bar below zero needs the zero line.
+    expect(barRowsFit(['5 January 2026', '6 January 2026', '7 January 2026'], [[1, 2, 3]], 200)).toBe(false);
+    expect(barRowsFit(long, [[1, -2, 3, 4]], 350)).toBe(false);
+  });
+
+  test('a cell that is only a web address links by its site name', () => {
+    expect(cellLink('https://www.example.com/a/long/path')).toEqual({ href: 'https://www.example.com/a/long/path', label: 'example.com' });
+    expect(cellLink('see https://example.com')).toBeNull();
+    expect(cellLink('javascript:alert(1)')).toBeNull();
+    expect(cellLink(12)).toBeNull();
+    expect(cellLink('http://www.')).toEqual({ href: 'http://www.', label: 'www.' });
+    // A pattern that backtracks takes minutes on this cell.
+    expect(cellLink(`http://${'!'.repeat(500_000)} x`)).toBeNull();
+  });
+
+  test('a checklist keeps one key for one title and items', () => {
+    expect(checklistKey('Pack', ['a', 'b'])).toBe(checklistKey('Pack', ['a', 'b']));
+    expect(checklistKey('Pack', ['a', 'b'])).not.toBe(checklistKey('Pack', ['a', 'c']));
+    expect(checklistKey('Pack', ['a', 'b'])).not.toBe(checklistKey('Pack', ['ab']));
   });
 });

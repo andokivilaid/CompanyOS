@@ -22,7 +22,7 @@ export interface ReadyChipState {
 }
 
 /** The panel surfaces reachable from outside the panel. */
-export type QuickView = 'terminal' | 'audit' | 'browser' | 'files' | 'reminders' | 'desktop';
+export type QuickView = 'terminal' | 'audit' | 'browser' | 'files' | 'reminders' | 'desktop' | 'cloud-browser';
 
 /**
  * Extra aim for a quick-view request — "open the browser" vs "open the browser
@@ -796,7 +796,7 @@ export const useKortixComputerStore = create<KortixComputerState>()(
         set(initialState);
       },
     }),
-    { name: 'kortix-computer-store' },
+    { name: 'kortix-computer-store', enabled: process.env.NODE_ENV === 'development' },
   ),
 );
 

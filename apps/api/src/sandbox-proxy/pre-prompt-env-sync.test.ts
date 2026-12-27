@@ -29,7 +29,7 @@ const RECORD = {
   sessionId: 'sess-1',
   externalId: 'ext-1',
   agentName: 'kortix',
-  provider: 'daytona',
+  provider: 'platinum',
 };
 
 function baseInput(overrides: Partial<Parameters<typeof runPrePromptEnvSync>[0]> = {}) {
@@ -162,6 +162,58 @@ describe('runPrePromptEnvSync — a person starting a turn binds the session tok
     expect(await result?.json()).toEqual({ error: 'could not bind the session to the person starting this turn' });
     expect(log).not.toContain('remintGrant:called');
   });
+
+  // The SDK's prompt path retries a 502 (`isTransientSendStatus`); the code tells
+  // a client the turn waits for the box's mount pass, not for a broken bind.
+  test("a folder of the session's creator that stays in the box: 502 personal_folders_leaving, nothing else runs", async () => {
+    const log: string[] = [];
+    const stayed = Object.assign(new Error('a folder of the creator is still in its box'), { name: 'PersonalFoldersStayed' });
+    const result = await runPrePromptEnvSync(baseInput({ bindTurnIdentity: true }), recordingDeps(log, { bindThrows: stayed }));
+    expect(result?.status).toBe(502);
+    expect(await result?.json()).toEqual({
+      error: "the personal folders of the session's creator are leaving its box; retry the turn",
+      code: 'personal_folders_leaving',
+    });
+    expect(log).not.toContain('syncEnv:called');
+    expect(log).not.toContain('remintGrant:called');
+  });
+});
+
+// A session token or sandbox key that starts a turn binds nobody. It passes the
+// same reach mark and drop as a person's turn, before anything else runs.
+describe('runPrePromptEnvSync — a sandbox-authored turn passes the reach mark and drop', () => {
+  const reachDeps = (log: string[], reachThrows?: Error): PrePromptEnvSyncDeps => ({
+    ...recordingDeps(log),
+    markTurnReach: async (input) => {
+      log.push(`markTurnReach:${input.sessionId}:${input.author}:${input.viaSessionIds.join(',')}`);
+      if (reachThrows) throw reachThrows;
+    },
+  });
+
+  test('the mark runs with the token session as the via session, before the env push', async () => {
+    const log: string[] = [];
+    const result = await runPrePromptEnvSync(baseInput({ reachTurn: { viaSessionId: 'sess-parent' } }), reachDeps(log));
+    expect(result).toBeNull();
+    expect(log.indexOf('markTurnReach:sess-1:user-1:sess-parent')).toBeGreaterThanOrEqual(0);
+    expect(log.indexOf('markTurnReach:sess-1:user-1:sess-parent')).toBeLessThan(log.indexOf('syncEnv:called'));
+  });
+
+  test("a folder that stays: 502 personal_folders_leaving, the turn is not forwarded", async () => {
+    const log: string[] = [];
+    const stayed = Object.assign(new Error('a folder of the creator is still in its box'), { name: 'PersonalFoldersStayed' });
+    const result = await runPrePromptEnvSync(baseInput({ reachTurn: { viaSessionId: null } }), reachDeps(log, stayed));
+    expect(result?.status).toBe(502);
+    expect(await result?.json()).toMatchObject({ code: 'personal_folders_leaving' });
+    expect(log).not.toContain('syncEnv:called');
+  });
+
+  test('no reach check wired: the turn is refused, never forwarded unchecked', async () => {
+    const log: string[] = [];
+    const result = await runPrePromptEnvSync(baseInput({ reachTurn: { viaSessionId: null } }), recordingDeps(log));
+    expect(result?.status).toBe(502);
+    expect(await result?.json()).toEqual({ error: 'could not check who this turn reaches' });
+    expect(log).not.toContain('syncEnv:called');
+  });
 });
 
 describe('isRetryableEnvSyncFailure — status and error class, never the body text', () => {
@@ -201,14 +253,16 @@ describe('runPrePromptEnvSync — a Claude subscription turn needs a usable Clau
     new TextEncoder().encode(JSON.stringify({ parts: [{ type: 'text', text: 'hello' }], ...(model ? { model } : {}) })).buffer as ArrayBuffer;
   const json = new Headers({ 'content-type': 'application/json' });
 
-  test('no login → 409 claude_subscription_required before any title, bind or env work', async () => {
+  test('no usable account → 409 claude_subscription_required with the gate\'s reason, before any title, bind or env work', async () => {
     const log: string[] = [];
     const seen: unknown[] = [];
+    const reason = 'Anthropic refuses the Claude account "Team": Your organization has disabled Claude subscription access for Claude Code. ' +
+      'An admin of its Claude organization must turn Claude Code back on, or share another Claude account with everyone in this workspace.';
     const deps: PrePromptEnvSyncDeps = {
       ...recordingDeps(log),
       claudeSubscriptionMissing: async (input) => {
         seen.push(input);
-        return input.promptModel;
+        return { model: input.promptModel!, message: reason };
       },
     };
     const res = await runPrePromptEnvSync(
@@ -217,8 +271,8 @@ describe('runPrePromptEnvSync — a Claude subscription turn needs a usable Clau
     );
     expect(res?.status).toBe(409);
     expect(await res!.json()).toEqual({
-      error: 'Connect your Claude subscription to use Claude models.',
-      message: 'Connect your Claude subscription to use Claude models.',
+      error: reason,
+      message: reason,
       code: 'claude_subscription_required',
       provider_id: 'claude-agent',
       model: 'claude-agent/opus',
@@ -245,7 +299,7 @@ describe('runPrePromptEnvSync — a Claude subscription turn needs a usable Clau
       ...recordingDeps(log),
       claudeSubscriptionMissing: async () => {
         asked = true;
-        return 'claude-agent/opus';
+        return { model: 'claude-agent/opus', message: 'Connect your Claude subscription to use Claude models.' };
       },
     };
     const res = await runPrePromptEnvSync(

@@ -9,6 +9,29 @@ import { portUnreachableResponse } from '../sandbox-proxy/routes/preview';
 import { createCorsMiddleware, trustedWebOrigins, webAppFrameAncestors } from './cors';
 
 describe('createCorsMiddleware', () => {
+  test.each(['session-costs', 'cost-by-project'])(
+    'exposes the %s CSV row cap to a cross-origin browser',
+    async (route) => {
+      const app = new Hono();
+      app.use('*', createCorsMiddleware({ internalEnvironment: 'prod', extraOrigins: [] }));
+      app.get(`/v1/usage/${route}`, (context) => {
+        context.header('x-kortix-row-cap', '10000');
+        return context.body('cost\n1\n', 200, { 'Content-Type': 'text/csv' });
+      });
+
+      const response = await app.request(`/v1/usage/${route}?format=csv`, {
+        headers: { Origin: 'https://kortix.com' },
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('access-control-allow-origin')).toBe('https://kortix.com');
+      expect(response.headers.get('x-kortix-row-cap')).toBe('10000');
+      const exposed = response.headers.get('access-control-expose-headers')
+        ?.toLowerCase().split(',').map((name) => name.trim());
+      expect(exposed).toContain('x-kortix-row-cap');
+    },
+  );
+
   test('an allowed origin receives a cacheable authenticated preflight response', async () => {
     const app = new Hono();
     app.use(
@@ -147,6 +170,59 @@ describe('createCorsMiddleware', () => {
     const exposed = response.headers.get('access-control-expose-headers')?.toLowerCase() ?? '';
     expect(exposed).toContain('x-kortix-boot-phase');
     expect(response.headers.get('X-Kortix-Boot-Phase')).toBe('installing-deps');
+  });
+
+  // A streamed file preview reloads when the daemon's `ETag` for the file
+  // changes (KRTX-5752). `ETag` is not a CORS-safelisted response header, so
+  // the cross-origin HEAD that reads it would see null without this.
+  test('the ETag of a proxied file is exposed to a cross-origin caller', async () => {
+    const app = new Hono();
+    app.use('*', createCorsMiddleware({ internalEnvironment: 'dev', extraOrigins: [] }));
+    app.on(['GET', 'HEAD'], '/v1/p/box/8000/file/raw', (context) => {
+      context.header('ETag', 'W/"7-42-1797131820123.45"');
+      return context.body(null, 200);
+    });
+
+    const response = await app.request('/v1/p/box/8000/file/raw', {
+      method: 'HEAD',
+      headers: { Origin: 'https://dev.kortix.com' },
+    });
+
+    const exposed = response.headers.get('access-control-expose-headers')?.toLowerCase() ?? '';
+    expect(exposed.split(',').map((name) => name.trim())).toContain('etag');
+    expect(response.headers.get('ETag')).toBe('W/"7-42-1797131820123.45"');
+  });
+
+  // Exposing `ETag` hands the web drive editor the version it saves on: its save
+  // then sends `If-Match`, which is not CORS-safelisted. Without it in the
+  // allowed headers the preflight fails and every conditional save throws
+  // "Failed to fetch" before it reaches the route (KRTX-5752).
+  test('a cross-origin read-then-save may send the read ETag back as If-Match', async () => {
+    const app = new Hono();
+    app.use('*', createCorsMiddleware({ internalEnvironment: 'dev', extraOrigins: [] }));
+    const route = '/v1/projects/p/drives/d/files/content';
+    app.get(route, (context) => context.body('v1', 200, { ETag: '"v1"' }));
+    app.put(route, (context) => context.json({ ifMatch: context.req.header('if-match') ?? null }));
+    const origin = 'https://dev.kortix.com';
+
+    const read = await app.request(route, { headers: { Origin: origin } });
+    const exposed = read.headers.get('access-control-expose-headers')?.toLowerCase().split(',').map((name) => name.trim());
+    expect(exposed).toContain('etag');
+    const version = read.headers.get('ETag') ?? '';
+
+    const preflight = await app.request(route, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: origin,
+        'Access-Control-Request-Method': 'PUT',
+        'Access-Control-Request-Headers': 'authorization,content-type,if-match',
+      },
+    });
+    const allowed = preflight.headers.get('access-control-allow-headers')?.toLowerCase().split(',').map((name) => name.trim());
+    expect(allowed).toContain('if-match');
+
+    const save = await app.request(route, { method: 'PUT', headers: { Origin: origin, 'If-Match': version }, body: 'v2' });
+    expect(await save.json()).toEqual({ ifMatch: '"v1"' });
   });
 
   test('an unknown production origin receives no CORS authorization', async () => {

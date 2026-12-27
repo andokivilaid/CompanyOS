@@ -56,6 +56,37 @@ export {
 } from './defaults';
 
 /**
+ * `~/.agent-browser/config.json` in every sandbox: the `kortix` credential
+ * plugin. agent-browser loads plugins only from this user config (or an
+ * explicit `--config`), never from a project's `./agent-browser.json`.
+ */
+export const AGENT_BROWSER_PLUGIN_CONFIG = {
+  plugins: [
+    {
+      name: 'kortix',
+      command: '/usr/local/bin/kortix',
+      args: ['secrets', 'browser-plugin'],
+      capabilities: ['credential.read'],
+    },
+  ],
+} as const;
+/** The config as the base64 a Dockerfile `printf | base64 -d` writes. */
+export const AGENT_BROWSER_PLUGIN_CONFIG_B64 = btoa(JSON.stringify(AGENT_BROWSER_PLUGIN_CONFIG));
+
+/**
+ * `AGENT_BROWSER_PLUGINS` for a box whose agent browses in its session's cloud
+ * browser (the `platinum_browser` flag; apps/api/src/projects/lib/feature-flag-env.ts):
+ * the same `kortix` plugin, also a browser provider (`browser.launch`,
+ * `browser.close`: apps/cli/src/commands/browser-provider.ts). The variable
+ * REPLACES the baked config's plugin list, so the credential plugin stays in it.
+ * Set with `AGENT_BROWSER_PROVIDER=kortix`; the baked config is unchanged, so a
+ * box without the flag (and the image itself) is exactly as before.
+ */
+export const AGENT_BROWSER_SESSION_BROWSER_PLUGINS = JSON.stringify(
+  AGENT_BROWSER_PLUGIN_CONFIG.plugins.map((plugin) => ({ ...plugin, capabilities: [...plugin.capabilities, 'browser.provider'] })),
+);
+
+/**
  * Hardcoded "platform default" Dockerfile. Used when a session boots from
  * Kortix's default template — no user customization, just Ubuntu plus the
  * Kortix runtime layer on top. The workspace gets cloned at boot.
@@ -67,6 +98,7 @@ export const PLATFORM_DEFAULT_USER_DOCKERFILE = [
   '# syntax=docker/dockerfile:1.7',
   '# Kortix platform default sandbox base.',
   '# Sessions clone the project workspace at boot — nothing project-specific',
+  // Image bytes: this line is part of the platform default image identity. Rewording it rebuilds every default image.
   '# is baked in here. Customize via `sandbox.templates` in kortix.yaml.',
   `FROM ${SANDBOX_BASE_IMAGE}`,
   '',
@@ -180,7 +212,7 @@ export function kortixWorkstationTooling(opts: KortixToolchainLayerOpts): string
     // bake a real Chromium into the image and wire agent-browser to it TWO
     // independent ways:
     //   1. AGENT_BROWSER_EXECUTABLE_PATH → a stable user-local chromium
-    //      symlink (the documented API; verified working on agent-browser 0.27.0).
+    //      symlink (the documented API; verified working on agent-browser 0.27.0 and 0.43.0).
     //   2. a symlink into agent-browser's OWN browser cache (chrome-linux64),
     //      which its auto-detect finds even if the env var is ever ignored again
     //      — it WAS, historically (vercel-labs/agent-browser#422). Belt + braces.
@@ -196,15 +228,14 @@ export function kortixWorkstationTooling(opts: KortixToolchainLayerOpts): string
     // This ~150MB Chromium download sits DIRECTLY on top of the deterministic
     // apt + pip floors and DELIBERATELY ABOVE everything below it: a
     // NON-DETERMINISTIC layer (an install that churns mtimes, a RUN text with a
-    // fresh credential) must never sit above it. The providers'
-    // build caches are CONTENT-ADDRESSED (Daytona especially — it has no
-    // Docker-style instruction-text cache and no `swapAgent` fast path), so ANY
-    // non-deterministic layer BUSTS the cache for everything chained BELOW it.
+    // fresh credential) must never sit above it. The provider's
+    // build cache is CONTENT-ADDRESSED, so ANY non-deterministic layer BUSTS
+    // the cache for everything chained BELOW it.
     //
     // The kortix-agent SOURCE feeds the snapshot fingerprint (see
     // AGENT_RUNTIME_ARTIFACTS in apps/api/src/snapshots/templates.ts), so any
-    // agent-server code change mints a BRAND-NEW snapshot name → a full rebuild on
-    // Daytona (no agent-swap). If Chromium sat below a non-deterministic layer (as it did
+    // agent-server code change mints a BRAND-NEW snapshot name, and a build
+    // without the agent-swap fast path rebuilds in full. If Chromium sat below a non-deterministic layer (as it did
     // through v0.10.11), every such rebuild MISSED cache and re-downloaded ~150MB
     // from cdn.playwright.dev — overrunning the session-ready window and breaking
     // fresh-sandbox boots (the v0.10.11 "session never starts" incident). Keeping
@@ -215,12 +246,19 @@ export function kortixWorkstationTooling(opts: KortixToolchainLayerOpts): string
     'ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers \\',
     '    AGENT_BROWSER_EXECUTABLE_PATH=/home/kortix/.local/bin/chromium \\',
     '    AGENT_BROWSER_ARGS=--no-sandbox,--disable-dev-shm-usage,--test-type,--disable-infobars \\',
+    // agent-browser 0.32+ closes an idle headless browser after 1 h and drops
+    // its cookies. 0 keeps the always-on daemon every sandbox had before.
+    '    AGENT_BROWSER_IDLE_TIMEOUT_MS=0 \\',
+    // agent-browser 0.43 checks Chrome's release feed on every launch and warns
+    // that the pinned Playwright Chromium is behind stable. The pin is
+    // deliberate (runtime-versions.json); the warning is noise in every tool call.
+    '    AGENT_BROWSER_NO_VERSION_CHECK=1 \\',
     // Playwright's browser download defaults to a 30s socket timeout
     // (NET_DEFAULT_TIMEOUT in playwright-core), which a ~150MB Chrome-for-Testing
     // fetch can miss under any network hiccup / contended CDN — observed live as
     // "Downloading Chrome for Testing ... timed out after 30000ms" failing the
     // whole bake. 30 minutes gives real headroom for the one cold-cache fetch
-    // under contention (staging observed this stalling on slower Daytona egress);
+    // under contention (staging observed this stalling on slow sandbox egress);
     // the retry loop below is the second line of defense for a transient failure
     // within that window.
     '    PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=1800000',
@@ -259,6 +297,13 @@ export function kortixWorkstationTooling(opts: KortixToolchainLayerOpts): string
     // "Launch test" may itself fail under cross-arch QEMU emulation; we read the
     // detection line, not the launch verdict, so the gate is emulation-safe.
     "    && env -u AGENT_BROWSER_EXECUTABLE_PATH agent-browser doctor 2>&1 | grep -qE 'pass.+chrome-linux64/chrome'",
+    '',
+    // The `kortix` credential plugin: `agent-browser auth login … --credential-provider
+    // kortix --item NAME` types a website login the agent never sees
+    // (`kortix secrets browser-plugin`, apps/api/src/projects/lib/browser-logins.ts).
+    // Its own RUN, below Chromium and deterministic, so the browser layer stays cached.
+    `RUN printf %s ${AGENT_BROWSER_PLUGIN_CONFIG_B64} | base64 -d > /home/kortix/.agent-browser/config.json \\`,
+    '    && agent-browser plugin list 2>&1 | grep -q kortix',
     '',
     // anydoc (Firecrawl) — the document→Markdown converter the
     // convert-documents-to-markdown skill drives (Word/PowerPoint/Excel/ODF/
@@ -335,7 +380,7 @@ export function normalizeUserDockerfileForSnapshot(dockerfile: string): string {
 }
 
 /**
- * kortix.yaml `residential_proxy`: the session sandbox's web traffic leaves
+ * kortix.yaml `environments.<name>.network.residential_proxy`: the session sandbox's web traffic leaves
  * through a residential IP address. `country` is an ISO 3166-1 alpha-2 code,
  * lowercase. A boot setting, not part of the image.
  */
@@ -357,13 +402,14 @@ export function parseResidentialProxy(value: unknown, slug = ''): SandboxResiden
   const country = (value as Record<string, unknown>).country;
   if (country === undefined) return {};
   if (typeof country === 'string' && COUNTRY_RE.test(country.trim())) return { country: country.trim().toLowerCase() };
-  console.warn(`[sandbox-templates] "${slug}" residential_proxy.country is not an ISO 3166-1 alpha-2 code — ignored`);
+  console.warn(`[environments] "${slug}" residential_proxy.country is not an ISO 3166-1 alpha-2 code — ignored`);
   return {};
 }
 
 /**
- * A sandbox template defines one bootable image. Projects can declare multiple
- * via `sandbox.templates` in kortix.yaml; sessions pick one by slug. The platform
+ * A sandbox template defines one bootable image. Projects declare them as
+ * `environments` in kortix.yaml (each one that sets an image or machine key);
+ * sessions pick one by slug, the environment's name. The platform
  * default template is always available without any config. An entry with
  * neither `dockerfile` nor `image` builds the platform base
  * (`PLATFORM_DEFAULT_USER_DOCKERFILE`) with its own size and settings.
@@ -384,13 +430,15 @@ export interface SandboxTemplate {
    * Mutually exclusive with `dockerfile`.
    */
   image?: string;
+  /** kortix.yaml `dockerfile_inline`: the Dockerfile text itself. Mutually exclusive with `image` and `dockerfile`. */
+  dockerfileInline?: string;
   /** Hardware spec (cpu/memory/disk). GPUs are intentionally not supported. */
   spec: SandboxSpec;
   /** kortix.yaml `container_runtime: true` — the sandbox runs Docker. */
   containerRuntime?: boolean;
   /** kortix.yaml `entrypoint`: the command the sandbox image starts with. */
   entrypoint?: string;
-  /** kortix.yaml `residential_proxy`. Not part of the image identity. */
+  /** kortix.yaml `network.residential_proxy`. Not part of the image identity. */
   residentialProxy?: SandboxResidentialProxy;
   /**
    * True iff this is the platform default (no user customization). Never
@@ -417,8 +465,8 @@ export function buildDefaultSandboxTemplate(spec: SandboxSpec = {}): SandboxTemp
 }
 
 /**
- * Hardware spec for the sandbox, read from `sandbox.templates` entries in
- * kortix.yaml. Fields map onto Daytona's snapshot `Resources` (vCPU cores,
+ * Hardware spec for the sandbox, read from `environments` entries in
+ * kortix.yaml. Fields map onto the provider's template resources (vCPU cores,
  * memory & disk in GiB). GPU is intentionally omitted. Every field is
  * optional; an unset field uses the platform default.
  */
@@ -465,84 +513,71 @@ function extractSpecFromRow(row: Record<string, unknown>): SandboxSpec {
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+/** Environment keys that shape the image or the machine: only an environment that sets one is built as a template. */
+export const ENVIRONMENT_IMAGE_KEYS = ['image', 'dockerfile', 'dockerfile_inline', 'cpu', 'memory', 'disk', 'entrypoint', 'container_runtime'] as const;
+
+/** True when an `environments.<name>` block sets an image or machine key. Otherwise it runs on the platform default image. */
+export function environmentBuildsImage(block: unknown): boolean {
+  if (!block || typeof block !== 'object' || Array.isArray(block)) return false;
+  return ENVIRONMENT_IMAGE_KEYS.some((key) => (block as Record<string, unknown>)[key] !== undefined);
+}
+
 /**
- * Parse `sandbox.templates` from a parsed manifest. Returns the
- * user-declared templates in declaration order. The platform default is NOT
- * included here; callers always add it themselves so it can't be shadowed by
- * a misnamed slug.
+ * The templates `environments` declares, in declaration order: one per
+ * environment that sets an image or machine key, with the environment's name
+ * as its slug. An environment with only `network`, `repos` or `setup` runs on
+ * the platform default image and builds nothing. The platform default is not
+ * included; callers add it so a misnamed entry cannot shadow it.
  *
- * The slug `default` is reserved for the platform-shared template — any
- * `sandbox.templates` entry that tries to claim it is dropped with a warning.
- *
- * Malformed entries are skipped (logged) so a broken table can't take down
- * session boot for the rest of the project.
+ * Readers get the rewritten manifest (`parseManifestText` applies the
+ * deprecations), so the older `sandbox.templates` list arrives here as
+ * `environments`. Malformed entries are skipped (logged) so one broken
+ * environment cannot take down session boot for the rest of the project.
  */
 export function extractSandboxTemplates(
   manifestRaw: Record<string, unknown> | null | undefined,
 ): SandboxTemplate[] {
-  if (!manifestRaw) return [];
+  const environments = manifestRaw?.environments;
+  if (!environments || typeof environments !== 'object' || Array.isArray(environments)) return [];
   const out: SandboxTemplate[] = [];
-  const seenSlugs = new Set<string>();
-
-  // kortix.yaml: `sandbox: { templates: [...] }`.
-  const sandbox = manifestRaw.sandbox;
-  const nested =
-    sandbox && typeof sandbox === 'object' && !Array.isArray(sandbox)
-      ? (sandbox as Record<string, unknown>).templates
-      : undefined;
-  // Migration safety net: the pre-rename `[[sandboxes]]` form still parses at
-  // boot so an un-migrated project on main doesn't lose its templates. The
-  // validator (ship / CR-merge gate) is what enforces the new name.
-  const arr = Array.isArray(nested) ? nested : manifestRaw.sandboxes;
-  if (Array.isArray(arr)) {
-    for (const entry of arr) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const row = entry as Record<string, unknown>;
-      const tpl = parseSandboxTemplate(row);
-      if (!tpl) continue;
-      if (tpl.slug === DEFAULT_SANDBOX_SLUG) {
-        console.warn(`[sandbox-templates] slug "default" is reserved — skipping entry`);
-        continue;
-      }
-      if (seenSlugs.has(tpl.slug)) {
-        console.warn(`[sandbox-templates] duplicate slug "${tpl.slug}" — keeping first`);
-        continue;
-      }
-      seenSlugs.add(tpl.slug);
-      out.push(tpl);
+  for (const [name, block] of Object.entries(environments as Record<string, unknown>)) {
+    if (!environmentBuildsImage(block)) continue;
+    if (name === DEFAULT_SANDBOX_SLUG) {
+      console.warn(`[environments] the name "default" is reserved — skipping entry`);
+      continue;
     }
+    const tpl = parseSandboxTemplate({ ...(block as Record<string, unknown>), slug: name });
+    if (tpl) out.push(tpl);
   }
-
   return out;
 }
 
 /**
- * Read `[sandbox] default` — the project-wide default template slug that every
- * session boots when the caller doesn't pass an explicit `sandbox_slug`.
- * Returns null when unset (→ the platform default image). The reserved
- * "default" is treated as "no override" since it IS the platform default.
+ * `default_environment`: the environment every session uses when its agent
+ * names none. Returns its template slug, or null (the platform default image)
+ * when it is unset, reserved, or names an environment that builds no image.
  */
 export function extractSandboxDefault(
   manifestRaw: Record<string, unknown> | null | undefined,
 ): string | null {
-  const sandbox = manifestRaw?.sandbox;
-  if (!sandbox || typeof sandbox !== 'object' || Array.isArray(sandbox)) return null;
-  const raw = (sandbox as Record<string, unknown>).default;
+  const raw = manifestRaw?.default_environment;
   const slug = typeof raw === 'string' ? raw.trim() : '';
   if (!slug || slug === DEFAULT_SANDBOX_SLUG || !SLUG_RE.test(slug)) return null;
-  return slug;
+  const environments = manifestRaw?.environments as Record<string, unknown> | undefined;
+  return environmentBuildsImage(environments?.[slug]) ? slug : null;
 }
 
 function parseSandboxTemplate(row: Record<string, unknown>): SandboxTemplate | null {
   const slugRaw = typeof row.slug === 'string' ? row.slug.trim() : '';
   if (!slugRaw || !SLUG_RE.test(slugRaw)) {
-    console.warn(`[sandbox-templates] entry missing or invalid slug, skipped:`, row);
+    console.warn(`[environments] invalid environment name, skipped:`, row.slug);
     return null;
   }
   const dockerfile = typeof row.dockerfile === 'string' ? row.dockerfile.trim() : '';
   const image = typeof row.image === 'string' ? row.image.trim() : '';
-  if (dockerfile && image) {
-    console.warn(`[sandbox-templates] "${slugRaw}" sets both dockerfile and image — keeping dockerfile`);
+  const inline = typeof row.dockerfile_inline === 'string' && row.dockerfile_inline.trim() ? row.dockerfile_inline : '';
+  if ([dockerfile, image, inline].filter(Boolean).length > 1) {
+    console.warn(`[environments] "${slugRaw}" sets more than one of image, dockerfile, dockerfile_inline — keeping dockerfile, then dockerfile_inline`);
   }
   const spec = extractSpecFromRow(row);
   const name = typeof row.name === 'string' ? row.name.trim() : undefined;
@@ -551,11 +586,12 @@ function parseSandboxTemplate(row: Record<string, unknown>): SandboxTemplate | n
     slug: slugRaw,
     name: name || undefined,
     dockerfile: sanitizedDockerfile || undefined,
-    image: !sanitizedDockerfile && image ? image : undefined,
+    dockerfileInline: !sanitizedDockerfile && inline ? inline : undefined,
+    image: !sanitizedDockerfile && !inline && image ? image : undefined,
     spec,
     ...(row.container_runtime === true ? { containerRuntime: true } : {}),
     ...(typeof row.entrypoint === 'string' && row.entrypoint.trim() ? { entrypoint: row.entrypoint.trim() } : {}),
-    ...withResidentialProxy(parseResidentialProxy(row.residential_proxy, slugRaw)),
+    ...withResidentialProxy(parseResidentialProxy((row.network as { residential_proxy?: unknown } | undefined)?.residential_proxy, slugRaw)),
   };
 }
 

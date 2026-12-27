@@ -27,6 +27,7 @@ function makeChain(): any {
   return chain;
 }
 mock.module('../shared/db', () => ({
+  afterDbCommit: () => false,
   withDbTransaction: <T,>(action: () => Promise<T>): Promise<T> => action(),
   db: { select: () => makeChain() },
   hasDatabase: () => true,
@@ -82,6 +83,7 @@ mock.module('../channels/slack-api', () => ({
   openDmChannel: async () => 'D1',
   postEphemeral: async () => true,
   postBlocks: async (...args: unknown[]) => { introPosts.push(args); return 'ts'; },
+  postBlocksResult: async () => ({ ok: true, ts: 'ts' }),
   postMessage: async () => 'ts',
   publishHomeView: async () => {},
   removeReaction: async () => {},
@@ -89,6 +91,7 @@ mock.module('../channels/slack-api', () => ({
   startStream: async () => 'ts',
   stopStream: async () => {},
   updateBlocks: async () => {},
+  updateBlocksResult: async () => ({ ok: true, ts: 'ts' }),
   updateMessage: async () => {},
 }));
 

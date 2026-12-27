@@ -7,6 +7,9 @@
  * online; only a thrown/aborted request counts as offline. We re-probe on app
  * foreground and on the cadence in `probe-policy` (60 s online, 10 s after a
  * failure). The state flips to offline only after two consecutive failures.
+ * A request that fails with no HTTP status probes at once
+ * (`recheckOnlineStatus`), so a lost connection shows in seconds, not
+ * minutes. The loop pauses while the app is in the background.
  *
  * The state is module-level so React Query's `onlineManager` can subscribe to
  * the same signal the banner shows (`subscribeOnlineStatus`).
@@ -15,7 +18,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { API_URL } from '@/api/config';
-import { nextFailureCount, nextProbeDelay, shouldShowOffline } from './probe-policy';
+import { canRecheck, nextFailureCount, nextProbeDelay, shouldShowOffline } from './probe-policy';
 
 // Probe the API origin (strip the trailing /v1 path). Reaching ANY status =
 // online; a network error or timeout = offline.
@@ -57,40 +60,73 @@ function getOnline(): boolean {
   return online;
 }
 
+/** The running loop's "probe now", when the loop runs. */
+let recheckNow: (() => void) | null = null;
+
+/**
+ * Probe now, after a request failed with no HTTP status (`isNetworkFailure`).
+ * A burst of failures sends one probe (`canRecheck`). Does nothing while no
+ * component shows the online status or the app is in the background.
+ */
+export function recheckOnlineStatus(): void {
+  recheckNow?.();
+}
+
 /**
  * Starts the probe loop. Returns the stop function. Runs at module scope, so
  * it does not depend on which component mounts the hook.
  */
 function startProbeLoop(): () => void {
   let active = true;
+  let paused = AppState.currentState === 'background';
   let running = false;
   let failures = 0;
+  let lastProbeStart: number | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
-  const schedule = (ms: number) => {
+  const clear = () => {
     if (timer) clearTimeout(timer);
+    timer = null;
+  };
+  const schedule = (ms: number) => {
+    clear();
     timer = setTimeout(check, ms);
   };
 
   async function check() {
-    if (running || !active) return;
+    if (running || !active || paused) return;
     running = true;
+    lastProbeStart = Date.now();
     const ok = await probe();
     running = false;
     if (!active) return;
     failures = nextFailureCount(failures, ok);
     publish(!shouldShowOffline(failures));
-    schedule(nextProbeDelay(ok, failures));
+    // Backgrounded during the probe: the next probe waits for the foreground.
+    if (!paused) schedule(nextProbeDelay(ok, failures));
   }
 
-  void check();
+  recheckNow = () => {
+    if (!active || paused || !canRecheck(Date.now(), lastProbeStart, running)) return;
+    void check();
+  };
+
+  if (!paused) void check();
   const sub = AppState.addEventListener('change', (state) => {
-    if (state === 'active') void check();
+    if (state === 'active') {
+      paused = false;
+      void check();
+    } else if (state === 'background') {
+      // No probes in the background: the radio stays idle.
+      paused = true;
+      clear();
+    }
   });
 
   return () => {
     active = false;
-    if (timer) clearTimeout(timer);
+    recheckNow = null;
+    clear();
     sub.remove();
   };
 }

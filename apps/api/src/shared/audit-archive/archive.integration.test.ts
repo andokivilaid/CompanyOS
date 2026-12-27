@@ -4,6 +4,7 @@ import { PgClient } from '../../__tests__/helpers/pg-client';
 import { db } from '../db';
 import { type ArchiveStore, exportWeek, runArchivePass } from './archive';
 import { decodeRows, retainUntil, weekEnd, weekStartOf } from './format';
+import { type ArchiveBucket, archiveOver } from './stores';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const A1 = 'b9200000-0000-4000-a000-000000000001';
@@ -185,6 +186,11 @@ describe.skipIf(!databaseUrl)('audit archive — export, verify, remove (real Po
       (await q(`SELECT object_key, account_done FROM kortix.audit_archive_parts WHERE week_start = $1 ORDER BY object_key`, [w5])).rows
         .map((r) => `${r.object_key}${r.account_done ? ' done' : ''}`);
     expect(await recorded()).toEqual([key(A1, 0)]);
+
+    // The week's bucket changed in between: refused before anything is written, progress kept.
+    const other = fakeStore();
+    await expect(exportWeek(resumeDeps(archiveOver(other as unknown as ArchiveBucket, null)), w5)).rejects.toThrow('missing from');
+    expect([other.objects.size, await recorded()]).toEqual([0, [key(A1, 0)]]);
 
     // Run 2 continues A1 at its second part and dies after A3 .000 is uploaded but before it is recorded.
     await expect(exportWeek(resumeDeps(run(4)), w5)).rejects.toThrow('worker killed');

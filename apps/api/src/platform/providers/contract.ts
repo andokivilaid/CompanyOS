@@ -1,9 +1,10 @@
 import { config } from '../../config';
 
-// Platinum is the reference provider; Daytona is a legacy fallback (removal
-// scheduled). E2B is the local-dev / opt-in cloud provider (API reaches the
-// sandbox via sandbox.getHost(port); no cloudflared tunnel required).
-export type ProviderName = 'platinum' | 'daytona' | 'e2b';
+// Platinum is the reference box provider; E2B is the local-dev / opt-in cloud
+// provider. A stored `daytona` row (removed) resolves through tryGetProvider()
+// to null. `managed_pi` hosts a session's runtime on Platinum Managed PI
+// (providers/managed-pi).
+export type ProviderName = 'platinum' | 'e2b' | 'managed_pi';
 
 export class WarmRuntimeUnavailableError extends Error {
   constructor(message: string) {
@@ -79,7 +80,10 @@ export interface CreateSandboxOpts {
    * `session_sandboxes` row.
    */
   workloadType?: SandboxWorkloadType;
-  /** Provider-normalized App machine limits. Session snapshots retain their existing limits. */
+  /**
+   * The box size apart from its image's: App machines, and a session whose size
+   * differs from its image's (`session-box-size.ts`). Absent: the image's size.
+   */
   resourceSpec?: {
     cpuCores: number;
     memoryGb: number;
@@ -115,6 +119,41 @@ export interface CreateSandboxOpts {
    * not start elsewhere.
    */
   residentialProxy?: { bypass: string[]; country?: string };
+  /**
+   * The agent environment's `network` (platform/services/session-network.ts):
+   * outbound destinations the provider enforces outside the box, applied
+   * before its first packet. Absent: open internet. Platinum only; a session
+   * with it does not start elsewhere.
+   */
+  network?: { allowOut: string[]; denyOut: string[] };
+}
+
+/** One refused outbound destination of a box, aggregated. */
+export interface BlockedConnection {
+  /** The hostname the box asked for (TLS SNI, HTTP Host or DNS name), when known. */
+  host: string | null;
+  /** The IPv4 address, when the box dialed an address. */
+  address: string | null;
+  port: number | null;
+  protocol: string;
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+/** The whole outbound policy of one box: Platinum replaces it as a unit. */
+export interface SandboxNetworkPolicy {
+  network?: CreateSandboxOpts['network'];
+  residentialProxy?: CreateSandboxOpts['residentialProxy'];
+}
+
+/** The Platinum `network` body of a policy: `{}` is open internet with no residential IP. */
+export function platinumNetworkBody(policy: SandboxNetworkPolicy): Record<string, unknown> {
+  return {
+    ...(policy.residentialProxy ? { residential_proxy: policy.residentialProxy } : {}),
+    ...(policy.network?.allowOut.length ? { allow_out: policy.network.allowOut } : {}),
+    ...(policy.network?.denyOut.length ? { deny_out: policy.network.denyOut } : {}),
+  };
 }
 
 export function sandboxWorkloadType(opts: CreateSandboxOpts): SandboxWorkloadType {
@@ -142,6 +181,12 @@ export interface ProvisionResult {
   externalId: string;
   baseUrl: string;
   metadata: Record<string, unknown>;
+  /**
+   * How long the provider's own steps took, in ms (session speed records,
+   * projects/speed). Platinum: `platinum_vm_ms` (the create call until the box
+   * runs, the volume mount included) and `platinum_expose_ms`.
+   */
+  timing?: Record<string, number>;
 }
 
 /** An optional volume a box booted without, and Platinum's refusal of it (`metadata.droppedVolumes`). */
@@ -188,7 +233,6 @@ export interface ResolvedSandboxIngress {
    */
   queryToken?: { name: string; value: string };
   websocket?: {
-    userContextQueryParam?: string;
     queryDefaults?: Record<string, string>;
   };
 }
@@ -228,16 +272,31 @@ export interface SandboxExecOptions {
   timeoutMs: number;
 }
 
+/**
+ * `discardMemory`: keep only the disk, so the next start cold-boots. For a box
+ * whose memory is the problem (a daemon starved by runaway processes): a
+ * memory image would bring the same state back on every start (prod
+ * 2026-11-28, three starts). Platinum honors it (`POST /stop {"memory":"discard"}`);
+ * a provider without the option stops as before.
+ */
+export interface SandboxStopOptions {
+  discardMemory?: boolean;
+}
+
 export interface SandboxStartOptions {
   /**
    * Called while start() waits on provider-side work that legitimately
-   * outlasts a plain start: today a Platinum restore from cold storage, which
-   * takes minutes under load. A caller holding a time-boxed claim on the start
-   * (a wake or restart lease) renews it here, so the claim does not lapse and
-   * hand the box to cleanup while it is still coming up. Called at most every
-   * 30 s, only while that work is observed in progress; a throw is ignored.
+   * outlasts a plain start: today Platinum's restore from cold storage, which
+   * takes minutes under load, or its wait for host capacity or another start.
+   * A caller holding a time-boxed claim on the start (a wake or restart lease)
+   * renews it here, so the claim does not lapse and hand the box to cleanup
+   * while it is still coming up. Called at most every 30 s per kind (a new
+   * kind is reported at once), only while that work is observed in progress;
+   * a throw is ignored. `archive`: the box is restoring from cold storage;
+   * `wait`: any other wait (no host capacity yet, a start in flight, a
+   * relocation).
    */
-  onProgress?: () => Promise<void>;
+  onProgress?: (kind: 'archive' | 'wait') => Promise<void>;
 }
 
 export interface SandboxProvider {
@@ -262,8 +321,8 @@ export interface SandboxProvider {
    * `active_sandbox_external_template_id` pin, so the running sandbox is the
    * precise warm image activation chose — the name path can drift behind a
    * truncated template list or an idempotent-adopt that reused a name. OPTIONAL:
-   * only providers with a durable external template id implement it (Platinum;
-   * Daytona keeps the name-only default). On a DEFINITIVE
+   * only providers with a durable external template id implement it (Platinum).
+   * On a DEFINITIVE
    * not-found (404 = GC'd pin) it MUST throw {@link SandboxTemplateNotFoundError}
    * so the caller can fall back to a name-boot; a transient 5xx throws a normal
    * (retryable) error and MUST NOT be turned into a name fallback.
@@ -285,7 +344,30 @@ export interface SandboxProvider {
    * an in-sandbox process cannot renew its own lifecycle.
    */
   renewLifecycle(externalId: string): Promise<void>;
-  stop(externalId: string): Promise<void>;
+  /**
+   * Replace the box's outbound network policy (the agent environment's
+   * `network`, plus its residential IP). `network` undefined is open internet.
+   * `applied`: in force now. `stored`: the box is not running and gets it
+   * before its first packet at the next start. `not-running`: the provider
+   * cannot hold it for a stopped box; the caller applies it after the start.
+   * Absent on a provider that cannot enforce a network policy.
+   */
+  updateNetwork?(externalId: string, policy: SandboxNetworkPolicy): Promise<'applied' | 'stored' | 'not-running'>;
+  /**
+   * The outbound connections the provider refused for this box, newest first:
+   * destination, port, protocol and counts, never a path, header or body.
+   * Null when the provider does not report them.
+   */
+  getBlockedConnections?(externalId: string): Promise<BlockedConnection[] | null>;
+  /**
+   * Change the size of a STOPPED box: only the fields given (GB for memory
+   * and disk). The provider boots the box at once at the new size, cold: its
+   * files and volumes stay, its processes do not. A size it already has is a
+   * success. Throws the provider's refusal otherwise (below the template, over
+   * a cap, a smaller disk, no capacity). Absent on a provider that cannot resize.
+   */
+  resize?(externalId: string, size: { cpuCores?: number; memoryGb?: number; diskGb?: number }): Promise<void>;
+  stop(externalId: string, opts?: SandboxStopOptions): Promise<void>;
   remove(externalId: string): Promise<void>;
   getStatus(externalId: string): Promise<SandboxStatus>;
   /**
@@ -297,22 +379,29 @@ export interface SandboxProvider {
   recoverInPlace?(externalId: string): Promise<InPlaceRecoveryStatus>;
   /**
    * Run one command as root inside the sandbox through the PROVIDER's own
-   * channel (Platinum `/exec`, Daytona toolbox) — independent of
+   * channel (Platinum `/exec`) — independent of
    * the in-box kortix-agent daemon, which is exactly what a legacy-runtime
    * bootstrap needs: the daemon being replaced cannot be the thing that
    * replaces it. Optional: a provider without an exec channel cannot be
    * converged from the control plane.
    */
   exec?(externalId: string, command: string[], opts: SandboxExecOptions): Promise<SandboxExecResult>;
+  /**
+   * Read a guest file through the provider's own file channel, without a
+   * shell in the image. `tailBytes` reads only the file's last bytes. Null
+   * when the file does not exist. Optional: App diagnostics use it to read
+   * what a machine left behind when its supervisor no longer answers.
+   */
+  readGuestFile?(externalId: string, path: string, opts?: { tailBytes?: number }): Promise<string | null>;
   resolveEndpoint(externalId: string): Promise<ResolvedEndpoint>;
   routeIngress(request: SandboxIngressRequest): SandboxIngressRoute;
   /**
    * Resolve a reachable upstream URL for an arbitrary port — the data path the
    * `/v1/p/<externalId>/<port>` reverse proxy forwards to. Unlike resolveEndpoint
    * (fixed at the agent port), this takes any port so user preview apps work too.
-   * EVERY provider must implement it: the proxy used to hardcode Daytona, which
-   * silently broke every other provider's runtime connection (502/503). Keeping
-   * it on the interface makes that regression a compile error.
+   * EVERY provider must implement it: the proxy once hardcoded one provider,
+   * which silently broke every other provider's runtime connection (502/503).
+   * Keeping it on the interface makes that regression a compile error.
    */
   resolveIngress(
     externalId: string,

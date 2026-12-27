@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 /**
  * `kortix connectors` — the agent's interface to every configured connector
- * (Composio / Pipedream / MCP / OpenAPI / Postman / GraphQL / HTTP), absorbed from the old in-sandbox
+ * (Composio / MCP / OpenAPI / Postman / GraphQL / HTTP), absorbed from the old in-sandbox
  * `connector` shim into the one kortix CLI.
  *
  * Two faces over ONE core (see ../connector-gateway/gateway.ts):
@@ -40,12 +40,13 @@ import {
   parseExecArgs,
   stringValue,
 } from '../connector-gateway/io.ts';
+import { forStdout, hideCallerOnly, saveCallerOnly } from '../connector-gateway/caller-only.ts';
 import { saveResult } from '../connector-gateway/result-spill.ts';
 import { resolveProjectId } from '../project-link.ts';
 import { tokenRejectedLine } from '../command-helpers.ts';
 import { fromWorkspaceAlias } from '../command-argv.ts';
 
-const PROVIDERS = ['composio', 'pipedream', 'mcp', 'openapi', 'postman', 'graphql', 'http'];
+const PROVIDERS = ['composio', 'mcp', 'openapi', 'postman', 'graphql', 'http'];
 
 // Mirrors APPROVAL_RERUN_RULE in apps/api/src/connectors/approval-expiry.ts:
 // the rule for a gate that holds no input (`runs_on_approval` absent).
@@ -78,7 +79,7 @@ interface ConnectorCallInput {
 
 const CONNECTOR_CALL_USAGE =
   'usage: kortix connectors call <connector>.<action> [json-args | @args.json | -] ' +
-  '[--account <label>] [--reason <text>] [--attach <file>]... [--attach-path <dotted.path>] [--out <file>] ' +
+  '[--account <label>] [--reason <text>] [--attach <file>]... [--attach-path <dotted.path>] [--out <file>] [--secrets-to <file>] ' +
   '(split form also supported: <connector> <action> [json-args])';
 
 /**
@@ -152,19 +153,9 @@ function connectorDraftFromFlags(
   flags: Record<string, string | true>,
 ): Record<string, unknown> {
   const provider = stringValue(flags.provider);
-  if (!provider)
-    throw new CliError(
-      '--provider is required (pipedream|mcp|openapi|postman|graphql|http)',
-      'USAGE',
-    );
+  if (!provider) throw new CliError(`--provider is required (${PROVIDERS.join('|')})`, 'USAGE');
   if (!PROVIDERS.includes(provider))
     throw new CliError(`--provider must be one of ${PROVIDERS.join(', ')}`, 'USAGE');
-  if (provider === 'pipedream' && flags['allow-legacy-pipedream'] === undefined) {
-    throw new CliError(
-      'Pipedream is legacy rollback only. Use --provider composio for managed SaaS apps. Ask the human before retrying with --allow-legacy-pipedream.',
-      'LEGACY_PROVIDER_REQUIRES_APPROVAL',
-    );
-  }
   const name = stringValue(flags.name);
   const app = stringValue(flags.app);
   const url = stringValue(flags.url);
@@ -175,7 +166,6 @@ function connectorDraftFromFlags(
   const credential = stringValue(flags.credential);
   const authType = stringValue(flags['auth-type']);
   const draft: Record<string, unknown> = { slug, provider };
-  if (provider === 'pipedream') draft.allow_legacy_pipedream = true;
   if (name) draft.name = name;
   if (app) draft.app = app;
   if (url) draft.url = url;
@@ -242,7 +232,7 @@ async function show({ args, flags }: Invocation): Promise<void> {
     risk: tool.risk,
     description: tool.description,
     inputSchema: tool.inputSchema,
-    // The call's `output` shape; absent for connectors without one (Composio, Pipedream).
+    // The call's `output` shape; absent for connectors without one (Composio).
     ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
   });
 }
@@ -250,6 +240,7 @@ async function show({ args, flags }: Invocation): Promise<void> {
 async function call({ args, flags, repeated }: Invocation): Promise<void> {
   const { slug, action, rawArgs } = parseConnectorCallInput(args, flags);
   if (flags.out === true) throw new CliError('--out needs a file path', 'USAGE');
+  if (flags['secrets-to'] === true) throw new CliError('--secrets-to needs a file path', 'USAGE');
   const connector = await connectorClient(stringValue(flags.project), stringValue(flags.host));
   let parsed = await readCallArgs(rawArgs);
   // A valueless `--attach` is the `true` sentinel — it carries no path.
@@ -324,11 +315,17 @@ async function call({ args, flags, repeated }: Invocation): Promise<void> {
   const raw = result as typeof result & { upstream_error?: string; error?: string };
   const toolError = raw.status === 'tool_error' || typeof raw.upstream_error === 'string';
   if (toolError) {
-    out({ ...result, ok: false, status: 'tool_error', error: raw.error ?? raw.upstream_error ?? 'the tool reported an error' });
+    out(forStdout(hideCallerOnly({ ...result, ok: false, status: 'tool_error', error: raw.error ?? raw.upstream_error ?? 'the tool reported an error' })));
     throw new ExitAfterOutput(1);
   }
+  // Stdout is the session transcript: a `caller_only` value (a password, a
+  // code, a CDP URL) never reaches it. `--secrets-to <file>` puts the values in
+  // a private file; without it they are hidden and the answer says how to get
+  // them. `--out <file>` keeps the whole result in that file and prints a summary.
+  const secretsPath = stringValue(flags['secrets-to']);
+  const kept = secretsPath ? await saveCallerOnly(result, resolve(secretsPath)) : result;
   const outPath = stringValue(flags.out);
-  out(outPath ? await saveResult(result, resolve(outPath)) : result);
+  out(forStdout(outPath ? await saveResult(kept, resolve(outPath)) : secretsPath ? kept : hideCallerOnly(kept)));
 }
 
 async function upload({ args, flags }: Invocation): Promise<void> {
@@ -416,7 +413,8 @@ async function connect({ args, flags }: Invocation): Promise<void> {
   // `--owner` picks WHO the new account belongs to: `me` (the human who
   // opens the link — the default) or `project` (shared with every member).
   // An agent should leave it alone unless the human asked for a shared
-  // account; minting a shared one needs project.connector.write.
+  // account; minting a shared one needs project.connector.write and
+  // project.connector.connections.manage. Any member may mint their own.
   const ownerFlag = typeof flags.owner === 'string' ? fromWorkspaceAlias(flags.owner) : flags.owner;
   const owner: 'me' | 'project' | undefined =
     ownerFlag === 'me' || ownerFlag === 'project' ? ownerFlag : undefined;
@@ -459,7 +457,7 @@ const CONNECTORS_HELP = {
     ls: 'kortix connectors ls — list connectors + tools this session can use',
     discover: 'kortix connectors discover "<intent>" — search tools by natural language',
     show: "kortix connectors show <connector>.<action> — show a tool's input and output schema",
-    call: "kortix connectors call <connector> <action> '<json-args>'|@args.json|- [--account <label|id|me|workspace>] [--reason <text>] [--attach <file>]... [--attach-path <dotted.path>] — run a tool or return its approval link; the result echoes the account it ran as. With several accounts and none named/pinned, denied with reason account_required — name --account or pin a default. --attach stages a file from /workspace/{output,artifacts,reports,deliverables} and appends its reference to the action's attachments array (e.g. Microsoft Graph body.message.attachments); the gateway builds the provider's attachment item. Never put base64 in args. --reason <text> tells the human approver what the call does when policy holds it (who it emails, what it says, what it deletes); always pass it for writes whose args are only ids (send_draft, delete, merge). --out <file> writes the full JSON result to <file> and prints only { saved_to, bytes, shape } — use it for list/search calls that can return more than ~16 KB, then query the file with jq or bun",
+    call: "kortix connectors call <connector> <action> '<json-args>'|@args.json|- [--account <label|id|me|workspace>] [--reason <text>] [--attach <file>]... [--attach-path <dotted.path>] — run a tool or return its approval link; the result echoes the account it ran as. With several accounts and none named/pinned, denied with reason account_required — name --account or pin a default. --attach stages a file from /workspace/{output,artifacts,reports,deliverables} and appends its reference to the action's attachments array (e.g. Microsoft Graph body.message.attachments); the gateway builds the provider's attachment item. Never put base64 in args. --reason <text> tells the human approver what the call does when policy holds it (who it emails, what it says, what it deletes); always pass it for writes whose args are only ids (send_draft, delete, merge). --out <file> writes the full JSON result to <file> and prints only { saved_to, bytes, shape } — use it for list/search calls that can return more than ~16 KB, then query the file with jq or bun. --secrets-to <file> writes the result's caller_only values (passwords, 2FA codes, one-time URLs) to <file> (mode 0600) and prints [saved to <file>] in their place, so a secret never enters the session transcript; read a value only inside the command that uses it, e.g. agent-browser fill @e5 \"$(jq -r .password <file>)\"",
     upload:
       'kortix connectors upload <file> --connector <slug> — stage one file; prints `ref`, the value {"$kortix_attachment":"<id>"}. Put it in call args: as an attachments[] element it becomes the provider attachment item, in a string field (contentBytes, content) it becomes the base64. Single-use, expires in 24 h',
     add: 'kortix connectors add <slug> --provider composio --app <toolkit> — add a managed app connector NOW (no CR), then connect',

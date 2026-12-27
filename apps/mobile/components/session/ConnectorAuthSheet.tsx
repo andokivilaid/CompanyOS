@@ -3,8 +3,8 @@
  * app the agent asked for mid-chat (COR-158, connector remainder). Sibling of
  * `ConnectProviderSheet` (COR-125/COR-158 Task 9), not a generalization of it:
  * the two connect fundamentally different things (a model provider via a
- * static web URL vs. a project connector via a fresh Pipedream round trip
- * per attempt), so forcing one component to own both async shapes would have
+ * static web URL vs. a project connector via a fresh hosted connect round
+ * trip per attempt), so forcing one component to own both async shapes would have
  * meant branching its `run` callback on a "kind" flag instead of the two
  * sheets just being two thin wrappers around the same shared primitive. What
  * IS shared, and reused rather than duplicated: the visual shell
@@ -12,15 +12,18 @@
  * "Continue to {app}" ↗ over Not now) and the close-then-open dismiss dance
  * (`useHandoffDismiss`, `handoff-sheet.tsx`).
  *
- * Continue tries the project's own Pipedream connect flow first — the
- * `pipedreamConnect`/`pipedreamFinalize` round trip
+ * Continue tries the project's own connect flow first — the
+ * `connectorConnect`/`connectorFinalize` round trip
  * (`lib/projects/projects-client.ts`), which mints a URL that
  * supports a `kortix://` redirect (`WebBrowser.openAuthSessionAsync` auto-
  * dismisses on it) — and falls back to the agent's own `connect_url` (a
  * `/connect/<token>` public web page with no redirect support, so it opens
  * plain, via `openBrowserAsync`) only when that project-scoped connect can't
- * start (the connector isn't declared as a Pipedream app for this project, or
- * the request itself fails).
+ * start (the connector has no hosted sign-in for this project, or the request
+ * itself fails).
+ *
+ * A connect card the agent wrote (`ConnectApps`) has no link: its fallback is
+ * the connector's own web page, where a key is entered.
  *
  * One instance lives in `SessionPage`, shared by every `ConnectorConnectRow`
  * in the transcript via `ConnectorHandoffContext` — exactly like
@@ -32,25 +35,23 @@ import { useQueryClient } from '@tanstack/react-query';
 import { finalizeConnectorSetupLink } from '@kortix/sdk';
 
 import { API_URL } from '@/api/config';
+import { KORTIX_WEB_URL } from '@/lib/kortix-web';
 
 import { Sheet, type SheetRef } from '@/components/kortix/sheet';
 import { useToast } from '@/components/kortix/toast-provider';
 import { parseSetupLinkHref } from '@/lib/markdown/setup-links';
 import { projectKeys } from '@/lib/projects/hooks';
-import { listConnectors, pipedreamConnect, pipedreamFinalize } from '@/lib/projects/projects-client';
+import { connectorConnect, connectorFinalize } from '@/lib/projects/projects-client';
+import { projectConnectorWebUrl } from '@/lib/projects/web-project-links';
 import { openBrowserUntilClosed } from '@/lib/utils/open-browser';
-import {
-  connectorHandoffCopy,
-  connectorHandoffToast,
-  isConnectorConnected,
-} from '@/lib/session/connector-handoff';
+import { connectorHandoffCopy, connectorHandoffToast } from '@/lib/session/connector-handoff';
 import { HandoffSheetBody } from './connector-handshake';
 import { useHandoffDismiss } from './handoff-sheet';
 import type { ConnectorHandoffRequest } from './tool/shared/connector-handoff-context';
 
 // App deep links so the connect browser auto-dismisses back to the app
 // (`openAuthSessionAsync` returns when it sees this scheme) instead of
-// stranding the user on Pipedream's web success page. `kortix://connectors`
+// stranding the user on the provider's web success page. `kortix://connectors`
 // is a browser-return root (`isBrowserReturnPath`, `lib/session/connect-model.ts`).
 const CONNECT_RETURN_URL = 'kortix://connectors';
 const CONNECT_SUCCESS_URI = 'kortix://connectors/success';
@@ -70,19 +71,25 @@ export const ConnectorAuthSheet = React.forwardRef<SheetRef, ConnectorAuthSheetP
 
     const { requestContinue, handleDismiss } = useHandoffDismiss(async () => {
       if (!request) return;
-      const { projectId, slug, label, fallbackConnectUrl, onSettled } = request;
+      const { projectId, slug, label, onSettled, owner, sessionId } = request;
+      const fallbackConnectUrl =
+        request.fallbackConnectUrl ?? projectConnectorWebUrl(KORTIX_WEB_URL, projectId, slug, { add: true });
+      let connectionId: string | undefined;
       let connected = false;
       // The project's own connect returned through the `kortix://` redirect.
       let authorized = false;
 
       try {
-        const started = await pipedreamConnect(projectId, slug, {
+        const started = await connectorConnect(projectId, slug, {
           successRedirectUri: CONNECT_SUCCESS_URI,
           errorRedirectUri: CONNECT_ERROR_URI,
+          ...(owner ? { owner } : {}),
+          ...(sessionId ? { sessionId } : {}),
         });
+        connectionId = started.connectionId;
         if (started.connectUrl) {
-          // `openAuthSessionAsync` auto-dismisses once Pipedream redirects to
-          // our scheme.
+          // `openAuthSessionAsync` auto-dismisses once the provider redirects
+          // to our scheme.
           const result = await WebBrowser.openAuthSessionAsync(
             started.connectUrl,
             CONNECT_RETURN_URL,
@@ -92,25 +99,23 @@ export const ConnectorAuthSheet = React.forwardRef<SheetRef, ConnectorAuthSheetP
           await openBrowserUntilClosed(fallbackConnectUrl);
         }
       } catch {
-        // The project-scoped connect couldn't even start (connector isn't a
-        // declared Pipedream app for this project, network failure, …) — the
+        // The project-scoped connect couldn't even start (the connector has no
+        // hosted sign-in for this project, network failure, …) — the
         // agent's own link is the fallback, opened plain since it carries no
         // redirect the browser can detect.
         try {
           await openBrowserUntilClosed(fallbackConnectUrl);
         } catch {
-          // The browser trip itself failed to open; the status re-check below
+          // The browser trip itself failed to open; the link's finalize below
           // still runs, in case the connector was completed another way.
         }
       }
 
       // The agent's link is a setup link, and its finalize goes FIRST: it is
       // the one call that both persists the account and tells the session that
-      // asked, so the agent continues on its own. It tells the session only
-      // when it is the call that persists; after the project finalize below it
-      // would find the credential saved and stay silent. Public and
-      // idempotent. It also answers when the browser closed without the
-      // `kortix://` redirect (Expo Go, a tab closed by hand).
+      // asked, so the agent continues on its own. Public and idempotent. It
+      // also answers when the browser closed without the `kortix://` redirect
+      // (Expo Go, a tab closed by hand).
       const setupLink = parseSetupLinkHref(fallbackConnectUrl);
       if (setupLink?.kind === 'connector') {
         const finalized = await finalizeConnectorSetupLink(setupLink.token, { backendUrl: API_URL }).catch(
@@ -118,20 +123,17 @@ export const ConnectorAuthSheet = React.forwardRef<SheetRef, ConnectorAuthSheetP
         );
         connected = finalized?.connected ?? false;
       }
-      if (!connected && authorized) {
-        const finalized = await pipedreamFinalize(projectId, slug).catch(() => null);
+      // A card with no link asks about the exact account this attempt started, so
+      // a browser closed by hand still counts and an older sign-in never does.
+      if (!connected && (authorized || (!setupLink && connectionId))) {
+        const finalized = await connectorFinalize(projectId, slug, {
+          ...(owner ? { owner } : {}),
+          ...(setupLink ? {} : { connectionId }),
+        }).catch(() => null);
         connected = finalized?.connected ?? false;
       }
 
-      if (!connected) {
-        try {
-          const rows = await listConnectors(projectId);
-          connected = isConnectorConnected(rows.connectors.find((row) => row.slug === slug));
-        } catch {
-          // Leave `connected` false — the row keeps offering Connect.
-        }
-      }
-
+      // Never the connector list: it also holds the accounts of older sign-ins.
       queryClient.invalidateQueries({ queryKey: projectKeys.connectors(projectId) });
       onSettled?.(connected);
       toast[connected ? 'success' : 'error'](connectorHandoffToast(label, connected));

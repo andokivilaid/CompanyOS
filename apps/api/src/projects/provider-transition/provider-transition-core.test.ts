@@ -132,11 +132,14 @@ describe('failure classification', () => {
 });
 
 describe('switch classification', () => {
-  test('clear, no-op, safe-default are immediate; a different provider prepares', () => {
-    expect(classifyProviderSwitch({ target: null, effectiveActive: 'daytona', platformDefault: 'daytona' })).toBe('immediate_clear');
-    expect(classifyProviderSwitch({ target: 'daytona', effectiveActive: 'daytona', platformDefault: 'daytona' })).toBe('noop');
-    expect(classifyProviderSwitch({ target: 'daytona', effectiveActive: 'platinum', platformDefault: 'daytona' })).toBe('immediate_set');
-    expect(classifyProviderSwitch({ target: 'platinum', effectiveActive: 'daytona', platformDefault: 'daytona' })).toBe('prepare');
+  // Platinum is the only enabled provider and the platform default, so every
+  // valid target is the default: a switch is immediate.
+  test('clear, no-op, and a move off a removed provider are immediate', () => {
+    expect(classifyProviderSwitch({ target: null, effectiveActive: 'platinum', platformDefault: 'platinum' })).toBe('immediate_clear');
+    expect(classifyProviderSwitch({ target: 'platinum', effectiveActive: 'platinum', platformDefault: 'platinum' })).toBe('noop');
+    // A routing row written before Daytona was removed: the switch to the
+    // default is set at once, with no preparation.
+    expect(classifyProviderSwitch({ target: 'platinum', effectiveActive: 'daytona', platformDefault: 'platinum' })).toBe('immediate_set');
   });
 
   test('normalizeTargetProvider treats empty as clear', () => {
@@ -147,6 +150,8 @@ describe('switch classification', () => {
   });
 });
 
+// A historical preparation row: the only transitions that exist were written
+// while a second provider existed (Daytona → Platinum; Daytona since removed).
 describe('preparation labels', () => {
   test('cover each product state', () => {
     expect(preparationLabel('building', 'platinum', 'daytona')).toBe('Preparing Platinum');

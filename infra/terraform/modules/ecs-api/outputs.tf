@@ -37,3 +37,8 @@ output "task_role_arn" {
   description = "The API task role: the only principal a capture device role trusts (modules/capture-store)."
   value       = aws_iam_role.task.arn
 }
+
+output "listener_ssl_policy" {
+  description = "Selected HTTPS listener policy, not evidence of live negotiation."
+  value       = aws_lb_listener.https.ssl_policy
+}

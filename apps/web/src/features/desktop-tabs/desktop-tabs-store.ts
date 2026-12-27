@@ -1,12 +1,16 @@
 'use client';
 
-import { createSafeJSONStorage } from '@kortix/ui/internal/lib/storage/managed-storage';
+import {
+  safeGetItem,
+  safeRemoveItem,
+  safeSetItem,
+} from '@kortix/ui/internal/lib/storage/managed-storage';
 import {
   registerPersistedStore,
   resetPersistedStore,
 } from '@kortix/ui/internal/stores/persisted-store-registry';
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
 import { HOME_GROUP, isDocumentGroup, isSessionGroup, tabRoute } from './tab-route';
 
 /**
@@ -35,6 +39,10 @@ export interface DesktopTab {
    * a preview (`settle`).
    */
   preview?: boolean;
+  /** Live only: the tab that opened this link or a fresh blank tab. */
+  openerId?: string;
+  /** A fresh blank tab keeps its opener only until you switch away or open a page in it. */
+  forgetOpenerOnBlur?: boolean;
   /** Closed tabs only: where it stood, so reopening puts it back there. */
   index?: number;
 }
@@ -126,18 +134,21 @@ export function syncPath(
   const active = state.tabs.find((t) => t.id === state.activeId);
   if (active?.path === path) return state;
   const activeGroup = active ? groupOf(active.path) : null;
+  // A quick New Tab that opens a page becomes an ordinary tab, without an opener.
   const moveActive = (preview?: boolean): ProjectTabs => ({
     ...state,
-    tabs: state.tabs.map((t) =>
-      t.id === active?.id ? { id: t.id, path, pinned: t.pinned, preview } : t,
-    ),
+    tabs: state.tabs.map((t) => {
+      if (t.id !== active?.id) return t;
+      const openerId = t.forgetOpenerOnBlur ? undefined : t.openerId;
+      return { ...t, path, preview, openerId, forgetOpenerOnBlur: undefined };
+    }),
   });
   const owner = state.tabs.find((t) => t.id !== active?.id && groupOf(t.path) === group);
-  const focusOwner = (tabs: DesktopTab[], to: DesktopTab): ProjectTabs => ({
-    ...state,
-    activeId: to.id,
-    tabs: to.path === path ? tabs : tabs.map((t) => (t.id === to.id ? { ...t, path } : t)),
-  });
+  const focusOwner = (tabs: DesktopTab[], to: DesktopTab): ProjectTabs =>
+    activateTab({
+      ...state,
+      tabs: to.path === path ? tabs : tabs.map((t) => (t.id === to.id ? { ...t, path } : t)),
+    }, to.id);
   if (active && replaced) {
     if (!owner || activeGroup === group) return moveActive(active.preview);
     return focusOwner(
@@ -158,17 +169,23 @@ export function syncPath(
 }
 
 /**
- * What every change to the tabs goes through (the store's `update`):
- *  - a preview tab you switch away from becomes a normal tab, so only the
- *    active tab is ever a preview;
- *  - `recent` records the order tabs were last in front, for `closeTab`.
+ * Leaving a preview keeps it; leaving a quick New Tab forgets its opener.
+ * `recent` is only for prefetching and returning to the last settings tab.
  */
 export function settle(prev: ProjectTabs, next: ProjectTabs): ProjectTabs {
   if (next === prev) return next;
-  const tabs = next.tabs.some((t) => t.preview && t.id !== next.activeId)
-    ? next.tabs.map((t) =>
-        t.preview && t.id !== next.activeId ? { id: t.id, path: t.path, pinned: t.pinned } : t,
-      )
+  const shouldSettle = (t: DesktopTab) =>
+    t.id !== next.activeId && (t.preview || t.forgetOpenerOnBlur);
+  const tabs = next.tabs.some(shouldSettle)
+    ? next.tabs.map((t) => {
+        if (!shouldSettle(t)) return t;
+        return {
+          ...t,
+          preview: undefined,
+          openerId: t.forgetOpenerOnBlur ? undefined : t.openerId,
+          forgetOpenerOnBlur: undefined,
+        };
+      })
     : next.tabs;
   const open = new Set(tabs.map((t) => t.id));
   const before = next.recent ?? prev.recent ?? [];
@@ -178,6 +195,23 @@ export function settle(prev: ProjectTabs, next: ProjectTabs): ProjectTabs {
     recent.length === before.length && recent.every((id, i) => id === before[i]);
   if (tabs === next.tabs && sameRecent && next.recent) return next;
   return { ...next, tabs, recent: sameRecent ? before : recent };
+}
+
+function forgetOpeners(tabs: DesktopTab[]): DesktopTab[] {
+  return tabs.map((tab) => tab.openerId ? { ...tab, openerId: undefined, forgetOpenerOnBlur: undefined } : tab);
+}
+
+/** A deliberate switch to an unrelated tab ends the current set of related tabs. */
+export function activateTab(state: ProjectTabs, id: string): ProjectTabs {
+  if (state.activeId === id) return state;
+  const from = state.tabs.find((tab) => tab.id === state.activeId);
+  const to = state.tabs.find((tab) => tab.id === id);
+  if (!to) return state;
+  // Two tabs without an opener are not related: only a shared link counts.
+  const related =
+    from?.openerId === id ||
+    (!!to.openerId && (to.openerId === from?.id || to.openerId === from?.openerId));
+  return { ...state, activeId: id, tabs: related ? state.tabs : forgetOpeners(state.tabs) };
 }
 
 /**
@@ -191,15 +225,23 @@ export function openBlankTab(
   afterId?: string | null,
 ): ProjectTabs {
   const blank = state.tabs.find((t) => groupOf(t.path) === HOME_GROUP);
-  if (blank) return blank.id === state.activeId ? state : { ...state, activeId: blank.id };
-  return openTab(state, path, afterId);
+  if (blank) return activateTab(state, blank.id);
+  const opened = openTab(state, path, afterId);
+  const openerId = state.activeId;
+  if (afterId !== undefined || !openerId) return opened;
+  return {
+    ...opened,
+    tabs: opened.tabs.map((t) =>
+      t.id === opened.activeId ? { ...t, openerId, forgetOpenerOnBlur: true } : t,
+    ),
+  };
 }
 
 /** The preview tab becomes a normal tab. Same state back when `id` is not a preview. */
 export function keepTab(state: ProjectTabs, id: string | null): ProjectTabs {
   const tab = id ? state.tabs.find((t) => t.id === id) : undefined;
   if (!tab?.preview) return state;
-  return { ...state, tabs: state.tabs.map((t) => (t.id === id ? { id: t.id, path: t.path, pinned: t.pinned } : t)) };
+  return { ...state, tabs: state.tabs.map((t) => (t.id === id ? { ...t, preview: undefined } : t)) };
 }
 
 /**
@@ -213,14 +255,20 @@ export function openTab(
   background = false,
   preview = false,
 ): ProjectTabs {
-  const tab: DesktopTab = preview ? { id: newTabId(), path, preview } : { id: newTabId(), path };
   const anchor = afterId ?? state.activeId;
+  const tab: DesktopTab = {
+    id: newTabId(), path,
+    ...(preview ? { preview } : {}),
+    ...(background && anchor ? { openerId: anchor } : {}),
+  };
   const idx = state.tabs.findIndex((t) => t.id === anchor);
   // A new tab never lands inside the pinned group.
   const firstUnpinned = state.tabs.findIndex((t) => !t.pinned);
   const minIdx = firstUnpinned === -1 ? state.tabs.length : firstUnpinned;
   const at = idx === -1 ? state.tabs.length : Math.max(idx + 1, minIdx);
-  const tabs = [...state.tabs.slice(0, at), tab, ...state.tabs.slice(at)];
+  // A tab opened in front ends the current set of related tabs.
+  const others = background ? state.tabs : forgetOpeners(state.tabs);
+  const tabs = [...others.slice(0, at), tab, ...others.slice(at)];
   const opened = withCap(tabs, tab.id, state.closed);
   return background && state.activeId && opened.tabs.some((t) => t.id === state.activeId)
     ? { ...opened, activeId: state.activeId }
@@ -228,11 +276,9 @@ export function openTab(
 }
 
 /**
- * Close one tab. Closing the active tab goes back to the tab that was in front
- * before it (`recent`): close Settings and you are in the session you opened
- * it from. With no history, the right neighbour, or the left one when it was
- * last. Returns the next state and the path the window must show, or null when
- * the active tab did not change.
+ * Close one tab. Like Chromium, prefer related tabs (children, siblings, then
+ * opener); otherwise select the right neighbour, or the left at the end.
+ * Closing an inactive tab never changes the selection.
  */
 export function closeTab(
   state: ProjectTabs,
@@ -242,18 +288,23 @@ export function closeTab(
   if (idx === -1) return { state, navigateTo: null };
   const { preview: _preview, ...closing } = state.tabs[idx];
   const closedTab = { ...closing, index: idx };
-  const tabs = state.tabs.filter((t) => t.id !== id);
+  const remaining = state.tabs.filter((tab) => tab.id !== id);
   const closed = [...state.closed.filter((t) => t.path !== closedTab.path), closedTab].slice(
     -MAX_CLOSED,
+  );
+  const { openerId } = closing;
+  const tabs = remaining.map((tab) =>
+    tab.openerId === id ? { ...tab, openerId: openerId === tab.id ? undefined : openerId } : tab,
   );
   if (state.activeId !== id) {
     return { state: { ...state, tabs, closed }, navigateTo: null };
   }
-  const previous = [...(state.recent ?? [])]
-    .reverse()
-    .map((recentId) => tabs.find((t) => t.id === recentId))
-    .find((t) => t !== undefined);
-  const next = previous ?? tabs[idx] ?? tabs[idx - 1] ?? null;
+  const nearest = (parent: string) =>
+    remaining.find((tab, i) => i >= idx && tab.openerId === parent) ??
+    remaining.findLast((tab, i) => i < idx && tab.openerId === parent);
+  const opener = remaining.find((tab) => tab.id === openerId);
+  const related = nearest(id) ?? (opener && (nearest(opener.id) ?? opener));
+  const next = related ?? tabs[idx] ?? tabs[idx - 1];
   return {
     state: { ...state, tabs, closed, activeId: next?.id ?? null },
     navigateTo: next?.path ?? null,
@@ -262,8 +313,9 @@ export function closeTab(
 
 /** Keep only `id` (and every pinned tab). */
 export function closeOthers(state: ProjectTabs, id: string): ProjectTabs {
-  const keep = state.tabs.filter((t) => t.id === id || t.pinned);
-  const gone = state.tabs
+  const { tabs } = activateTab(state, id);
+  const keep = tabs.filter((t) => t.id === id || t.pinned);
+  const gone = tabs
     .map((t, index) => ({ ...t, index }))
     .filter((t) => !keep.some((k) => k.id === t.id));
   return {
@@ -282,9 +334,15 @@ export function closeToRight(state: ProjectTabs, id: string): ProjectTabs {
     .slice(idx + 1)
     .filter((t) => !t.pinned);
   if (gone.length === 0) return state;
-  const tabs = state.tabs.filter((t) => !gone.some((g) => g.id === t.id));
-  const activeId = tabs.some((t) => t.id === state.activeId) ? state.activeId : id;
-  return { tabs, activeId, closed: [...state.closed, ...gone].slice(-MAX_CLOSED) };
+  const kept = (t: DesktopTab) => !gone.some((g) => g.id === t.id);
+  const next = state.tabs.some((t) => t.id === state.activeId && kept(t))
+    ? state
+    : activateTab(state, id);
+  return {
+    tabs: next.tabs.filter(kept),
+    activeId: next.activeId,
+    closed: [...state.closed, ...gone].slice(-MAX_CLOSED),
+  };
 }
 
 export function reopenClosed(state: ProjectTabs): ProjectTabs {
@@ -294,14 +352,17 @@ export function reopenClosed(state: ProjectTabs): ProjectTabs {
   // Back where it stood (clamped to the current list), pinned state included.
   const { index = state.tabs.length, preview: _preview, ...tab } = last;
   const at = Math.min(index, state.tabs.length);
-  const tabs = pinnedFirst([...state.tabs.slice(0, at), tab, ...state.tabs.slice(at)]);
+  // A tab reopened in front ends the current set of related tabs, its own included.
+  const tabs = forgetOpeners(
+    pinnedFirst([...state.tabs.slice(0, at), tab, ...state.tabs.slice(at)]),
+  );
   return withCap(tabs, tab.id, closed);
 }
 
 export function setPinned(state: ProjectTabs, id: string, pinned: boolean): ProjectTabs {
   // A pinned tab is kept for good: it is never a preview.
   const tabs = state.tabs.map((t) =>
-    t.id === id ? { id: t.id, path: t.path, ...(pinned ? { pinned: true } : {}) } : t,
+    t.id === id ? { ...t, pinned: pinned || undefined, preview: undefined } : t,
   );
   // Pinning moves the tab to the end of the pinned group; unpinning moves it to
   // the start of the unpinned group. Both are what the strip shows anyway.
@@ -396,6 +457,72 @@ function pruneProjects<V>(map: Record<string, V>): Record<string, V> {
   return Object.fromEntries(keys.slice(-MAX_TRACKED_PROJECTS).map((k) => [k, map[k]]));
 }
 
+type PersistedTabs = { byProject: Record<string, ProjectTabs> };
+
+const PERSIST_DEBOUNCE_MS = 250;
+
+/**
+ * Debounced localStorage adapter so rapid tab switches and drag-reorder ticks
+ * do not synchronously JSON.stringify up to 24 projects on every frame. Flushes
+ * any pending snapshot on `pagehide` / `beforeunload`.
+ */
+function createDebouncedTabsStorage(delayMs = PERSIST_DEBOUNCE_MS): PersistStorage<PersistedTabs> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pending: { name: string; value: StorageValue<PersistedTabs> } | null = null;
+  let listenersAttached = false;
+
+  const flush = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (!pending) return;
+    const { name, value } = pending;
+    pending = null;
+    try {
+      safeSetItem(name, JSON.stringify(value));
+    } catch {
+      /* best-effort */
+    }
+  };
+
+  const ensureFlushListeners = () => {
+    if (listenersAttached || typeof window === 'undefined') return;
+    listenersAttached = true;
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
+  };
+
+  return {
+    getItem: (name) => {
+      if (pending && pending.name === name) return pending.value;
+      const raw = safeGetItem(name);
+      if (!raw) return null;
+      try {
+        return JSON.parse(raw) as StorageValue<PersistedTabs>;
+      } catch {
+        return null;
+      }
+    },
+    setItem: (name, value) => {
+      ensureFlushListeners();
+      pending = { name, value };
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(flush, delayMs);
+    },
+    removeItem: (name) => {
+      if (pending && pending.name === name) {
+        pending = null;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      }
+      safeRemoveItem(name);
+    },
+  };
+}
+
 export const useDesktopTabsStore = create<Store>()(
   persist(
     (set, get) => ({
@@ -412,7 +539,7 @@ export const useDesktopTabsStore = create<Store>()(
     {
       name: STORAGE_KEY,
       version: 1,
-      storage: createSafeJSONStorage(),
+      storage: createDebouncedTabsStorage(),
       partialize: (state) => ({ byProject: pruneProjects(state.byProject) }),
       // Never trust what comes back from storage: keep only well-formed tabs.
       merge: (persisted, current) => ({ ...current, ...sanitizePersisted(persisted) }),

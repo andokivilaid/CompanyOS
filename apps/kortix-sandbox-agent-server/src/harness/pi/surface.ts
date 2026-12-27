@@ -214,7 +214,7 @@ export function createPiSurface(runtime: () => PiRuntime | null): PiSurface {
             const body = await readJsonBody(input.body)
             prompt = sub === 'command' ? rt.commandPrompt(body) : parsePromptBody(body)
           } catch (err) {
-            if (err instanceof CommandNotEnabled) return json(403, { error: 'command_not_enabled', command: err.command, agent: err.agent })
+            if (err instanceof CommandNotEnabled) return json(403, { error: 'command_not_enabled', code: 'command_not_enabled', command: err.command, agent: err.agent })
             return json(400, { error: err instanceof Error ? err.message : String(err) })
           }
           let admitted: ReturnType<PiRuntime['admit']>

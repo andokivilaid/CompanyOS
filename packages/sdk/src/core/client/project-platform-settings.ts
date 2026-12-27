@@ -13,6 +13,9 @@ export function bindProjectPlatformSettings(projectId: string) {
     /** Set the agent used when a new project session does not name one explicitly. */
     setDefaultAgent: (agentName: string) => P.updateWorkspaceDefaultAgent(projectId, agentName),
 
+    /** The environments kortix.yaml declares (`environments`): image, network, repos and setup of each. */
+    environments: () => P.listWorkspaceEnvironments(projectId),
+
     /** Sandbox templates + snapshot builds — Dockerfile/image/warm-pool config, beyond `sandboxHealth`/`sandboxTemplates`. */
     sandbox: {
       list: () => P.listWorkspaceSandboxes(projectId),
@@ -33,5 +36,11 @@ export function bindProjectPlatformSettings(projectId: string) {
     /** Bind specific secrets + connectors to an agent (the inheritance pyramid's declaration step). */
     setAgentScope: (...a: DropFirst<Parameters<typeof P.setAgentScope>>) =>
       P.setAgentScope(projectId, ...a),
+
+    /** Which of your own files new sessions of an agent see (flag `path_access`). */
+    agentFileScope: {
+      get: (agentName: string) => P.getAgentFileScope(projectId, agentName),
+      set: (...a: DropFirst<Parameters<typeof P.setAgentFileScope>>) => P.setAgentFileScope(projectId, ...a),
+    },
   };
 }

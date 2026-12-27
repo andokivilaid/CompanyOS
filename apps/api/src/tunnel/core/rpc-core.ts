@@ -15,6 +15,7 @@
  * Human approval of risky calls is the generic connector policy
  * (`require_approval`).
  */
+import { COMPUTER_LINK_RPC_METHOD } from '@kortix/api-contract/computer-link';
 import { tunnelConnections } from '@kortix/db';
 import {
   validateFilesystemParams,
@@ -54,9 +55,25 @@ type TunnelRpcOutcome =
       message: string;
     };
 
-/** Map a tunnel method to its capability (explicit table first, then prefix). */
+/**
+ * Methods the API itself sends, never a caller: `computer.link` makes the
+ * computer dial a URL with its machine credential, so only the computer-link
+ * service (which builds that URL from this API's own origin) may send it.
+ * Its capability is `filesystem`: a link reads and writes the computer's
+ * files. Listed here so the relay's capability and permission checks pass for
+ * a full-scope pairing whatever the installed agent-tunnel table says.
+ */
+const API_ONLY_METHODS: Readonly<Record<string, TunnelCapability>> = {
+  [COMPUTER_LINK_RPC_METHOD]: 'filesystem',
+};
+
+/** Map a tunnel method to its capability (API-only methods, the explicit table, then prefix). */
+export function rpcCapabilityForMethod(method: string): TunnelCapability | null {
+  return API_ONLY_METHODS[method] ?? capabilityForMethod(method);
+}
+
 function resolveCapability(method: string): TunnelCapability | null {
-  return capabilityForMethod(method);
+  return rpcCapabilityForMethod(method);
 }
 
 /**
@@ -76,8 +93,14 @@ export async function executeTunnelRpc(input: {
   actorUserId?: string | null;
   method: string;
   params: Record<string, unknown>;
+  /** The API's own service sends an API-only method (`API_ONLY_METHODS`). No route sets it. */
+  apiInitiated?: boolean;
 }): Promise<TunnelRpcOutcome> {
   const { tunnelId, accountId, method, params } = input;
+
+  if (Object.hasOwn(API_ONLY_METHODS, method) && input.apiInitiated !== true) {
+    return { ok: false, kind: 'bad_request', message: `Unknown method: ${method}` };
+  }
 
   const rpcRateCheck = tunnelRateLimiter.check('rpc', tunnelId);
   if (!rpcRateCheck.allowed) {
@@ -139,7 +162,8 @@ export async function executeTunnelRpc(input: {
   }
 
   const operation = operationForMethod(method);
-  const permCheck = await checkPermission(tunnelId, capability, operation, params);
+  // The computer link names no path; the computer checks each path it serves.
+  const permCheck = await checkPermission(tunnelId, capability, operation, params, { pathless: method === COMPUTER_LINK_RPC_METHOD });
   if (!permCheck.allowed) {
     // The capability IS approved; this call is outside its scope (a path, a
     // command). Re-pairing would not change that, so say what is wrong.

@@ -36,6 +36,17 @@ describe('asksAfterDecision', () => {
     expect(asksAfterDecision(list, 'a:1')).toEqual({ asks: [list.asks[1]!], total: 1 });
     expect(asksAfterDecision(undefined, 'a:1')).toBeUndefined();
   });
+
+  test('keeps a quorum question a single pick only votes on: it stays open until the quorum is met', () => {
+    const vote: SessionAsk = {
+      ...ask('question:q', 's', 's'),
+      kind: 'question',
+      question: { questions: [{ question: 'Ship Friday?', header: 'Ship', options: [{ label: 'Yes' }, { label: 'No' }], quorum: 2 }] },
+    };
+    const list = { asks: [vote], total: 1 };
+    expect(asksAfterDecision(list, 'question:q', { answers: [['Yes']] })).toEqual(list);
+    expect(asksAfterDecision(list, 'question:q', { dismiss: true })).toEqual({ asks: [], total: 0 });
+  });
 });
 
 describe('qk.project.asks', () => {

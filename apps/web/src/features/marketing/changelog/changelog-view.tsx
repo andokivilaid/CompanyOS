@@ -51,12 +51,12 @@ const RELEASE_PROSE = [
   // `#1234` pull request links (render.ts): always the ring blue, no underline;
   // the underline comes back on hover.
   '[&_a[data-pr]]:text-ring [&_a[data-pr]]:no-underline [&_a[data-pr]:hover]:underline',
-  '[&_code]:bg-muted [&_code]:text-foreground [&_code]:rounded-sm [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-[0.85em]',
-  '[&_pre]:bg-muted [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:p-4',
+  '[&_code]:bg-muted [&_code]:text-foreground [&_code]:rounded-md [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:text-[0.85em]',
+  '[&_pre]:bg-muted [&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:p-4',
   '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
   '[&_strong]:text-foreground [&_strong]:font-medium',
-  '[&_img]:border-border/60 [&_img]:my-5 [&_img]:rounded-md [&_img]:border',
-  '[&_hr]:border-border/60 [&_hr]:my-8',
+  '[&_img]:border-border [&_img]:my-5 [&_img]:rounded-lg [&_img]:border',
+  '[&_hr]:border-border [&_hr]:my-8',
   '[&_blockquote]:border-border [&_blockquote]:border-l-2 [&_blockquote]:pl-4 [&_blockquote]:italic',
 ].join(' ');
 
@@ -94,7 +94,7 @@ async function ChangelogPagination({ page, pageCount }: { page: number; pageCoun
                 href={changelogPageHref(n)}
                 aria-current={n === page ? 'page' : undefined}
                 className={cn(
-                  'text-muted-foreground hover:text-foreground hover:bg-hover duration-fast flex size-9 items-center justify-center rounded-md text-sm tabular-nums transition-colors',
+                  'text-muted-foreground hover:text-foreground hover:bg-hover duration-fast flex size-9 items-center justify-center rounded-lg text-sm tabular-nums transition-colors',
                   n === page && 'bg-active text-foreground',
                 )}
               >

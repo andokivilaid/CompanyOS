@@ -6,8 +6,10 @@
  *   1. the key must be a Kortix key of a known device in an account with Capture on
  *   2. read the manifest; reject a newer schema or another device's manifest
  *   3. read every object it lists; its size and SHA-256 must match (else retry)
- *   4. parse frames / actions / transcript lines, skipping layers the policy turned off
- *   5. insert the chunk row and its lines in one transaction; a second ingest of
+ *   4. each object's bytes must be the type its role names (the upload type
+ *      policy): the device uploads straight to storage, so this is the check
+ *   5. parse frames / actions / transcript lines, skipping layers the policy turned off
+ *   6. insert the chunk row and its lines in one transaction; a second ingest of
  *      the same key finds the chunk row and does nothing
  */
 import { createHash } from 'node:crypto';
@@ -37,12 +39,21 @@ import {
 import { captureEnabled, readWorkspace } from './workspace';
 import { captureStoreForAccount } from './account-store';
 import type { ObjectStore } from '../object-store/s3';
+import { checkUploadType, UPLOAD_SNIFF_BYTES, type UploadSurface } from '../shared/upload-type-policy';
 
 export type IngestOutcome =
   | { status: 'indexed'; chunkId: string; kind: Manifest['kind']; items: number }
   | { status: 'duplicate' | 'ignored' | 'skipped'; reason: string };
 
 const INSERT_BATCH = 500;
+
+/** The upload surface of each object role a manifest lists. */
+const ROLE_SURFACES: Record<string, UploadSurface> = {
+  video: 'capture_video',
+  audio: 'capture_audio',
+  frames: 'capture_lines',
+  actions: 'capture_lines',
+};
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -114,16 +125,21 @@ export async function ingestManifest(key: string): Promise<IngestOutcome> {
   const layer = { chunk: 'screen', actions: 'actions', audio: 'audio' } as const;
   if (!policy.layers[layer[manifest.kind]]) return { status: 'skipped', reason: `${layer[manifest.kind]} layer is off by policy` };
 
+  // An encrypted object is ciphertext: Kortix cannot read it and never parses it.
+  const encrypted = isEncrypted(manifest);
   const objects: Record<string, Uint8Array> = {};
   for (const [role, info] of Object.entries(manifest.objects)) {
     const full = objectKey(prefix, device.deviceId, info.key);
     if (!full) return { status: 'ignored', reason: `object "${role}" is outside the device folder` };
     // The video and audio are verified, never parsed: read them to check the hash.
     objects[role] = await readObject(store, full, info);
+    const surface = ROLE_SURFACES[role];
+    if (encrypted || !surface) continue;
+    const typed = checkUploadType({ surface, filename: full, head: objects[role].subarray(0, UPLOAD_SNIFF_BYTES) });
+    if (!typed.ok) return { status: 'ignored', reason: `object "${role}" is refused by type: ${typed.reason}` };
   }
 
   const owner = { accountId: device.accountId, deviceId: device.deviceId, userId: device.userId };
-  const encrypted = isEncrypted(manifest);
   const frames =
     manifest.kind === 'chunk' && !encrypted && objects.frames
       ? zstdLines(objects.frames).map(parseFrameLine).filter((row) => row !== null)

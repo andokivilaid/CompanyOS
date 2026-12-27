@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
-import { emailDomain, isPersonalEmail, isWorkEmail } from './personal-email';
+import {
+  companyEmailError,
+  emailDomain,
+  isPersonalEmail,
+  isValidEmailAddress,
+  isWorkEmail,
+} from './personal-email';
 
 describe('emailDomain', () => {
   test('extracts the lowercased domain', () => {
@@ -64,6 +70,13 @@ describe('isPersonalEmail', () => {
     expect(isPersonalEmail('x@acme-inc.com')).toBe(false);
   });
 
+  test('flags regional providers and alias domains', () => {
+    expect(isPersonalEmail('x@yahoo.es')).toBe(true);
+    expect(isPersonalEmail('x@qq.com')).toBe(true);
+    expect(isPersonalEmail('x@mozmail.com')).toBe(true);
+    expect(isPersonalEmail('x@privaterelay.appleid.com')).toBe(true);
+  });
+
   test('returns false for unparseable input', () => {
     expect(isPersonalEmail('')).toBe(false);
     expect(isPersonalEmail(null)).toBe(false);
@@ -102,5 +115,21 @@ describe('isWorkEmail', () => {
     for (const email of ['a@gmail.com', 'b@corp.com', 'c@kortixssotest.com', 'd@outlook.com']) {
       expect(isWorkEmail(email)).toBe(!isPersonalEmail(email));
     }
+  });
+});
+
+describe('companyEmailError', () => {
+  test('distinguishes malformed, personal and company addresses', () => {
+    expect(companyEmailError('test@acme-example.com')).toBeNull();
+    expect(companyEmailError('  Test@MAIL.acme-example.com ')).toBeNull();
+    expect(companyEmailError('test@yahoo.es')).toBe('personal');
+    expect(companyEmailError('test@mailinator.com')).toBe('personal');
+    expect(companyEmailError('test@acme-example')).toBe('invalid');
+    expect(companyEmailError('test@acme..com')).toBe('invalid');
+  });
+
+  test('validates syntax without relying on the provider list', () => {
+    expect(isValidEmailAddress('test+calls@acme-example.co.uk')).toBe(true);
+    expect(isValidEmailAddress('test@acme..com')).toBe(false);
   });
 });

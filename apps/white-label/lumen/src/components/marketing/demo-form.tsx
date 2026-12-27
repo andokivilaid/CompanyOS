@@ -77,7 +77,7 @@ export function DemoForm() {
           Team size
         </Label>
         <Select value={size} onValueChange={(v) => setSize(v as Size)}>
-          <SelectTrigger id="size" className="h-11 w-full rounded-[4px]">
+          <SelectTrigger id="size" className="h-11 w-full rounded-sm">
             <SelectValue placeholder="Select" />
           </SelectTrigger>
           <SelectContent>
@@ -93,7 +93,7 @@ export function DemoForm() {
         <Label htmlFor="message" className="text-[14px] font-medium">
           What would you like to see? <span className="font-normal text-muted-foreground">(optional)</span>
         </Label>
-        <Textarea id="message" name="message" rows={3} className="rounded-[4px]" />
+        <Textarea id="message" name="message" rows={3} className="rounded-sm" />
       </div>
       {error && (
         <p role="alert" className="text-[14px] text-risk sm:col-span-2">
@@ -117,7 +117,7 @@ function Field({ id, label, type = 'text', autoComplete, required = true }: { id
         {label}
         {!required && <span className="font-normal text-muted-foreground"> (optional)</span>}
       </Label>
-      <Input id={id} name={id} type={type} autoComplete={autoComplete} required={required} className="h-11 rounded-[4px]" />
+      <Input id={id} name={id} type={type} autoComplete={autoComplete} required={required} className="h-11 rounded-sm" />
     </div>
   );
 }

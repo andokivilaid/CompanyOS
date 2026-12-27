@@ -47,12 +47,21 @@ describe('previewDecision', () => {
     },
   );
 
-  test.each(['pdf', 'docx', 'image', 'xlsx', 'binary'])(
+  test.each(['pdf', 'docx', 'image', 'xlsx', 'pptx', 'zip', 'sqlite', 'binary'])(
     '%s previews up to 15 MB and refuses above, never truncates',
     (t) => {
       expect(previewDecision({ size: 2 * MB, previewType: type(t) })).toBe('preview');
       expect(previewDecision({ size: 15 * MB, previewType: type(t) })).toBe('preview');
       expect(previewDecision({ size: 15 * MB + 1, previewType: type(t) })).toBe('too-large');
+    },
+  );
+
+  test.each(['video', 'audio'])(
+    '%s previews up to 200 MB and refuses above, never truncates',
+    (t) => {
+      expect(previewDecision({ size: 50 * MB, previewType: type(t) })).toBe('preview');
+      expect(previewDecision({ size: 200 * MB, previewType: type(t) })).toBe('preview');
+      expect(previewDecision({ size: 200 * MB + 1, previewType: type(t) })).toBe('too-large');
     },
   );
 });

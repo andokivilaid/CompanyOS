@@ -3,14 +3,18 @@
 import { ApiError, type ProjectSpace } from '@kortix/sdk';
 import {
   useCreateProjectSpace,
+  useFeatureFlag,
   usePrivateChannelsAvailable,
   useProjectConfig,
   useProjectSpaceMembers,
   useProjectSpaces,
-  useUpdateProjectSpace,
+  useWorkspaceAgentDirectory,
 } from '@kortix/sdk/react';
-import { isMyKortixAgentName, spaceSlug } from '@kortix/shared';
-import { ChatCircleIcon, PlusIcon } from '@phosphor-icons/react';
+import { spaceSlug } from '@kortix/shared';
+import { ChatCircleIcon, LinkSimpleIcon } from '@phosphor-icons/react';
+import { useCopy } from '../../internal/hooks/use-copy';
+import { SolidCheckIcon } from '../../internal/icons/solid-check-icon';
+import { ProviderLogo } from '../../internal/lib/provider-branding';
 import { createContext, type ReactNode, useContext, useMemo } from 'react';
 
 import { useTranslations } from '../../i18n';
@@ -24,13 +28,12 @@ import { Button } from '../../primitives/button';
 import Hint from '../../primitives/hint';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '../../primitives/hover-card';
 import { Label } from '../../primitives/label';
-import { errorToast, successToast } from '../../primitives/toast';
+import { errorToast } from '../../primitives/toast';
 import { UserAvatar } from '../../primitives/user-avatar';
 import { UiLink as Link, useUiRouter, useUiViewer, useUiViewerId } from '../../providers/ui-provider';
 import { SpaceAvatar } from './space-avatar';
-import { isPersonalSpace, spaceDisplayName, viewerFirstName } from './space-identity';
+import { viewerFirstName } from './space-identity';
 import { agentLabel } from './space-timeline';
-import { usePersonalSpaceName } from './use-personal-space-name';
 
 /** Someone in a space: a person (by user id when known) or an agent (by name). */
 export type Principal =
@@ -58,35 +61,6 @@ export function parseProfileParam(value: string | null): Principal | null {
  */
 export const ProfileContext = createContext<((principal: Principal) => void) | null>(null);
 
-/** The space the view shows: an agent's card offers "Add to <space>". Null outside a space view. */
-export const CurrentSpaceContext = createContext<ProjectSpace | null>(null);
-
-/**
- * "Add to <current space>": agents are members of spaces. Null when the view
- * has no channel, the viewer may not edit its agents, or the agent is in it.
- */
-function useAddAgentToSpace(projectId: string, agentName: string): { label: string; run: () => void; pending: boolean } | null {
-  const t = useTranslations('spaces.profile');
-  const space = useContext(CurrentSpaceContext);
-  const update = useUpdateProjectSpace(projectId);
-  if (!space || space.kind !== 'channel' || space.can_edit !== true) return null;
-  const agents = space.agents ?? [];
-  if (agents.includes(agentName)) return null;
-  const name = space.name || space.slug || '';
-  return {
-    label: t('addTo', { space: name }),
-    pending: update.isPending,
-    run: () =>
-      update.mutate(
-        { spaceId: space.space_id, input: { agents: [...agents, agentName] } },
-        {
-          onSuccess: () => successToast(t('addedTo', { agent: agentLabel(agentName), space: name })),
-          onError: () => errorToast(t('addFailed')),
-        },
-      ),
-  };
-}
-
 /** The project's people with their name, face, email and account role. Every source is a read the UI already makes. */
 function usePeopleDirectory(projectId: string) {
   const spaces = useProjectSpaces(projectId);
@@ -104,6 +78,12 @@ function usePeopleDirectory(projectId: string) {
     }
     return byId;
   }, [members.data, accountMembers.data]);
+}
+
+/** The project's people by user id: their display name, for "who reacted" and "who answered". */
+export function useMemberNames(projectId: string): Map<string, string> {
+  const directory = usePeopleDirectory(projectId);
+  return useMemo(() => new Map([...directory].map(([id, row]) => [id, row.name])), [directory]);
 }
 
 /** A project member's user id by their display name: a mention stored before mentions carried ids. */
@@ -192,7 +172,7 @@ export function PrincipalHover({
   const t = useTranslations('spaces.profile');
   const canOpen = !!openProfile && !!profileParam(principal);
   return (
-    <HoverCard openDelay={400} closeDelay={120}>
+    <HoverCard>
       <HoverCardTrigger asChild>
         <button
           type="button"
@@ -207,7 +187,7 @@ export function PrincipalHover({
               : undefined
           }
           className={cn(
-            'focus-visible:ring-ring inline-flex max-w-full min-w-0 items-center rounded-sm text-left outline-none focus-visible:ring-2',
+            'focus-visible:ring-ring inline-flex max-w-full min-w-0 items-center rounded-md text-left outline-none focus-visible:ring-2',
             canOpen ? 'cursor-pointer' : 'cursor-default',
             className,
           )}
@@ -215,7 +195,8 @@ export function PrincipalHover({
           {children}
         </button>
       </HoverCardTrigger>
-      <HoverCardContent align="start" side="top" animated={false} className="w-72 p-0">
+      {/* `overflow-hidden`: the role banner is the card's first row, so the card's rounded top clips it. */}
+      <HoverCardContent align="start" side="top" animated={false} collisionPadding={8} className="w-72 overflow-hidden p-0">
         <PrincipalSummary projectId={projectId} principal={principal} onOpenProfile={canOpen ? () => openProfile!(principal) : undefined} />
       </HoverCardContent>
     </HoverCard>
@@ -252,13 +233,13 @@ export function PrincipalRow({
   onOpened?: () => void;
 }) {
   return (
-    <li className={actions ? 'hover:bg-hover flex items-center rounded-md pr-1' : undefined}>
+    <li className={actions ? 'hover:bg-hover flex items-center rounded-lg pr-1' : undefined}>
       <PrincipalHover
         projectId={projectId}
         principal={principal}
         onOpened={onOpened}
         className={cn(
-          'flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1',
+          'flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1',
           actions ? 'flex-1' : 'hover:bg-hover',
         )}
       >
@@ -287,32 +268,85 @@ function AgentSummary({ projectId, name, onOpenProfile }: { projectId: string; n
   const t = useTranslations('spaces.profile');
   const config = useProjectConfig(projectId);
   const agent = config?.agents.find((item) => item.name === name);
-  const add = useAddAgentToSpace(projectId, name);
+  const router = useUiRouter();
+  const { copied, copy } = useCopy({ toast: false });
+  // The agent's directory entry (`channels`): its model and whether it answers.
+  const agentsOn = useFeatureFlag(projectId, 'channels').enabled;
+  const entry = useWorkspaceAgentDirectory(projectId, { enabled: agentsOn }).data?.find((item) => item.name === name) ?? null;
+  const model = entry?.model ?? agent?.model ?? null;
+  const [provider, ...modelRest] = model ? model.split('/') : [];
+  const modelName = modelRest.join('/') || model;
+  const connectors = agent?.scope?.connectors;
+  const apps =
+    connectors === 'all' || connectors === undefined
+      ? t('connectorsAll')
+      : connectors.length === 0
+        ? t('connectorsNone')
+        : connectors.join(', ');
+  const paused = entry?.status === 'paused';
+  const off = entry?.status === 'off';
+  const role = [t('agent'), entry?.is_default || config?.default_agent === name ? t('default') : null, paused ? t('paused') : off ? t('off') : null]
+    .filter(Boolean)
+    .join(' · ');
+  const chatHref = uiRoutes().dm(projectId, name);
+  const linkLabel = copied ? t('linkCopied') : t('copyLink');
   return (
     <div className="space-y-3 p-4">
       <div className="flex items-start gap-3">
-        <AgentMark slug={name} size={28} tile={40} className="rounded-md" />
+        <span className="relative shrink-0">
+          <AgentMark slug={name} size={28} tile={40} className="rounded-lg" />
+          {/* Only a real state earns a dot: a paused or switched-off agent. */}
+          {paused || off ? (
+            <span
+              aria-hidden
+              className={cn('ring-popover absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2', paused ? 'bg-kortix-orange' : 'bg-muted-foreground')}
+            />
+          ) : null}
+        </span>
         <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="truncate text-sm font-semibold">{agentLabel(name)}</p>
-          <p className="text-muted-foreground text-xs">{t('agent')}</p>
+          <div className="flex min-w-0 items-center gap-1.5">
+            {onOpenProfile ? (
+              <button type="button" onClick={onOpenProfile} className="truncate text-sm font-semibold hover:underline focus-visible:underline focus-visible:outline-none">
+                {agentLabel(name)}
+              </button>
+            ) : (
+              <p className="truncate text-sm font-semibold">{agentLabel(name)}</p>
+            )}
+            {model ? (
+              <span className="text-muted-foreground flex min-w-0 items-center gap-1 text-xs">
+                <span aria-hidden>·</span>
+                {provider && modelRest.length ? <ProviderLogo providerID={provider} size="xs" className="shrink-0" /> : null}
+                <span className="truncate">{modelName}</span>
+              </span>
+            ) : null}
+          </div>
+          <p className="text-muted-foreground text-xs">{role}</p>
         </div>
       </div>
-      {agent?.description ? <p className="text-muted-foreground line-clamp-3 text-xs text-pretty">{agent.description}</p> : null}
-      {add || onOpenProfile ? (
-        <div className="flex gap-2">
-          {add ? (
-            <Button variant="outline" size="sm" className="min-w-0 flex-1 gap-1.5" onClick={add.run} disabled={add.pending} aria-busy={add.pending || undefined}>
-              <PlusIcon className="size-3.5 shrink-0" />
-              <span className="truncate">{add.label}</span>
+      {agent?.description ? <p className="text-foreground line-clamp-3 text-sm text-pretty">{agent.description}</p> : null}
+      <p className="text-muted-foreground truncate text-xs">
+        <span className="text-foreground">{t('connectors')}</span> {apps}
+      </p>
+      <div className="flex gap-2">
+        {chatHref ? (
+          <Button variant="outline" className="min-w-0 flex-1 gap-1.5" onClick={() => router.push(chatHref)}>
+            <ChatCircleIcon className="size-3.5 shrink-0" />
+            {t('message')}
+          </Button>
+        ) : null}
+        {chatHref ? (
+          <Hint label={linkLabel} side="top">
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label={linkLabel}
+              onClick={() => void copy(new URL(chatHref, window.location.origin).toString())}
+            >
+              {copied ? <SolidCheckIcon className="size-3.5" /> : <LinkSimpleIcon className="size-3.5" />}
             </Button>
-          ) : null}
-          {onOpenProfile ? (
-            <Button variant={add ? 'ghost' : 'outline'} size="sm" className="flex-1" onClick={onOpenProfile}>
-              {t('openProfile')}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+          </Hint>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -328,35 +362,38 @@ function PersonSummary({
 }) {
   const t = useTranslations('spaces.profile');
   const person = usePerson(projectId, principal);
-  const role = useRoleLabel(person.role);
   const message = useMessagePerson(projectId, principal.userId, person.name);
+  const roleTitle =
+    person.role === 'owner' ? t('roleOwner') : person.role === 'admin' ? t('roleAdmin') : person.role === 'member' ? t('roleMember') : null;
   return (
-    <div className="space-y-3 p-4">
-      <div className="flex items-start gap-3">
+    <div className="space-y-3 p-3">
+      <div className="flex items-center gap-3">
         <UserAvatar email={person.email ?? ''} name={person.name} avatarUrl={person.avatarUrl} colorKey={principal.userId} size="lg" />
         <div className="min-w-0 flex-1 space-y-0.5">
-          <p className="flex min-w-0 items-baseline gap-1.5 text-sm font-semibold">
+          <p className="flex min-w-0 items-baseline gap-1.5 text-sm font-medium">
             <span className="truncate">{person.name}</span>
             {person.isViewer ? <span className="text-muted-foreground shrink-0 text-xs font-normal">{t('you')}</span> : null}
           </p>
-          {role ? <p className="text-muted-foreground text-xs">{role}</p> : null}
+          {/* Their place in the workspace, then how to reach them: quiet lines under the name, no band of its own. */}
+          {roleTitle ? <p className="text-muted-foreground truncate text-xs">{roleTitle}</p> : null}
+          {person.email ? <p className="text-muted-foreground truncate text-xs">{person.email}</p> : null}
         </div>
       </div>
-      {message || onOpenProfile ? (
-        <div className="flex gap-2">
-          {message ? (
-            <Button variant="outline" size="sm" className="flex-1 gap-1.5" onClick={message}>
-              <ChatCircleIcon className="size-3.5 shrink-0" />
-              {t('message')}
-            </Button>
-          ) : null}
-          {onOpenProfile ? (
-            <Button variant="ghost" size="sm" className="flex-1" onClick={onOpenProfile}>
-              {t('viewProfileShort')}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
+        {message || onOpenProfile ? (
+          <div className="flex gap-2">
+            {message ? (
+              <Button variant="outline" className="flex-1 gap-1.5" onClick={message}>
+                <ChatCircleIcon className="size-3.5 shrink-0" />
+                {t('message')}
+              </Button>
+            ) : null}
+            {onOpenProfile ? (
+              <Button variant={message ? 'ghost' : 'outline'} className="flex-1" onClick={onOpenProfile}>
+                {t('viewProfileShort')}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
     </div>
   );
 }
@@ -378,7 +415,7 @@ export function ProfilePanel({ projectId, principal, onClose }: { projectId: str
           <h2 className="text-sm font-medium">{t('heading')}</h2>
         </div>
         <Hint label={t('close')} side="bottom">
-          <Button variant="ghost" size="icon-md" aria-label={t('close')} onClick={onClose}>
+          <Button variant="ghost" size="icon" aria-label={t('close')} onClick={onClose}>
             <Close />
           </Button>
         </Hint>
@@ -406,30 +443,17 @@ function ProfileFact({ label, children }: { label: string; children: ReactNode }
 function AgentProfile({ projectId, name }: { projectId: string; name: string }) {
   const t = useTranslations('spaces.profile');
   const config = useProjectConfig(projectId);
-  const spaces = useProjectSpaces(projectId);
-  const personalName = usePersonalSpaceName();
   const agent = config?.agents.find((item) => item.name === name);
   const projectDefault = config?.default_agent ?? null;
-  // The spaces it works in: channels that list it, and the person's own space for My Kortix.
-  const memberOf = (spaces.data ?? []).filter(
-    (space) => !space.archived_at && (space.kind === 'channel' ? !!space.agents?.includes(name) : isPersonalSpace(space) && isMyKortixAgentName(name)),
-  );
-  const add = useAddAgentToSpace(projectId, name);
   const connectors = agent?.scope?.connectors;
   const label = agentLabel(name);
   return (
     <div className="space-y-5 px-5 pb-6">
       <div className="flex flex-col items-center gap-2 pt-2 text-center">
-        <AgentMark slug={name} size={42} tile={56} className="rounded-md" />
+        <AgentMark slug={name} size={42} tile={56} className="rounded-lg" />
         <h3 className="text-lg font-semibold">{label}</h3>
         <p className="text-muted-foreground text-sm text-pretty">{agent?.description || t('agent')}</p>
       </div>
-      {add ? (
-        <Button variant="outline" size="sm" className="w-full gap-1.5" onClick={add.run} disabled={add.pending} aria-busy={add.pending || undefined}>
-          <PlusIcon className="size-3.5 shrink-0" />
-          <span className="truncate">{add.label}</span>
-        </Button>
-      ) : null}
       <dl className="divide-border divide-y">
         <ProfileFact label={t('model')}>{agent?.model || t('modelDefault')}</ProfileFact>
         <ProfileFact label={t('connectors')}>
@@ -441,14 +465,6 @@ function AgentProfile({ projectId, name }: { projectId: string; name: string }) 
         </ProfileFact>
         {projectDefault === name ? <ProfileFact label={t('projectDefault')}>{t('projectDefaultYes')}</ProfileFact> : null}
       </dl>
-      <SpaceList
-        title={t('spacesIn')}
-        spaces={memberOf}
-        projectId={projectId}
-        personalName={personalName}
-        empty={t('spacesInNone')}
-        tagFor={(space) => (space.kind === 'channel' && space.agents?.[0] === name ? t('default') : null)}
-      />
     </div>
   );
 }
@@ -471,7 +487,7 @@ function PersonProfile({ projectId, principal }: { projectId: string; principal:
         {role ? <p className="text-muted-foreground text-sm">{role}</p> : null}
       </div>
       {message ? (
-        <Button variant="outline" size="sm" className="w-full gap-1.5" onClick={message}>
+        <Button variant="outline" className="w-full gap-1.5" onClick={message}>
           <ChatCircleIcon className="size-3.5 shrink-0" />
           {t('message')}
         </Button>
@@ -502,42 +518,13 @@ function SharedSpaceRow({ projectId, space, userId }: { projectId: string; space
   return <SpaceLinkRow projectId={projectId} space={space} name={space.name || space.slug || ''} />;
 }
 
-function SpaceList({
-  title,
-  spaces,
-  projectId,
-  personalName,
-  empty,
-  tagFor,
-}: {
-  title: string;
-  spaces: readonly ProjectSpace[];
-  projectId: string;
-  personalName: string;
-  empty: string;
-  /** A muted tag at the row's end ("Default"). */
-  tagFor?: (space: ProjectSpace) => string | null;
-}) {
-  return (
-    <section className="space-y-1">
-      <Label className="text-muted-foreground px-2 text-xs font-medium">{title}</Label>
-      {spaces.length === 0 ? <p className="text-muted-foreground px-2 py-1 text-xs">{empty}</p> : null}
-      <ul>
-        {spaces.map((space) => (
-          <SpaceLinkRow key={space.space_id} projectId={projectId} space={space} name={spaceDisplayName(space, personalName)} tag={tagFor?.(space)} />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 function SpaceLinkRow({ projectId, space, name, tag }: { projectId: string; space: ProjectSpace; name: string; tag?: string | null }) {
   const href = space.kind === 'dm' ? `${uiRoutes().project(projectId)}/chat` : uiRoutes().channel(projectId, space.slug ?? '');
   return (
     <li>
       <Link
         href={href}
-        className="hover:bg-hover focus-visible:ring-ring flex min-h-9 items-center gap-2.5 rounded-md px-2 outline-none focus-visible:ring-2"
+        className="hover:bg-hover focus-visible:ring-ring flex min-h-9 items-center gap-2.5 rounded-lg px-2 outline-none focus-visible:ring-2"
       >
         <SpaceAvatar space={space} size="sm" label={name} projectId={projectId} />
         <span className="min-w-0 flex-1 truncate text-sm">{name}</span>

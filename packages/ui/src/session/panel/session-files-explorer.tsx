@@ -194,7 +194,6 @@ function SessionFilesExplorerInner({
             <PanelTabs changedCount={changedCount} />
             {changedCount > 0 && (
               <Button
-                size="xs"
                 className="ml-auto shrink-0 gap-1.5 active:scale-[0.96]"
                 onClick={openChangeRequest}
                 disabled={asking}

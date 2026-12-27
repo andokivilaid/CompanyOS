@@ -183,7 +183,7 @@ describe('youtube.upload_video starts a resumable upload on the connection', () 
     expect(stored).not.toContain('"caller_only":');
     expect(stored).not.toContain('curl ');
     // What the resume prompt gives the calling session: the ready command.
-    const resume = heldRunResumeText('youtube.upload_video', { status: 'ok', output_preview: stored }, callerOnlyText(output));
+    const resume = heldRunResumeText('youtube.upload_video', { status: 'ok', output_preview: stored }, { callerOnly: callerOnlyText(output) });
     expect(resume).toContain(`-T '/workspace/v.mp4' '${SESSION_URI}'`);
     expect(resume).toContain('caller_only (for you only, not shown to reviewers)');
   });

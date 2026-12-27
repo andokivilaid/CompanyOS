@@ -1,6 +1,6 @@
 /**
  * Setup-link tokens — the opaque, short-lived handle behind every agent-minted
- * "fill this in" link (a project secret, or a Pipedream Quick Connect).
+ * "fill this in" link (a project secret, or a connector sign-in).
  *
  * Design (see references/kortix/credentials-and-setup-links.md):
  *   • STATELESS. There is no `setup_requests` table. The token IS the request:
@@ -24,11 +24,9 @@ import { randomBytes } from 'node:crypto';
 import { decryptProjectSecret, encryptProjectSecret } from '../projects/secrets';
 
 const TOKEN_PREFIX = 'ksl_';
-// Secret/connector links are relayed out-of-band (Slack, email) to a human who
-// may only act days later. A 24h default expired links before humans opened
-// them and forced agent loops to re-mint + re-post every run (the duplicate
-// "blocked" message stampede). 7 days matches the async human-in-the-loop
-// reality; safe because the token is value-only — it can never read a secret.
+// Website logins, provider keys and connector sign-in keep a 7-day window.
+// Workspace-secret intake uses the 30-day ceiling for async hand-offs.
+// These value-only tokens can set their named keys, never read a secret.
 const DEFAULT_TTL_MINUTES = 7 * 24 * 60;
 const MIN_TTL_MINUTES = 1;
 const MAX_TTL_MINUTES = 30 * 24 * 60;
@@ -37,11 +35,18 @@ export interface SecretFieldSpec {
   name: string;
   label?: string;
   description?: string;
+  /** `browser` scope only: the hosts this website login may be typed on. The
+   *  form shows them; the submit stores them as the login's site list. */
+  sites?: string[];
 }
 
 import type { ConnectorConnectOwner } from '../projects/lib/connection-access';
 
-export type SecretScope = 'runtime' | 'connector';
+/** `runtime`: an env var. `connector`: server-side for a connector.
+ *  `browser`: a website login (`projects/lib/browser-logins.ts`).
+ *  `provider`: a model provider key for the LLM gateway, saved as a provider
+ *  key of the workspace (Models → Providers), never in a sandbox env. */
+export type SecretScope = 'runtime' | 'connector' | 'browser' | 'provider';
 
 interface BasePayload {
   exp: number;
@@ -135,7 +140,11 @@ export function mintSetupLink(
   spec: SecretSpec | ConnectorSpec | ApprovalSpec,
   opts?: { expiresInMinutes?: number | null; /** Exact expiry (epoch ms); wins over minutes. */ expiresAt?: number | null },
 ): { token: string; expiresAt: number } {
-  const defaultTtl = spec.kind === 'approval' ? APPROVAL_TTL_MINUTES : undefined;
+  const defaultTtl = spec.kind === 'approval'
+    ? APPROVAL_TTL_MINUTES
+    : spec.kind === 'secret' && (spec.scope === undefined || spec.scope === 'runtime' || spec.scope === 'connector')
+      ? MAX_TTL_MINUTES
+      : DEFAULT_TTL_MINUTES;
   const iat = Date.now();
   const exp = opts?.expiresAt ?? iat + clampTtlMinutes(opts?.expiresInMinutes ?? defaultTtl) * 60_000;
   const nonce = randomBytes(9).toString('base64url');

@@ -24,6 +24,9 @@
  * Never a dead end (COR-186): whenever the user already has a workspace —
  * made on the web while the diff could not load, or on another device — an
  * "Open <workspace>" row sits above the heading.
+ *
+ * A person who came on their own answers one question first, once:
+ * `HeardFromQuestion`, in place of everything under the Sign out row.
  */
 
 import * as React from 'react';
@@ -34,6 +37,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PlatformFullWidthButton } from '@/components/kortix/platform-button';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
+import { HeardFromQuestion } from '@/components/projects/HeardFromQuestion';
 import { WorkspaceInvitations } from '@/components/projects/WorkspaceInvitations';
 import { useWebCreateHandoff } from '@/components/projects/useWebCreateHandoff';
 import { ProjectHero } from '@/components/session/ProjectHero';
@@ -45,6 +49,7 @@ import { haptics } from '@/lib/haptics';
 import { ArrowUpRightIcon, FolderIcon } from '@/lib/icons';
 import { KORTIX_WEB_URL } from '@/lib/kortix-web';
 import { markComposerFocus } from '@/lib/onboarding/composer-handoff';
+import { asksHeardFrom } from '@/lib/onboarding/onboarding';
 import { useMyInvites } from '@/lib/invites/hooks';
 import { inviteHref } from '@/lib/invites/invite-landing';
 import { useWorkspaces } from '@/lib/projects/hooks';
@@ -55,6 +60,7 @@ import { newestProject } from '@/lib/projects/web-create';
 import { newWorkspaceWebUrl } from '@/lib/projects/web-project-links';
 import { THEME } from '@/lib/utils/theme';
 import { useCurrentAccountStore } from '@/stores/current-account-store';
+import { useOnboardingStore } from '@/stores/onboarding-store';
 
 export default function NewProjectScreen() {
   const router = useRouter();
@@ -123,20 +129,40 @@ export default function NewProjectScreen() {
     void signOutAndRoute();
   }, [signingOut, signOutAndRoute]);
 
+  const userId = user?.id ?? null;
+  const askedByUser = useOnboardingStore((s) => s.heardFromAskedByUser);
+  const markHeardFromAsked = useOnboardingStore((s) => s.markHeardFromAsked);
+
+  const signOutRow = (
+    <View className="flex-row justify-end" style={{ paddingTop: insets.top + 8 }}>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="rounded-full"
+        disabled={signingOut}
+        onPress={handleSignOut}>
+        <Text>{t('auth.signOut', 'Sign out')}</Text>
+      </Button>
+    </View>
+  );
+
+  if (asksHeardFrom({ userId, askedByUser, hasWorkspace: !!existingProject, inviteCount: invites.length })) {
+    return (
+      <>
+        <Stack.Screen options={{ headerShown: false }} />
+        <View className="flex-1 bg-background">
+          <View className="px-6 pb-4">{signOutRow}</View>
+          <HeardFromQuestion onDone={() => userId && markHeardFromAsked(userId)} />
+        </View>
+      </>
+    );
+  }
+
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <View className="flex-1 bg-background px-6" style={{ paddingBottom: insets.bottom + 16 }}>
-        <View className="flex-row justify-end" style={{ paddingTop: insets.top + 8 }}>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="rounded-full"
-            disabled={signingOut}
-            onPress={handleSignOut}>
-            <Text>{t('auth.signOut', 'Sign out')}</Text>
-          </Button>
-        </View>
+        {signOutRow}
 
         {/* Groups by space (better-layout): 32pt between the recovery row, the
             mark and the copy; 12pt inside the copy (heading → line). One left

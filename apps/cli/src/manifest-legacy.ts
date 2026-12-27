@@ -6,6 +6,7 @@
  * the filesystem.
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { insideFolder } from './inside-folder.ts';
 import { dirname, relative, resolve } from 'node:path';
 import {
   type LegacyConversion,
@@ -68,7 +69,7 @@ export function convertLocalLegacy(root: string, legacy: LocalLegacyManifest): L
 export function applyLocalLegacy(root: string, legacy: LocalLegacyManifest, conversion: LegacyConversion): string[] {
   const touched: string[] = [];
   const write = (path: string, content: string) => {
-    const abs = resolve(root, path);
+    const abs = insideFolder(root, resolve(root, path));
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, content, 'utf8');
     touched.push(path);
@@ -82,7 +83,7 @@ export function applyLocalLegacy(root: string, legacy: LocalLegacyManifest, conv
     // A split manifest is rewritten file by file below, in place.
     if (split && (change.path === rootPath || change.path === conversion.changes[0]!.path)) continue;
     if (change.action === 'delete') {
-      rmSync(resolve(root, change.path), { force: true });
+      rmSync(insideFolder(root, resolve(root, change.path)), { force: true });
       touched.push(change.path);
     } else write(change.path, change.content ?? '');
   }

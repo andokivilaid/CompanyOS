@@ -252,7 +252,7 @@ describe('Slack parity cards', () => {
   test('a review card words its buttons by kind, as Slack does', () => {
     const labels = (kind?: string) =>
       actions(buildReviewCard({ reviewItemId: 'r1', title: 'T', summary: 'S', risk: 'none', kind })).map((a) => (a as { title?: string }).title);
-    expect(labels('change')).toEqual(['Ship it', 'Request changes', 'Reject']);
+    expect(labels('change')).toEqual(['Merge', 'Request changes', 'Reject']);
     expect(labels('decision')).toEqual(['Answer', 'Request changes']);
     expect(labels('approval')).toEqual(['Approve', 'Request changes', 'Deny']);
     expect(labels(undefined)).toEqual(['Approve', 'Request changes', 'Deny']);

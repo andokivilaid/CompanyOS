@@ -68,8 +68,21 @@ export interface ComputerAccess {
   pendingRequest?: { capability: string; requestedAt: string; change?: ComputerAccessChange } | null;
   /** The macOS permissions the machine's agent process holds. `null`: not a Mac, or no Computer Use. */
   desktopPermissions?: { accessibility: boolean; screenRecording: boolean } | null;
+  /** Your sessions linked to the machine now, and where their ports are on its `localhost`.
+   *  Absent while it is offline or runs an older agent. */
+  links?: ComputerLink[];
   /** The machine accepts `useSetComputerAccess`. False: update Kortix on it. */
   controllable: boolean;
+}
+
+/** A session linked to a paired machine, with its sandbox ports on the machine's `localhost`. */
+export interface ComputerLink {
+  sessionId: string;
+  projectId: string;
+  /** Empty for a session without a title. */
+  sessionTitle: string;
+  /** `web`: the port answers HTTP, so a browser on the machine opens `http://localhost:<local>`. */
+  ports: { port: number; local: number; name?: string; web?: true }[];
 }
 
 /**

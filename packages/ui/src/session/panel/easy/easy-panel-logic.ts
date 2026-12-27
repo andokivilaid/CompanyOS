@@ -55,7 +55,7 @@ export function quickBrowserOutput(
    * always opened on the first running app — the right surface showing the
    * wrong page.
    */
-  target?: { url?: string; title?: string },
+  target?: { url?: string; title?: string; sandboxId?: string },
 ): OutputItem {
   // An artifact's app link opens as the artifact (the browser cannot frame the Kortix app).
   if (target?.url && parseArtifactUrl(target.url)) {
@@ -66,6 +66,7 @@ export function quickBrowserOutput(
     name: target?.title || 'Browser',
     kind: 'app',
     url: target?.url || apps[0]?.url || '',
+    ...(target?.url && target.sandboxId ? { sandboxId: target.sandboxId } : {}),
   };
 }
 
@@ -241,6 +242,27 @@ export function groupOutputsByKind(outputs: OutputItem[]): OutputKindGroup[] | n
   if (order.length <= 1) return null;
 
   return order.map((kind) => ({ kind, label: KIND_GROUP_LABEL[kind], items: buckets.get(kind)! }));
+}
+
+/**
+ * An artifact the agent showed in THIS run, to open beside the chat while the run still works:
+ * a deck the agent publishes after each slide opens at its first slide and grows in place
+ * (the viewer reads each new version). Once per artifact link, never over a detail that is
+ * open, and never after the person opened or closed something this run.
+ */
+export function shownArtifactToOpenWhileRunning(args: {
+  isRunning: boolean;
+  detailOpen: boolean;
+  interactedThisRun: boolean;
+  files: OutputItem[];
+  opened: ReadonlySet<string>;
+}): OutputItem | null {
+  if (!args.isRunning || args.detailOpen || args.interactedThisRun) return null;
+  return (
+    args.files.find(
+      (f) => f.kind === 'artifact' && f.shown && f.fresh && typeof f.url === 'string' && !args.opened.has(f.url),
+    ) ?? null
+  );
 }
 
 /**

@@ -111,8 +111,8 @@ function GitHubSetup() {
     if (setupAction === 'uninstall') {
       setState('done');
       setMessage('GitHub App removed from your account.');
-      redirectTimer.current = window.setTimeout(() => goHome(), 900);
-      return;
+      const timer = window.setTimeout(() => goHome(), 900);
+      return () => clearTimeout(timer);
     }
 
     if (selectingExistingInstallation) {
@@ -236,6 +236,7 @@ function GitHubSetup() {
     // linked: a bare `/workspaces/new` resolves to the personal account and shows the
     // connection as missing (dev, 2026-09-17).
     const fallback = linkedAccountId ? newWorkspacePathForAccount(linkedAccountId) : '/workspaces/new';
+    if (redirectTimer.current) clearTimeout(redirectTimer.current);
     redirectTimer.current = window.setTimeout(
       () => router.replace(consumeGitHubSetupReturn() ?? fallback),
       900,

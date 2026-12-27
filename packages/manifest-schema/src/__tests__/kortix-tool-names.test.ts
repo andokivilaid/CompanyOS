@@ -41,7 +41,7 @@ describe('the retired `memory` tool', () => {
       const issues = result.issues.filter((issue) => issue.path === 'agents.kortix.tools');
       expect({ tools, valid: result.valid, severities: issues.map((issue) => issue.severity) }).toEqual({ tools, valid: true, severities: ['warning'] });
       expect(issues[0]!.message).toContain('a retired Kortix tool name does nothing');
-      expect(issues[0]!.message).toContain('`kortix_memory`');
+      expect(issues[0]!.message).toContain('`kortix memory.me.agent.*`');
       expect(issues[0]).toMatchObject({ fix: 'tool-retired' });
     }
   });

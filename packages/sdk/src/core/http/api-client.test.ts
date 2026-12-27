@@ -713,6 +713,34 @@ describe('account_mfa_required 403 → kortix:mfa-required browser event', () =>
     }
   });
 
+  // A platform-admin route refuses a session that did not pass TOTP. The same
+  // step-up dialog fixes it, so the same event. `onAccessRemedy` keeps its two
+  // codes: its parameter type is public, and no admin surface runs on a host
+  // without window events.
+  test('the coded admin MFA denial dispatches the step-up event and calls no onAccessRemedy', async () => {
+    const remedies: string[] = [];
+    configureKortix({
+      backendUrl: 'http://test',
+      getToken: async () => 'tok',
+      onAccessRemedy: (code) => remedies.push(code),
+    });
+    const restoreFetch = stubFetch403({
+      error: 'Platform admin actions need two-factor authentication.',
+      code: 'admin_mfa_required',
+    });
+    const win = stubWindow();
+    try {
+      const res = await backendApi.get('/admin/api/accounts');
+      expect(res.success).toBe(false);
+      expect(res.error).toMatchObject({ status: 403, code: 'admin_mfa_required' });
+      expect(win.dispatched).toEqual(['kortix:mfa-required']);
+      expect(remedies).toEqual([]);
+    } finally {
+      win.restore();
+      restoreFetch();
+    }
+  });
+
   // The account enforces single sign-on and this credential is a password
   // (or other non-IdP) identity: the host asks the person to sign in again
   // through the IdP. A new sign-in, not a step-up, so a separate event.
@@ -1090,13 +1118,13 @@ describe('makeRequest classifies a typed provision_in_flight 409 as silent to Se
 
 // Regression for Better Stack frontend pattern `6bc03d7d…`
 // (`ApiError: Internal server error` on app hibernate): the API answered a
-// generic 500 for an in-flight sandbox state transition. The API now answers a
-// typed 409 `sandbox_state_change_in_progress` (an EXPECTED, self-resolving
-// state — the in-flight transition is already doing what the caller asked).
+// generic 500 for an in-flight sandbox state transition. Older APIs answered a
+// typed 409 `sandbox_state_change_in_progress` for a Daytona box (an EXPECTED,
+// self-resolving state — the in-flight transition is already doing what the
+// caller asked). Daytona was removed, but an older API can still send it.
 // Classify it SILENT to `onError` like the other typed 409s, still returning
 // the `ApiError` so a caller can branch on `.code`. A genuine 409 with no
-// typed code still reports. See
-// apps/api/src/shared/daytona-state-transition.ts.
+// typed code still reports.
 describe('makeRequest classifies a typed sandbox_state_change_in_progress 409 as silent to Sentry', () => {
   function stubFetchOnce(status: number, body: unknown) {
     const originalFetch = globalThis.fetch;

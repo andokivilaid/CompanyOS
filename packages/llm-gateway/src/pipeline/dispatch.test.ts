@@ -184,6 +184,32 @@ describe('dispatch: one attempt plan', () => {
     expect(outcome.error).toBeInstanceOf(UpstreamHttpError);
   });
 
+  test('an eu-* endpoint tries the eu. profile first, so a bare id stays in the EU; global. comes after', async () => {
+    const { run, sent } = harness(() => profileRefusal());
+    await run({ model: 'm', candidates: [bedrock('xai.grok-4.6', { region: 'eu-central-1' })] });
+    expect(sent.map((s) => s.model)).toEqual(['xai.grok-4.6', 'eu.xai.grok-4.6', 'global.xai.grok-4.6']);
+  });
+
+  test('under an EU data boundary an eu-* endpoint tries only eu., then the refusal is final', async () => {
+    const { run, sent } = harness(() => profileRefusal());
+    const outcome = await run({ model: 'm', candidates: [bedrock('xai.grok-4.6', { region: 'eu-central-1', dataBoundary: 'eu' })] });
+    expect(sent.map((s) => s.model)).toEqual(['xai.grok-4.6', 'eu.xai.grok-4.6']);
+    expect(outcome.error).toBeInstanceOf(UpstreamHttpError);
+  });
+
+  test('an eu. profile under an EU data boundary is served on the first retry', async () => {
+    const { run, sent } = harness(({ model }) => (model === 'xai.grok-4.6' ? profileRefusal() : converseOk()));
+    const outcome = await run({ model: 'm', candidates: [bedrock('xai.grok-4.6', { region: 'eu-west-1', dataBoundary: 'eu' })] });
+    expect(sent.map((s) => s.model)).toEqual(['xai.grok-4.6', 'eu.xai.grok-4.6']);
+    expect(outcome.descriptor).toMatchObject({ resolvedModel: 'eu.xai.grok-4.6' });
+  });
+
+  test('under an EU data boundary a non-EU endpoint keeps global. then us.: the customer chose that region', async () => {
+    const { run, sent } = harness(() => profileRefusal());
+    await run({ model: 'm', candidates: [bedrock('xai.grok-4.6', { region: 'us-east-1', dataBoundary: 'eu' })] });
+    expect(sent.map((s) => s.model)).toEqual(['xai.grok-4.6', 'global.xai.grok-4.6', 'us.xai.grok-4.6']);
+  });
+
   test('a refused reasoning_effort is dropped once, and a second refusal is final', async () => {
     const { run, sent } = harness(() => json({ message: 'unknown_parameter: reasoning_effort is not supported' }, 400));
     const outcome = await run(
@@ -497,6 +523,111 @@ describe('dispatch: a refused login', () => {
     expect(sent.map((s) => s.key)).toEqual(['a', 'b']);
     expect(outcome.response?.status).toBe(200);
     expect(outcome.descriptor.poolSecretId).toBe('b');
+  });
+});
+
+// 2026-12-19: one of a workspace's three ChatGPT accounts refused every model
+// (its plan had ended). The 400 was final, so runs failed while a healthy
+// account of the same pool was never asked.
+describe('dispatch: a ChatGPT account that refuses the model', () => {
+  const REFUSAL = "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.";
+  const refuses = () => json({ detail: REFUSAL }, 400);
+  const member = (name: string, overrides: Partial<UpstreamDescriptor> = {}) =>
+    upstream('openai-codex', { apiKey: name, credentialRef: name, poolSecretId: name, refreshableCredential: true, billingMode: 'none', markup: 0, ...overrides });
+  const marks = () => {
+    const marked: Array<[string, string]> = [];
+    const noteModelRefused = async (descriptor: UpstreamDescriptor, message: string) => {
+      marked.push([descriptor.poolSecretId!, message]);
+    };
+    return { marked, noteModelRefused };
+  };
+  const refreshCredential = async () => null;
+
+  test('the next account of the pool serves the same request, and the refusing one is reported', async () => {
+    const { marked, noteModelRefused } = marks();
+    const { run, sent, cooldowns } = harness(({ key }) => (key === 'b' ? ok() : refuses()), { noteModelRefused });
+    const outcome = await run({ model: 'codex/gpt-6.2-sol', candidates: [member('a'), member('b')] });
+    expect(sent.map((s) => s.key)).toEqual(['a', 'b']);
+    expect(outcome.response?.status).toBe(200);
+    expect(marked).toEqual([['a', REFUSAL]]);
+    // Not a usage limit: the account does not rest.
+    expect(cooldowns).toEqual([]);
+  });
+
+  test('the ChatGPT transport (Responses API) reports the refusal the same way', async () => {
+    const { marked, noteModelRefused } = marks();
+    const { run, sent } = harness(() => refuses(), { noteModelRefused });
+    const responses = { kind: 'openai-responses' as const, resolvedModel: 'gpt-6.2-sol' };
+    const outcome = await run({ model: 'codex/gpt-6.2-sol', candidates: [member('a', responses), member('b', responses)] });
+    expect(sent.map((s) => s.key)).toEqual(['a', 'b']);
+    expect((outcome.error as UpstreamHttpError).status).toBe(400);
+    expect(marked).toEqual([['a', REFUSAL], ['b', REFUSAL]]);
+  });
+
+  test("a person's own account that refuses hands over to the shared accounts the host answers next", async () => {
+    const { noteModelRefused } = marks();
+    const asked: string[] = [];
+    const { run, sent } = harness(({ key }) => (key === 'shared' ? ok() : refuses()), {
+      noteModelRefused,
+      refreshCredential,
+      resolveCandidates: async (model) => {
+        asked.push(model);
+        return [member('shared'), member('own')];
+      },
+    });
+    const outcome = await run({ model: 'codex/gpt-6.2-sol', candidates: [member('own')], fallbackModels: ['other'] });
+    expect(asked).toEqual(['codex/gpt-6.2-sol']);
+    expect(sent.map((s) => s.key)).toEqual(['own', 'shared']);
+    expect(outcome.response?.status).toBe(200);
+    expect(outcome.model).toBe('codex/gpt-6.2-sol');
+  });
+
+  test('an account is asked once per model; with none left the fallback chain runs, else the refusal is final', async () => {
+    const { noteModelRefused } = marks();
+    const { run, sent } = harness(() => refuses(), {
+      noteModelRefused,
+      refreshCredential,
+      resolveCandidates: async () => [member('own')],
+    });
+    const final = await run({ model: 'codex/gpt-6.2-sol', candidates: [member('own')] });
+    expect(sent.map((s) => s.key)).toEqual(['own']);
+    expect(final.response?.status).toBe(400);
+    expect(await final.response?.text()).toContain(REFUSAL);
+
+    const chained = harness(({ host }) => (host === 'other' ? ok() : refuses()), {
+      noteModelRefused,
+      refreshCredential,
+      resolveCandidates: async (model) => (model === 'other' ? [upstream('other', { billingMode: 'none', markup: 0 })] : [member('own')]),
+    });
+    const served = await chained.run({ model: 'codex/gpt-6.2-sol', candidates: [member('own')], fallbackModels: ['other'], fallbackOn: 'any-error' });
+    expect(served.response?.status).toBe(200);
+    expect(served.model).toBe('other');
+  });
+
+  test('a report that cannot be stored does not stop the next account', async () => {
+    const { run } = harness(({ key }) => (key === 'b' ? ok() : refuses()), {
+      noteModelRefused: async () => { throw new Error('api unreachable'); },
+    });
+    expect((await run({ model: 'codex/gpt-6.2-sol', candidates: [member('a'), member('b')] })).response?.status).toBe(200);
+  });
+
+  test('any other 400 is the request itself: final on the first account, never reported', async () => {
+    const { marked, noteModelRefused } = marks();
+    const { run, sent } = harness(() => json({ error: { message: 'Invalid value for input[3].' } }, 400), { noteModelRefused });
+    const outcome = await run({ model: 'codex/gpt-6.2-sol', candidates: [member('a'), member('b')] });
+    expect(sent).toHaveLength(1);
+    expect(outcome.response?.status).toBe(400);
+    expect(marked).toEqual([]);
+  });
+
+  test('a refused answer reports no plan usage: the host reads a report as the account serving', async () => {
+    const usage: string[] = [];
+    const headers = { 'x-codex-primary-used-percent': '0', 'x-codex-primary-window-minutes': '43200' };
+    const { run } = harness(({ key }) => (key === 'b' ? json({ choices: [] }, 200, headers) : json({ detail: REFUSAL }, 400, headers)), {
+      notePoolUsage: async (secretId) => { usage.push(secretId); },
+    });
+    await run({ model: 'codex/gpt-6.2-sol', candidates: [member('a'), member('b')] });
+    expect(usage).toEqual(['b']);
   });
 });
 

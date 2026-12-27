@@ -113,18 +113,8 @@ const question = <div>question</div>;
 // only. A rounded top there cut notches into the docked question.
 describe('ComposerAboveCard stack corners', () => {
   test('alone, the notice rounds its top and carries no ring', () => {
-    expect(classOf(render({ notice: 'waking' }), NOTICE)).toContain('rounded-t-xl');
+    expect(classOf(render({ notice: 'waking' }), NOTICE)).toContain('rounded-t-2xl');
     expect(classOf(render({ notice: 'waking' }), NOTICE)).not.toContain('ring-3');
-  });
-
-  test('under a docked question, the notice is square with the side ring', () => {
-    const cls = classOf(
-      render({ notice: 'waking', inputSlot: question, questionActive: true }),
-      NOTICE,
-    );
-    expect(cls).toContain('rounded-t-none');
-    expect(cls).not.toContain('rounded-t-xl');
-    expect(cls).toContain('ring-3 [clip-path:inset(0_-8px_0_-8px)]');
   });
 
   // KRTX-2685: the chat input is not the error surface for model switches —

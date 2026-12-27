@@ -10,6 +10,7 @@ import type {
 } from './secrets';
 import {
   brokerWorkspaceSecretRequest,
+  completeWorkspaceProviderOAuth,
   deletePersonalWorkspaceSecret,
   deleteWorkspaceProviderOAuth,
   deleteWorkspaceSecret,
@@ -352,6 +353,21 @@ test('pollProjectProviderOAuth posts the flow_id and returns the poll result', a
   expect(last().method).toBe('POST');
   expect(last().body).toEqual({ flow_id: 'flow-123' });
   expect(result).toEqual({ status: 'pending', next_poll_ms: 2000 });
+});
+
+test('completeWorkspaceProviderOAuth posts the flow_id and the pasted address, and returns the sign-in result', async () => {
+  nextResponse = { status: 200, body: { status: 'failed', error: 'You canceled the Google sign-in. Nothing was connected.' } };
+  const result = await completeWorkspaceProviderOAuth('P1', 'google', {
+    flowId: 'flow-123',
+    callbackUrl: 'http://127.0.0.1:8765/oauth2callback?error=access_denied&state=s',
+  });
+  expect(last().url).toContain('/workspaces/P1/oauth/google/complete');
+  expect(last().method).toBe('POST');
+  expect(last().body).toEqual({
+    flow_id: 'flow-123',
+    callback_url: 'http://127.0.0.1:8765/oauth2callback?error=access_denied&state=s',
+  });
+  expect(result).toEqual({ status: 'failed', error: 'You canceled the Google sign-in. Nothing was connected.' });
 });
 
 test('upsertProjectGitCredential PUTs the token to /git-credential', async () => {

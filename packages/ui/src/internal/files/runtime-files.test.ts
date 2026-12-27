@@ -5,6 +5,7 @@ let staticFileUrl = '';
 mock.module('@kortix/sdk/react', () => ({
   getActiveStaticFilePreviewUrl: () => staticFileUrl,
   sessionDrivesQueryOptions: () => ({}),
+  useRuntimeStore: { getState: () => ({ getActiveServerUrl: () => '' }) },
 }));
 
 const { isBrowserViewable, openFileInNewTab, RuntimeNotBoundError, uniqueZipNames } =

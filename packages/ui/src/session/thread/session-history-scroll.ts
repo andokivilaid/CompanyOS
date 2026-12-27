@@ -76,22 +76,28 @@ export function holdTurnScrollAnchor(
   container: HTMLElement,
   content: HTMLElement,
   anchor: TurnScrollAnchor | null,
-): () => void {
-  if (!anchor) return () => {};
+) {
+  if (!anchor) return { apply() {}, release() {} };
   let heldTop: number | null = anchor.contentTop;
   const apply = () => {
     if (heldTop === null || !anchor.element.isConnected || !container.contains(anchor.element)) return;
     const top = contentSpaceTop(container, anchor.element);
     const inserted = top - heldTop;
-    heldTop = top;
-    if (inserted !== 0) container.scrollTop += inserted;
+    if (inserted === 0) return;
+    const before = container.scrollTop;
+    container.scrollTop = before + inserted;
+    // Browsers round scrollTop. Carry subpixel error across successive layout
+    // passes, but never undo a clamp at the start or end of the document.
+    const moved = container.scrollTop - before;
+    heldTop = Math.abs(inserted - moved) < 1 ? heldTop + moved : top;
   };
   const observer = new ResizeObserver(apply);
   observer.observe(content);
-  return () => {
+  const release = () => {
     if (heldTop === null) return;
     apply();
     heldTop = null;
     observer.disconnect();
   };
+  return { apply, release };
 }

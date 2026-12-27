@@ -260,7 +260,9 @@ function stripInternalTagTail(s: string): string {
 function shellViewModel(tool: ToolView): Extract<ToolViewModel, { kind: 'shell' }> {
   const command = firstString(tool.input?.command) ?? '';
   const raw = tool.output ?? '';
-  const exitCode = shellExitCode(raw);
+  // OpenCode tags the code in the output; pi records it beside the output (KRTX-3021).
+  const recorded = tool.metadata?.exit;
+  const exitCode = shellExitCode(raw) ?? (typeof recorded === 'number' ? recorded : undefined);
   const cleaned = stripAnsi(
     stripInternalTagTail(stripTagBlocks(raw, '<bash_metadata>', '</bash_metadata>')),
   ).trim();

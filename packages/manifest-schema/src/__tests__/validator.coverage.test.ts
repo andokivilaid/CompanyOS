@@ -140,8 +140,8 @@ describe('validateManifest — agents', () => {
 });
 
 describe('validateManifest — connectors provider requirements', () => {
-  test('pipedream requires app', () => {
-    expect(errorPaths('connectors:\n  - slug: p\n    provider: pipedream\n')).toContain(
+  test('composio requires app', () => {
+    expect(errorPaths('connectors:\n  - slug: p\n    provider: composio\n')).toContain(
       'connectors[0].app',
     );
   });
@@ -359,34 +359,6 @@ describe('validateManifest — trigger edge cases', () => {
   });
 });
 
-describe('validateManifest — sandbox bounds and types', () => {
-  test('non-integer cpu is rejected', () => {
-    expect(
-      errorPaths('sandbox:\n  templates:\n    - slug: x\n      image: u:1\n      cpu: 1.5\n'),
-    ).toContain('sandbox.templates[0].cpu');
-  });
-
-  test('over-max memory produces a warning not an error', () => {
-    const result = validateManifest('sandbox:\n  templates:\n    - slug: x\n      image: u:1\n      memory: 999\n');
-    expect(result.valid).toBe(true);
-    expect(result.issues.some((i) => i.path === 'sandbox.templates[0].memory' && i.severity === 'warning')).toBe(true);
-  });
-
-  test('digest-pinned image without a tag is accepted', () => {
-    expect(
-      validateManifest('sandbox:\n  templates:\n    - slug: x\n      image: ubuntu@sha256:abc\n').valid,
-    ).toBe(true);
-  });
-
-  test('non-array templates is rejected', () => {
-    expect(errorPaths('sandbox:\n  templates: x\n')).toContain('sandbox.templates');
-  });
-
-  test('empty default slug is rejected', () => {
-    expect(errorPaths('sandbox:\n  default: "  "\n')).toContain('sandbox.default');
-  });
-});
-
 describe('formatIssues', () => {
   test('returns empty string for no issues', () => {
     expect(formatIssues([])).toBe('');
@@ -455,11 +427,6 @@ describe('validateManifest — non-blocking warnings (runtime enforces; gate adv
     expect(result.valid).toBe(true);
     expect(warningPaths(input)).toContain(warnPath);
   }
-
-  test('over-long sandbox template slug warns (runtime would drop it) but does not block', () => {
-    const longSlug = 'a'.repeat(80);
-    assertWarnsButValid(`sandbox:\n  templates:\n    - slug: ${longSlug}\n      image: python:3.12-slim\n`, `sandbox.templates[0].slug`);
-  });
 
   test('mcp connector with a bad transport warns but does not block', () => {
     assertWarnsButValid('connectors:\n  - slug: m\n    provider: mcp\n    url: https://e.com\n    transport: grpc\n', 'connectors[0].transport');

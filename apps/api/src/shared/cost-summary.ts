@@ -74,19 +74,51 @@ export interface CostModelRow {
   request_count: number;
 }
 
+/** One model's LLM spend on one UTC day. Only days with spend are listed. */
+export interface CostModelDayPoint {
+  day: string;
+  provider: string;
+  model: string;
+  cost: number;
+}
+
+/**
+ * One member's LLM and compute spend in the window. `user_id` null is spend
+ * no person started (a trigger, an API key, a system task). `name` is filled
+ * by the route; storage has no member and is not in it.
+ */
+export interface CostMemberRow {
+  user_id: string | null;
+  name: string | null;
+  cost: number;
+}
+
+/** One member's LLM and compute spend on one UTC day. Only days with spend are listed. */
+export interface CostMemberDayPoint {
+  day: string;
+  user_id: string | null;
+  cost: number;
+}
+
 export interface CostSummary {
   totals: CostSummaryTotals;
   previous: { total_cost: number };
   series: CostSeriesPoint[];
   models: CostModelRow[];
+  /** Daily spend of each model in `models` (the top ten), for a by-model chart. */
+  model_series: CostModelDayPoint[];
+  /** The ten members with the most LLM and compute spend, most first. */
+  members: CostMemberRow[];
+  /** Daily spend of each member in `members`, for a by-member chart. */
+  member_series: CostMemberDayPoint[];
 }
 
-type LlmRow = { setId: string; day: string | null; projectId: string | null; provider: string | null; model: string | null; llmCost: number | string; llmKortixCost: NumericValue; llmProviderCost: NumericValue; requestCount: NumericValue; sessionCount: NumericValue };
-type ComputeRow = { setId: string; day: string | null; projectId: string | null; computeCost: number | string; computeSeconds: NumericValue; sessionCount: NumericValue };
+type LlmRow = { setId: string; day: string | null; projectId: string | null; actorUserId?: string | null; provider: string | null; model: string | null; llmCost: number | string; memberCost?: NumericValue; llmKortixCost: NumericValue; llmProviderCost: NumericValue; requestCount: NumericValue; sessionCount: NumericValue };
+type ComputeRow = { setId: string; day: string | null; projectId: string | null; actorUserId?: string | null; computeCost: number | string; memberCost?: NumericValue; computeSeconds: NumericValue; sessionCount: NumericValue };
 type StorageRow = { day: string; cost: number | string; gibHours: NumericValue; projectIds: string[] | null };
 type PriorRow = { cost: NumericValue };
 
-export function assembleCostSummary(window: CostWindow, llmGroupRows: LlmRow[], llmPriorRows: PriorRow[], computeGroupRows: ComputeRow[], computePriorRows: PriorRow[], storageDayRows: StorageRow[], storagePriorRows: PriorRow[]): CostSummary {
+export function assembleCostSummary(window: CostWindow, llmGroupRows: LlmRow[], llmPriorRows: PriorRow[], computeGroupRows: ComputeRow[], computePriorRows: PriorRow[], storageDayRows: StorageRow[], storagePriorRows: PriorRow[], memberUserIds?: ReadonlySet<string>): CostSummary {
   // Split the grouped rows by their set label. The grand-total row is the
   // one row whose set has no grouping column; an empty window still returns
   // it (aggregate without GROUP BY), while every grouped set returns none —
@@ -157,6 +189,23 @@ export function assembleCostSummary(window: CostWindow, llmGroupRows: LlmRow[], 
     })
     .slice(0, 10);
 
+  // The by-model chart draws only the models the breakdown lists: the top
+  // ten by spend. Rows for other models are dropped, not folded into an
+  // "other" series; the chart's Total view still shows every credit.
+  const listed = new Set(models.map((row) => `${row.provider}\u0000${row.model}`));
+  const modelSeries: CostModelDayPoint[] = llmGroupRows
+    .filter((row) => row.setId === 'model_day' && row.day !== null && row.provider !== null && row.model !== null)
+    .filter((row) => listed.has(`${row.provider}\u0000${row.model}`))
+    .map((row) => ({
+      day: row.day as string,
+      provider: row.provider as string,
+      model: row.model as string,
+      cost: numberValue(row.llmCost),
+    }))
+    .sort((left, right) => (left.day < right.day ? -1 : left.day > right.day ? 1 : right.cost - left.cost));
+
+  const { members, memberSeries } = assembleMembers(llmGroupRows, computeGroupRows, memberUserIds);
+
   const llmCost = numberValue(llmTotals?.llmCost);
   const computeCost = numberValue(computeTotals?.computeCost);
   const storageCost = storageDayRows.reduce((sum, row) => sum + numberValue(row.cost), 0);
@@ -209,5 +258,66 @@ export function assembleCostSummary(window: CostWindow, llmGroupRows: LlmRow[], 
       storageDayRows.map((row) => ({ day: row.day, cost: row.cost })),
     ),
     models,
+    model_series: modelSeries,
+    members,
+    member_series: memberSeries,
   };
+}
+
+const MEMBER_LIMIT = 10;
+
+/**
+ * Spend per member and per member-day, from the `member_day` rows of both
+ * grouped scans: LLM calls by `actor_user_id`, sandbox compute by the
+ * session's `actor_user_id`. A member's total is the sum of their days. The
+ * top ten by spend are listed (ties by user id, null last); the series keeps
+ * only them, so the chart and the list name the same people. A row's
+ * `memberCost` is its spend on the projects the caller can read.
+ * `memberUserIds` drops every other member, and the unattributed (null)
+ * row, before the top ten are chosen.
+ */
+function assembleMembers(
+  llmGroupRows: LlmRow[],
+  computeGroupRows: ComputeRow[],
+  memberUserIds: ReadonlySet<string> | undefined,
+): { members: CostMemberRow[]; memberSeries: CostMemberDayPoint[] } {
+  const byDay = new Map<string, CostMemberDayPoint>();
+  const add = (day: string | null, userId: string | null | undefined, cost: number) => {
+    if (!day || cost === 0) return;
+    const user = userId ?? null;
+    if (memberUserIds && (user === null || !memberUserIds.has(user))) return;
+    const key = `${day}\u0000${user ?? ''}`;
+    const point = byDay.get(key) ?? { day, user_id: user, cost: 0 };
+    point.cost += cost;
+    byDay.set(key, point);
+  };
+  for (const row of llmGroupRows) {
+    if (row.setId === 'member_day') add(row.day, row.actorUserId, numberValue(row.memberCost ?? row.llmCost));
+  }
+  for (const row of computeGroupRows) {
+    if (row.setId === 'member_day') add(row.day, row.actorUserId, numberValue(row.memberCost ?? row.computeCost));
+  }
+
+  const totals = new Map<string | null, number>();
+  for (const point of byDay.values()) {
+    point.cost = Number(point.cost.toFixed(10));
+    totals.set(point.user_id, (totals.get(point.user_id) ?? 0) + point.cost);
+  }
+  const members: CostMemberRow[] = [...totals.entries()]
+    .map(([userId, cost]) => ({ user_id: userId, name: null, cost: Number(cost.toFixed(10)) }))
+    .sort((left, right) => {
+      const byCost = right.cost - left.cost;
+      if (byCost) return byCost;
+      if (left.user_id === right.user_id) return 0;
+      if (left.user_id === null) return 1;
+      if (right.user_id === null) return -1;
+      return left.user_id < right.user_id ? -1 : 1;
+    })
+    .slice(0, MEMBER_LIMIT);
+
+  const listed = new Set(members.map((row) => row.user_id));
+  const memberSeries = [...byDay.values()]
+    .filter((point) => listed.has(point.user_id))
+    .sort((left, right) => (left.day < right.day ? -1 : left.day > right.day ? 1 : right.cost - left.cost));
+  return { members, memberSeries };
 }

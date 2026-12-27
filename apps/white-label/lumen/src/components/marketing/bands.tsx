@@ -171,7 +171,7 @@ export function NewsCards({ items = NEWS.slice(0, 3), cols = 3 }: { items?: type
         <Link key={n.slug} href={`/blog/${n.slug}`} className="group">
           <div
             className={cn(
-              'relative grid aspect-[4/3] place-items-center overflow-hidden rounded-[4px] p-8 transition-opacity group-hover:opacity-90',
+              'relative grid aspect-[4/3] place-items-center overflow-hidden rounded-sm p-8 transition-opacity group-hover:opacity-90',
               i % 3 === 0 ? 'pattern-laid text-white' : 'bg-paper',
             )}
           >

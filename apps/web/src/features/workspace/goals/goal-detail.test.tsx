@@ -334,7 +334,7 @@ describe('GoalDetail — the page', () => {
   test('a 404 renders the not-found state, not the page', () => {
     const html = renderPage({ goal: null, status: 404 });
     expect(html).toContain('goals.notFound'); // EmptyState drops its data-testid, the title is the pin
-    expect(html).toContain('goals.back');
+    expect(html).not.toContain('goals.back');
     expect(html).not.toContain('data-testid="goal-properties"');
   });
 });

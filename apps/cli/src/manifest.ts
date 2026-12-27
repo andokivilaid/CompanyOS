@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import {
   ENV_NAME_RE,
+  agentFileIssues,
   deprecationIssues,
   type ManifestIssue,
   ManifestImportError,
@@ -15,7 +16,7 @@ import {
 import { resolveLocalManifestImports } from './manifest-imports.ts';
 import { convertLocalLegacy, localLegacyManifest, readLegacyManifest } from './manifest-legacy.ts';
 import { type ProjectIssue, lintProject } from './project-lint.ts';
-import { C } from './style.ts';
+import { severityLabel } from './style.ts';
 
 /** The `[env]` contract from the manifest — names the runtime needs. */
 export interface EnvSpec {
@@ -143,6 +144,8 @@ export function validateManifestFile(
       const filePath = resolve(dirname(path), file.path);
       located.unshift(...deprecationIssues(filePath === path ? text : readFileSync(filePath, 'utf8')).map((issue) => ({ ...issue, file: filePath })));
     }
+    // One file per agent: `agents/<name>.yaml` holds agent `<name>` only (a warning).
+    located.push(...agentFileIssues(resolved.files).map((issue) => ({ ...issue, file: resolve(dirname(path), issue.file) })));
   }
   // One parse per file: `locateIssues` fills `line`/`column` on every issue that has none.
   // A Dockerfile issue always has its line, so its file is never read here.
@@ -219,6 +222,5 @@ export function formatIssueLine(issue: FileIssue, cwd: string = process.cwd()): 
   const rel = relative(cwd, issue.file);
   const file = rel && !rel.startsWith('..') ? rel : issue.file;
   const at = issue.line ? `:${issue.line}${issue.column ? `:${issue.column}` : ''}` : '';
-  const severity = issue.severity === 'error' ? `${C.red}error${C.reset}` : `${C.yellow}warning${C.reset}`;
-  return `${file}${at}  ${severity}  ${issue.path}  ${issue.message}`;
+  return `${file}${at}  ${severityLabel(issue.severity === 'error' ? 'error' : 'warning')}  ${issue.path}  ${issue.message}`;
 }

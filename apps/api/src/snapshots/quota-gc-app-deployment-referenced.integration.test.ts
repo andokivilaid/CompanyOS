@@ -79,7 +79,7 @@ withDb('loadReferencedSnapshotNames — App deployment protection', () => {
       status: 'ready',
       sourceKind: 'oci_image',
       hostingType: 'sandbox',
-      hostingProvider: 'daytona',
+      hostingProvider: 'platinum',
       runtimeVersion: 'test',
       createdBy: PROJECT_ID,
     });
@@ -92,7 +92,7 @@ withDb('loadReferencedSnapshotNames — App deployment protection', () => {
       status: 'failed',
       sourceKind: 'oci_image',
       hostingType: 'sandbox',
-      hostingProvider: 'daytona',
+      hostingProvider: 'platinum',
       runtimeVersion: 'test',
       createdBy: PROJECT_ID,
     });
@@ -112,7 +112,7 @@ withDb('loadReferencedSnapshotNames — App deployment protection', () => {
 
   test('protects every shared App image this environment tracks', async () => {
     expect((await loadReferencedSnapshotNames(Date.now())).has(TRACKED_IMAGE)).toBe(false);
-    await db.insert(appImages).values({ imageName: TRACKED_IMAGE, provider: 'daytona', status: 'ready' });
+    await db.insert(appImages).values({ imageName: TRACKED_IMAGE, provider: 'platinum', status: 'ready' });
     expect((await loadReferencedSnapshotNames(Date.now())).has(TRACKED_IMAGE)).toBe(true);
   });
 });

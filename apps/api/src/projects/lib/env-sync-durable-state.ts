@@ -131,3 +131,16 @@ export async function recordDaemonBootForEnvSync(sessionId: string, bootAtMs: nu
     })
     .where(eq(sessionSandboxes.sessionId, sessionId));
 }
+
+/**
+ * A push outside the prompt's env sync — the scope push (a secret added to or
+ * removed from a running session), a secret change's fan-out — changes what
+ * the box holds and leaves the record naming the env of the last prompt.
+ * When the env a later prompt resolves equals that record, the prompt would
+ * skip and run on whatever the out-of-band push left. So the push first
+ * fences every record applied until now, as a daemon boot does: the next
+ * prompt resolves and pushes, whether the out-of-band push landed or failed.
+ */
+export async function fenceEnvSyncRecord(sessionId: string): Promise<void> {
+  await recordDaemonBootForEnvSync(sessionId, Date.now());
+}

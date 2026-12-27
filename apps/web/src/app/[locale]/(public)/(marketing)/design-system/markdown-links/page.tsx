@@ -32,7 +32,7 @@ export default function MarkdownLinksPage() {
         {tI18nComplete.raw('text7bed093239f3')}
       </p>
       <Button className="mt-4" variant="outline" onClick={() => setStreaming(!streaming)}>{streaming ? tI18nComplete.raw('textaf4df8fff726') : tI18nComplete.raw('textc5bb2bbce674')}</Button>
-      <div className="bg-card mt-8 rounded-xl border p-6">
+      <div className="bg-card mt-8 rounded-2xl border p-6">
         <UnifiedMarkdown trust="untrusted" isStreaming={streaming} content={EXAMPLE} />
       </div>
       <p className="text-muted-foreground mt-6 text-sm">

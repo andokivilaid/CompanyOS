@@ -36,11 +36,11 @@ export function ShowCard({ tool, width }: { tool: ToolView; width: number }) {
     return (
       <box flexDirection="column">
         <text fg={theme.dim}>
-          <span fg={tool.status === 'error' ? theme.danger : theme.ok}>{tool.status === 'error' ? '✗' : '✓'}</span>
+          <span fg={tool.status === 'error' ? theme.faint : theme.ok}>{tool.status === 'error' ? '✗' : '✓'}</span>
           {` ${clip(title, Math.max(width - 2, 4))}`}
         </text>
         {tool.status === 'error' && tool.error ? (
-          <text fg={theme.danger}>{`  ${clip(tool.error, Math.max(width - 2, 8))}`}</text>
+          <text fg={theme.faint}>{`  ${clip(tool.error, Math.max(width - 2, 8))}`}</text>
         ) : null}
       </box>
     );

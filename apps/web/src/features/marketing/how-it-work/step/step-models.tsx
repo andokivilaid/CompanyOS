@@ -4,10 +4,11 @@ import { Claude } from '@kortix/ui/internal/icons/claude';
 import { Gemini } from '@/features/icon/icons/gemini';
 import { OpenAI } from '@kortix/ui/internal/icons/open-ai';
 import { GlobeIcon } from '@phosphor-icons/react';
-import { AnimatePresence, m, useReducedMotion } from 'motion/react';
 import { useLocalizedUiCatalog } from '@kortix/ui/i18n';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useReducedMotion } from '@kortix/ui/internal/hooks/use-reduced-motion';
+import { useEffect, useState, type ReactNode } from 'react';
 import { cn } from '@kortix/ui';
+import { usePanelActivity } from '../use-step-showcase';
 import { SandGlobe } from './sand-globe';
 
 /**
@@ -121,49 +122,51 @@ const PROVIDERS: {
 const DWELL_MS = 2200;
 
 /**
- * The swap, at the exact values the design system specifies for a contextual
- * icon change: scale 0.25 → 1, opacity 0 → 1, blur 4px → 0, on a spring with
- * `bounce: 0`. Blur is what bridges two overlapping states into one perceived
- * transformation rather than two objects trading places — without it, a
- * crossfade at this size reads as a flicker no easing can fix.
- */
-const SWAP = { type: 'spring', duration: 0.3, bounce: 0 } as const;
-const SWAP_OUT = { opacity: 0, scale: 0.25, filter: 'blur(4px)' };
-const SWAP_IN = { opacity: 1, scale: 1, filter: 'blur(0px)' };
-
-/** The value's own entrance is gentler — text at 20px does not survive being
- *  scaled from a quarter, so it rises and resolves instead. */
-const RISE_OUT = { opacity: 0, y: -10, filter: 'blur(4px)' };
-const RISE_FROM = { opacity: 0, y: 10, filter: 'blur(4px)' };
-const RISE_IN = { opacity: 1, y: 0, filter: 'blur(0px)' };
-
-/**
- * Reveal once, cycle only while on screen.
+ * The swap, at the values the design system specifies for a contextual icon
+ * change: scale 0.25 → 1, opacity 0 → 1, blur 4px → 0. Blur is what bridges
+ * two overlapping states into one perceived transformation rather than two
+ * objects trading places.
  *
- * `drawn` LATCHES so the panel builds itself a single time. `visible` does not,
- * because the cycle is an interval, and an interval still firing for a panel
- * nobody is looking at is a timer leak with a repaint attached to it.
+ * `from` is where a new value starts, `to` where the old one goes. Text at
+ * 20px does not survive being scaled from a quarter, so it rises instead.
  */
-function usePanelActivity() {
-  const ref = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  const [drawn, setDrawn] = useState(false);
+const SWAP_MARK = {
+  from: 'starting:scale-25',
+  to: 'scale-25',
+};
+const SWAP_TEXT = {
+  from: 'starting:translate-y-2.5',
+  to: '-translate-y-2.5',
+};
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const io = new IntersectionObserver(
-      ([entry]) => {
-        setVisible(entry.isIntersecting);
-        if (entry.isIntersecting) setDrawn(true);
-      },
-      { threshold: 0.3 },
+/** The current provider's value over the previous one, which is on its way out. */
+function Swap<T extends { id: string }>({
+  pair,
+  motion,
+  className,
+  children,
+}: {
+  pair: readonly [previous: T, current: T];
+  motion: typeof SWAP_MARK;
+  className?: string;
+  children: (item: T) => ReactNode;
+}) {
+  return pair.map((item, i) => {
+    const leaving = i === 0;
+    return (
+      <span
+        key={item.id}
+        aria-hidden={leaving || undefined}
+        className={cn(
+          'text-foreground absolute inset-0 transition-[opacity,scale,translate,filter] duration-slow ease-out motion-reduce:transition-none',
+          className,
+          leaving ? ['opacity-0 blur-xs', motion.to] : ['starting:opacity-0 starting:blur-xs', motion.from],
+        )}
+      >
+        {children(item)}
+      </span>
     );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-
-  return { ref, visible, drawn };
+  });
 }
 
 /** One cell of the spec strip: a mono label over its value. */
@@ -205,19 +208,15 @@ export function StepModels(): ReactNode {
   }, [visible, reduced, routable.length]);
 
   const active = routable[index] ?? routable[0];
-  const Glyph = active.glyph;
+  const previous = routable[(index - 1 + routable.length) % routable.length];
+  const pair = [previous, active] as const;
 
-  /** The panel's own entrance. Three bands, 70ms apart, opacity-only under
-   *  reduced motion. */
-  const band = (order: number) => ({
-    initial: reduced ? { opacity: 0 } : { opacity: 0, y: 8 },
-    animate: drawn ? { opacity: 1, y: 0 } : reduced ? { opacity: 0 } : { opacity: 0, y: 8 },
-    transition: {
-      duration: 0.4,
-      ease: [0.23, 1, 0.32, 1] as [number, number, number, number],
-      delay: reduced ? 0 : order * 0.07,
-    },
-  });
+  /** The panel's own entrance: the globe, then the card 70ms later. Opacity
+   *  only under reduced motion. */
+  const band = cn(
+    'transition-[opacity,translate] duration-slow ease-[cubic-bezier(0.23,1,0.32,1)]',
+    !drawn && 'opacity-0 motion-safe:translate-y-2',
+  );
 
   return (
     <div ref={ref} className="relative h-full min-h-0 w-full">
@@ -229,67 +228,44 @@ export function StepModels(): ReactNode {
           original height and the globe its original size.
           Each model gets its own spherical harmonic: when the slot moves to
           the next provider, the grains flow into a new pattern. */}
-      <m.div
-        {...band(0)}
-        className="pointer-events-none absolute -inset-x-4 -top-34 bottom-18 sm:-inset-x-8 sm:-top-38 lg:-inset-x-12 lg:-top-50"
+      <div
+        className={cn(
+          'pointer-events-none absolute -inset-x-4 -top-34 bottom-18 sm:-inset-x-8 sm:-top-38 lg:-inset-x-12 lg:-top-50',
+          band,
+        )}
       >
-        <SandGlobe mode={index} reduced={!!reduced} radius={0.46} />
-      </m.div>
+        <SandGlobe mode={index} reduced={reduced} radius={0.46} />
+      </div>
 
       {/* THE SLOT, as a spec strip: the mark in its own cell, then Provider,
           Models and Mode, each a mono label over its value, split by
           hairlines. Provider and Models move with the slot; Mode is `auto`
           and never moves. */}
-      <m.div
-        {...band(1)}
-        className="border-border bg-background absolute inset-x-4 bottom-0 flex items-stretch rounded-lg border sm:inset-x-8"
+      <div
+        className={cn(
+          'border-border bg-background absolute inset-x-4 bottom-0 flex items-stretch rounded-xl border motion-safe:delay-70 sm:inset-x-8',
+          band,
+        )}
       >
         {/* Fixed-size boxes with their contents stacked inside, so the
             outgoing and incoming values overlap and blur into each other
             instead of reflowing the row. */}
         <span className="border-border relative flex w-14 shrink-0 items-center justify-center border-r">
-          <AnimatePresence initial={false} mode="popLayout">
-            <m.span
-              key={active.id}
-              initial={SWAP_OUT}
-              animate={SWAP_IN}
-              exit={SWAP_OUT}
-              transition={SWAP}
-              className="text-foreground absolute inset-0 flex items-center justify-center"
-            >
-              <Glyph className="size-5" />
-            </m.span>
-          </AnimatePresence>
+          <Swap pair={pair} motion={SWAP_MARK} className="flex items-center justify-center">
+            {({ glyph: Glyph }) => <Glyph className="size-5" />}
+          </Swap>
         </span>
 
         <SpecCell label="Provider" className="flex-1">
-          <AnimatePresence initial={false} mode="popLayout">
-            <m.span
-              key={active.id}
-              initial={RISE_FROM}
-              animate={RISE_IN}
-              exit={RISE_OUT}
-              transition={SWAP}
-              className="text-foreground block truncate text-base font-medium"
-            >
-              {active.name}
-            </m.span>
-          </AnimatePresence>
+          <Swap pair={pair} motion={SWAP_TEXT} className="truncate text-base font-medium">
+            {(provider) => provider.name}
+          </Swap>
         </SpecCell>
 
         <SpecCell label="Models" className="hidden flex-[1.5] sm:flex">
-          <AnimatePresence initial={false} mode="popLayout">
-            <m.span
-              key={active.id}
-              initial={RISE_FROM}
-              animate={RISE_IN}
-              exit={RISE_OUT}
-              transition={SWAP}
-              className="text-foreground block truncate text-base"
-            >
-              {active.models}
-            </m.span>
-          </AnimatePresence>
+          <Swap pair={pair} motion={SWAP_TEXT} className="truncate text-base">
+            {(provider) => provider.models}
+          </Swap>
         </SpecCell>
 
         {/* `auto` is the real default and it never changes: the value beside
@@ -297,7 +273,7 @@ export function StepModels(): ReactNode {
         <SpecCell label="Mode" className="w-24 shrink-0 border-r-0 sm:w-28">
           <span className="text-foreground block font-mono text-sm">auto</span>
         </SpecCell>
-      </m.div>
+      </div>
     </div>
   );
 }

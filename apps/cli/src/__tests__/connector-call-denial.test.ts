@@ -1,5 +1,6 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 /**
  * A denied connector call must reach the agent WITH its remedy.
@@ -16,7 +17,6 @@ import { join, resolve } from 'node:path';
  */
 
 const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const PROJECT_ID = 'proj-test-1234';
 
 /** The exact denial the gateway returns for an account name that matches nothing. */
@@ -89,7 +89,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
 async function runCli(args: string[]) {
   captured = [];
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: CLI_ROOT,
     env: cliEnv(),
     stdout: 'pipe',
@@ -314,7 +314,7 @@ describe('a call that did not do its job exits 1', () => {
   test('CLI: a rejected token says so in a sentence; --json keeps the payload', async () => {
     respondWith = () => jsonResponse({ error: 'session token expired' }, 401);
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI_ENTRY, 'connectors', 'call', 'crm', 'whoami', '--project', PROJECT_ID],
+      cmd: [...cliCommand, 'connectors', 'call', 'crm', 'whoami', '--project', PROJECT_ID],
       cwd: CLI_ROOT,
       env: cliEnv(),
       stdout: 'pipe',

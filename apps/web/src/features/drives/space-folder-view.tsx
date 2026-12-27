@@ -7,25 +7,36 @@ import { EmptyArt } from '@kortix/ui/empty-art';
 import { EmptyState } from '@kortix/ui/empty-state';
 import { ErrorState } from '@kortix/ui/error-state';
 import {
+  DriveActionRow,
+  driveDisplayLabel,
   DriveExplorer,
   type FileExplorerSource,
   FileExplorerSourceProvider,
   FilesStoreProvider,
+  ListingSkeleton,
   useDriveAvailability,
   useDriveFolder,
   useProjectDrive,
 } from '@kortix/ui/files';
 import { createFilesStore, useFilesStore } from '@kortix/ui/internal/stores/files-store';
 import { type SpaceFolder } from '@kortix/ui/workspace';
-import { BrainIcon, FolderSimpleIcon } from '@phosphor-icons/react';
+import { BrainIcon, FolderSimpleIcon, HardDrivesIcon, MagnifyingGlassIcon } from '@phosphor-icons/react';
 import { useMutation } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
-import { type ReactNode, useEffect, useMemo } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
 import { useAuth } from '@/features/providers/auth-provider';
 import { useTranslations } from '@/i18n/use-translations';
 
-import { DriveFilesProvider, driveExplorerSource, toDrivePath } from './drive-explorer-source';
+import {
+  distinguishPeople,
+  DriveFilesProvider,
+  driveExplorerSource,
+  heldDriveOf,
+  parentDrivePath,
+  toDrivePath,
+  useDriveFileSearch,
+} from './drive-explorer-source';
 import { drivePathToParam, driveUrlWithPath } from '@kortix/ui/files';
 
 /**
@@ -55,7 +66,7 @@ export function SpaceFolderView({
         size="sm"
         title={t('folder.loadError')}
         action={
-          <Button variant="outline" size="sm" onClick={() => void drive.refetch()}>
+          <Button variant="outline" onClick={() => void drive.refetch()}>
             {t('view.retry')}
           </Button>
         }
@@ -136,7 +147,7 @@ export function DriveFolderAt({
         size="sm"
         title={t('folder.loadError')}
         action={
-          <Button variant="outline" size="sm" onClick={() => void drive.refetch()}>
+          <Button variant="outline" onClick={() => void drive.refetch()}>
             {t('view.retry')}
           </Button>
         }
@@ -161,6 +172,88 @@ export function DriveFolderAt({
   );
 }
 
+/** What a folder in a panel beside a chat adds: the start of its toolbar, and where its files open. */
+interface FolderPanel {
+  leading?: ReactNode;
+  onOpenFile: (path: string) => void;
+}
+
+/**
+ * A Drive folder in a panel beside a chat (`UiHostComponents.DriveFolderView`);
+ * `/`: the whole Drive. Folders open in place and a file opens through
+ * `onOpenFile`, so nothing leaves the chat. The toolbar's start stays in every
+ * state. A folder that is not there shows `missing` and is never made here.
+ */
+export function DriveFolderPanel({
+  projectId,
+  path,
+  label,
+  missing,
+  ...panel
+}: { projectId: string; path: string; label: string; missing: ReactNode } & FolderPanel) {
+  const t = useTranslations('spaces');
+  const availability = useDriveAvailability(projectId);
+  const drive = useProjectDrive(projectId, availability.enabled);
+  if (!availability.isLoading && !availability.enabled) {
+    return <PanelFrame leading={panel.leading}><DriveOff place={label} /></PanelFrame>;
+  }
+  if (drive.isError) {
+    return (
+      <PanelFrame leading={panel.leading}>
+        <ErrorState
+          size="sm"
+          title={t('folder.loadError')}
+          action={
+            <Button variant="outline" onClick={() => void drive.refetch()}>
+              {t('view.retry')}
+            </Button>
+          }
+        />
+      </PanelFrame>
+    );
+  }
+  if (!drive.data) return <PanelLoading leading={panel.leading} />;
+  return (
+    <SpaceDriveFolder
+      key={path}
+      projectId={projectId}
+      drive={drive.data}
+      path={path}
+      label={label}
+      tab="files"
+      place={label}
+      note={null}
+      hidden={null}
+      make={false}
+      missing={missing}
+      panel={panel}
+    />
+  );
+}
+
+/** Where a panel's explorer was: a file opened from a folder and closed brings that folder back. By Drive and start folder. */
+const panelStores = new Map<string, ReturnType<typeof createFilesStore>>();
+
+/** The panel's toolbar over a state that is not the explorer. */
+function PanelFrame({ leading, children }: { leading?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <DriveActionRow leading={leading} />
+      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+    </div>
+  );
+}
+
+/** The explorer before its folder answers, in the view the person last chose. */
+function PanelLoading({ leading }: { leading?: ReactNode }) {
+  const [viewMode] = useState(() => createFilesStore().getState().viewMode);
+  return (
+    <PanelFrame leading={leading}>
+      <ListingSkeleton viewMode={viewMode} />
+    </PanelFrame>
+  );
+}
+
 /**
  * One folder in the explorer. A folder not made yet (a DM's, or a channel's
  * from before folders were made on create) is made on first open; when the
@@ -177,6 +270,7 @@ function SpaceDriveFolder({
   hidden,
   make: makeIfMissing = true,
   missing: missingState,
+  panel,
 }: {
   projectId: string;
   drive: Drive;
@@ -189,6 +283,7 @@ function SpaceDriveFolder({
   /** Make the folder when it is not there yet. False: a missing folder shows `missing`. */
   make?: boolean;
   missing?: ReactNode;
+  panel?: FolderPanel;
 }) {
   const t = useTranslations('spaces');
   const { user } = useAuth();
@@ -206,35 +301,45 @@ function SpaceDriveFolder({
     if (missing && notMade && makeIfMissing) makeFolder();
   }, [missing, notMade, makeFolder, makeIfMissing]);
 
+  const inPanel = !!panel;
   const store = useMemo(() => {
+    const kept = inPanel ? panelStores.get(`${drive.driveId}:${path}`) : undefined;
+    if (kept) return kept;
     const s = createFilesStore();
-    s.setState({ currentPath: path.replace(/^\/+/, ''), rootPath: '/', expandedDirs: new Set() });
+    s.setState({ currentPath: path.replace(/^\/+/, '') || '/', rootPath: '/', expandedDirs: new Set() });
+    if (inPanel) panelStores.set(`${drive.driveId}:${path}`, s);
     return s;
-  }, [path]);
+  }, [drive.driveId, path, inPanel]);
 
-  if (missing && !makeIfMissing) return missingState ?? <SpaceFolderEmpty tab={tab} place={place} />;
+  const framed = (state: ReactNode) => (panel ? <PanelFrame leading={panel.leading}>{state}</PanelFrame> : state);
+  if (missing && !makeIfMissing) return framed(missingState ?? <SpaceFolderEmpty tab={tab} place={place} />);
   // Refused, or made but still not listed (storage lag): the empty state.
   if (missing && (make.isError || (make.isSuccess && !folder.isFetching))) {
     return <SpaceFolderEmpty tab={tab} place={place} />;
   }
   if (folder.isError && !missing) {
-    return (
+    return framed(
       <ErrorState
         size="sm"
         title={t('folder.loadError')}
         action={
-          <Button variant="outline" size="sm" onClick={() => void folder.refetch()}>
+          <Button variant="outline" onClick={() => void folder.refetch()}>
             {t('view.retry')}
           </Button>
         }
-      />
+      />,
     );
   }
-  // Loading, or making the folder: nothing (navigation shows no skeleton).
-  if (!folder.isSuccess) return null;
-  const Glyph = tab === 'memory' ? BrainIcon : FolderSimpleIcon;
+  // Loading, or making the folder: nothing (navigation shows no skeleton). A panel keeps its toolbar over a skeleton.
+  if (!folder.isSuccess) return panel ? <PanelLoading leading={panel.leading} /> : null;
+  const Glyph = tab === 'memory' ? BrainIcon : path === '/' ? HardDrivesIcon : FolderSimpleIcon;
   return (
-    <DriveFilesProvider driveId={drive.driveId} userId={user?.id}>
+    // A panel reads as the Drive page: search needs the project, and the viewer's own folder says "(You)".
+    <DriveFilesProvider
+      driveId={drive.driveId}
+      userId={user?.id}
+      {...(panel ? { projectId, personalFolder: drive.personalFolder } : {})}
+    >
       <FilesStoreProvider store={store}>
         <SpaceExplorer
           projectId={projectId}
@@ -244,6 +349,7 @@ function SpaceDriveFolder({
           icon={<Glyph />}
           note={note}
           hidden={hidden}
+          panel={panel}
         />
       </FilesStoreProvider>
     </DriveFilesProvider>
@@ -258,6 +364,7 @@ function SpaceExplorer({
   icon,
   note,
   hidden,
+  panel,
 }: {
   projectId: string;
   drive: Drive;
@@ -267,17 +374,25 @@ function SpaceExplorer({
   note: string | null;
   /** A drive path left out of every listing (the channel's Memory folder in Files). */
   hidden: string | null;
+  panel?: FolderPanel;
 }) {
+  const ui = useTranslations('hardcodedUi.i18nComplete');
+  const toggleSearch = useFilesStore((s) => s.toggleSearch);
   const router = useRouter();
   const currentPath = toDrivePath(useFilesStore((s) => s.currentPath));
   // Upload, new folder, rename and delete where the caller may write the
   // folder in view (a subfolder can be narrower than the tab's folder).
   const access = useDriveFolder(drive.driveId, currentPath).data?.access ?? 'none';
-  const canWrite = access === 'write' || access === 'manage';
+  // The whole Drive's top and People only hold folders: the Drive page makes and shares those.
+  const structural = currentPath === '/' || currentPath === '/Users';
+  const canWrite = !structural && (access === 'write' || access === 'manage');
+  const labelPath = useFolderLabels(drive.driveId, currentPath, !!panel);
+  const searchable = !!panel;
   const source = useMemo<FileExplorerSource>(
     () => ({
       ...driveExplorerSource,
-      capabilities: { ...driveExplorerSource.capabilities, write: canWrite },
+      capabilities: { ...driveExplorerSource.capabilities, write: canWrite, ...(searchable ? { search: true } : {}) },
+      ...(searchable ? { useFileSearch: useDriveFileSearch } : {}),
       useFileList: (dirPath) => {
         const list = driveExplorerSource.useFileList(dirPath);
         // A local, so the memo below re-filters when the source swaps in a new `hidden`.
@@ -289,18 +404,22 @@ function SpaceExplorer({
         return { ...list, data };
       },
     }),
-    [canWrite, hidden],
+    [canWrite, hidden, searchable],
   );
   // Where a new file or folder lands: the tab's folder, then the folders below it.
   const location = {
     icon,
-    crumbs: [label, ...currentPath.slice(path.length).split('/').filter(Boolean)],
+    crumbs: [
+      label,
+      ...currentPath.split('/').filter(Boolean).map((part, i, parts) => labelPath?.(`/${parts.slice(0, i + 1).join('/')}`) ?? part)
+        .slice(path.split('/').filter(Boolean).length),
+    ],
   };
   return (
     <FileExplorerSourceProvider value={source}>
       <DriveExplorer
         leading={
-          note ? (
+          panel ? panel.leading : note ? (
             <p className="text-muted-foreground min-w-0 truncate text-xs" title={note}>
               {note}
             </p>
@@ -310,6 +429,16 @@ function SpaceExplorer({
         rootIcon={icon}
         location={location}
         pathBase={{ path, label, icon }}
+        pathLabel={labelPath}
+        searchInToolbar={!!panel}
+        trailing={
+          panel ? (
+            <Button type="button" variant="ghost" size="icon" onClick={toggleSearch} aria-label={ui.raw('text4230011827fe')}>
+              <MagnifyingGlassIcon />
+            </Button>
+          ) : undefined
+        }
+        onOpenFile={panel ? (p) => panel.onOpenFile(toDrivePath(p)) : undefined}
         onOpenFolder={(p) =>
           router.push(
             driveUrlWithPath(
@@ -321,6 +450,17 @@ function SpaceExplorer({
       />
     </FileExplorerSourceProvider>
   );
+}
+
+/** The names folders show in place of their stored ones: a person's, a Space's. Off: none. */
+function useFolderLabels(driveId: string, currentPath: string, on: boolean): ((path: string) => string | undefined) | undefined {
+  const t = useTranslations('drives');
+  const held = on ? heldDriveOf(currentPath) : null;
+  const holder = useDriveFolder(held ? driveId : null, held ? parentDrivePath(held) : '/');
+  if (!on) return undefined;
+  const entries = holder.data?.entries ?? [];
+  const names = new Map((held?.startsWith('/Users/') ? distinguishPeople(entries) : entries).map((e) => [e.path, e.name]));
+  return (p) => driveDisplayLabel(p, t) ?? (p === '/Users' ? t('users') : names.get(p));
 }
 
 function SpaceFolderEmpty({ tab, place }: { tab: SpaceFolder['tab']; place: string }) {

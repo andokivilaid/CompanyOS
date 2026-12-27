@@ -9,31 +9,19 @@
  * `CONNECTOR_CALL_SECTIONS` / `CONNECTOR_DESCRIBE_SCHEMA_SECTION`.
  */
 
-import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useMemo, type ReactNode } from 'react';
 import { View } from 'react-native';
-import { useTranslation } from 'react-i18next';
-import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
-import { useToast } from '@/components/kortix/toast-provider';
 import {
-  ClockIcon,
   CodeSimpleIcon,
   MagnifyingGlassIcon,
   PlugIcon,
-  ShieldWarningIcon,
   TerminalWindowIcon,
 } from '@/lib/icons';
-import { useReviewItems, useReviewVerdict } from '@/lib/review/use-review';
-import { planReviewVerdict } from '@/lib/review/review-verdict';
 import { disclosureKey } from '@/lib/session/disclosure-store';
 import {
-  approvalWaitingWhoKey,
-  connectorApprovalNeed,
-  connectorApprovalState,
   connectorConnectNeed,
-  listPredatesCall,
-  type ConnectorApprovalNeed,
 } from '@/lib/session/connector-handoff';
 import {
   CONNECTOR_CALL_SECTIONS,
@@ -49,7 +37,6 @@ import {
   type ConnectorTone,
 } from '@/lib/session/tools/projects-connectors';
 import { webSpace } from '@/lib/session/user-message';
-import { ConnectorHandoffContext } from '../shared/connector-handoff-context';
 import { ConnectorJson, ConnectorRiskBadge, parseConnectorOutput } from '../shared/error-and-connector';
 import {
   BasicTool,
@@ -276,209 +263,6 @@ export function ConnectorDescribeTool({ call, defaultOpen, forceOpen, locked }: 
 }
 ToolRegistry.register('kortix-connectors_describe', ConnectorDescribeTool);
 
-/** The review read the approval prompt polls: every pending approval, one page. */
-const PENDING_APPROVALS = { kind: 'approval', limit: 200 } as const;
-
-/**
- * ConnectorApprovalPrompt — a pending `kortix-connectors_call` approve/deny,
- * inline under its tool row (COR-158, connector remainder). The call is a
- * standalone transcript row (`standaloneCallIdsFor`), so this prompt always
- * renders inside the transcript's `ConnectorHandoffContext`.
- *
- * Not pinned above the composer like `PermissionPromptCard`: that card is
- * driven by session-wide state `SessionPage` already tracks
- * (`pendingPermissions`); a connector approval has no such state today.
- *
- * Pending is live, never the frozen tool output: `connectorApprovalState`
- * reads the project's review list (`useReviewItems`, the query `ReviewPage`
- * reads — the API lists a connector call there as `call:<execution_id>` only
- * while it waits). A call decided on web, on the Review page, or before a
- * remount shows its resolved state, not Approve / Deny. The prompt names the
- * action and previews its arguments, so the reader knows what they approve.
- *
- * The decision reuses `resolveApproval` — the same `@kortix/sdk` call
- * `ReviewPage`'s `useReviewVerdict` makes for its `resolve_approval` plan —
- * and refetches the same queries (`invalidateReviewItems`).
- *
- * Approve / Deny show only to a viewer the API lets decide the call (a project
- * manager or the person who started the session; `canResolve`, KRTX-1724).
- * Anyone else reads `waiting`: the call and who decides it, no decision.
- */
-function ConnectorApprovalPrompt({
-  need,
-  callSettledAtMs,
-}: {
-  need: ConnectorApprovalNeed;
-  callSettledAtMs: number | null;
-}) {
-  const handoff = useContext(ConnectorHandoffContext);
-  const projectId = handoff?.projectId ?? null;
-  const { t } = useTranslation();
-  const toast = useToast();
-  const [localDecision, setLocalDecision] = useState<'approve' | 'deny' | null>(null);
-  // The same mutation `ReviewPage` uses: cancel-optimistic-write-invalidate,
-  // one owner for the approve/deny lifecycle.
-  const verdict = useReviewVerdict(projectId ?? '', {
-    onSuccess: ({ verdict: sent }) => {
-      setLocalDecision(sent === 'approve' ? 'approve' : 'deny');
-      toast.success(sent === 'approve' ? 'Approved' : 'Denied');
-    },
-    onError: (cause) => toast.error(cause instanceof Error ? cause.message : 'Could not record the decision.'),
-  });
-  // Poll the review list only while the answer can still change. The pending
-  // approvals only: the inbox is paged, and a pending call is never history
-  // (KRTX-2316).
-  const [polling, setPolling] = useState(true);
-  const review = useReviewItems(projectId, { poll: polling, query: PENDING_APPROVALS });
-  // The call's own verdict rides on its single action (`canResolve`), and so
-  // does who decides it (`resolvers`).
-  const reviewItems = useMemo(
-    () =>
-      review.data?.map((item) => {
-        const call = item.kind === 'approval' ? item.detail.actions[0] : undefined;
-        return {
-          id: item.id,
-          status: item.status,
-          canResolve: call?.canResolve,
-          resolvers: call?.resolvers,
-        };
-      }),
-    [review.data],
-  );
-  const resolvers = reviewItems?.find((item) => item.id === `call:${need.executionId}`)?.resolvers;
-
-  const state = connectorApprovalState({
-    executionId: need.executionId,
-    reviewItems,
-    reviewFetchedAtMs: review.dataUpdatedAt,
-    callSettledAtMs,
-    localDecision,
-  });
-  // A waiting call still resolves elsewhere: keep polling for the outcome.
-  const live = state === 'pending' || state === 'unknown' || state === 'waiting';
-  useEffect(() => {
-    setPolling(live);
-  }, [live]);
-  // A list fetched before this call settled cannot carry its verdict: ask now
-  // instead of waiting out the 8 s poll (the card shows nothing meanwhile).
-  const stale = review.dataUpdatedAt > 0 && listPredatesCall(review.dataUpdatedAt, callSettledAtMs);
-  const { refetch } = review;
-  useEffect(() => {
-    if (stale) void refetch();
-  }, [stale, refetch]);
-
-  const decide = (decision: 'approve' | 'deny') => {
-    if (!projectId) return;
-    const sent = decision === 'approve' ? 'approve' : 'reject';
-    const itemId = `call:${need.executionId}`;
-    // A `call:` id always plans to `resolve_approval`; the guard is for types.
-    const plan = planReviewVerdict(itemId, sent);
-    if (plan) verdict.mutate({ itemId, verdict: sent, plan, kind: 'approval' });
-  };
-
-  // No project to decide in, or the live answer is not in yet: render nothing
-  // rather than buttons that may belong to a call already decided.
-  if (!projectId || state === 'unknown') return null;
-
-  const details = (
-    <>
-      {need.actionRef ? (
-        <Text selectable style={[TURN_TYPE.xs, { fontFamily: monoFont }]} className="text-foreground">
-          {need.actionRef}
-        </Text>
-      ) : null}
-      {need.argsPreview.map((arg) => (
-        <View key={arg.key} className="flex-row gap-2">
-          <Text variant="muted" numberOfLines={1} style={[TURN_TYPE.xs, { fontFamily: monoFont, flexShrink: 0 }]}>
-            {arg.key}
-          </Text>
-          <Text numberOfLines={2} style={[TURN_TYPE.xs, { flex: 1 }]} className="text-foreground">
-            {arg.value}
-          </Text>
-        </View>
-      ))}
-    </>
-  );
-
-  if (state === 'waiting') {
-    return (
-      <View className="gap-2 rounded-xl border border-border bg-background p-3">
-        <View className="flex-row items-center gap-1.5">
-          <Icon as={ClockIcon} size={14} className="text-muted-foreground" />
-          <Text variant="small" className="leading-5 text-muted-foreground">
-            {t('approvals.waitingTitle')}
-          </Text>
-        </View>
-        {details}
-        <Text variant="muted" style={TURN_TYPE.xs}>
-          {t(approvalWaitingWhoKey(resolvers))}
-        </Text>
-      </View>
-    );
-  }
-
-  if (state !== 'pending') {
-    return (
-      <View className="gap-2 rounded-xl border border-border bg-background p-3">
-        <Text variant="small" className="leading-5 text-muted-foreground">
-          {state === 'approved' ? 'Approved' : state === 'denied' ? 'Denied' : 'Resolved'}
-        </Text>
-        {details}
-      </View>
-    );
-  }
-
-  return (
-    <View className="gap-2 rounded-xl border border-kortix-orange/25 bg-background p-3">
-      <View className="flex-row items-center gap-1.5">
-        <Icon as={ShieldWarningIcon} size={14} className="text-kortix-orange" />
-        <Text variant="small" className="leading-5 text-kortix-orange">
-          Needs approval
-        </Text>
-      </View>
-      {details}
-      {need.summary ? (
-        <Text variant="small" className="leading-5">
-          {need.summary}
-        </Text>
-      ) : null}
-      {need.instructions ? (
-        <Text variant="muted" style={TURN_TYPE.xs}>
-          {need.instructions}
-        </Text>
-      ) : null}
-      <View className="flex-row gap-2">
-        <View className="flex-1">
-          <Button
-            variant="secondary"
-            size="sm"
-            className="rounded-full"
-            disabled={verdict.isPending}
-            onPress={() => decide('deny')}>
-            <Text>Deny</Text>
-          </Button>
-        </View>
-        <View className="flex-1">
-          <Button
-            variant="default"
-            size="sm"
-            className="rounded-full"
-            disabled={verdict.isPending}
-            onPress={() => decide('approve')}>
-            <Text>Approve</Text>
-          </Button>
-        </View>
-      </View>
-    </View>
-  );
-}
-
-/** When a tool call settled (its `ended_at`, else `started_at`), epoch ms; `null` while it runs. */
-function partSettledAtMs(call: ToolProps['call']): number | null {
-  const at = call.ended_at ?? call.started_at;
-  return at ? Date.parse(at) : null;
-}
-
 // ─── call ────────────────────────────────────────────────────────────────────
 
 export function ConnectorCallTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
@@ -491,7 +275,6 @@ export function ConnectorCallTool({ call, defaultOpen, forceOpen, locked }: Tool
   const parsed = useMemo(() => parseConnectorOutput(output), [output]);
   const view = useMemo(() => connectorCallView(input, parsed), [input, parsed]);
   const connectNeed = useMemo(() => connectorConnectNeed(input, parsed), [input, parsed]);
-  const approvalNeed = useMemo(() => connectorApprovalNeed(input, parsed), [input, parsed]);
   const isStreaming = isToolStreaming(status, running);
 
   return (
@@ -499,10 +282,8 @@ export function ConnectorCallTool({ call, defaultOpen, forceOpen, locked }: Tool
       disclosureId={disclosureKey('tool', call.id)}
       icon={TerminalWindowIcon}
       trigger={{ title: 'Used a connector', subtitle: view.ref || undefined, args: view.triggerArgs }}
-      // A connect-need or a pending approval is a call to action, not history
-      // to fold away — the row opens on its own, same as a forced-open
-      // permission prompt.
-      defaultOpen={defaultOpen || !!connectNeed || !!approvalNeed}
+      // Connection setup still belongs to the tool that requested it.
+      defaultOpen={defaultOpen || !!connectNeed}
       forceOpen={forceOpen}
       locked={locked}
     >
@@ -544,9 +325,7 @@ export function ConnectorCallTool({ call, defaultOpen, forceOpen, locked }: Tool
           <ToolOutputFallback output={output} isStreaming={isStreaming} toolName="call" />
         ) : null}
 
-        {/* The two remedies a denied/pending call can ask a human for — never
-            both at once, since a call is either unconnected or awaiting a
-            decision, not both. */}
+        {/* Approval decisions live above the session composer. */}
         {connectNeed ? (
           <View style={{ marginTop: webSpace(2) }}>
             <ConnectorConnectRow
@@ -554,10 +333,6 @@ export function ConnectorCallTool({ call, defaultOpen, forceOpen, locked }: Tool
               label={connectNeed.label}
               fallbackConnectUrl={connectNeed.connectUrl}
             />
-          </View>
-        ) : approvalNeed ? (
-          <View style={{ marginTop: webSpace(2) }}>
-            <ConnectorApprovalPrompt need={approvalNeed} callSettledAtMs={partSettledAtMs(call)} />
           </View>
         ) : null}
       </>

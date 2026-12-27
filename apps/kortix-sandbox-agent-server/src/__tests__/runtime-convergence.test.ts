@@ -769,6 +769,78 @@ describe('the CLI falls back to the PATH fallback when /usr/local/bin is not wri
     }
   })
 
+  for (const candidate of ['valid', 'digest mismatch', 'unrunnable']) {
+    test(`a persisted fallback handles a second manifest: ${candidate}`, async () => {
+      const ws = await workspace()
+      const cliDir = join(ws.root, 'persisted-primary')
+      const cliPath = join(cliDir, 'kortix')
+      const fallback = join(ws.stateDir, 'local-bin', 'kortix')
+      const first = '#!/bin/sh\necho cli-v1\n'
+      const second = candidate === 'unrunnable' ? '#!/bin/sh\nexit 1\n' : '#!/bin/sh\necho cli-v2\n'
+      let version = 1
+      let downloads = 0
+      let unlocks = 0
+      const fetchImpl: typeof fetch = Object.assign(async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url.endsWith('/manifest')) {
+          return Response.json({
+            cli_version: `v${version}`,
+            cli_sha256: sha(version === 1 ? first : second),
+          })
+        }
+        if (url.endsWith('/cli')) {
+          downloads++
+          return new Response(version === 1 ? first : candidate === 'digest mismatch' ? 'corrupt' : second)
+        }
+        return new Response('unexpected', { status: 404 })
+      }, { preconnect: fetch.preconnect })
+      const reconcile = () => reconcileRuntimeAssets({
+        apiUrl: API_URL,
+        token: TOKEN,
+        cliPath,
+        cliFallbackPath: fallback,
+        statePath: ws.statePath,
+        managedSkillsDir: ws.skillsDir,
+        fetchImpl,
+        unlockCliDir: async () => { unlocks++; return false },
+      })
+      await Bun.write(cliPath, 'PRIMARY-UNCHANGED')
+      await chmod(cliDir, 0o555)
+      try {
+        expect((await reconcile()).cli).toBe('updated')
+        expect(await readFile(fallback, 'utf8')).toBe(first)
+        const previous = JSON.parse(await readFile(ws.statePath, 'utf8'))
+        expect(previous.cli_path).toBe(fallback)
+        expect(previous.cli_sha256).toBe(sha(first))
+        expect(unlocks).toBe(1)
+
+        version = 2
+        expect((await reconcile()).cli).toBe(candidate === 'valid' ? 'updated' : 'failed')
+        const expected = candidate === 'valid' ? second : first
+        expect(await readFile(fallback, 'utf8')).toBe(expected)
+        const saved = JSON.parse(await readFile(ws.statePath, 'utf8'))
+        expect(saved.cli_path).toBe(fallback)
+        expect(saved.cli_sha256).toBe(sha(expected))
+        expect(saved.cli_size).toBe(Buffer.byteLength(expected))
+        expect(unlocks).toBe(1)
+        expect(await readFile(cliPath, 'utf8')).toBe('PRIMARY-UNCHANGED')
+        const proc = Bun.spawn([fallback, '--version'], { stdout: 'pipe', stderr: 'pipe' })
+        expect(await proc.exited).toBe(0)
+        expect((await new Response(proc.stdout).text()).trim()).toBe(candidate === 'valid' ? 'cli-v2' : 'cli-v1')
+        const downloaded = downloads
+        if (candidate === 'valid') {
+          expect((await reconcile()).cli).toBe('current')
+          expect(downloads).toBe(downloaded)
+        } else {
+          expect(saved.cli_mtime_ms).toBe(previous.cli_mtime_ms)
+        }
+        expect(await readdir(join(ws.stateDir, 'local-bin'))).toEqual(['kortix'])
+      } finally {
+        await chmod(cliDir, 0o755)
+      }
+    })
+  }
+
   test('neither location writable: loud, not a silent forever-failed', async () => {
     const ws = await workspace()
     const cliDir = join(ws.root, 'bin-locked-2')

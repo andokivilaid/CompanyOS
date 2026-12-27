@@ -1,4 +1,4 @@
-export { createCommandStatus, createSession } from './create-session';
+export { cancelCreateSessionCommand, createCommandStatus, createSession } from './create-session';
 export { startSession } from './start-session';
 export { continueSession } from './continue-session';
 export { deliverThroughQueue, type FollowUpOutcome } from './follow-up-delivery';
@@ -9,6 +9,7 @@ export {
   editInboxPrompt,
   enqueueReleasingHold,
   holdInboxPrompts,
+  inboxPromptOverrides,
   inboxSendState,
   interruptInboxPrompt,
   listInboxPrompts,
@@ -16,8 +17,10 @@ export {
   retryInboxPrompt,
 } from './inbox-rows';
 export { deleteSession, restartSession } from './actions';
+export { deliveredAgent } from './delivery-agent-grant';
 export { restoreSession } from './restore-session';
 export { stopSession } from './stop';
+export { resizeSession } from './resize';
 export { reconcileUndeliveredPrompts } from './undelivered-prompts';
 export { confirmInboxPromptConsumed, reconcileForwardedPrompts } from './consumption';
 export { resolveProjectAutomationActor, resolveAgentRunAttribution } from './actor';

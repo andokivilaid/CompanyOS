@@ -220,6 +220,14 @@ describe('buildSecretCapabilities describes egress-enforced delivery', () => {
     ]);
   });
 
+  test("My Kortix's ALL grant is advertised the egress handle; any other ALL grant is not", () => {
+    const withAll = (unscopedGrantDeliversHandles: boolean) =>
+      buildSecretCapabilities([row], { grantEnv: 'all', sessionId: 'session-1', unscopedGrantDeliversHandles })
+        .capabilities.map((capability) => capability.identifier);
+    expect(withAll(true)).toEqual(['STRIPE_API_KEY']);
+    expect(withAll(false)).toEqual([]);
+  });
+
   test('carries no value, no alias, no header name and no header template', () => {
     const json = JSON.stringify(built());
     expect(json).not.toContain(NEVER_LEAKS);

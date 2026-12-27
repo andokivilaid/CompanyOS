@@ -31,6 +31,9 @@ async function freshProject(): Promise<string> {
   return row!.projectId;
 }
 
+// A historical transition row: with Platinum the only provider no new switch is
+// prepared, so the rows the fence still guards were written while a second
+// provider existed (Daytona → Platinum; Daytona since removed).
 async function leasedSwitch(projectId: string, commit: string) {
   const res = await reserveSwitchTransition(db, {
     accountId,
@@ -58,7 +61,8 @@ d('provider transition cancel and supersede fence the runner', () => {
   test('a runner write after a cancel matches nothing and the row stays cancelled', async () => {
     const projectId = await freshProject();
     const run = await leasedSwitch(projectId, 'commit-cancel');
-    await setPinWithGenerationBump(db, { projectId, pin: 'daytona', now: new Date() });
+    // A pin clear: the cancel a project can still make.
+    await setPinWithGenerationBump(db, { projectId, pin: null, now: new Date() });
     expect(await updateTransition(db, run.transitionId, { status: 'building' }, run.epoch)).toBe(false);
     expect((await getTransition(db, run.transitionId))?.status).toBe('cancelled');
   });

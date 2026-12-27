@@ -8,12 +8,17 @@ import { resolveTokenPrincipal } from '../../connectors/db-deps-principal';
 import { bearerToken } from '../../shared/bearer-token';
 import { channelOfSessionMetadata, isUnattendedSessionMetadata, releaseChannelQuestion, unattendedQuestionSentinel } from '../../channels/question-release';
 import { releaseRuntimeQuestion } from '../session-lifecycle/release-runtime-question';
+import { QUESTION_FILES_MAX, questionFile, reviewFile } from '../review-work';
+import { resolveFeatureFlag } from '../../feature-flags/registry';
+import { projectMetadataOf } from '../../feature-flags/for-project';
+import { questionQuorum } from '../lib/question-answer';
 import { PROJECT_ACTIONS } from '../../iam';
 import { logger } from '../../lib/logger';
 import { isSessionSandboxCredential } from '../../middleware/session-sandbox-credential';
 import { auth, errors, json } from '../../openapi';
 import { db } from '../../shared/db';
 import { deliverThroughQueue } from '../session-lifecycle';
+import { assertMayRunSessionAgent } from '../lib/http-session-agent-gate';
 import {
   clearOpenQuestions,
   getOpenQuestion,
@@ -21,7 +26,7 @@ import {
   renderAnswerPrompt,
   resolvePendingQuestion,
 } from '../lib/pending-questions';
-import { askExpiresAt, liveWaitMsFor, surfaceSessionIdOf } from '../lib/session-asks';
+import { askExpiresAt, askReviewUrl, liveWaitMsFor, surfaceSessionIdOf } from '../lib/session-asks';
 import { isProjectSessionPrincipal } from '../../iam/agent-scope';
 import { assertProjectCapability, loadProjectForUser, loadVisibleSession, sessionIsTombstoned } from '../lib/access';
 import {
@@ -49,6 +54,9 @@ export function registerTurnQuestionsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/turn-question',
+      operationId: 'turn_questions.ask',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'internal',
       tags: ['projects'],
       summary: 'Ask the user a question from a turn',
       ...auth,
@@ -62,7 +70,7 @@ export function registerTurnQuestionsRoutes(): void {
         ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
 
       // The session this credential is BOUND to, when it is a sandbox token.
@@ -154,6 +162,11 @@ export function registerTurnQuestionsRoutes(): void {
       }
 
       // Validate + coerce to RuntimeQuestion[]. A daemon built before W5 may send an option with only `value`.
+      // A quorum turns one person's answer into a single vote: only the
+      // session's own agent may ask for one, never a person's token.
+      const agentAsked = isProjectSessionPrincipal(c);
+      // Option previews belong to Review outcomes: off, an option keeps its text only.
+      const previewsOn = resolveFeatureFlag(humanLoaded?.row.metadata ?? (await projectMetadataOf(projectId)), 'review_outcome');
       const questions: QuestionInfo[] = [];
       for (const q of body.questions) {
         if (!q || typeof q !== 'object') continue;
@@ -167,16 +180,30 @@ export function registerTurnQuestionsRoutes(): void {
             (o): o is Record<string, unknown> =>
               !!o && (typeof o.label === 'string' || typeof o.value === 'string'),
           )
-          .map((o) => ({
-            label: String(o.label ?? o.value),
-            description: typeof o.description === 'string' ? o.description : '',
-          }));
+          .map((o) => {
+            // Ignore malformed previews without dropping the answer option.
+            const preview = o.preview == null || !previewsOn ? null : reviewFile.safeParse(o.preview);
+            return {
+              label: String(o.label ?? o.value),
+              description: typeof o.description === 'string' ? o.description : '',
+              ...(preview?.success ? { preview: preview.data } : {}),
+            };
+          });
+        const files = previewsOn && Array.isArray(obj.files)
+          ? obj.files.flatMap((file) => {
+              const parsed = questionFile.safeParse(file);
+              return parsed.success ? [parsed.data] : [];
+            }).slice(0, QUESTION_FILES_MAX)
+          : [];
+        const quorum = agentAsked ? questionQuorum(obj.quorum, !!obj.multiple) : null;
         questions.push({
           question,
           header: obj.header ? String(obj.header) : '',
           options,
+          ...(files.length ? { files } : {}),
           multiple: !!obj.multiple,
           custom: obj.custom === false ? false : true,
+          ...(quorum ? { quorum } : {}),
         });
       }
       if (questions.length === 0) {
@@ -280,6 +307,9 @@ export function registerTurnQuestionsRoutes(): void {
             sessionId,
             projectId,
             question: questions[0]?.question,
+            // Yes/No buttons on the phone: only a question the runtime named (`buttonsFor`) can be answered from them.
+            questions,
+            askId: buttonsFor ? `question:${buttonsFor}` : null,
             requestId: pendingRequestId,
             threadCarriesAsk: channel !== null && result.ok,
           },
@@ -338,10 +368,12 @@ export function registerTurnQuestionsRoutes(): void {
       }
 
       // `live_wait_ms` (AskRelayResponse): how long the runtime holds the call before it parks.
+      // `review_url`: the stored question's Review link, which the agent reads when it parks.
+      const ask = { live_wait_ms: liveWaitMs, ...(pendingId ? { review_url: askReviewUrl(projectId, `question:${pendingId}`) } : {}) };
       if (!result.ok) {
-        return c.json({ ok: true, persisted: true, answers: [], channel_error: result.error, live_wait_ms: liveWaitMs });
+        return c.json({ ok: true, persisted: true, answers: [], channel_error: result.error, ...ask });
       }
-      return c.json({ ok: true, persisted: true, answers: result.answers, live_wait_ms: liveWaitMs });
+      return c.json({ ok: true, persisted: true, answers: result.answers, ...ask });
     },
   );
 
@@ -361,13 +393,16 @@ export function registerTurnQuestionsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sessions/{sessionId}/question',
+      operationId: 'sessions.question.get',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SESSION_READ,
+      'x-kortix-exposure': 'agent',
       tags: ['sessions'],
       summary: 'Get the pending agent question of a session',
       ...auth,
       request: { params: z.object({ workspaceId: z.string(), sessionId: z.string() }) },
       responses: { 200: json(AnyObject, 'Open question, or null'), ...errors(404) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const sessionId = c.req.param('sessionId');
       const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -388,6 +423,7 @@ export function registerTurnQuestionsRoutes(): void {
         sessionId,
         c.get('sessionId') ?? null,
         callerKortixSessionId(c),
+        { oversight: true },
       );
       // A deleted session reads nothing (KRTX-2744): its open question is content
       // of a session the trash model advertises as gone. Restoring brings it back.
@@ -400,6 +436,9 @@ export function registerTurnQuestionsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/sessions/{sessionId}/question',
+      operationId: 'sessions.question.answer',
+      'x-kortix-action': 'project.session.start',
+      'x-kortix-exposure': 'human',
       tags: ['sessions'],
       summary: 'Answer the pending agent question of a session',
       ...auth,
@@ -407,9 +446,9 @@ export function registerTurnQuestionsRoutes(): void {
         params: z.object({ workspaceId: z.string(), sessionId: z.string() }),
         body: { content: { 'application/json': { schema: AnyObject } } },
       },
-      responses: { 200: json(AnyObject, 'Answer delivered'), ...errors(400, 404, 409) },
+      responses: { 200: json(AnyObject, 'Answer delivered'), ...errors(400, 403, 404, 409) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const sessionId = c.req.param('sessionId');
       // The `question` tool exists so the agent YIELDS TO A HUMAN. An
@@ -443,6 +482,10 @@ export function registerTurnQuestionsRoutes(): void {
         return c.json({ error: 'answers must be a non-empty array' }, 400);
       }
 
+      // The answer runs the session's agent: the caller must be one who may
+      // run it, checked before the claim so a refusal leaves the question open.
+      await assertMayRunSessionAgent(c, loaded, projectId, sessionId);
+
       const open = await getOpenQuestion(sessionId);
       if (!open) return c.json({ error: 'no open question for this session' }, 409);
 
@@ -472,6 +515,8 @@ export function registerTurnQuestionsRoutes(): void {
         // Harness context, not the person's words: the transcript draws it as the answered question.
         parts: [{ type: 'text', text: renderAnswerPrompt(open.questions, answers), synthetic: true }],
         userId: loaded.userId,
+        // A person answered (session tokens are refused above): delivery re-checks the agent.
+        checkSenderAgent: true,
       });
 
       return c.json({ ok: outcome === 'delivered' || outcome === 'queued', delivery: outcome });

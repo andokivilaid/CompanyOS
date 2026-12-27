@@ -130,12 +130,31 @@ function toolStatus(state: ToolState): ToolStatus {
   }
 }
 
+function looksLikeJson(raw: string): boolean {
+  let i = 0;
+  const len = raw.length;
+  while (i < len) {
+    const ch = raw.charCodeAt(i);
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+      i++;
+      continue;
+    }
+    if (ch === 123 || ch === 91 || ch === 34 || ch === 45 || (ch >= 48 && ch <= 57)) return true;
+    if (ch === 116) return raw.startsWith('true', i);
+    if (ch === 102) return raw.startsWith('false', i);
+    if (ch === 110) return raw.startsWith('null', i);
+    return false;
+  }
+  return false;
+}
+
 function parseToolOutput(rawOutput: string | undefined): {
   outputParsed?: unknown;
   outputText?: string;
 } {
   if (rawOutput === undefined) return {};
   if (rawOutput.length > MAX_PARSEABLE_OUTPUT_LENGTH) return { outputText: rawOutput };
+  if (!looksLikeJson(rawOutput)) return { outputText: rawOutput };
   try {
     return { outputParsed: JSON.parse(rawOutput), outputText: rawOutput };
   } catch {
@@ -287,10 +306,28 @@ function classifyToolState(tool: string, state: ToolState): ToolView {
   };
 }
 
+const toolViewByState = new WeakMap<ToolState, { tool: string; view: ToolView }>();
+const toolViewByBlock = new WeakMap<ToolCallBlock, ToolView>();
+
+function classifyToolStateCached(tool: string, state: ToolState): ToolView {
+  const cached = toolViewByState.get(state);
+  if (cached && cached.tool === tool) return cached.view;
+  const view = classifyToolState(tool, state);
+  toolViewByState.set(state, { tool, view });
+  return view;
+}
+
 /** The harness-neutral view of one tool part, or of a session-log tool call block. */
 export function toToolView(call: Pick<ToolPart, 'tool' | 'state'> | ToolCallBlock): ToolView {
-  const part = isToolCallBlock(call) ? toolPartOf(call) : call;
-  return classifyToolState(part.tool, part.state);
+  if (isToolCallBlock(call)) {
+    const cached = toolViewByBlock.get(call);
+    if (cached) return cached;
+    const part = toolPartOf(call);
+    const view = classifyToolStateCached(part.tool, part.state);
+    toolViewByBlock.set(call, view);
+    return view;
+  }
+  return classifyToolStateCached(call.tool, call.state);
 }
 
 // ============================================================================
@@ -423,7 +460,7 @@ function classifyReasoning(part: ReasoningPart): ClassifiedReasoningPart {
 }
 
 function classifyTool(part: ToolPart): ClassifiedToolPart {
-  return { kind: 'tool', id: part.id, tool: classifyToolState(part.tool, part.state) };
+  return { kind: 'tool', id: part.id, tool: classifyToolStateCached(part.tool, part.state) };
 }
 
 function classifyFile(part: FilePart): ClassifiedFilePart {
@@ -507,6 +544,8 @@ function classifyStepFinish(part: StepFinishPart): ClassifiedStepPart {
   };
 }
 
+const classifiedPartCache = new WeakMap<object, ClassifiedPart>();
+
 /**
  * Classify a single opencode message part into a `ClassifiedPart`.
  *
@@ -517,36 +556,58 @@ function classifyStepFinish(part: StepFinishPart): ClassifiedStepPart {
  * through to `{ kind: 'unknown', raw: part }` instead of throwing.
  */
 export function classifyPart(part: Part): ClassifiedPart {
+  if (part && typeof part === 'object') {
+    const cached = classifiedPartCache.get(part);
+    if (cached) return cached;
+  }
+  let result: ClassifiedPart;
   switch (part.type) {
     case 'text':
-      return classifyText(part);
+      result = classifyText(part);
+      break;
     case 'reasoning':
-      return classifyReasoning(part);
+      result = classifyReasoning(part);
+      break;
     case 'tool':
-      return classifyTool(part);
+      result = classifyTool(part);
+      break;
     case 'file':
-      return classifyFile(part);
+      result = classifyFile(part);
+      break;
     case 'subtask':
-      return classifySubtask(part);
+      result = classifySubtask(part);
+      break;
     case 'patch':
-      return classifyPatch(part);
+      result = classifyPatch(part);
+      break;
     case 'snapshot':
-      return classifySnapshot(part);
+      result = classifySnapshot(part);
+      break;
     case 'agent':
-      return classifyAgent(part);
+      result = classifyAgent(part);
+      break;
     case 'retry':
-      return classifyRetry(part);
+      result = classifyRetry(part);
+      break;
     case 'compaction':
-      return classifyCompaction(part);
+      result = classifyCompaction(part);
+      break;
     case 'step-start':
-      return classifyStepStart(part);
+      result = classifyStepStart(part);
+      break;
     case 'step-finish':
-      return classifyStepFinish(part);
+      result = classifyStepFinish(part);
+      break;
     default: {
       const _exhaustive: never = part;
-      return { kind: 'unknown', raw: _exhaustive };
+      result = { kind: 'unknown', raw: _exhaustive };
+      break;
     }
   }
+  if (part && typeof part === 'object') {
+    classifiedPartCache.set(part, result);
+  }
+  return result;
 }
 
 // ============================================================================
@@ -618,14 +679,25 @@ export interface ClassifiedTurn {
   isEmpty: boolean;
 }
 
+const classifiedTurnCache = new WeakMap<
+  MessageWithParts,
+  { info: MessageWithParts['info']; parts: MessageWithParts['parts']; turn: ClassifiedTurn }
+>();
+
 /**
  * Classify every part of a message and normalize its error (assistant
  * messages only carry `info.error`; user messages never do).
  */
 export function classifyTurn(message: MessageWithParts): ClassifiedTurn {
+  const cached = classifiedTurnCache.get(message);
+  if (cached && cached.info === message.info && cached.parts === message.parts) {
+    return cached.turn;
+  }
   const parts = message.parts.map(classifyPart);
   const rawError = message.info.role === 'assistant' ? message.info.error : undefined;
   const error = normalizeTurnError(rawError);
   const isEmpty = !error && !parts.some(partHasContent);
-  return { parts, error, isEmpty };
+  const turn: ClassifiedTurn = { parts, error, isEmpty };
+  classifiedTurnCache.set(message, { info: message.info, parts: message.parts, turn });
+  return turn;
 }

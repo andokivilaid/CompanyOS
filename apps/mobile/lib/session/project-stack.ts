@@ -3,12 +3,17 @@
  * `/projects/[id]` (components/session/ProjectRoutes, ProjectScreen).
  *
  * The stack is `[index]`, `[index, X]`, or `[index, X, page, …]`: X is a
- * covering route (view, sessions, files, artifacts, account, inbox), and `page` is a sub-page
+ * covering route (view, sessions, files, artifacts, inbox, needs-you), and `page` is a sub-page
  * pushed from the page under it (Settings → project Settings → Schedules, or
  * the thread → Files from the session ··· sheet). A drawer destination
  * replaces a covering route instead of pushing over it, and drops any
  * sub-pages, so the drawer never deepens the stack. Only a sub-page open
  * deepens it, and back pops exactly one level.
+ *
+ * `account` (Settings) is not a covering route: it is a page sheet
+ * (`presentation: 'modal'`) pushed over whatever is on top, with its own
+ * stack inside (`app/projects/[id]/account/_layout.tsx`). It is always the
+ * top of the project stack while it is open.
  *
  * Pure: no React, React Native, or expo imports (unit-tested under bun test).
  */
@@ -21,10 +26,12 @@ export const PROJECT_VIEW_ROUTE = 'view';
 export const PROJECT_SESSIONS_ROUTE = 'sessions';
 /** The project's files. */
 export const PROJECT_FILES_ROUTE = 'files';
-/** The Account page, opened from the drawer avatar. */
+/** The Settings sheet, opened from the drawer avatar: a page sheet over the top route. */
 export const PROJECT_ACCOUNT_ROUTE = 'account';
 /** The caller's notifications across every project, opened from the drawer (KRTX-1742). */
 export const PROJECT_INBOX_ROUTE = 'inbox';
+/** What waits on the caller in this project (`kortix_bot`), opened from project home's header. */
+export const PROJECT_NEEDS_YOU_ROUTE = 'needs-you';
 /** The project's artifacts: shared docs and pages, opened from the drawer. */
 export const PROJECT_ARTIFACTS_ROUTE = 'artifacts';
 /**
@@ -36,8 +43,9 @@ export const PROJECT_PAGE_ROUTE = 'page';
 
 /**
  * The pages that open as sub-pages: project Settings (from Settings) and its
- * Customize rows, Schedules, Secrets and Members; and the project's Files,
- * from the session ··· sheet over the thread (KRTX-1636). Tab-store page ids.
+ * Customize rows, Schedules, Secrets and Members, and its Details row
+ * Versions (Config Volume Plan P5.2); and the project's Files, from the
+ * session ··· sheet over the thread (KRTX-1636). Tab-store page ids.
  */
 export const SUB_PAGE_IDS = [
   'page:settings',
@@ -45,6 +53,7 @@ export const SUB_PAGE_IDS = [
   'page:secrets-nav',
   'page:members',
   'page:files-nav',
+  'page:versions',
 ] as const;
 export type SubPageId = (typeof SUB_PAGE_IDS)[number];
 
@@ -59,10 +68,11 @@ export type ProjectDrawerRoute =
   | typeof PROJECT_FILES_ROUTE
   | typeof PROJECT_ARTIFACTS_ROUTE
   | typeof PROJECT_ACCOUNT_ROUTE
-  | typeof PROJECT_INBOX_ROUTE;
+  | typeof PROJECT_INBOX_ROUTE
+  | typeof PROJECT_NEEDS_YOU_ROUTE;
 
 /** A tab-store page the drawer opens: shown in the view route, not a route of its own. */
-export type DrawerPageId = 'page:review' | 'page:apps';
+export type DrawerPageId = 'page:review' | 'page:apps' | `page:agent:${string}`;
 
 /**
  * The drawer opens `route`. `stack` is the project stack's route names,
@@ -74,12 +84,17 @@ export type DrawerPageId = 'page:review' | 'page:apps';
  * - another covering route alone → `replace` it
  * - `route` with sub-pages over it → `pop-to` route (the sub-pages go)
  * - another route with sub-pages over it → `reset` to `[index, route]`
+ * - `account` (the Settings sheet) → `push` over whatever is on top, so the
+ *   page under the sheet stays; `none` when the sheet is already on top
  */
 export function drawerRouteMove(
   stack: readonly string[] | null,
   route: ProjectDrawerRoute
 ): 'push' | 'replace' | 'none' | 'pop-to' | 'reset' {
   if (stack === null) return 'push';
+  if (route === PROJECT_ACCOUNT_ROUTE) {
+    return stack[stack.length - 1] === PROJECT_ACCOUNT_ROUTE ? 'none' : 'push';
+  }
   const above = stack[0] === PROJECT_HOME_ROUTE ? stack.slice(1) : stack;
   if (above.length === 0) return 'push';
   if (above.length === 1) return above[0] === route ? 'none' : 'replace';
@@ -108,6 +123,9 @@ export function returnHomeMove(top: string | null): 'pop-home' | 'none' {
 
 /**
  * Android hardware back on a project route.
+ * - the Settings sheet on top → `sheet-back`: pop the sheet's own stack one
+ *   level, or close the sheet from its first page. Before the drawer: the
+ *   sheet covers it (an iOS sheet opened over the open drawer)
  * - drawer open → `close-drawer`
  * - a sub-page on top → `pop` one level, to the page it was opened from
  * - a covering route on top → `pop-home`
@@ -116,7 +134,8 @@ export function returnHomeMove(top: string | null): 'pop-home' | 'none' {
 export function androidBackMove(
   top: string | null,
   drawerOpen: boolean
-): 'close-drawer' | 'pop' | 'pop-home' | 'home' {
+): 'close-drawer' | 'pop' | 'sheet-back' | 'pop-home' | 'home' {
+  if (top === PROJECT_ACCOUNT_ROUTE) return 'sheet-back';
   if (drawerOpen) return 'close-drawer';
   if (top === PROJECT_PAGE_ROUTE) return 'pop';
   return returnHomeMove(top) === 'pop-home' ? 'pop-home' : 'home';
@@ -201,10 +220,12 @@ export function homeAndRoute(
 /**
  * What the left edge does on the focused project route. On a pushed sub-page
  * it goes back (iOS swipe-back; the page shows Go back, not the hamburger).
+ * Under the Settings sheet it never opens the drawer: the sheet has its own
+ * gestures (swipe down to close on iOS, swipe-back inside its stack).
  * Everywhere else it opens the drawer. One edge, one meaning per screen.
  */
 export function projectEdgeGesture(top: string | null): 'drawer' | 'back' {
-  return top === PROJECT_PAGE_ROUTE ? 'back' : 'drawer';
+  return top === PROJECT_PAGE_ROUTE || top === PROJECT_ACCOUNT_ROUTE ? 'back' : 'drawer';
 }
 
 /**
@@ -315,22 +336,23 @@ export function threadOpenTarget(
  * The route param that marks a drawer swap: the drawer opened this route, so
  * the screen appears in place under the closing drawer, with no push slide.
  * A sidebar destination is a peer of the page it replaces, not a level
- * deeper (the Claude / ChatGPT iOS sidebar). A push from the page itself
- * (the home bell, a composer send, a Sessions row) keeps the slide. The
- * route keeps the param, so its pop matches its push.
+ * deeper (the Claude / ChatGPT iOS sidebar). First-message creation also
+ * reuses this in-place transition. Other pushes (the home bell or a
+ * Sessions row) keep the slide. The route keeps the param, so its pop
+ * matches its push.
  */
 export const DRAWER_SWAP_PARAM = 'swap';
 
 /** The params a drawer swap adds to a route. */
 export const DRAWER_SWAP_PARAMS = { [DRAWER_SWAP_PARAM]: '1' } as const;
 
-/** The native-stack animation of a project route: none for a drawer swap. */
+/** The native-stack animation: none for an in-place transition. */
 export function projectRouteAnimation(params: unknown): 'none' | 'default' {
   const value = (params as Record<string, unknown> | undefined)?.[DRAWER_SWAP_PARAM];
   return value === '1' ? 'none' : 'default';
 }
 
-/** The view a drawer page opens (`projectViewKey` of Review or Apps). */
+/** The view a drawer page opens (`projectViewKey` of Review, Apps or an Agent chat). */
 export function drawerPageViewKey(pageId: DrawerPageId): string {
   return `page:${pageId}`;
 }
@@ -354,8 +376,8 @@ export function drawerRowSwapKey(
 
 /**
  * A push of the view swaps in with no slide only when the store shows the
- * exact view a drawer tap recorded. Any other push — a composer send, a
- * Sessions row, a notification, or a tap that moved no route — slides.
+ * exact view a drawer tap recorded. First-message creation is handled by
+ * ProjectHomeRoute separately; it never consumes a recorded drawer move.
  */
 export function drawerSwapApplies(recorded: string | null, viewKey: string | null): boolean {
   return recorded !== null && recorded === viewKey;

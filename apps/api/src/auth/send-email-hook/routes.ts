@@ -23,7 +23,7 @@ import {
 } from '../../lib/webhooks/standard-webhooks';
 import { errors, json } from '../../openapi';
 import { authEmailHookApp } from './app';
-import { authVerifyBaseUrl, parseSendEmailHookPayload, type SendEmailHookPayload } from './payload';
+import { authEmailLinkWebAppUrl, parseSendEmailHookPayload, type SendEmailHookPayload } from './payload';
 import { renderAuthEmail } from './templates';
 import { bindIntegrationPrincipal } from '../../shared/audit-scope';
 
@@ -32,6 +32,9 @@ export function registerSendEmailHookRoutes(): void {
     createRoute({
       method: 'post',
       path: '/send-email',
+      operationId: 'webhooks.auth.send_email',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'internal',
       tags: ['auth'],
       summary: 'Supabase Auth send-email hook (Standard Webhooks signature verified)',
       request: {
@@ -66,7 +69,7 @@ export function registerSendEmailHookRoutes(): void {
         return c.json({ error: 'Invalid JSON' }, 400);
       }
 
-      const parsed = parseSendEmailHookPayload(payload, authVerifyBaseUrl());
+      const parsed = parseSendEmailHookPayload(payload, authEmailLinkWebAppUrl());
       if (!parsed.ok) {
         return c.json({ error: parsed.reason }, 400);
       }

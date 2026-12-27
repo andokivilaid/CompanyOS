@@ -14,7 +14,7 @@ import type { ImportableProject } from '@/server/project-adoption';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { errorToast, successToast } from '@kortix/ui/toast';
-import { DownloadSimpleIcon } from '@phosphor-icons/react';
+import { DownloadIcon } from '@kortix/ui/icons';
 
 /**
  * Import a project that already exists on the Kortix account.
@@ -69,8 +69,8 @@ export function ImportProjectsDialog() {
   return (
     <Modal open={open} onOpenChange={setOpen}>
       <ModalTrigger asChild>
-        <Button variant="ghost" size="sm" className="gap-1.5">
-          <DownloadSimpleIcon className="size-4 shrink-0" /> Import
+        <Button variant="ghost" className="gap-1.5">
+          <DownloadIcon className="size-4 shrink-0" /> Import
         </Button>
       </ModalTrigger>
       <ModalContent className="lg:max-w-lg">
@@ -84,7 +84,7 @@ export function ImportProjectsDialog() {
         </ModalHeader>
         <ModalBody>
           {gateMessage ? (
-            <p className="rounded-md border border-border bg-card px-3 py-2.5 text-xs text-muted-foreground">
+            <p className="rounded-lg border border-border bg-card px-3 py-2.5 text-xs text-muted-foreground">
               {gateMessage}
             </p>
           ) : available.isLoading ? (
@@ -98,7 +98,7 @@ export function ImportProjectsDialog() {
               {rows.map((project) => (
                 <li
                   key={project.project_id}
-                  className="flex items-center justify-between gap-3 rounded-md border border-border bg-popover px-3 py-2"
+                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-popover px-3 py-2"
                 >
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{project.name || 'Untitled'}</p>
@@ -110,7 +110,6 @@ export function ImportProjectsDialog() {
                     <span className="shrink-0 text-xs text-muted-foreground">Already yours</span>
                   ) : (
                     <Button
-                      size="sm"
                       variant="secondary"
                       disabled={importProject.isPending}
                       onClick={() => importProject.mutate(project.project_id)}

@@ -80,9 +80,22 @@ function isAnswered(part: Part): boolean {
 }
 
 /**
+ * The model can still be writing this thought: its message streams, and neither the answer nor a
+ * call follows it there. A native reasoning block carries no end time, so what follows it is the
+ * only sign that it ended. A block with no known message is left to its own part.
+ */
+function thoughtOpen(block: SessionLogBlock | undefined): boolean {
+  const message = block && messageOfBlock.get(block);
+  if (!message) return true;
+  if (message.status !== 'streaming') return false;
+  const at = message.blocks.findIndex((b) => b.id === block.id);
+  return !message.blocks.slice(at + 1).some((b) => b.type === 'text' || b.type === 'tool_call');
+}
+
+/**
  * The rows a burst renders: plumbing never shows, consecutive reasoning is one thought row,
  * consecutive same-family calls are one group row; an answered question is its own row. A
- * thought runs only while its message streams (a native reasoning block carries no end time).
+ * thought runs only while the model can still be writing it (`thoughtOpen`).
  */
 export function sessionLogBurstSteps(blocks: ReadonlyArray<SessionLogBlock>): SessionLogBurstStep[] {
   const steps = mergeBurstSteps(partsOf(blocks), (p) => stepLabel(p).tier).flatMap((step): BurstStep[] =>
@@ -92,8 +105,7 @@ export function sessionLogBurstSteps(blocks: ReadonlyArray<SessionLogBlock>): Se
     if (s.kind === 'part') return { kind: 'block', key: s.key, block: blockOf(s.part) };
     if (s.kind === 'group') return { kind: 'group', key: s.key, blocks: s.step.parts.map(call), family: s.step.family, label: s.step.label, status: s.step.status, durationMs: s.step.durationMs };
     const first = blocks.find((b) => b.id === s.key.slice('thought-'.length));
-    const message = first && messageOfBlock.get(first);
-    return { kind: 'thought', key: s.key, texts: s.texts, running: s.running && (!message || message.status === 'streaming'), durationMs: s.durationMs };
+    return { kind: 'thought', key: s.key, texts: s.texts, running: s.running && thoughtOpen(first), durationMs: s.durationMs };
   });
 }
 
@@ -115,7 +127,7 @@ export function sessionLogBurstWorkLabel(blocks: ReadonlyArray<SessionLogBlock>)
 /**
  * The burst is in progress: never once the turn stops working; the trailing burst for the whole
  * working turn (so a gap between two calls does not close it); another burst while a call is open
- * or a thought is still written (a v1 thought until its end time, a native one while its message streams).
+ * or a thought is still written (a v1 thought until its end time, a native one by `thoughtOpen`).
  */
 export function sessionLogBurstRunning(blocks: ReadonlyArray<SessionLogBlock>, options: { working: boolean; trailing?: boolean }): boolean {
   if (!options.working) return false;
@@ -124,8 +136,7 @@ export function sessionLogBurstRunning(blocks: ReadonlyArray<SessionLogBlock>, o
     if (block.type === 'tool_call') return block.status === 'pending' || block.status === 'running';
     if (block.type !== 'reasoning') return false;
     const part = partOf(block);
-    const message = messageOfBlock.get(block);
-    return !!part && isReasoningPart(part) && reasoningIsRunning(part) && (!message || message.status === 'streaming');
+    return !!part && isReasoningPart(part) && reasoningIsRunning(part) && thoughtOpen(block);
   });
 }
 

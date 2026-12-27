@@ -294,15 +294,31 @@ describe('HTML_SANITIZER_SCRIPT', () => {
 describe('isTrustedProxyUrl', () => {
   const BACKEND = 'https://api.kortix.com/v1';
 
-  test('accepts the sandbox-proxy origin, path and port ignored', () => {
-    expect(isTrustedProxyUrl('https://api.kortix.com/p/sbx_1/3000/', BACKEND)).toBe(true);
-    expect(isTrustedProxyUrl('https://api.kortix.com/p/sbx_1/3000/app?x=1', BACKEND)).toBe(true);
+  test('accepts only sandbox-preview paths on the backend origin', () => {
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/sbx_1/3000', BACKEND)).toBe(true);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/sbx_1/3000/', BACKEND)).toBe(true);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/sbx_1/3000/app?x=1', BACKEND)).toBe(true);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/sbx_1/3000/', 'https://api.kortix.com/v1/')).toBe(true);
+  });
+
+  test('rejects artifact content and every other path on the backend origin', () => {
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/artifacts/s/synthetic-token/', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/artifacts/p/art-1/', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/projects', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/config', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/auth', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/sbx_1', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/sbx_1/notaport', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/v1/p/sbx_1/123456/', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/p/sbx_1/3000/', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com/', BACKEND)).toBe(false);
   });
 
   test('rejects every other host, scheme, and a malformed URL', () => {
-    expect(isTrustedProxyUrl('https://evil.example/p/sbx_1/3000/', BACKEND)).toBe(false);
-    expect(isTrustedProxyUrl('http://api.kortix.com/p/sbx_1/3000/', BACKEND)).toBe(false);
-    expect(isTrustedProxyUrl('https://api.kortix.com.evil.example/steal', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://evil.example/v1/p/sbx_1/3000/', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('http://api.kortix.com/v1/p/sbx_1/3000/', BACKEND)).toBe(false);
+    expect(isTrustedProxyUrl('https://api.kortix.com.evil.example/v1/p/sbx_1/3000/', BACKEND)).toBe(false);
     expect(isTrustedProxyUrl('not a url', BACKEND)).toBe(false);
   });
 });

@@ -1,5 +1,4 @@
 import { Component, memo, type ReactNode } from 'react';
-import { View } from 'react-native';
 import { GenuiBlock } from '@kortix/sdk/genui/react';
 import { useTranslation } from 'react-i18next';
 
@@ -45,22 +44,24 @@ class BlockBoundary extends Component<{ source: string; children: ReactNode }, {
   }
 }
 
-/** One ```openui fence of a chat message, rendered with the mobile components (or as markdown when turned off). */
+/**
+ * One ```openui fence of a chat message, rendered with the mobile components (or as markdown when turned off).
+ * No margin of its own: the message's block stack gives it the collapsed gap of a fenced block
+ * (`collapsedGap`, markdown-layout.ts). Web's `my-4` collapses in CSS; here it added to that gap (KRTX-5792).
+ */
 export const GenuiMessageBlock = memo(function GenuiMessageBlock({ code, version, isStreaming, renderMarkdown }: GenuiMessageBlockProps) {
   const enabled = useGenuiStore((s) => s.enabled);
   return (
-    <View className="my-4">
-      <BlockBoundary source={code}>
-        <GenuiBlock
-          code={code}
-          version={version}
-          streaming={isStreaming}
-          enabled={enabled}
-          components={mobileGenuiComponents}
-          renderMarkdown={renderMarkdown}
-          renderPending={GenuiPending}
-        />
-      </BlockBoundary>
-    </View>
+    <BlockBoundary source={code}>
+      <GenuiBlock
+        code={code}
+        version={version}
+        streaming={isStreaming}
+        enabled={enabled}
+        components={mobileGenuiComponents}
+        renderMarkdown={renderMarkdown}
+        renderPending={GenuiPending}
+      />
+    </BlockBoundary>
   );
 });

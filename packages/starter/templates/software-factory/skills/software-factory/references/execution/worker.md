@@ -124,7 +124,7 @@ the pull request. Count the items: `Self-review: <n> items found and fixed`.
    was verified (commands and results), what was not verified and why, and the
    self-review line. Assign the ticket to its creator (`ticket.assign(creator)`)
    when the store has assignees.
-4. Arm the follow-up loop (contract §14).
+4. Arm the follow-up trigger (contract §14).
 5. End your turn with one line: `factory-worker: ticket=<id> pr=<url> head=<sha7> verified=<n commands> self_review=<n>`.
 
 ## Rework

@@ -47,15 +47,18 @@ export type ChainOfThoughtStepProps = React.ComponentProps<typeof Disclosure>;
  * the first rule silently never fires — which is exactly how a expanded command
  * ended up as the one row in the chain with no rail beside it. The `has-`
  * clause asks the descendants instead: if anything inside this step is open,
- * there is content, and content is what the line is for.
+ * there is content, and content is what the line is for. A row left open under
+ * a closed one (`hidden`, `DisclosureContent`) is out of sight: no line.
  *
  * Positioning: the rail is absolute so `bottom-0` stretches it to whatever the
  * step currently is — a search card, a command block, a paragraph of reasoning.
  * A fixed-height spacer cannot know how tall its sibling is, which is how the
  * old version visibly broke the moment a step expanded. `left-2` puts the
  * hairline on the 8px centre of the 16px leading icon, the column every step's
- * icon occupies; `top-[1.6rem]` clears that icon so the rail reads as hanging
- * from it rather than striking through it.
+ * icon occupies; `top-6` clears that icon so the rail reads as hanging from it
+ * rather than striking through it. Every row is 25px tall (21px line box +
+ * `py-0.5`), so the 16px icon ends at 20.5px and the rail starts 3.5px below
+ * it.
  *
  * A row that leads with no icon — the bare single-step burst — still draws it.
  * The rail's job is to tie content to the row above it, and that is true whether
@@ -71,9 +74,9 @@ export function ChainOfThoughtStep({ children, className, ...props }: ChainOfTho
       <div
         aria-hidden
         className={cn(
-          'bg-muted-foreground/15 absolute top-[1.6rem] bottom-0 left-2 w-[1px]',
+          'bg-muted-foreground/15 absolute top-6 bottom-0 left-2 w-[1px]',
           'hidden group-data-[state=open]/step:block',
-          'group-has-[[data-state=open]]/step:block',
+          'group-has-[[data-state=open]:not([hidden]_*)]/step:block',
         )}
       />
       {children}
@@ -86,6 +89,10 @@ export type ChainOfThoughtProps = { children: React.ReactNode; className?: strin
 /**
  * The list. One `space-y` and nothing else.
  *
+ * `space-y-1`: every row is 25px (a 21px line box + `py-0.5`), so rows sit on
+ * a 29px pitch with an 8px gap between their text. At `space-y-3` the pitch was
+ * 33-37px and a chain of ten one-line steps read as a spaced-out form.
+ *
  * This used to `React.cloneElement` every child to inject `isLast`, which the
  * step needed to decide its own padding and whether to draw a rail. Both
  * questions are gone — spacing lives here, and the rail follows open state — so
@@ -93,5 +100,5 @@ export type ChainOfThoughtProps = { children: React.ReactNode; className?: strin
  * that re-renders on every SSE frame, bought nothing.
  */
 export function ChainOfThought({ children, className }: ChainOfThoughtProps) {
-  return <div className={cn('space-y-3', className)}>{children}</div>;
+  return <div className={cn('space-y-1', className)}>{children}</div>;
 }

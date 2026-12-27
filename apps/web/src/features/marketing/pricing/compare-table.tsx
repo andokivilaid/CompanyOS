@@ -3,15 +3,25 @@ import { cn } from '@kortix/ui';
 import {
   CREDITS_PLAN_MAX_USD,
   CREDITS_PLAN_MIN_USD,
-  FREE_MONTHLY_CREDITS,
   monthlyCreditsForUsd,
 } from '@kortix/ui/internal/billing/compute-pricing';
+import { SIGNUP_TRIAL_TERMS } from '@/features/billing/pricing-plans';
 import { SolidCheckIcon } from '@kortix/ui/internal/icons/solid-check-icon';
 import { MinusIcon } from '@phosphor-icons/react';
 import { Fragment } from 'react';
 
 /** A cell in the compare table: included, not included, or a value. */
 type Mark = boolean | string;
+
+const NUMBER_FORMATS = new Map<string, Intl.NumberFormat>();
+function getNumberFormat(locale: string): Intl.NumberFormat {
+  let formatter = NUMBER_FORMATS.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale);
+    NUMBER_FORMATS.set(locale, formatter);
+  }
+  return formatter;
+}
 
 /**
  * The compare table (Accrue "Compare Plans"). Every row restates a plan
@@ -22,15 +32,17 @@ type Mark = boolean | string;
 function compareGroups(
   locale: string,
 ): { title: string; rows: { label: string; marks: [Mark, Mark, Mark] }[] }[] {
-  const credits = (usd: number) => new Intl.NumberFormat(locale).format(monthlyCreditsForUsd(usd));
+  const numberFormat = getNumberFormat(locale);
+  const credits = (usd: number) => numberFormat.format(monthlyCreditsForUsd(usd));
   return [
     {
       title: 'Usage',
       rows: [
         {
+          // The first column is the signup trial: its credits last its days, not a month.
           label: 'Credits each month',
           marks: [
-            new Intl.NumberFormat(locale).format(FREE_MONTHLY_CREDITS),
+            `${numberFormat.format(SIGNUP_TRIAL_TERMS.credits)} for ${SIGNUP_TRIAL_TERMS.days} days`,
             `${credits(CREDITS_PLAN_MIN_USD)} to ${credits(CREDITS_PLAN_MAX_USD)}`,
             'Volume pricing',
           ],
@@ -43,12 +55,12 @@ function compareGroups(
     {
       title: 'Models',
       rows: [
-        // Free never gets managed models (resolve-billing.ts `paysForManagedModels`),
-        // so the Free mark is false. DeepSeek and GLM only — no retired lineup names.
-        { label: 'Managed models: DeepSeek, GLM', marks: [false, true, true] },
+        // The trial is the Credits plan (resolve-billing.ts `paysForManagedModels`
+        // is true off the free family). DeepSeek and GLM only — no retired lineup names.
+        { label: 'Managed models: DeepSeek, GLM', marks: [true, true, true] },
         { label: 'Your own API keys', marks: [true, true, true] },
         { label: 'ChatGPT subscription', marks: [true, true, true] },
-        { label: 'Higher model rate limits', marks: [false, true, true] },
+        { label: 'Higher model rate limits', marks: [true, true, true] },
         { label: 'Managed model controls', marks: [false, false, true] },
       ],
     },
@@ -59,7 +71,10 @@ function compareGroups(
         { label: 'Advanced RBAC and audit logs', marks: [false, false, true] },
         { label: 'Deployment', marks: ['Cloud', 'Cloud', 'Cloud, VPC or on-prem'] },
         { label: 'Support', marks: [false, 'Email', 'Dedicated'] },
-        { label: 'SLA and DPA', marks: [false, false, true] },
+        // Every plan: an owner or admin signs the DPA in Workspace settings → General → Compliance
+        // (FAQ `dpa`). The SLA is an Enterprise contract term.
+        { label: 'Data processing addendum (DPA)', marks: [true, true, true] },
+        { label: 'SLA', marks: [false, false, true] },
       ],
     },
   ];

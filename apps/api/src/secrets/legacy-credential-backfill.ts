@@ -54,6 +54,7 @@ async function connectorSecretPage(projectId: string | undefined, after: string 
   return db.select({ objectId: projectSecrets.secretId, projectId: projectSecrets.projectId }).from(projectSecrets)
     .where(and(
       eq(projectSecrets.consumer, 'connector'), eq(projectSecrets.strategy, 'runtime'),
+      eq(projectSecrets.strategyLocked, false),
       ...(projectId ? [eq(projectSecrets.projectId, projectId)] : []),
       ...(after ? [gt(projectSecrets.secretId, after)] : []),
     )).orderBy(asc(projectSecrets.secretId)).limit(limit);
@@ -84,7 +85,7 @@ async function moveConnectorSecret(objectId: string, apply: boolean): Promise<Le
   return db.transaction(async (tx) => {
     const [row] = await tx.select({ projectId: projectSecrets.projectId, strategy: projectSecrets.strategy, strategyLocked: projectSecrets.strategyLocked })
       .from(projectSecrets).where(and(eq(projectSecrets.secretId, objectId), eq(projectSecrets.consumer, 'connector'))).limit(1).for('update');
-    if (!row || row.strategy !== 'runtime') return 'skipped_changed';
+    if (!row || row.strategy !== 'runtime' || row.strategyLocked) return 'skipped_changed';
     await tx.update(projectSecrets).set({ strategy: 'broker' }).where(eq(projectSecrets.secretId, objectId));
     await record(tx, 'connector_secret_strategy', objectId, row.projectId, { strategy: row.strategy, strategy_locked: row.strategyLocked });
     return 'moved';

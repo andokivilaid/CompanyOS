@@ -9,15 +9,23 @@
  * - `call:<id>` connector approval -> `approvals.resolve` (approve or deny).
  * - `cr:<id>` change request -> `changeRequests.merge` (approve),
  *   `.close` (reject), `.requestChanges` (changes). The review `/act` route
- *   answers 409 for an adapted id by design.
+ *   answers 409 for an adapted id by design. An opened change request reads
+ *   its diff with the revision paired to it (`diffWithRevision`: the record
+ *   before the diff); the detail shows that diff's files, and approve names
+ *   that revision. A git change request has none: its merge body stays `{}`.
  * - any other id -> `review.act` with the verdict and the text as `feedback`.
  *
  * It renders `<ApprovalsView/>`, which knows nothing about the SDK. No flag
  * gates the Review Center.
  */
 
-import { mapApiReviewItem, reviewItemTarget } from '@kortix/sdk';
-import type { ApiReviewItem, ReviewItem, ReviewSegment } from '@kortix/sdk';
+import { isSuggestionReviewStale, mapApiReviewItem, reviewItemTarget } from '@kortix/sdk';
+import type {
+  ApiReviewItem,
+  ChangeRequestDiffWithRevision,
+  ReviewItem,
+  ReviewSegment,
+} from '@kortix/sdk';
 import { qk, reviewItemsOf, useReviewItemPages, useReviewSummary } from '@kortix/sdk/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -50,6 +58,43 @@ function errorText(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   if (typeof error === 'string' && error) return error;
   return 'Unknown error';
+}
+
+/**
+ * The one line a refused approve of a suggestion shows: 409
+ * `suggestion_changed` (it changed after it was opened) or 400
+ * `expected_revision_required` (its files were not read).
+ */
+export function staleApproveText(error: unknown): string {
+  return (error as { code?: unknown }).code === 'suggestion_changed'
+    ? 'This suggestion changed since you opened it. Nothing was merged. Open it again, then approve.'
+    : 'Nothing was merged: this suggestion was not read yet. Open it again, then approve.';
+}
+
+/**
+ * The change item with the files and line counts of `read`: the diff its
+ * approve is paired with. The inbox row carries none.
+ */
+export function withReadDiff(item: ReviewItem, read: ChangeRequestDiffWithRevision): ReviewItem {
+  if (item.kind !== 'change') return item;
+  const { diff } = read;
+  return {
+    ...item,
+    detail: {
+      ...item.detail,
+      advanced: {
+        ...item.detail.advanced,
+        additions: diff.additions,
+        deletions: diff.deletions,
+        files: diff.files.map((file) => ({
+          path: file.path,
+          status: file.status === 'added' || file.status === 'deleted' ? file.status : 'modified',
+          additions: file.additions,
+          deletions: file.deletions,
+        })),
+      },
+    },
+  };
 }
 
 /** The toast after a verdict, past tense. */
@@ -116,16 +161,39 @@ export function ApprovalsScreen({
     staleTime: 5_000,
     retry: false,
   });
+  // An opened change request: its diff and the revision an approve names,
+  // read as one pair (the record first). Under the inbox scope, so the
+  // re-read after a verdict reads it again.
+  const changeId = detailId === null ? null : reviewItemTarget(detailId);
+  const crId = changeId?.type === 'change_request' ? changeId.changeRequestId : null;
+  const headRef = listed?.kind === 'change' ? listed.detail.advanced.headRef : undefined;
+  const pair = useQuery({
+    queryKey: [...qk.project.reviewItemsScope(pid), 'change-diff', crId ?? ''],
+    queryFn: () =>
+      kortix()
+        .project(pid)
+        .changeRequests.diffWithRevision(crId as string, headRef ? { head_ref: headRef } : undefined),
+    enabled: Boolean(pid) && crId !== null && (listed !== null || byId.data !== undefined),
+    staleTime: 5_000,
+    retry: false,
+  });
   const detail = useMemo<ApprovalDetail | null>(() => {
     if (detailId === null) return null;
     const fresh = byId.data ? mapApiReviewItem(byId.data) : null;
+    const read = (item: ReviewItem) => (pair.data ? withReadDiff(item, pair.data) : item);
+    // The revision read with the files shown: one value of one read.
+    const revision = pair.data?.revision;
     if (listed) {
       // Only the detail comes from the by-id read; the status stays the list's.
       const item = fresh && isCall ? ({ ...listed, detail: fresh.detail } as ReviewItem) : listed;
-      return { item, loading: isCall && byId.isLoading };
+      return {
+        item: read(item),
+        loading: (isCall && byId.isLoading) || (crId !== null && pair.isLoading),
+        revision,
+      };
     }
-    return fresh ? { item: fresh, loading: false } : null;
-  }, [detailId, listed, byId.data, byId.isLoading, isCall]);
+    return fresh ? { item: read(fresh), loading: crId !== null && pair.isLoading, revision } : null;
+  }, [detailId, listed, byId.data, byId.isLoading, isCall, crId, pair.data, pair.isLoading]);
 
   const refreshInbox = useCallback(async () => {
     if (!pid) return;
@@ -137,11 +205,15 @@ export function ApprovalsScreen({
   }, [client, pid]);
 
   const act = useCallback(
-    (id: string, verb: Verb, text: string) => {
+    (id: string, verb: Verb, text: string, revision?: number) => {
       if (!projectId) return;
       const project = kortix().project(projectId);
       const target = reviewItemTarget(id);
       const note = text.trim();
+      // The revision paired with the files the detail showed when `a` was
+      // pressed (the view captured it). Never the cache now: a read inside
+      // the confirm may have moved it.
+      const expected = target.type === 'change_request' ? revision : undefined;
       run(`${VERB_LABEL[verb].toLowerCase()}…`, async () => {
         try {
           if (target.type === 'connector_call') {
@@ -151,7 +223,12 @@ export function ApprovalsScreen({
               note ? { note } : {},
             );
           } else if (target.type === 'change_request') {
-            if (verb === 'approve') await project.changeRequests.merge(target.changeRequestId);
+            if (verb === 'approve') {
+              await project.changeRequests.merge(
+                target.changeRequestId,
+                expected === undefined ? undefined : { expected_revision: expected },
+              );
+            }
             else if (verb === 'reject') await project.changeRequests.close(target.changeRequestId);
             else await project.changeRequests.requestChanges(target.changeRequestId, note);
           } else {
@@ -162,6 +239,9 @@ export function ApprovalsScreen({
         } catch (error) {
           void refreshInbox();
           const code = (error as { code?: string }).code;
+          // Not the suggestion the person read: nothing merged; the re-read
+          // above reads it again when it is opened.
+          if (isSuggestionReviewStale(error)) throw new Error(staleApproveText(error));
           throw new Error(
             code === 'MERGE_CONFLICT'
               ? 'Merge conflict. Resolve it in Review or the web app.'

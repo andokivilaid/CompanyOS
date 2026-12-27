@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import type { AdmitResult, GatewayHooks, GatewayTrace, UpstreamDescriptor, UsageEvent } from '../domain';
 import { GatewayResolutionError, TimeoutError } from '../errors';
 import type { FetchImpl } from '../http';
@@ -189,6 +189,51 @@ describe('POST /audio/speech', () => {
     return { body, feed: () => feed };
   }
 
+  test('first audio excludes empty chunks and is independent of the stream tail', async () => {
+    let now = 1000;
+    const clock = spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      for (const [initial, tail] of [[20, 30], [20, 90], [60, 30]] as const) {
+        let empty = true;
+        const { speech, traces } = setup({
+          authorize: async () => {
+            now += 3;
+            return { ok: true, principal };
+          },
+        }, async () => new Response(new ReadableStream({
+          pull(controller) {
+            now += empty ? 2 : initial - 5;
+            controller.enqueue(empty ? new Uint8Array() : new Uint8Array([7]));
+            if (!empty) controller.close();
+            empty = false;
+          },
+        }, { highWaterMark: 0 }), { headers: { 'x-platinum-cost': '0.0001' } }));
+        const response = await speech({ model: 'tts-fast', input: 'Hi.', voice: 'Ashley' });
+        expect(traces).toHaveLength(0);
+        now += tail;
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([7]));
+        expect(traces).toHaveLength(1);
+        expect(traces[0]).toMatchObject({ ok: true, latencyMs: initial + tail, metadata: { timing: { first_audio_ms: initial } } });
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test('a failed tail keeps the first audio milestone on one terminal trace', async () => {
+    const stream = liveStream();
+    const { speech, traces } = setup({}, async () => new Response(stream.body, { headers: { 'x-platinum-cost': '0.0001' } }));
+    stream.feed().enqueue(new Uint8Array([7]));
+    const response = await speech({ model: 'tts-fast', input: 'Hi.', voice: 'Ashley' });
+    const reader = response.body!.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([7]));
+    stream.feed().error(new Error('tail failed'));
+    await expect(reader.read()).rejects.toThrow('tail failed');
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toMatchObject({ ok: false, errorCode: 'audio_stream_failed' });
+    expect(traces[0]).toHaveProperty('metadata.timing.first_audio_ms', expect.any(Number));
+  });
+
   test('relays each audio chunk as it arrives and bills x-platinum-cost with the markup', async () => {
     const stream = liveStream();
     const { calls, usage, traces, speech } = setup({}, async () => new Response(stream.body, {
@@ -221,12 +266,14 @@ describe('POST /audio/speech', () => {
   });
 
   test('an upstream that fails before any audio is a typed error, not an empty 200', async () => {
-    const { usage, speech } = setup({}, async () => new Response(new ReadableStream({
+    const { usage, speech, traces } = setup({}, async () => new Response(new ReadableStream({
       pull(controller) { controller.error(new Error('speech failed')); },
     }), { headers: { 'content-type': 'audio/pcm', 'x-platinum-cost': '0.0001' } }));
     const response = await speech({ model: 'tts-fast', input: 'Hi.', voice: 'Ashley' });
     expect(response.status).toBe(502);
     expect(((await response.json()) as ErrorBody).code).toBe('audio_upstream_error');
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).not.toHaveProperty('metadata.timing.first_audio_ms');
     expect(billed(usage)).toHaveLength(0);
     expect(refunds(usage)).toHaveLength(1);
   });
@@ -247,6 +294,8 @@ describe('POST /audio/speech', () => {
     const reader = response.body!.getReader();
     await reader.read();
     await reader.cancel();
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toHaveProperty('metadata.timing.first_audio_ms', expect.any(Number));
     expect(billed(usage).map((event) => event.upstreamCost)).toEqual([0.0002]);
     expect(traces[0]).toMatchObject({ ok: false, status: 499, errorCode: 'client_aborted' });
   });

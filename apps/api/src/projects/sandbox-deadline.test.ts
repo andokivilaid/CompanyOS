@@ -204,7 +204,7 @@ describe('extendSandboxDeadlineForPresence — the idle grace, capped at the idl
 });
 
 // ═══ THE MID-TURN STARVATION THIS CLOSES ═══
-// Incident 2026-08-17T20:40:03Z (a prod session on Daytona): the box
+// Incident 2026-08-17T20:40:03Z (a prod session on Daytona, since removed): the box
 // held a control-plane-minted turn record for its whole life and `deadlineGrant`
 // never left `boot_floor`. The daemon on that warm snapshot answered the turn
 // probe with nothing readable, so `observeSandboxTurn` never returned `active`,

@@ -169,3 +169,26 @@ describe('env-config server branch BACKEND_URL precedence', () => {
     expect(out).toBe('/from-browser');
   });
 });
+
+describe('stripePublishableKey', () => {
+  const read = (build: string | undefined, runtime: string | undefined) => {
+    const proc = Bun.spawnSync({
+      cmd: [
+        'bun',
+        '-e',
+        `globalThis.window = { __KORTIX_RUNTIME_CONFIG: { STRIPE_PUBLISHABLE_KEY: ${JSON.stringify(runtime) ?? 'undefined'} } };
+         const { stripePublishableKey } = await import("./src/lib/env-config.ts");
+         console.log(JSON.stringify(stripePublishableKey()));`,
+      ],
+      cwd: webRoot,
+      env: { ...envWithoutRuntimeKeys(), NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: build ?? '' },
+      stdout: 'pipe',
+    });
+    return JSON.parse(new TextDecoder().decode(proc.stdout));
+  };
+  test("the build's key wins, a build without one reads the deployment's, and neither is empty", () => {
+    expect(read('from-build', 'from-runtime')).toBe('from-build');
+    expect(read(undefined, 'from-runtime')).toBe('from-runtime');
+    expect(read(undefined, undefined)).toBe('');
+  });
+});

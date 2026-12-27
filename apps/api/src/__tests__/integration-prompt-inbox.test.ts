@@ -2425,3 +2425,18 @@ describe('steering (R10)', () => {
     expect(await interruptInboxPrompt(SESSION_ID, crypto.randomUUID(), AS_AUTHOR)).toEqual({ outcome: 'missing' });
   });
 });
+
+
+describe('trigger capacity routing audit survives delivery', () => {
+  for (const noReply of [false, true]) {
+    test(`durable routing survives forwarding with noReply=${noReply}`, async () => {
+      const capacityRouting = { intendedModel: 'claude-agent/opus', model: 'codex/gpt-6.1-sol', reason: 'claude-exhausted' };
+      const { row } = await enqueueContinueSessionCommand({
+        source: 'trigger:manual', projectId: PROJECT_ID, accountId: ACCOUNT_ID,
+        sessionId: SESSION_ID, actorUserId: AUTHOR, text: 'synthetic trigger', capacityRouting,
+      });
+      await markCommandForwarded(await hold(row), SESSION_ID, WIRE_ID, { noReply });
+      expect((await readRow(row.commandId)).result).toMatchObject({ trigger_capacity_routing: capacityRouting });
+    });
+  }
+});

@@ -156,7 +156,7 @@ export function SiteHeader() {
           </Link>
           <Button
             variant="ghost"
-            size="icon-xs"
+            size="icon"
             aria-label="Dismiss announcement"
             onClick={dismiss}
             className="absolute right-3 text-white/70 hover:bg-white/10 hover:text-white"
@@ -264,7 +264,7 @@ export function SiteHeader() {
               aria-expanded={mobile}
               data-mobile-toggle
               onClick={toggleMobile}
-              className={cn('size-9 lg:hidden', transparent && 'text-white hover:bg-white/10')}
+              className={cn('lg:hidden', transparent && 'text-white hover:bg-white/10')}
             >
               {mobile ? <XIcon className="size-5" /> : <ListIcon className="size-5" />}
             </Button>
@@ -353,7 +353,7 @@ function MenuNote({ k }: { k: MenuKey }) {
   };
   const n = notes[k];
   return (
-    <Link href={n.href} className="group self-start rounded-[4px] bg-paper p-6 transition-colors hover:bg-paper-deep">
+    <Link href={n.href} className="group self-start rounded-sm bg-paper p-6 transition-colors hover:bg-paper-deep">
       <p className="text-[13px] text-muted-foreground">{n.cta}</p>
       <p className="display-xs mt-6">{n.title}</p>
       <p className="mt-2 text-[15px] text-muted-foreground">{n.body}</p>

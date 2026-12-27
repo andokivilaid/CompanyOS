@@ -39,7 +39,7 @@ function display(cell: Cell | undefined, col: Column, full = false): React.React
 function ReviewGrid({ view, selected, onSelect }: { view: RunView; selected: string | null; onSelect: (k: string) => void }) {
   const cellOf = new Map(view.cells.map((c) => [`${c.documentId}:${c.columnKey}`, c]));
   return (
-    <div className="overflow-auto rounded-xl border border-border bg-card" data-testid="review-grid">
+    <div className="overflow-auto rounded-2xl border border-border bg-card" data-testid="review-grid">
       <table className="w-max min-w-full border-separate border-spacing-0 text-[13px]">
         <thead>
           <tr>
@@ -95,7 +95,7 @@ function CellPanel({ view, k, onClose }: { view: RunView; k: string; onClose: ()
   const col = view.columns.find((c) => c.key === key)!;
   const doc = view.documents.find((d) => d._id === docId);
   return (
-    <aside className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4" data-testid="cell-panel">
+    <aside className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4" data-testid="cell-panel">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="truncate text-xs text-muted-foreground">{doc?.filename}</p>
@@ -121,7 +121,7 @@ function CellPanel({ view, k, onClose }: { view: RunView; k: string; onClose: ()
 function Progress({ view }: { view: RunView }) {
   const filled = view.cells.filter((c) => c.state !== 'pending').length;
   return (
-    <aside className="space-y-4 rounded-xl border border-border bg-card p-4" data-testid="run-progress">
+    <aside className="space-y-4 rounded-2xl border border-border bg-card p-4" data-testid="run-progress">
       {view.cells.length > 0 && (
         <div>
           <div className="flex items-baseline justify-between text-xs">
@@ -172,7 +172,7 @@ function Progress({ view }: { view: RunView }) {
 function AnswerView({ view }: { view: RunView }) {
   if (!view.answer) {
     return (
-      <section className="space-y-2 rounded-xl border border-border bg-card p-5">
+      <section className="space-y-2 rounded-2xl border border-border bg-card p-5">
         <Skeleton className="h-4 w-2/3" />
         <Skeleton className="h-4 w-1/2" />
         <Skeleton className="h-4 w-3/5" />
@@ -180,7 +180,7 @@ function AnswerView({ view }: { view: RunView }) {
     );
   }
   return (
-    <section className="space-y-4 rounded-xl border border-border bg-card p-5" data-testid="answer">
+    <section className="space-y-4 rounded-2xl border border-border bg-card p-5" data-testid="answer">
       {!view.answer.addressed && <Badge variant="muted">Not addressed by the documents</Badge>}
       <div className="max-w-[72ch] text-[15px] leading-relaxed">
         <UnifiedMarkdown content={view.answer.answerMd} trust="agent" />
@@ -219,12 +219,12 @@ export default function RunPage() {
         {isActive(run.status) && <Reconnecting />}
         <span data-testid="run-status" data-status={run.status}><RunStatusBadge status={run.status} /></span>
         {isActive(run.status) && (
-          <Button size="sm" variant="outline" onClick={() => cancel({ runId }).catch((e) => errorToast('Could not cancel', { description: errorText(e) }))}>
+          <Button variant="outline" onClick={() => cancel({ runId }).catch((e) => errorToast('Could not cancel', { description: errorText(e) }))}>
             <StopIcon className="size-4" /> Cancel
           </Button>
         )}
         {(run.status === 'partial' || run.status === 'failed') && (
-          <Button size="sm" variant="outline" onClick={() => retry({ runId }).catch((e) => errorToast('Could not retry', { description: errorText(e) }))}>
+          <Button variant="outline" onClick={() => retry({ runId }).catch((e) => errorToast('Could not retry', { description: errorText(e) }))}>
             <ArrowClockwiseIcon className="size-4" /> Retry failed
           </Button>
         )}
@@ -236,7 +236,7 @@ export default function RunPage() {
           {(run.kind === 'review' || run.kind === 'column' || run.kind === 'diligence') && run.reviewId && (
             <Link
               href={`${base}/reviews/${run.reviewId}`}
-              className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-sm hover:border-brand/40"
+              className="flex items-center gap-2 rounded-2xl border border-border bg-card px-4 py-2.5 text-sm hover:border-brand/40"
               data-testid="open-review"
             >
               <TableIcon className="size-4 text-brand" />

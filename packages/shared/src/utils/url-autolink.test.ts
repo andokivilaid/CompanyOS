@@ -181,6 +181,114 @@ describe('autoLinkUrls', () => {
     expect(autoLinkUrls('see my-site.com now')).toBe('see [my-site.com](https://my-site.com) now');
   });
 
+  test('edge cases: punctuation, trailing parens, multi-subdomain bare TLDs, uppercase protocol/domains, mixed prose+URLs+emails+code+math', () => {
+    const legacyEmailRe = /[a-zA-Z0-9._%+-]{1,64}@[a-zA-Z0-9.-]{1,255}\.[a-zA-Z]{2,24}/g;
+    const legacyUrlRe =
+      /(?:https?:\/\/(?:www\.)?|www\.)[-a-zA-Z0-9@:%._+~#=]{1,256}(?:\.[a-zA-Z0-9()]{1,6}){1,64}\b(?:[-a-zA-Z0-9()@:%_+.~#?&/=]*)|(?:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}\.){1,64}(?:com|org|net|io|dev|app|ai|co|uk|de|fr|it|es|jp|cn|in|br|au|ca|us|gov|edu|xyz|info|tech|online|site|me|cc|ws|name|mobi|tv|biz|us|eu|academy|agency|blog|chat|cloud|digital|email|finance|global|health|legal|media|money|news|page|shop|store|studio|ventures|vc|world)\b(?:\/[-a-zA-Z0-9()@:%_+.~#?&/=]*)?/g;
+    const legacyAutoLink = (text: string): string => {
+      // Reference matcher using the original /g regexes on unprotected strings
+      const replacements: Array<{ index: number; length: number; replacement: string }> = [];
+      const emailRanges: Array<[number, number]> = [];
+      legacyEmailRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = legacyEmailRe.exec(text)) !== null) {
+        emailRanges.push([m.index, m.index + m[0].length - 1]);
+        replacements.push({ index: m.index, length: m[0].length, replacement: `[${m[0]}](mailto:${m[0]})` });
+      }
+      legacyUrlRe.lastIndex = 0;
+      while ((m = legacyUrlRe.exec(text)) !== null) {
+        const idx = m.index;
+        // The one rule the regexes never had: the mark that ends a sentence is not part of the address.
+        const url = m[0].replace(/[.:?]+$/, '');
+        const isBare = !/^(?:https?:\/\/|www\.)/i.test(url);
+        if (isBare && idx > 0 && (text[idx - 1] === '/' || text[idx - 1] === '@')) continue;
+        if (isBare && /-\./.test(url.split('/', 1)[0])) continue;
+        if (emailRanges.some(([s, e]) => idx <= e && idx + url.length - 1 >= s)) continue;
+        let href = url;
+        if (!/^https?:\/\//i.test(url)) {
+          href = `https://${url.replace(/^www\./, '')}`;
+          if (url.startsWith('www.')) href = `https://${url}`;
+        }
+        replacements.push({ index: idx, length: url.length, replacement: `[${url}](${href})` });
+      }
+      if (replacements.length === 0) return text;
+      replacements.sort((a, b) => a.index - b.index);
+      let out = '';
+      let c = 0;
+      for (const r of replacements) {
+        out += text.slice(c, r.index) + r.replacement;
+        c = r.index + r.length;
+      }
+      return out + text.slice(c);
+    };
+
+    const corpus = [
+      // Punctuation & trailing parens
+      'Check (https://en.wikipedia.org/wiki/Foo_(bar)), example.com! Really? Yes; www.test.org.',
+      'See https://example.com/a(b)c and (example.io/path).',
+      'End of sentence. Next sentence. Version 1.2.3 is out. Wait... really.',
+      // Multi-subdomain bare TLDs & compound TLDs
+      'Visit a.b.c.d.example.com and app.staging.company.co.uk/docs?x=1#top and foo.com.br',
+      'Look at foo.ventures and bar.venturesx and baz.com_1 and qux.com2 and test.io',
+      'Prefix mywww.example.com and mywww.example.local and foo-www.example.org',
+      // Hyphen & boundary edge cases
+      'foo-.bar.com and foo.-bar.com and foo..bar.com and -.com and a--.-.com and example.com-test.org',
+      `${'a'.repeat(70)}.com and ${'a'.repeat(70)}.bar.com and a-${'b'.repeat(62)}.com`,
+      `${'a.'.repeat(70)}com`,
+      // Uppercase protocol / domains
+      'HTTP://EXAMPLE.COM and HTTPS://GITHUB.COM/FOO and EXAMPLE.COM and EXAMPLE.com and https://EXAMPLE.COM/Path and WWW.example.com and /WWW.example.com',
+      // Emails & overlapping edges
+      'a@b.com foo@bar@baz.com user@foo.com@bar.com @example.com http://foo@bar.com',
+      `${'a'.repeat(70)}@example.com and first.last+tag%1@sub.domain.co.uk`,
+      // Invalid protocol prefixes followed by valid links
+      'http://localhost and https://foo/bar.com and www.foo and example.dev/api',
+      'http://a_b.com and www.a_b.com and example.com.http://foo.bar',
+      'http://example.com and https://www.example.org/p?q=1&r=2',
+    ];
+    for (const input of corpus) {
+      expect(autoLinkUrls(input)).toBe(legacyAutoLink(input));
+    }
+
+    // Mixed prose + URLs + emails + code + math + markdown links + angle links + definitions + open link
+    const mixed = [
+      'Hi! Contact alice@example.com or visit sub.docs.example.dev/guide and www.example.org now.',
+      'Ignore `code.com`, ```\nfenced.io\n```, $x.com$, $$y.org$$, <https://angle.com>, [lbl](https://linked.com).',
+      '[ref]: https://def.example.com',
+      'Streaming [open](https://half.example.com/pa',
+    ].join('\n');
+    expect(autoLinkUrls(mixed)).toBe(
+      [
+        'Hi! Contact [alice@example.com](mailto:alice@example.com) or visit [sub.docs.example.dev/guide](https://sub.docs.example.dev/guide) and [www.example.org](https://www.example.org) now.',
+        'Ignore `code.com`, ```\nfenced.io\n```, $x.com$, $$y.org$$, <https://angle.com>, [lbl](https://linked.com).',
+        '[ref]: https://def.example.com',
+        'Streaming [open](https://half.example.com/pa',
+      ].join('\n'),
+    );
+  });
+
+  test('the mark that ends a sentence stays outside the link', () => {
+    const url = 'https://example.com/a/pull/12';
+    expect(autoLinkUrls(`See ${url}.`)).toBe(`See [${url}](${url}).`);
+    expect(autoLinkUrls(`Did you see ${url}?`)).toBe(`Did you see [${url}](${url})?`);
+    expect(autoLinkUrls(`From ${url}: done`)).toBe(`From [${url}](${url}): done`);
+    expect(autoLinkUrls(`${url}?a=1.5 next`)).toBe(`[${url}?a=1.5](${url}?a=1.5) next`);
+  });
+
+  test('16KB plain English prose with sentence periods hits the fast path in sub-millisecond time', () => {
+    const sentence =
+      'The quick brown fox jumps over the lazy dog in a quiet autumn forest. Meanwhile, engineers review logs, verify metrics, and ship clean fixes. ';
+    const prose = sentence.repeat(Math.ceil(16_384 / sentence.length));
+    // Warm up JIT
+    expect(autoLinkUrls(prose)).toBe(prose);
+    const iters = 100;
+    const t0 = performance.now();
+    for (let i = 0; i < iters; i++) {
+      expect(autoLinkUrls(prose)).toBe(prose);
+    }
+    const avgMs = (performance.now() - t0) / iters;
+    expect(avgMs).toBeLessThan(1.0);
+  });
+
   test('adversarial (ReDoS-shaped) input stays fast and correct', () => {
     // Before the quantifiers were bounded, these repetitive strings drove the
     // email / markdown-link / angle-link regexes into polynomial backtracking

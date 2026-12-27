@@ -18,7 +18,13 @@ afterEach(() => {
 });
 
 const boundary = await import('./host-boundary');
-import type { OAuthConsentRequest, SecretSetupLinkInfo, SecretSetupLinkSubmitResult } from './host-boundary';
+import type {
+  OAuthConsentRequest,
+  PublicArtifact,
+  SecretSetupLinkInfo,
+  SecretSetupLinkLogin,
+  SecretSetupLinkSubmitResult,
+} from './host-boundary';
 
 describe('host boundary transport', () => {
   test('consent request carries whether the client registered itself and where approval redirects', async () => {
@@ -68,6 +74,42 @@ describe('host boundary transport', () => {
       { only_requester: true },
     );
     expect(JSON.parse(String(requests[1]?.init?.body))).toEqual({ values: { API_KEY: 'value' }, only_requester: true });
+  });
+
+  test('a website login link names its sites, and submit sends the login, not values', async () => {
+    responseFactory = () =>
+      Response.json({
+        kind: 'secret',
+        scope: 'browser',
+        project_name: 'P',
+        requester: { label: 'Requester' },
+        fields: [{ name: 'CRM_LOGIN', label: null, description: null, sites: ['app.example.test'] }],
+        expires_at: '2026-12-01T00:00:00.000Z',
+      });
+    const info: SecretSetupLinkInfo = await boundary.getSecretSetupLink('login-token', { backendUrl: 'https://api.example.test/v1' });
+    expect(info.scope).toBe('browser');
+    expect(info.fields[0]?.sites).toEqual(['app.example.test']);
+
+    responseFactory = () => Response.json({ ok: true, saved: ['CRM_LOGIN'] });
+    const login: SecretSetupLinkLogin = { username: 'ada@example.test', password: 'p"w' };
+    const result = await boundary.submitBrowserLoginSetupLink(
+      'login-token',
+      { CRM_LOGIN: login },
+      { backendUrl: 'https://api.example.test/v1' },
+      { only_requester: true },
+    );
+    expect(requests[1]?.url).toBe('https://api.example.test/v1/setup-links/secret/login-token');
+    expect(requests[1]?.init?.method).toBe('POST');
+    expect(JSON.parse(String(requests[1]?.init?.body))).toEqual({
+      logins: { CRM_LOGIN: { username: 'ada@example.test', password: 'p"w' } },
+      only_requester: true,
+    });
+    expect(result.saved).toEqual(['CRM_LOGIN']);
+
+    await boundary.submitBrowserLoginSetupLink('login-token', { CRM_LOGIN: login }, { backendUrl: 'https://api.example.test/v1' });
+    expect(JSON.parse(String(requests[2]?.init?.body))).toEqual({
+      logins: { CRM_LOGIN: { username: 'ada@example.test', password: 'p"w' } },
+    });
   });
 
   test('secret submit from an older server carries no withheld names', async () => {
@@ -426,5 +468,72 @@ describe('instance branding', () => {
 
     expect(requests[0]?.url).toBe('https://api.example.test/v1/access/branding');
     expect(result.branding).toBeNull();
+  });
+});
+
+describe('public artifact', () => {
+  test('a public file artifact carries its kind, the entry file the viewer opens and its files', async () => {
+    responseFactory = () =>
+      Response.json({
+        artifact_id: 'a1', title: 'Pitch', description: null, type: 'file', kind: 'slides', entry: 'Pitch.pptx',
+        files: ['Pitch.pdf', 'Pitch.pptx'], updated_at: '2026-12-05T00:00:00.000Z', content_url: 'https://api.example.test/v1/artifacts/p/a1/',
+      });
+    const artifact: PublicArtifact = await boundary.getPublicArtifact('a1', { backendUrl: 'https://api.example.test/v1' });
+    expect(requests[0]?.url).toBe('https://api.example.test/v1/artifacts/meta/a1');
+    const type: 'doc' | 'html' | 'file' = artifact.type;
+    expect(type).toBe('file');
+    expect(artifact.kind).toBe('slides');
+    expect(artifact.entry).toBe('Pitch.pptx');
+    const files: string[] | undefined = artifact.files;
+    expect(files).toEqual(['Pitch.pdf', 'Pitch.pptx']);
+  });
+});
+
+test('avatar writes send raw bytes and bearer identity without a caller-selected path', async () => {
+  const opts = { backendUrl: 'https://api.example.test/v1', accessToken: 'test-session' };
+  const bytes = new Uint8Array([0, 255, 123]).buffer;
+  responseFactory = () => Response.json({ publicUrl: 'https://images.example.test/owned.png' });
+  expect(await boundary.uploadProfileAvatar(bytes, opts)).toEqual({ publicUrl: 'https://images.example.test/owned.png' });
+  expect(requests[0]?.url).toBe('https://api.example.test/v1/auth/avatar');
+  expect(requests[0]?.init?.body).toBe(bytes);
+  expect(new Headers(requests[0]?.init?.headers).get('authorization')).toBe('Bearer test-session');
+  responseFactory = () => Response.json({ error: 'failed' }, { status: 503 });
+  await expect(boundary.deleteProfileAvatar(opts)).rejects.toMatchObject({ status: 503 });
+  expect(requests[1]?.init?.method).toBe('DELETE');
+});
+
+describe('mobile handoff issue', () => {
+  test('seals the session server-to-server and forwards the visitor IP', async () => {
+    responseFactory = () => Response.json({ code: 'sealed-handoff-code' });
+    const result = await boundary.issueMobileHandoffCode(
+      {
+        refreshToken: 'synthetic-refresh',
+        state: 'opaque-state.challenge',
+        forwardedFor: '203.0.113.7, 10.0.0.1',
+      },
+      { backendUrl: 'https://api.example.test/v1', accessToken: 'synthetic-access' },
+    );
+
+    expect(result).toEqual({ code: 'sealed-handoff-code' });
+    expect(requests[0]?.url).toBe('https://api.example.test/v1/auth/mobile-handoff/issue');
+    expect(requests[0]?.init?.method).toBe('POST');
+    const headers = new Headers(requests[0]?.init?.headers);
+    expect(headers.get('Authorization')).toBe('Bearer synthetic-access');
+    expect(headers.get('Content-Type')).toBe('application/json');
+    expect(headers.get('x-forwarded-for')).toBe('203.0.113.7, 10.0.0.1');
+    expect(JSON.parse(String(requests[0]?.init?.body))).toEqual({
+      refresh_token: 'synthetic-refresh',
+      state: 'opaque-state.challenge',
+    });
+  });
+
+  test('omits the forwarded IP when the caller has none', async () => {
+    responseFactory = () => Response.json({ code: 'sealed-handoff-code' });
+    await boundary.issueMobileHandoffCode(
+      { refreshToken: 'synthetic-refresh', state: 'opaque-state.challenge' },
+      { backendUrl: 'https://api.example.test/v1', accessToken: 'synthetic-access' },
+    );
+
+    expect(new Headers(requests[0]?.init?.headers).has('x-forwarded-for')).toBe(false);
   });
 });

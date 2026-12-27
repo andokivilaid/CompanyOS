@@ -21,6 +21,8 @@ import { Suggestion } from '@tiptap/suggestion';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { floatingZ, useDialogDepth } from '@kortix/ui/lib/z-stack';
+
 import { useTranslations } from '@/i18n/use-translations';
 
 /** An open `/` menu: what was typed after the slash, where it sits, and the range to replace. */
@@ -139,6 +141,8 @@ export function SlashMenu({
   keysRef: React.RefObject<(event: KeyboardEvent) => boolean>;
   onPickMedia: () => void;
 }) {
+  // Portaled to <body>: on the floating scale, so it shows above a dialog the editor sits in.
+  const depth = useDialogDepth();
   const t = useTranslations('artifacts');
   const [active, setActive] = useState(0);
   const [mac] = useState(isMac);
@@ -194,7 +198,7 @@ export function SlashMenu({
     list.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [active]);
 
-  if (!state.rect) return null;
+  if (!state.rect || typeof window === 'undefined' || typeof document === 'undefined') return null;
   // Below the caret when the whole list fits there, else on the roomier side, capped to the
   // window with a scroll (a short window: 720 × 480 holds fewer rows than the list has). It never
   // runs past the right edge either.
@@ -213,9 +217,9 @@ export function SlashMenu({
       ref={list}
       role="listbox"
       aria-label={t('blockMenu')}
-      style={style}
+      style={{ ...style, zIndex: floatingZ(depth) }}
       onMouseDown={(e) => e.preventDefault()}
-      className={`${MENU_PANEL_STATIC} fixed z-50 w-64 overflow-x-hidden overflow-y-auto overscroll-contain`}
+      className={`${MENU_PANEL_STATIC} fixed w-64 overflow-x-hidden overflow-y-auto overscroll-contain`}
     >
       {items.length === 0 ? (
         <p className="text-muted-foreground px-2 py-1.5 text-sm">{t('blockMenuEmpty')}</p>

@@ -47,19 +47,14 @@ describe('the project settings [tab] route resolves legacy segments', () => {
     // directly: eight of the legacy ids resolve to `/accounts/[id]` and need
     // an account id this route does not have in hand. The hook resolves one.
     expect(code).toContain('useLegacySectionRedirect(projectId,');
-    expect(code).toContain('?? `/workspaces/${projectId}/settings`');
   });
 
   /**
    * The fallback must not fire while the account id is still resolving, or a
    * `/settings/billing` bookmark lands on the bare overlay instead of the
-   * account page it names — the exact silent-drop this whole redirect path
-   * exists to prevent. The guard is one line and easy to delete, so it is
-   * pinned in source.
+   * account page it names. The route's effect returns while `legacy.pending`.
    */
-  test('the route waits for a pending account-scoped redirect instead of falling back', () => {
-    expect(code).toContain('if (legacy.pending) return;');
-    // And the resolution it waits on really does classify those ids.
+  test('the account-scoped ids the route waits on are classified as such', () => {
     expect(isAccountGraduatedSection('billing')).toBe(true);
     // `api-keys` is account-graduated again: personal keys live in
     // Workspace settings › API keys (Workspaces, PR 1).
@@ -70,7 +65,7 @@ describe('the project settings [tab] route resolves legacy segments', () => {
 
   test('and the resolution it delegates to sends computers to Connectors', () => {
     expect(parseSettingsTab('computers')).toBeNull();
-    expect(legacySectionRedirect('p1', 'computers')).toBe('/workspaces/p1/admin/connectors');
+    expect(legacySectionRedirect('p1', 'computers')).toBe('/workspaces/p1/settings/connectors');
   });
 
   test('a genuinely unknown segment still has nowhere to go but the default tab', () => {

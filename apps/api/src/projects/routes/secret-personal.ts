@@ -20,6 +20,7 @@ import {
   loadSecretViewsForUser,
 } from '../lib/serializers';
 import { propagateProjectSecretsToActiveSandboxes } from '../lib/sandbox-env-sync';
+import { secretValueWriteRefusalFor } from '../lib/secret-env-budget';
 import { isGatewayManagedEnv } from '../../llm-gateway/sandbox-credentials';
 import { encryptProjectSecret, isValidSecretName } from '../secrets';
 import { workspaceIdParam } from '../../shared/route-params';
@@ -34,6 +35,9 @@ export function registerSecretPersonalRoutes(): void {
     createRoute({
       method: 'put',
       path: '/{workspaceId}/secrets/{name}/personal',
+      operationId: 'secrets.personal.set',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'human',
       tags: ['secrets'],
       summary: 'Set your personal override of a project secret',
       ...auth,
@@ -52,10 +56,10 @@ export function registerSecretPersonalRoutes(): void {
         },
       responses: {
           200: json(z.any(), 'OK'),
-          ...errors(400, 404),
+          ...errors(400, 403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const body = await readJsonObject(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -97,6 +101,12 @@ export function registerSecretPersonalRoutes(): void {
     const active = typeof body.active === 'boolean' ? body.active : undefined;
     if (value === null && active === undefined) {
       return c.json({ error: 'value or active is required' }, 400);
+    }
+
+    // A private override reaches the caller's sandboxes as an env var.
+    if (value !== null) {
+      const refusal = await secretValueWriteRefusalFor({ projectId, label: name, name, value, envDelivered: true });
+      if (refusal) return c.json(refusal, 400);
     }
 
     const [existingMine] = await db
@@ -153,6 +163,9 @@ export function registerSecretPersonalRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/secrets/{name}/personal',
+      operationId: 'secrets.personal.delete',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'human',
       tags: ['secrets'],
       summary: 'Delete your personal override of a project secret',
       ...auth,
@@ -161,10 +174,10 @@ export function registerSecretPersonalRoutes(): void {
         },
       responses: {
           200: json(z.any(), 'OK'),
-          ...errors(400, 404),
+          ...errors(400, 403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const name = c.req.param('name')?.trim().toUpperCase();
     const loaded = await loadProjectForUser(c, projectId, 'read');

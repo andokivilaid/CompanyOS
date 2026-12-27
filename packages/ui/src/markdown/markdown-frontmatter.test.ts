@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { within } from '@kortix/shared/tool-output/testing';
 
-import { parseFrontmatter } from './markdown-frontmatter';
+import { parseFrontmatter, splitFrontmatter } from './markdown-frontmatter';
 
 // Frontmatter is not decoration — if it is not lifted out BEFORE the markdown
 // parser sees it, the block is read as prose: the opening `---` becomes a
@@ -84,6 +84,7 @@ describe('parseFrontmatter', () => {
 describe('markdown FILE renderers all strip frontmatter', () => {
   const FILE_RENDERERS = [
     '../files/viewer/file-viewer.tsx',
+    './doc-editor/markdown-doc.tsx',
     '../files/renderers/show-content-renderer.tsx',
     '../files/viewer/file-content-renderer.tsx',
   ];
@@ -113,4 +114,23 @@ describe('parseFrontmatter trims each line in linear time', () => {
 
   within('a front-matter line holding 240k spaces', () =>
     parseFrontmatter(`---\ntitle: a${' '.repeat(240_000)}b\n---\nbody`));
+});
+
+describe('splitFrontmatter', () => {
+  test('an agent file with frontmatter: the head keeps its exact bytes, the body starts after it', () => {
+    const file = '---\ndescription: "Reflector."\nmode: primary\npermission:\n  # sandboxed, unattended\n  "*": allow\n---\n\nYou are the reflector.\n';
+    const { head, body } = splitFrontmatter(file);
+    expect(body).toBe('\nYou are the reflector.\n');
+    expect(head + body).toBe(file);
+    expect(body).not.toContain('# sandboxed');
+  });
+
+  test('no frontmatter: the body is the whole text', () => {
+    expect(splitFrontmatter('# Title\n\n---\n\ntext')).toEqual({ head: '', body: '# Title\n\n---\n\ntext' });
+  });
+
+  test('a CRLF file and a file that is only frontmatter both split', () => {
+    expect(splitFrontmatter('---\r\nmode: primary\r\n---\r\nBody')).toEqual({ head: '---\r\nmode: primary\r\n---\r\n', body: 'Body' });
+    expect(splitFrontmatter('---\nmode: primary\n---')).toEqual({ head: '---\nmode: primary\n---', body: '' });
+  });
 });

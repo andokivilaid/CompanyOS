@@ -4,9 +4,9 @@
 // must write one usage row and move the wallet once: every wallet key is derived
 // from that row or from the request id.
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { creditAccounts, creditLedger, gatewayRequestLogs, usageEvents } from '@kortix/db';
+import { accounts, creditAccounts, creditLedger, gatewayRequestLogs, usageEvents } from '@kortix/db';
 import type { UsageEvent } from '@kortix/llm-gateway';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 const confirmed = Boolean(
   process.env.TEST_DATABASE_URL &&
@@ -88,6 +88,17 @@ withDb('gateway usage settlement is idempotent per request', () => {
     });
   });
 
+  test.each(['credits', 'none'] as const)('an account deleted after admission acknowledges %s settlement and its retries', async (billingMode) => {
+    const id = requestId('deleted');
+    const admitted = event(id, { billingMode });
+    // Admission carried a real account. Deletion wins before the async usage RPC.
+    await db.delete(accounts).where(eq(accounts.accountId, accountId));
+    await recordGatewayUsage(admitted);
+    await recordGatewayUsage(admitted);
+    expect(await usageRows(id)).toEqual([]);
+    expect(await ledger()).toEqual([]);
+  });
+
   test('a retried or concurrent settlement writes one usage row and one debit', async () => {
     const id = requestId('retry');
     await Promise.all([recordGatewayUsage(event(id)), recordGatewayUsage(event(id))]);
@@ -104,6 +115,44 @@ withDb('gateway usage settlement is idempotent per request', () => {
         metadata: expect.objectContaining({ ledger_type: 'llm_debit' }),
       }),
     ]);
+  });
+
+  test('a failed live-account insert can retry without losing or doubling the debit', async () => {
+    const id = requestId('recover');
+    // An unrelated FK must still fail; the corrected replay uses the same key.
+    await expect(recordGatewayUsage(event(id, { projectId: crypto.randomUUID() }))).rejects.toThrow();
+    expect(await usageRows(id)).toEqual([]);
+    expect(await ledger()).toEqual([]);
+    await recordGatewayUsage(event(id));
+    await recordGatewayUsage(event(id));
+    expect(await usageRows(id)).toHaveLength(1);
+    expect(await ledger()).toEqual([expect.objectContaining({ type: 'usage', amount: -0.05 })]);
+  });
+
+  test.each(['debit', 'refund'] as const)('a wallet %s failure after usage persistence retries exactly once', async (kind) => {
+    const id = requestId(`wallet-${kind}`);
+    const admitted = event(id, kind === 'refund' ? { billingHoldUsd: 0.1 } : {});
+    // Fail the real wallet transaction, not the usage insert or its implementation.
+    await db.execute(sql`CREATE OR REPLACE FUNCTION kortix.test_fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic wallet failure'; END $$`);
+    await db.execute(sql`CREATE TRIGGER test_fail_settlement BEFORE INSERT ON kortix.credit_ledger FOR EACH ROW EXECUTE FUNCTION kortix.test_fail_settlement()`);
+    try {
+      await expect(recordGatewayUsage(admitted)).rejects.toThrow();
+      expect(await usageRows(id)).toHaveLength(1);
+      expect(await ledger()).toEqual([]);
+    } finally {
+      await db.execute(sql`DROP TRIGGER test_fail_settlement ON kortix.credit_ledger`);
+      await db.execute(sql`DROP FUNCTION kortix.test_fail_settlement()`);
+    }
+    await recordGatewayUsage(admitted);
+    await recordGatewayUsage(admitted);
+    expect(await usageRows(id)).toHaveLength(1);
+    expect(await ledger()).toEqual([
+      expect.objectContaining({ type: kind === 'refund' ? 'llm_reservation_refund' : 'usage', amount: kind === 'refund' ? 0.05 : -0.05 }),
+    ]);
+    const [wallet] = await db.select({ balance: creditAccounts.balance }).from(creditAccounts).where(eq(creditAccounts.accountId, accountId));
+    expect(wallet).toBeDefined();
+    if (!wallet) throw new Error('Expected settlement wallet to exist');
+    expect(Number(wallet.balance)).toBe(kind === 'refund' ? 10.05 : 9.95);
   });
 
   test('every caller recording one request gets the same usage row back', async () => {

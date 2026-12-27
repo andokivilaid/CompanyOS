@@ -1,6 +1,6 @@
 'use client';
 
-import { m } from 'motion/react';
+import { cn } from '@kortix/ui';
 import { useEffect, useRef, useState } from 'react';
 
 export function Reveal({
@@ -32,14 +32,16 @@ export function Reveal({
   }, []);
 
   return (
-    <m.div
+    <div
       ref={ref}
-      initial={{ opacity: 0, y: 30, filter: 'blur(8px)' }}
-      animate={visible ? { opacity: 1, y: 0, filter: 'blur(0px)' } : {}}
-      transition={{ duration: 1.0, delay, ease: [0.16, 1, 0.3, 1] }}
-      className={className}
+      style={{ transitionDelay: `${delay}s` }}
+      className={cn(
+        'transition-[opacity,translate,filter] duration-slower ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
+        !visible && 'translate-y-[30px] opacity-0 blur-sm',
+        className,
+      )}
     >
       {children}
-    </m.div>
+    </div>
   );
 }

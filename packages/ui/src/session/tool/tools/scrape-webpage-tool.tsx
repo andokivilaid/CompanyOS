@@ -18,14 +18,14 @@ import {
   partRawOutput,
 } from '../shared/infrastructure';
 import { ToolRegistry } from '../shared/registry';
-import { ToolResultCard } from '../shared/result-card';
 import type { ToolProps } from '../shared/types';
+import { WebResultsCard, WebTriggerLabel } from '../shared/web-source-row';
 import {
   resolveScrapeResults,
   wsDomain,
   type ScrapeResult,
 } from '@kortix/sdk';
-import { useTranslations } from '../../../i18n';
+import { openSafeExternalUrl } from '../../../internal/lib/safe-url';
 import { safeHttpUrl } from '@kortix/shared';
 import { cn } from '../../../lib/utils';
 import {
@@ -34,6 +34,7 @@ import {
   GlobeIcon,
 } from '@phosphor-icons/react';
 import { useMemo } from 'react';
+import { useTranslations } from '../../../i18n';
 
 const MAX_CONTENT_CHARS = 8000;
 
@@ -55,7 +56,7 @@ function getScrapeContent(result: ScrapeResult): string {
  * page's own content.
  *
  * The row deliberately carries NO border of its own. It used to be a
- * `Disclosure variant="outline"` — its own `rounded-md border` per result — so
+ * `Disclosure variant="outline"` — its own `rounded-lg border` per result — so
  * putting the list in the shared result card would have nested a rounded border
  * directly inside a rounded border, the one thing the radius rules forbid. The
  * border moved up to the card instead, which is also how `web-search-tool`
@@ -78,15 +79,15 @@ function ScrapeResultItem({ result }: { result: ScrapeResult }) {
     <Disclosure className="group">
       <DisclosureTrigger>
         {/* Row grammar copied from `WebSourceRow`: favicon → title → domain,
-				    `rounded-sm` because the row sits inside the card's `p-1` and
+				    `rounded-md` because the row sits inside the card's `p-1.5` and
 				    concentric radius wants inner = outer − padding.
 				    The caret is the one deliberate addition. A source row that looks
 				    exactly like a search result reads as a link to somewhere else, but
 				    this one opens the scraped page IN PLACE — same glyph `InlineFileList`
 				    uses to say "this expands rather than navigates". */}
-        <div className="hover:bg-muted flex w-full cursor-pointer items-center gap-2.5 rounded-sm px-2 py-2 transition-colors duration-150">
+        <div className="hover:bg-muted/60 flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2 transition-colors duration-150">
           <CaretRightIcon className="text-muted-foreground size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90" />
-          <FaviconAvatar value={url} size="xs" className="shrink-0" />
+          <FaviconAvatar value={url} size="2xs" className="shrink-0" />
           <span className="text-foreground min-w-0 flex-1 truncate text-sm">
             {result.title || hostname}
           </span>
@@ -113,7 +114,7 @@ function ScrapeResultItem({ result }: { result: ScrapeResult }) {
 }
 
 export function ScrapeWebpageTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
-  const tTools = useTranslations('tools');
+  const tWeb = useTranslations('tools.web');
   const input = partInput(call);
   const output = partOutput(call);
   const status = partStatus(call);
@@ -123,46 +124,48 @@ export function ScrapeWebpageTool({ call, defaultOpen, forceOpen, locked }: Tool
     () => resolveScrapeResults(rawOutput ?? output, input),
     [rawOutput, output, input],
   );
-  const totalResults = results.length;
+  // A URL appears once: the first result that names it wins.
+  const uniqueResults = useMemo(() => {
+    const seen = new Set<string>();
+    return results.filter((result) => {
+      if (seen.has(result.url)) return false;
+      seen.add(result.url);
+      return true;
+    });
+  }, [results]);
 
-  const triggerBadge =
-    status === 'completed' && totalResults > 0
-      ? `${totalResults} ${totalResults === 1 ? 'page' : 'pages'}`
-      : undefined;
+  // Muted verb, then the page in foreground ink: its title when there is one
+  // page, the count when there are several.
+  const first = uniqueResults[0];
+  const subject =
+    uniqueResults.length > 1
+      ? tWeb('pages', { count: uniqueResults.length })
+      : first
+        ? first.title || (safeHttpUrl(first.url) ? wsDomain(first.url) : first.url)
+        : '';
+  const firstUrl = uniqueResults.length === 1 && first ? safeHttpUrl(first.url) : null;
+  const verb = status === 'running' ? tWeb('fetching') : tWeb('fetched');
 
   return (
     <BasicTool
       icon={<GlobeIcon className="size-3.5 shrink-0" />}
       trigger={
-        <>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="text-foreground text-xs font-medium whitespace-nowrap">
-              {tTools('scrapeWebpage')}
-            </span>
-          </div>
-        </>
+        <WebTriggerLabel
+          verb={verb}
+          subject={subject}
+          onOpen={firstUrl ? () => openSafeExternalUrl(firstUrl) : undefined}
+        />
       }
       defaultOpen={defaultOpen}
       forceOpen={forceOpen}
       locked={locked}
     >
-      {results.length > 0 ? (
-        // A hairline between siblings, not a gap: once a result is expanded,
-        // its page content and the next result's row would otherwise run
-        // together with nothing marking where one page ends. Same hairline
-        // `bash-tool` puts between a command and its output.
-        <ToolResultCard className="[&>*>*+*]:border-border/60 [&>*>*+*]:border-t">
-          {(() => {
-            const seen = new Map<string, number>();
-            return results.map((result) => {
-              const n = seen.get(result.url) ?? 0;
-              seen.set(result.url, n + 1);
-              return (
-                <ScrapeResultItem key={n ? `${result.url}#${n}` : result.url} result={result} />
-              );
-            });
-          })()}
-        </ToolResultCard>
+      {uniqueResults.length > 0 ? (
+        <WebResultsCard>
+          {uniqueResults.map((result) => (
+            <ScrapeResultItem key={result.url} result={result} />
+          ))}
+        </WebResultsCard>
       ) : null}
     </BasicTool>
   );

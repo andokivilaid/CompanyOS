@@ -186,7 +186,7 @@ function DeviceAuthorize() {
             <Input
               id="connection-name"
               type="text"
-              size="md"
+              size="lg"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={info.machineHostname || tI18nComplete.raw('text686d4d5d8ecd')}
@@ -223,7 +223,7 @@ function DeviceAuthorize() {
                 {t('accessHint')}
               </p>
             </div>
-            <div className="rounded-md border px-3.5">
+            <div className="rounded-lg border px-3.5">
               <ComputerCapabilities />
             </div>
           </div>

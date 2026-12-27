@@ -5,7 +5,7 @@ import { resolveShareSubject, type SecretGrant, type ShareSubject } from '../con
 import { config } from '../config';
 import { requestMemo } from '../lib/request-context';
 import { authorize, PROJECT_ACTIONS } from '../iam';
-import { actorForToken } from '../iam/actor';
+import { actingPrincipal, actorForToken } from '../iam/actor';
 import { agentMayOpenApp } from '../iam/agent-scope';
 import { db } from '../shared/db';
 import { accountMembersAmong } from '../iam/membership-read';
@@ -41,6 +41,11 @@ interface AppAccessTokenPayload {
    *  the second factor. A viewer token minted from this cookie records it, and
    *  the API honors it in the App's account only. Absent = no MFA level. */
   aal?: 'aal2';
+  sessionKind?: 'browser' | 'access_link';
+  authTime?: number;
+  /** An agent's link: the session token that asked for it. The gate judges
+   *  that token's agent on every request, never `userId` as a person. */
+  tid?: string;
   revision: number;
   exp: number;
 }
@@ -62,6 +67,9 @@ export function createAppAccessToken(input: {
   kind: AppAccessTokenKind;
   userId?: string;
   aal?: 'aal2';
+  sessionKind?: 'browser' | 'access_link';
+  authTime?: number;
+  actingTokenId?: string;
   revision?: number;
   expiresAt: Date;
 }, secret = appAccessSecret()): string {
@@ -71,6 +79,9 @@ export function createAppAccessToken(input: {
     kind: input.kind,
     ...(input.userId ? { userId: input.userId } : {}),
     ...(input.aal === 'aal2' ? { aal: 'aal2' as const } : {}),
+    sessionKind: input.sessionKind,
+    authTime: input.authTime,
+    ...(input.actingTokenId ? { tid: input.actingTokenId } : {}),
     revision: input.revision ?? 0,
     exp: Math.floor(input.expiresAt.getTime() / 1000),
   };
@@ -116,7 +127,8 @@ export function verifyAppAccessToken(
  * | mode                   | allowed when                                  |
  * | public                 | always                                        |
  * | project                | project.app.read effective for the agent      |
- * | restricted / private   | slug ∈ grant.apps AND project.app.read        |
+ * | restricted / private   | (slug ∈ grant.apps OR the agent made it)      |
+ * |                        | AND project.app.read                          |
  * | password               | never                                         |
  */
 export function agentAppAccessDecision(input: {
@@ -125,6 +137,8 @@ export function agentAppAccessDecision(input: {
   grant: AgentGrant;
   /** `project.app.read` on the App's project, as the agent's effective authority. */
   appReadAllowed: boolean;
+  /** The agent made the App: it opens it, as a person opens their own private App. */
+  madeByAgent?: boolean;
 }): boolean {
   switch (input.mode) {
     case 'public':
@@ -133,7 +147,7 @@ export function agentAppAccessDecision(input: {
       return input.appReadAllowed;
     case 'restricted':
     case 'private':
-      return input.appReadAllowed && agentMayOpenApp(input.grant, input.slug);
+      return input.appReadAllowed && (input.madeByAgent === true || agentMayOpenApp(input.grant, input.slug));
     default:
       return false;
   }
@@ -159,21 +173,22 @@ export interface AppAgentSessionPrincipal {
  * authorizes as the agent's service account; this call picks that up unchanged.
  */
 export async function appAccessibleToAgentSession(
-  app: { appId: string; accountId: string; projectId: string; accessMode: string; slug?: string | null },
+  app: { appId: string; accountId: string; projectId: string; accessMode: string; slug?: string | null; createdBy?: string | null },
   principal: AppAgentSessionPrincipal,
 ): Promise<boolean> {
   if (!principal.projectId || principal.projectId !== app.projectId) return false;
   const mode = app.accessMode as AppAccessMode;
   if (mode === 'public') return true;
   if (mode === 'password') return false;
-  const verdict = await authorize(
-    await actorForToken(principal.userId, app.accountId, principal.actingTokenId, {
-      sessionId: principal.sessionId,
-    }),
-    PROJECT_ACTIONS.PROJECT_APP_READ,
-    { type: 'project', id: app.projectId },
-  );
+  const actor = await actorForToken(principal.userId, app.accountId, principal.actingTokenId, {
+    sessionId: principal.sessionId,
+  });
+  const verdict = await authorize(actor, PROJECT_ACTIONS.PROJECT_APP_READ, { type: 'project', id: app.projectId });
+  // Only the agent's own service account made it. A session that acts as its
+  // person does not open every App that person made.
+  const acting = actingPrincipal(actor);
   return agentAppAccessDecision({
+    madeByAgent: acting.type === 'service_account' && acting.id === app.createdBy,
     mode,
     slug: app.slug,
     grant: principal.agentGrant,
@@ -698,6 +713,9 @@ export function appAccessSessionUrl(
   userId: string,
   now = new Date(),
   aal?: 'aal2',
+  sessionKind: 'browser' | 'access_link' = 'access_link',
+  /** An agent's link: its session token, judged again at the gate. */
+  actingTokenId?: string,
 ): { url: string; expiresAt: Date } {
   const expiresAt = new Date(now.getTime() + 5 * 60_000);
   const token = createAppAccessToken({
@@ -705,6 +723,9 @@ export function appAccessSessionUrl(
     kind: 'kortix',
     userId,
     aal,
+    sessionKind,
+    actingTokenId,
+    authTime: Math.floor(now.getTime() / 1000),
     revision: app.accessRevision,
     expiresAt,
   });

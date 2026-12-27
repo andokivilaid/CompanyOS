@@ -1,24 +1,16 @@
 import { CapabilitiesSkeleton } from '@kortix/ui/customize/shared/capability-skeleton';
 
 /**
- * Navigation Suspense boundary for
- * /workspaces/[id]/{agent,connectors,skills,schedules,webhooks}.
+ * Navigation Suspense boundary for /workspaces/[id]/{customize,members,channels}.
+ * Each of these routes only redirects into Workspace settings (`/admin/<section>`).
  *
- * One file covers every one of them: `(capabilities)` is a route group whose
- * `layout.tsx` renders the shared tab bar around `{children}`; Next scopes
- * this `loading.tsx` to that same `{children}` slot, so it fires for whichever
- * sibling page is being navigated to.
+ * `CapabilitiesSkeleton` reads the section from the URL. These paths name no
+ * section, so it paints the frame every section shares: the page column, the
+ * header bars and a neutral list body.
  *
- * Two jobs, same as `files/loading.tsx`:
- *  1. Paint capability-page chrome the instant the click lands, instead of
- *     leaving the previous page frozen while the RSC payload and route chunk
- *     arrive.
- *  2. Give Next.js a cacheable prefetch target. `projects/[id]/layout.tsx`
- *     awaits cookies(), which makes every route under it dynamic, and for a
- *     dynamic route Next prefetches only as far as the nearest loading
- *     boundary. Without this file, the sidebar's `<Link prefetch>` on
- *     ProjectCustomizeNavItem has nothing to store — every click would pay the
- *     full cold-navigation cost Files was fixed to avoid.
+ * It also gives Next.js a cacheable prefetch target: `workspaces/[id]/layout.tsx`
+ * awaits cookies(), so every route below it is dynamic, and Next prefetches a
+ * dynamic route only as far as its nearest loading boundary.
  */
 export default function CapabilitiesLoading() {
   return <CapabilitiesSkeleton />;

@@ -23,6 +23,8 @@ export interface GitHubAppStatus {
    *  'pat' = a personal/fine-grained access token, via `setGitHubAppPat` or
    *  `MANAGED_GIT_GITHUB_TOKEN`. 'none' = unconfigured. */
   source: 'db' | 'env' | 'pat' | 'none';
+  /** Why the configured GitHub App is not ready, when the API reports a reason. */
+  reason?: string;
   /** Whether the App's own OAuth client (client_id/client_secret) is set —
    *  required for the account-linking "Continue with GitHub" identity proof
    *  (apps/(auth)/github/setup). Independent of `configured`: the manifest

@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useInsertionEffect, useMemo, useSyncExternalStore } from 'react';
 import {
-  createPromptAttachmentController,
   type PromptAttachmentController,
   type PromptAttachmentControllerOptions,
   type PromptAttachmentSnapshot,
+  createPromptAttachmentController,
 } from '../core/attachments/prompt-attachments';
 
 /** The controller without its lifecycle and store plumbing, which the hook owns. */
@@ -24,30 +24,24 @@ export function usePromptAttachments(
   options: PromptAttachmentControllerOptions = {},
 ): UsePromptAttachmentsResult {
   const concurrency = options.concurrency;
-  const owner = useMemo(
-    () => ({
-      controller: createPromptAttachmentController(projectId, { concurrency }),
-      mounts: 0,
-    }),
+  const controller = useMemo(
+    () => createPromptAttachmentController(projectId, { concurrency }),
     [projectId, concurrency],
   );
-  const { controller } = owner;
   const snapshot = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
   );
 
-  useEffect(() => {
-    owner.mounts++;
-    return () => {
-      owner.mounts--;
-      // StrictMode replays effects immediately. Dispose only after that replay can reclaim ownership.
-      queueMicrotask(() => {
-        if (owner.mounts === 0) controller.dispose();
-      });
-    };
-  }, [owner, controller]);
+  // Hidden chats keep their controller and draft uploads. React disconnects passive/layout
+  // effects when Activity hides a chat, but insertion effects stay attached until unmount.
+  // Let consumers transfer saved draft uploads in their unmount microtask first,
+  // even when a parent owns the controller and its insertion cleanup runs before theirs.
+  useInsertionEffect(
+    () => () => queueMicrotask(() => queueMicrotask(() => controller.dispose())),
+    [controller],
+  );
 
   return useMemo(
     (): UsePromptAttachmentsResult => ({

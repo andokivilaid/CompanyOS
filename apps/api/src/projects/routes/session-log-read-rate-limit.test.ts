@@ -22,7 +22,7 @@ const ORIGINAL_ENV = {
   SUPABASE_URL: process.env.SUPABASE_URL,
   KORTIX_SESSION_LOG_READS_PER_MIN: process.env.KORTIX_SESSION_LOG_READS_PER_MIN,
 };
-process.env.ALLOWED_SANDBOX_PROVIDERS = 'daytona';
+process.env.ALLOWED_SANDBOX_PROVIDERS = 'platinum';
 process.env.FRONTEND_URL = 'https://app.test.kortix.local';
 process.env.INTERNAL_KORTIX_ENV = 'dev';
 process.env.SUPABASE_URL = 'https://supabase.test.kortix.local';
@@ -45,15 +45,16 @@ const realAccess = await import('../lib/access');
 mock.module('../lib/access', () => ({
   ...realAccess,
   assertProjectCapability: async () => {},
-  loadVisibleSession: async () => ({ row: {} }),
+  loadVisibleSessionRow: async () => ({ row: {} }),
   sessionIsTombstoned: () => false,
 }));
 
+const { encodedDocument } = await import('../../shared/encoded-document');
 const realSessionLogRead = await import('../session-log-read');
 
 mock.module('../session-log-read', () => ({
   ...realSessionLogRead,
-  readSessionLogPage: async () => ({
+  readSessionLogPageDocument: async () => encodedDocument({
     session: {},
     generation: 1,
     threads: [],

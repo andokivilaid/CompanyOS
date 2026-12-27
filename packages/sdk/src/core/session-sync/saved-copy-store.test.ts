@@ -141,6 +141,42 @@ describe('only a valid, non-empty page is kept', () => {
 });
 
 describe('an oversized page keeps its newest messages', () => {
+  test('counts escaped text, commas and the paging flag at the exact storage boundary', async () => {
+    const full = page({ messages: messages(3, 10) });
+    for (const message of full.messages) {
+      message.blocks = [{ id: 'unicode', type: 'text', text: '👋\n"\\' }];
+    }
+    const storage = memoryStorage();
+    const { instance } = store(storage);
+    const key = instance.keyFor('p1', 's1');
+    const bounded = (maxEnvelopeBytes: number) => store(storage, { maxEnvelopeBytes }).instance;
+    for (let from = 0; from < full.messages.length; from++) {
+      const expected = { ...full, messages: full.messages.slice(from), has_more: from > 0 };
+      await instance.write('p1', 's1', expected);
+      const exact = storage.data.get(key);
+      if (!exact) throw new Error('Missing reference copy');
+      await bounded(exact.length).write('p1', 's1', full);
+      expect(storage.data.get(key)).toBe(exact);
+      await bounded(exact.length - 1).write('p1', 's1', full);
+      expect(instance.read('p1', 's1')).toEqual(from === 2 ? null : {
+        ...full, messages: full.messages.slice(from + 1), has_more: true,
+      });
+    }
+  });
+
+  test('a large window does not serialize the newest payload once per eviction', async () => {
+    const full = page({ messages: messages(40, 48_000) });
+    const newest = full.messages.pop();
+    if (!newest) throw new Error('Missing newest message');
+    let encodings = 0;
+    const counted = { ...newest, toJSON() { encodings++; return newest; } };
+    full.messages.push(counted);
+    const { instance } = store(memoryStorage());
+    await instance.write('p1', 's1', full);
+    expect((await instance.read('p1', 's1'))?.messages.at(-1)).toEqual(newest);
+    expect(encodings).toBeLessThanOrEqual(3);
+  });
+
   test('keeps the newest messages that fit, and says older ones exist', async () => {
     const full = page({ messages: messages(5, 1_000) });
     const bound = JSON.stringify({ ...full, messages: full.messages.slice(3) }).length + 200;
@@ -316,4 +352,21 @@ describe('a v1 copy an SDK before the session-log major kept', () => {
 
     expect([...storage.data.keys()]).toEqual([]);
   });
+});
+
+test('legacy cleanup follows the page write and leaves other users untouched', async () => {
+ const storage = memoryStorage();
+ const events: string[] = [];
+ const target = createSavedCopyStore({ storage: {
+  getItem: storage.getItem,
+  setItem: (key, value) => { events.push(`set:${key}`); storage.setItem(key, value); },
+  removeItem: (key) => { events.push(`remove:${key}`); storage.removeItem(key); },
+ }, userId: 'user-a', namespace: 'custom', now: () => T0 });
+ storage.setItem('custom:user-a:p/s', 'retired');
+ storage.setItem('custom:user-b:p/s', 'other');
+ await target.write('p', 's', page());
+ expect(events.indexOf('set:custom.log:user-a:p/s')).toBeLessThan(events.indexOf('remove:custom:user-a:p/s'));
+ expect(target.read('p', 's')).toEqual(page());
+ await target.clear();
+ expect([...storage.data.entries()]).toEqual([['custom:user-b:p/s', 'other']]);
 });

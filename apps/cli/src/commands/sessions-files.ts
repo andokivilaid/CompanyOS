@@ -13,13 +13,12 @@ import {
 } from 'node:path';
 import { posix } from 'node:path';
 
-import { sessionModelPin, toSandboxAbsolutePath } from '@kortix/sdk';
+import { ApiError, sessionModelPin, toSandboxAbsolutePath } from '@kortix/sdk';
 
-import { kortixFromAuth } from '../api/sdk.ts';
+import { kortixFromAuth, withKortixScope } from '../api/sdk.ts';
 import { splitHelp } from '../command-argv.ts';
-import { emitJson, surfaceApiError, takeFlagBool, takeFlagValue } from '../command-helpers.ts';
+import { emitJson, locateSessionAnywhere, surfaceApiError, takeFlagBool, takeFlagValue } from '../command-helpers.ts';
 import { C, help, status } from '../style.ts';
-import { loadSessionForChat } from './sessions-chat.ts';
 
 const HELP = help`Usage: kortix sessions cp <src> <dst> [options]
 
@@ -31,7 +30,8 @@ between two sandboxes in the workspace. scp-style refs:
 
 Sandbox paths resolve under /workspace unless absolute (/workspace, /tmp,
 /home, /opt). The destination is overwritten at the exact path. Bytes are
-relayed through this process — both sandboxes are woken if needed.
+relayed through this process. Persistent source files are read without
+starting a sandbox. Writes and legacy reads may start the sandbox.
 
 Examples:
   kortix sessions cp report.pdf ses_abc:out/report.pdf
@@ -194,23 +194,21 @@ export function buildSpawnPrompt(prompt: string, opts: { fromSandbox: boolean })
 }
 
 /**
- * The persisted model + agent a prompt to this session must carry (mirrors
- * the SDK's own `send()` resolution). An async prompt WITHOUT them lets
- * the runtime fall back to its built-in default model, which is not provisioned
- * in Kortix sandboxes — the message lands but the agent loop never starts.
+ * The persisted model a prompt to this session must carry (mirrors the SDK's
+ * own `send()` resolution). An async prompt WITHOUT it lets the runtime fall
+ * back to its built-in default model, which is not provisioned in Kortix
+ * sandboxes — the message lands but the agent loop never starts. The agent is
+ * not carried: the server runs the session's saved agent, and a prompt that
+ * names one switches the session to it (KRTX-5912).
  */
 export function sessionPromptDefaults(session: {
-  agent_name?: string | null;
   metadata?: Record<string, unknown> | null;
-}): { agent?: string; model?: { providerID: string; modelID: string } } {
+}): { model?: { providerID: string; modelID: string } } {
   const reference = sessionModelPin(session) ?? '';
   const separator = reference.indexOf('/');
-  const model =
-    separator > 0 && separator < reference.length - 1
-      ? { providerID: reference.slice(0, separator), modelID: reference.slice(separator + 1) }
-      : undefined;
-  const agent = session.agent_name?.trim() || undefined;
-  return { ...(agent ? { agent } : {}), ...(model ? { model } : {}) };
+  return separator > 0 && separator < reference.length - 1
+    ? { model: { providerID: reference.slice(0, separator), modelID: reference.slice(separator + 1) } }
+    : {};
 }
 
 type Endpoint = { kind: 'local' } | { kind: 'remote'; sessionId: string; files: SessionFilesOps };
@@ -233,7 +231,10 @@ async function localIsDir(path: string): Promise<boolean | null> {
 async function remoteNodeType(files: SessionFilesOps, absPath: string): Promise<string | null> {
   if (absPath === '/workspace') return 'directory';
   const parent = posix.dirname(absPath);
-  const nodes = await files.list(parent).catch(() => null);
+  const nodes = await files.list(parent).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  });
   if (!nodes) return null;
   const node = nodes.find(
     (n) => toSandboxAbsolutePath(n.path) === absPath || n.name === posix.basename(absPath),
@@ -322,15 +323,19 @@ export async function runSessionsCp(argv: string[]): Promise<number> {
   const endpoints = new Map<string, SessionFilesOps>();
   for (const ref of [srcRef, dstRef]) {
     if (ref.kind !== 'remote' || endpoints.has(ref.session)) continue;
-    const resolved = await loadSessionForChat(ref.session, { projectArg, hostArg }, 'sessions cp', {
-      onNotRunning: 'ignore',
+    const found = await locateSessionAnywhere(ref.session, { projectArg, hostArg }, (host) => `kortix sessions cp ${positional.join(' ')} --host ${host}`);
+    if (!found) return 1;
+    const { auth, projectId, session } = found.located;
+    const files = kortixFromAuth(auth).session(projectId, session.session_id).files;
+    // Source and destination need not belong to the same deployment or user.
+    endpoints.set(ref.session, {
+      list: (path) => withKortixScope(auth, () => files.list(path)),
+      readBlob: (path) => withKortixScope(auth, () => files.readBlob(path)),
+      upload: (file, path, name) => withKortixScope(auth, () => files.upload(file, path, name)),
+      remove: (path) => withKortixScope(auth, () => files.remove(path)),
+      mkdir: (path) => withKortixScope(auth, () => files.mkdir(path)),
+      rename: (from, to) => withKortixScope(auth, () => files.rename(from, to)),
     });
-    if (!resolved) return 1;
-    const handle = kortixFromAuth(resolved.auth).session(
-      resolved.ctx.projectId,
-      resolved.session.session_id,
-    );
-    endpoints.set(ref.session, handle.files as SessionFilesOps);
   }
 
   const src: Endpoint =
@@ -343,7 +348,8 @@ export async function runSessionsCp(argv: string[]): Promise<number> {
       : { kind: 'remote', sessionId: dstRef.session, files: endpoints.get(dstRef.session)! };
 
   const srcPath =
-    srcRef.kind === 'remote' ? toSandboxAbsolutePath(srcRef.path || '/workspace') : srcRef.path;
+    srcRef.kind === 'remote' && !srcRef.path.startsWith('/drives/') && srcRef.path !== '/drives'
+      ? toSandboxAbsolutePath(srcRef.path || '/workspace') : srcRef.path;
   const rawDstPath = dstRef.kind === 'remote' ? dstRef.path || '/workspace' : dstRef.path;
 
   try {

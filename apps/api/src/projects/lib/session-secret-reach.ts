@@ -21,6 +21,7 @@ import { loadGitProjectRow } from './project-git-row';
 import { DEFAULT_AGENT_SENTINEL } from '../agents';
 import { listAdmits } from '../../secrets/strategy';
 import { resolveSessionSecretGrant } from './secret-grant';
+import { sessionGrantWithOwnSecrets } from './session-own-secrets';
 
 export type SecretWithheldReason = 'agent_grant' | 'session_allowlist';
 
@@ -85,12 +86,15 @@ export async function resolveSessionSecretReach(
     repoUrl: project.repoUrl ?? '',
     defaultBranch: project.defaultBranch,
     manifestPath: project.manifestPath,
+    metadata: project.metadata,
     sessionAgent: agent,
     sessionId,
     // The human may have just changed the grant in Customize; read it fresh.
     forceRefresh: true,
   });
-  return { agent, grantEnv, allowlist: session.secretsAllowlist ?? null };
+  // AD97: the person's own secrets they named count as granted (session-own-secrets.ts).
+  const allowlist = session.secretsAllowlist ?? null;
+  return { agent, grantEnv: await sessionGrantWithOwnSecrets({ projectId: session.projectId, sessionId, grantEnv, allowlist }), allowlist };
 }
 
 export interface SessionWithheldSecrets {

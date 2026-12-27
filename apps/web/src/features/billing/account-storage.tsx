@@ -26,7 +26,7 @@ export function AccountStorageSection({ accountId }: { accountId: string | undef
     return (
       <section className="space-y-4">
         <Label>{t('accountStorageTitle')}</Label>
-        <Skeleton className="h-24 w-full rounded-md" />
+        <Skeleton className="h-24 w-full rounded-lg" />
       </section>
     );
   }
@@ -40,7 +40,7 @@ export function AccountStorageSection({ accountId }: { accountId: string | undef
   return (
     <section className="space-y-4" data-testid="account-storage">
       <Label>{t('accountStorageTitle')}</Label>
-      <div className="bg-popover rounded-md border px-4 py-4">
+      <div className="bg-popover rounded-lg border px-4 py-4">
         <StorageMeter label={t('storageLabel')} usedBytes={data.usedBytes} limitBytes={accountBytes} />
         {projectBytes !== null && accountBytes !== null ? (
           <p className="text-muted-foreground mt-2 text-xs">
@@ -59,7 +59,7 @@ export function AccountStorageSection({ accountId }: { accountId: string | undef
       {data.projects.length === 0 ? (
         <p className="text-muted-foreground text-xs">{t('accountStorageEmpty')}</p>
       ) : (
-        <ul className="bg-popover divide-border divide-y rounded-md border">
+        <ul className="bg-popover divide-border divide-y rounded-lg border">
           {data.projects.map((p) => (
             <li key={p.driveId} className="px-4 py-3">
               <StorageMeter label={p.name || p.projectId} usedBytes={p.usedBytes ?? 0} limitBytes={projectBytes} />
@@ -110,7 +110,7 @@ export function AccountStorageCard({ accountId }: { accountId: string | undefine
   const [expanded, setExpanded] = useState(false);
 
   if (usage.isLoading) {
-    return <Skeleton className="h-full min-h-40 w-full rounded-md" />;
+    return <Skeleton className="h-full min-h-40 w-full rounded-lg" />;
   }
   const data = usage.data;
   if (!data) return null;
@@ -132,7 +132,7 @@ export function AccountStorageCard({ accountId }: { accountId: string | undefine
 
   return (
     <section
-      className="bg-popover flex min-w-0 flex-col gap-4 rounded-md border px-4 py-4"
+      className="bg-popover flex min-w-0 flex-col gap-4 rounded-lg border px-4 py-4"
       data-testid="account-storage"
       aria-label={t('accountStorageTitle')}
     >
@@ -184,7 +184,6 @@ export function AccountStorageCard({ accountId }: { accountId: string | undefine
           <Button
             type="button"
             variant="ghost"
-            size="sm"
             aria-expanded={expanded}
             onClick={() => setExpanded((open) => !open)}
           >

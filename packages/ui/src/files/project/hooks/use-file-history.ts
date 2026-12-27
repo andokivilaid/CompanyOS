@@ -64,17 +64,3 @@ export function useFileCommitDiff(
     staleTime: 5 * 60_000,
   });
 }
-
-/** No-op for now — file blob at commit is not surfaced in the UI yet. */
-export function useFileAtCommit(
-  _filePath: string | null,
-  _commitHash: string | null,
-  _options?: { enabled?: boolean },
-) {
-  return {
-    data: '',
-    isLoading: false,
-    isError: false,
-    error: null as Error | null,
-  };
-}

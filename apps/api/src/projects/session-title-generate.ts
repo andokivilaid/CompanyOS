@@ -22,9 +22,11 @@ import { projectSessionMetadataMerge } from './lib/session-metadata-merge';
 // The title is generated the moment the first user prompt's text is known
 // server-side, which is one of two moments:
 //   - create-with-prompt: `body.initial_prompt` (or `body.title_source`) is
-//     baked into the sandbox and runs in-guest, so create is its only chance;
-//   - first HTTP prompt: sessions created empty (the whole web UI, CLI/SDK)
-//     carry their first prompt as a prompt request body through the proxy.
+//     baked into the sandbox and runs in-guest, and a composer's
+//     `body.pending_prompt` can be taken by the box at boot, so create is their
+//     only chance before the turn end;
+//   - first HTTP prompt: sessions created empty carry their first prompt as a
+//     prompt request body through the proxy.
 // At most two bounded calls to the internal LLM gateway use only that text. A
 // deterministic prompt excerpt guarantees a title when both calls fail. That
 // excerpt is a fallback (`title_fallback_attempts`): the next prompt or turn end
@@ -51,10 +53,32 @@ const TITLE_MAX_TOKENS = 256;
  *  the `title_source` a create stores for its own later fallback hooks. */
 export const TITLE_SOURCE_MAX_CHARS = 4000;
 
+/** Curated human-readable labels the title model may assign (1–2 per session). */
+export const AUTO_SESSION_LABELS = [
+  'Research',
+  'Coding',
+  'Design',
+  'Writing',
+  'Data',
+  'Planning',
+  'Operations',
+  'Support',
+  'Marketing',
+  'Sales',
+  'Finance',
+] as const;
+
+const AUTO_LABEL_CANONICAL = new Map<string, string>(
+  AUTO_SESSION_LABELS.map((label) => [label.toLowerCase(), label]),
+);
+
+const MAX_AUTO_LABELS = 2;
+
 const TITLE_SYSTEM_PROMPT =
-  "You write a concise, specific title for a chat session from the user's first message. " +
-  'Reply with ONLY the title: 3 to 6 words, Title Case, no surrounding quotes, no trailing ' +
-  'punctuation, and no preamble.';
+  "You write a concise, specific title and 1 to 2 topic labels for a chat session from the user's first message. " +
+  'Reply with ONLY a JSON object: {"title":"3 to 6 words, Title Case","labels":["..."]}. ' +
+  `Choose labels ONLY from: ${AUTO_SESSION_LABELS.join(', ')}. ` +
+  'No markdown fences, no trailing punctuation in the title, and no preamble.';
 
 // Same-process mutual exclusion. Every double-fire the hook set can produce is
 // same-process by construction (`continueSession` racing the proxy hook it
@@ -65,7 +89,8 @@ const TITLE_SYSTEM_PROMPT =
 // compare-and-set in `persistTitle`.
 const inFlight = new Set<string>();
 
-function standaloneGatewayUrl(): string | null {
+/** The internal gateway's chat completions URL; null when none is configured. Also the Space memory update's (`lib/space-memory-update`). */
+export function standaloneGatewayUrl(): string | null {
   const target =
     config.LLM_GATEWAY_PROXY_TARGET ||
     (config.LLM_GATEWAY_PROXY_PORT
@@ -79,6 +104,45 @@ function standaloneGatewayUrl(): string | null {
   } catch {
     return null;
   }
+}
+
+/** Normalize auto-generated labels to the canonical human-readable set (max 2, deduped). */
+export function sanitizeGeneratedLabels(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const canonical = AUTO_LABEL_CANONICAL.get(item.trim().toLowerCase());
+    if (canonical && !out.includes(canonical)) {
+      out.push(canonical);
+      if (out.length >= MAX_AUTO_LABELS) break;
+    }
+  }
+  return out;
+}
+
+/** Parse a model reply: accepts `{"title":"...","labels":["..."]}` or falls back
+ *  to a plain-text title so simpler models and callers still succeed. */
+export function parseGeneratedTitleAndLabels(
+  raw: string | null | undefined,
+): { title: string | null; labels: string[] } {
+  if (typeof raw !== 'string') return { title: null, labels: [] };
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('```')) return { title: null, labels: [] };
+  // A reply cut off before its closing brace is malformed JSON too, never a title.
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { title?: unknown; labels?: unknown };
+      if (parsed && typeof parsed === 'object') {
+        const title = sanitizeGeneratedTitle(typeof parsed.title === 'string' ? parsed.title : null);
+        return { title, labels: title ? sanitizeGeneratedLabels(parsed.labels) : [] };
+      }
+    } catch {
+      // Malformed JSON: never leak raw braces into a session title.
+      return { title: null, labels: [] };
+    }
+  }
+  return { title: sanitizeGeneratedTitle(trimmed), labels: [] };
 }
 
 /** Normalize a model-generated title: strip wrapping quotes, collapse
@@ -200,12 +264,17 @@ export function titlePromptText(raw: string): string {
 
 /** The text a create-time title is derived from: an explicit clean
  *  `title_source` when the caller renders an envelope around the real message
- *  (Slack/Teams/Telegram/email), else the prompt itself. */
+ *  (Slack/Teams/Telegram/email), else the prompt itself: `initial_prompt`, or a
+ *  composer's `pending_prompt`, which its box can take at boot
+ *  (`boot-claim.ts`) past every later titling hook. */
 export function titleSourceForCreate(body: Record<string, unknown>): string | null {
   const pick = (value: unknown): string | null =>
     typeof value === 'string' && value.trim() ? value.trim() : null;
   const source =
-    pick(body.title_source) ?? pick(body.initial_prompt) ?? pick(body.initialPrompt);
+    pick(body.title_source) ??
+    pick(body.initial_prompt) ??
+    pick(body.initialPrompt) ??
+    pick((body.pending_prompt as { text?: unknown } | null | undefined)?.text);
   return source && titlePromptText(source);
 }
 
@@ -231,10 +300,10 @@ export function titleCompletionBody(model: string, promptText: string): string {
   // for "create a demo PDF…"). Quoting it inside an explicit titling
   // instruction in the user turn keeps them on task.
   const userContent =
-    'Write the title for a chat session whose first message follows between the markers. ' +
-    'Do NOT answer or perform the message — only title it.\n' +
+    'Write the title and 1 to 2 labels for a chat session whose first message follows between the markers. ' +
+    'Do NOT answer or perform the message — only title and label it.\n' +
     `<<<FIRST_MESSAGE\n${promptText.slice(0, TITLE_SOURCE_MAX_CHARS)}\nFIRST_MESSAGE\n>>>` +
-    '\nReply with ONLY the title: 3 to 6 words, Title Case.';
+    '\nReply with ONLY JSON: {"title":"3 to 6 words, Title Case","labels":["..."]}.';
   return JSON.stringify({
     model,
     stream: false,
@@ -334,7 +403,8 @@ function needsTitle(row: ProjectSessionRow): boolean {
 
 /** The clean text a session was created to be titled from — set at create when
  *  the baked `initial_prompt` is a rendered envelope (Slack/Teams/Telegram)
- *  rather than the user's own words. It outranks whatever text a later fallback
+ *  rather than the user's own words, or when a composer sent its first message
+ *  as `pending_prompt`. It outranks whatever text a later fallback
  *  hook happens to carry, so a create-hook failure can never leak turn
  *  instructions or workspace/channel ids into a project-visible title. */
 function storedTitleSource(row: ProjectSessionRow): string | null {
@@ -365,6 +435,19 @@ function platformDefaultModel(): string | null {
  */
 async function resolveFallbackModel(
   input: GenerateSessionTitleInput,
+  excludedModel?: string,
+): Promise<string | null> {
+  return resolveInternalModel(input, excludedModel);
+}
+
+/**
+ * The model a server-side call (a title, a Space memory update) runs on: the
+ * account's own default, then the platform default, and only one the gateway
+ * serves for this account and project; never a Claude subscription model
+ * (it runs only inside a box). Null: none, so the caller spends nothing.
+ */
+export async function resolveInternalModel(
+  input: { userId: string; accountId: string; projectId: string },
   excludedModel?: string,
 ): Promise<string | null> {
   const [{ accountMayUseManagedModels }, resolution] = await Promise.all([
@@ -429,10 +512,31 @@ export interface TitleFallback {
  *
  * Exported for the integration test that exercises the CAS against a real row.
  */
+/** Internal system labels that auto-labeling must preserve untouched. */
+function isInternalLabel(label: string): boolean {
+  return label === 'agent-chat' || label.startsWith('artifact:');
+}
+
+/** Merge auto-labels onto existing labels ONLY when no human labels exist yet. */
+export function mergeAutoLabels(
+  existing: readonly string[] | null | undefined,
+  autoLabels: readonly string[] | undefined,
+): string[] | undefined {
+  if (!autoLabels || autoLabels.length === 0) return undefined;
+  const current = existing ?? [];
+  if (current.some((label) => !isInternalLabel(label))) return undefined;
+  const merged = [...current];
+  for (const label of autoLabels) {
+    if (!merged.includes(label)) merged.push(label);
+  }
+  return merged;
+}
+
 export async function persistTitle(
   row: ProjectSessionRow,
   title: string,
   fallback?: TitleFallback,
+  autoLabels?: readonly string[],
 ): Promise<void> {
   const metadata = fallback
     ? projectSessionMetadataMerge({
@@ -441,9 +545,20 @@ export async function persistTitle(
         title_source: fallback.source.slice(0, TITLE_SOURCE_MAX_CHARS),
       })
     : sql`(coalesce(${projectSessions.metadata}, '{}'::jsonb) - 'title_fallback_attempts') || ${JSON.stringify({ name: title })}::jsonb`;
+  const nextLabels = mergeAutoLabels(row.labels, autoLabels);
   await db
     .update(projectSessions)
-    .set({ metadata, updatedAt: new Date() })
+    .set({
+      metadata,
+      // A user can edit labels while the title completion is in flight.
+      ...(nextLabels
+        ? {
+            labels: sql`case when ${projectSessions.labels} = ${JSON.stringify(row.labels ?? [])}::jsonb
+              then ${JSON.stringify(nextLabels)}::jsonb else ${projectSessions.labels} end`,
+          }
+        : {}),
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(projectSessions.sessionId, row.sessionId),
@@ -485,7 +600,12 @@ export interface GenerateSessionTitleOptions {
     userId: string,
   ) => Promise<{ secret: string; keyId: string } | null>;
   revokeKey?: (projectId: string, keyId: string) => Promise<void>;
-  persist?: (row: ProjectSessionRow, title: string, fallback?: TitleFallback) => Promise<void>;
+  persist?: (
+    row: ProjectSessionRow,
+    title: string,
+    fallback?: TitleFallback,
+    autoLabels?: readonly string[],
+  ) => Promise<void>;
   fallbackModel?: (
     input: GenerateSessionTitleInput,
     excludedModel?: string,
@@ -588,6 +708,7 @@ export async function generateSessionTitleFromFirstPrompt(
       ? null
       : gatewayModel(input.modelHint?.trim()) || gatewayModel(sessionModel(row)) || (await fallbackModel(input)) || null;
     let title: string | null = null;
+    let autoLabels: string[] = [];
     if (!model) {
       // An expected steady state, not a failure: a Claude-subscription-only
       // account, a free tier, or a gateway-disabled project has no gateway
@@ -611,7 +732,9 @@ export async function generateSessionTitleFromFirstPrompt(
             input.sessionId,
             generationTimeoutMs,
           );
-          title = sanitizeGeneratedTitle(first.content);
+          const parsedFirst = parseGeneratedTitleAndLabels(first.content);
+          title = parsedFirst.title;
+          autoLabels = parsedFirst.labels;
           if (!title) {
             // A different servable model when there is one; otherwise the same
             // model again — but ONLY when the failure can reward it (a stalled
@@ -626,7 +749,7 @@ export async function generateSessionTitleFromFirstPrompt(
                 rejectedModel: model,
                 retryModel,
               });
-              title = sanitizeGeneratedTitle(
+              const parsedRetry = parseGeneratedTitleAndLabels(
                 (
                   await generateWithDeadline(
                     generate,
@@ -638,6 +761,8 @@ export async function generateSessionTitleFromFirstPrompt(
                   )
                 ).content,
               );
+              title = parsedRetry.title;
+              autoLabels = parsedRetry.labels;
             }
           }
         } finally {
@@ -669,7 +794,7 @@ export async function generateSessionTitleFromFirstPrompt(
     // the actual guarantee that a concurrent rename wins.
     const fresh = await load(input.sessionId, input.projectId);
     if (!fresh || !needsTitle(fresh)) return;
-    await persist(fresh, title, fallback);
+    await persist(fresh, title, fallback, autoLabels.length > 0 ? autoLabels : undefined);
     appLogger.info('[title-generate] titled session from first prompt', {
       sessionId: input.sessionId,
       title,

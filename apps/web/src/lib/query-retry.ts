@@ -8,6 +8,8 @@
  * waits and tries again, so the page stays in its loading state and then loads.
  */
 
+import { isHeldWrite } from '@kortix/sdk';
+
 /** At most this many tries after a 429. */
 const RATE_LIMIT_RETRIES = 3;
 /** A 5xx or a network failure: at most this many tries. */
@@ -35,8 +37,14 @@ export function retryAfterMs(error: unknown): number | null {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
 }
 
-/** `retry` for queries: never a 4xx other than 429. */
+/**
+ * `retry` for queries: never a 4xx other than 429, and never a read that timed
+ * out. The SDK already sent a timed-out GET three times, 30 s each
+ * (`makeRequest`, `code: 'TIMEOUT'`); three more tries kept a screen on its
+ * loading skeleton for about six minutes before its error state.
+ */
 export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+  if ((error as { code?: unknown } | null)?.code === 'TIMEOUT') return false;
   const status = statusOf(error);
   if (status === 429) return failureCount < RATE_LIMIT_RETRIES;
   if (status !== undefined && status >= 400 && status < 500) return false;
@@ -57,4 +65,16 @@ export function queryRetryDelay(failureCount: number, error: unknown, random: ()
     return Math.min(Math.floor(base * (1 + random() / 2)), MAX_RATE_LIMIT_DELAY_MS);
   }
   return Math.min(1000 * 2 ** failureCount, 30_000);
+}
+
+/**
+ * Mutations: a 4xx refusal or a held write is final; anything else is sent
+ * once more. A held write (`isHeldWrite`, `@kortix/sdk`: 202, a suggestion
+ * for a person) is an outcome: a second send joins the suggestion again.
+ */
+export function shouldRetryMutation(failureCount: number, error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  if (typeof status === 'number' && status >= 400 && status < 500) return false;
+  if (isHeldWrite(error)) return false;
+  return failureCount < 1;
 }

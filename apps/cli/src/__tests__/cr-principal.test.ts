@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // KRTX-1486 — `kortix cr` must resolve ONE principal.
 //
@@ -19,8 +20,6 @@ import { join, resolve } from 'node:path';
 // principal, and the project always travels with ITS OWN host's credential —
 // never with the ambient session token.
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const ORIGINAL_ENV = { ...process.env };
 
 const SANDBOX_PROJECT = '11111111-1111-4111-8111-111111111111';
@@ -165,7 +164,7 @@ async function runCli(
   }
   const argv = opts.hostFlag ? [...args, '--host', 'team'] : args;
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...argv],
+    cmd: [...cliCommand, ...argv],
     cwd: tmp,
     env,
     stdout: 'pipe',

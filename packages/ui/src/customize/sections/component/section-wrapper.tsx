@@ -60,7 +60,7 @@ function SectionSidebarToggle() {
         onClick={sidebar.toggleSidebar}
         onPointerEnter={sidebar.state === 'collapsed' ? sidebar.peekEnter : undefined}
         onPointerLeave={sidebar.state === 'collapsed' ? sidebar.peekLeave : undefined}
-        className="hover:bg-sidebar-accent hover:text-sidebar-foreground absolute top-2 left-2 z-20 shrink-0 cursor-pointer items-center justify-center rounded-md transition-[color,background-color,transform] duration-150 ease-out active:scale-[0.96]"
+        className="hover:bg-sidebar-accent hover:text-sidebar-foreground absolute top-2 left-2 z-20 shrink-0 cursor-pointer items-center justify-center transition-[color,background-color,transform] duration-150 ease-out active:scale-[0.96]"
       >
         <PanelLeft className="cn-rtl-flip size-4" />
       </Button>
@@ -94,7 +94,7 @@ const CustomizeSectionWrapper = ({
     docs || action ? (
       <>
         {docs ? (
-          <Button variant="transparent" className="m-0 p-0" asChild>
+          <Button variant="ghost" className="m-0 p-0" asChild>
             <Link href={docs} target="_blank" rel="noopener noreferrer">
               {tI18nComplete.raw('textba24f124cec0')}
             </Link>
@@ -114,7 +114,7 @@ const CustomizeSectionWrapper = ({
         {showSidebarToggleButton ? <SectionSidebarToggle /> : null}
         <header
           className={cn(
-            'border-border/60 shrink-0 border-b px-4 py-2',
+            'border-border shrink-0 border-b px-4 py-2',
             // Clear the absolute toggle so the title does not sit under it.
             showToggle && 'pl-12',
           )}

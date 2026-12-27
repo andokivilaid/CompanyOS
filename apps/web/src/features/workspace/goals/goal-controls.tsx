@@ -70,7 +70,7 @@ function ControlFailure({ actions }: { actions: GoalActions }) {
   return (
     <BannerAlert variant="destructive" role="alert" data-testid="goal-control-error"><BannerAlertMedia><WarningIcon /></BannerAlertMedia><BannerAlertTitle>{t(ERROR_TITLE[failure.input.action])}</BannerAlertTitle><BannerAlertDescription>
       {failure.message || null}
-    </BannerAlertDescription><BannerAlertActions>{<Button size="xs" variant="outline" className="gap-1.5" disabled={retrying} aria-busy={retrying} onClick={() => void actions.retry()} data-testid="goal-control-retry">
+    </BannerAlertDescription><BannerAlertActions>{<Button variant="outline" className="gap-1.5" disabled={retrying} aria-busy={retrying} onClick={() => void actions.retry()} data-testid="goal-control-retry">
           {retrying ? <Loading className="size-3.5 shrink-0" /> : null}
           {t('retry')}
         </Button>}</BannerAlertActions></BannerAlert>
@@ -90,7 +90,6 @@ function BlockedAction({ goal, actions }: { goal: ProjectGoal; actions: GoalActi
   const busy = actions.pending !== null;
   return (
     <Button
-      size="xs"
       variant="outline"
       className="gap-1.5"
       disabled={busy}
@@ -118,7 +117,6 @@ function GoalControls({ projectId, goal, actions, onShare }: { projectId: string
   const sessionHref = goal.coordinatorSessionId ? uiRoutes().session(projectId, goal.coordinatorSessionId) : null;
   const control = (action: 'pause' | 'resume' | 'restart', icon: ReactNode, label: string) => (
     <Button
-      size="sm"
       variant="secondary"
       className="gap-1.5"
       disabled={busy}
@@ -141,7 +139,7 @@ function GoalControls({ projectId, goal, actions, onShare }: { projectId: string
         {caps.restart ? control('restart', <PlayIcon weight="fill" className="size-3.5 shrink-0" aria-hidden />, t('restart')) : null}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="icon-base" variant="secondary" aria-label={t('moreActions')} data-testid="goal-more">
+            <Button size="icon" variant="secondary" aria-label={t('moreActions')} data-testid="goal-more">
               <DotsThreeIcon className="size-4" aria-hidden />
             </Button>
           </DropdownMenuTrigger>

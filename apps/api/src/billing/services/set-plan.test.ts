@@ -68,6 +68,7 @@ mock.module('./account-write-owner', () => ({
   applyStripeSync: async (_accountId: string, patch: Record<string, unknown>) => {
     syncs.push(patch);
   },
+  isClosedBillingAccount: () => false,
 }));
 
 mock.module('../wallet', () => ({
@@ -120,15 +121,15 @@ beforeEach(() => {
 });
 
 describe('parseMonthlyUsd', () => {
-  test('accepts whole dollars from 50 to 50,000', () => {
+  test('accepts whole dollars from 50 to 10,000', () => {
     expect(parseMonthlyUsd(50)).toBe(50);
     expect(parseMonthlyUsd('100')).toBe(100);
-    expect(parseMonthlyUsd(50_000)).toBe(50_000);
+    expect(parseMonthlyUsd(10_000)).toBe(10_000);
   });
 
-  for (const bad of [20, 49, 50_001, 75.5, 0, -50, 'abc', null, undefined]) {
+  for (const bad of [20, 49, 10_001, 50_000, 75.5, 0, -50, 'abc', null, undefined]) {
     test(`rejects ${String(bad)} with 400`, () => {
-      expect(() => parseMonthlyUsd(bad)).toThrow(/whole number from 50 to 50000/);
+      expect(() => parseMonthlyUsd(bad)).toThrow(/whole number from 50 to 10000/);
     });
   }
 });

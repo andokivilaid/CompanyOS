@@ -11,31 +11,31 @@ function project(id: string, accountId: string, overrides: Partial<KortixProject
 
 describe('workspaceSettingsHref — an old hub link opens a workspace section', () => {
   test('members lands on People › Members', () => {
-    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'members' }))).toBe('/workspaces/p1/admin/members');
+    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'members' }))).toBe('/workspaces/p1/settings/people');
   });
 
   test('every renamed tab lands on its workspace section, drill-downs kept', () => {
-    // The account Settings pane is Security now; Access merged into Members.
-    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'settings' }))).toBe('/workspaces/p1/admin/security');
-    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'tokens' }))).toBe('/workspaces/p1/admin/api-keys');
-    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'billing' }))).toBe('/workspaces/p1/admin/plan');
-    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'usage' }))).toBe('/workspaces/p1/admin/usage');
+    // The account Settings pane is General now (Security moved into General, #13737); Access merged into Members.
+    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'settings' }))).toBe('/workspaces/p1/settings/general');
+    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'tokens' }))).toBe('/workspaces/p1/settings/keys');
+    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'billing' }))).toBe('/workspaces/p1/settings/billing');
+    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'usage' }))).toBe('/workspaces/p1/settings/usage');
     expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'access-projects', project: 'p1' }))).toBe(
-      '/workspaces/p1/admin/members?accountProject=p1',
+      '/workspaces/p1/settings/people?accountProject=p1',
     );
     expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'members', member: 'u9' }))).toBe(
-      '/workspaces/p1/admin/members?accountMember=u9',
+      '/workspaces/p1/settings/people?accountMember=u9',
     );
   });
 
   test('an old tab that names a workspace section opens it (capture, a Library section)', () => {
-    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'capture' }))).toBe('/workspaces/p1/admin/capture');
-    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'connectors' }))).toBe('/workspaces/p1/admin/connectors');
+    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'capture' }))).toBe('/workspaces/p1/settings/capture');
+    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'connectors' }))).toBe('/workspaces/p1/settings/connectors');
   });
 
   test('no tab, or a tab that no longer exists, opens the settings root', () => {
-    expect(workspaceSettingsHref('p1', hubTarget('a1'))).toBe('/workspaces/p1/admin');
-    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'gone' }))).toBe('/workspaces/p1/admin');
+    expect(workspaceSettingsHref('p1', hubTarget('a1'))).toBe('/workspaces/p1/settings');
+    expect(workspaceSettingsHref('p1', hubTarget('a1', { tab: 'gone' }))).toBe('/workspaces/p1/settings');
   });
 });
 

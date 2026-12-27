@@ -70,7 +70,7 @@ mock.module('../projects/git/object-store', () => ({
   },
 }));
 
-const { resolveCompiledAgentConfigForSession, __resetCompiledAtCommitForTests, __setCompiledAtCommitBudgetForTests } = await import(
+const { resolveCompiledAgentConfigForSession, resolveSelectedAgentConfigForSession, PromptFilesTooLargeError, __resetCompiledAtCommitForTests, __setCompiledAtCommitBudgetForTests } = await import(
   '../projects/lib/compile-agent-config'
 );
 type GitBackedProject = Parameters<typeof resolveCompiledAgentConfigForSession>[0];
@@ -165,6 +165,45 @@ beforeEach(() => {
 });
 
 describe('the governance compile of a prompt-heavy manifest', () => {
+  for (const selection of ['project', 'scout']) {
+    test(`${selection}: prompt limits apply cold and after larger or unbounded compiles without losing valid hits`, async () => {
+      const p = project(`prompt-cap-${selection}`);
+      const total = Object.values(PROMPT_BODIES).reduce((sum, text) => sum + text.length, 0);
+      const compile = (maxPromptChars?: number, onManifest?: (raw: Record<string, unknown>) => void) =>
+        selection === 'project'
+          ? resolveCompiledAgentConfigForSession(p, 'main', { maxPromptChars, onManifest })
+          : resolveSelectedAgentConfigForSession(p, selection, 'main', { maxPromptChars, onManifest });
+      const seen: Record<string, unknown>[] = [];
+      const observe = (raw: Record<string, unknown>) => { seen.push(raw); };
+      const observerError = new Error('observer refused');
+      const refuseManifest = () => { throw observerError; };
+      await expect(compile(total - 1, refuseManifest)).rejects.toBe(observerError);
+      await expect(compile(total - 1, observe)).rejects.toBeInstanceOf(PromptFilesTooLargeError);
+      expect(seen).toHaveLength(1);
+      const exact = await compile(total);
+      for (const warmLimit of [total + 1, undefined]) {
+        __resetCompiledAtCommitForTests();
+        expect(await compile(warmLimit)).toBe(exact);
+        readFileCalls.length = prefetchCalls.length = objectFetches.length = 0;
+        await expect(compile(total - 1, refuseManifest)).rejects.toBe(observerError);
+        await expect(compile(total - 1, observe)).rejects.toMatchObject({ limit: total - 1 });
+        expect(await compile(total, observe)).toBe(exact);
+        expect(await compile(total + 1)).toBe(exact);
+        expect(readFileCalls).toHaveLength(0);
+        expect(prefetchCalls).toHaveLength(0);
+        expect(objectFetches).toHaveLength(0);
+      }
+      // Cold and cached rejections both observe the manifest before the error.
+      expect(seen).toHaveLength(5);
+      __setCompiledAtCommitBudgetForTests(0);
+      __resetCompiledAtCommitForTests();
+      expect(await compile(total)).toBe(exact);
+      readFileCalls.length = 0;
+      await expect(compile(total - 1)).rejects.toBeInstanceOf(PromptFilesTooLargeError);
+      expect(readFileCalls.length).toBeGreaterThan(0);
+    });
+  }
+
   test('batch-prefetches every prompt file in one object fetch, not one per file', async () => {
     const compiled = await resolveCompiledAgentConfigForSession(project('prefetch-one'), 'main');
     expect(compiled).not.toBeNull();

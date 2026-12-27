@@ -8,6 +8,7 @@ import {
   boardAgentOf,
   boardGroupOf,
   boardRowOrder,
+  boardSessionTitle,
   boardStateOf,
   compactAge,
   groupBoard,
@@ -146,6 +147,9 @@ describe('groupBoard', () => {
 describe('filters', () => {
   test('by state, by agent (handle or agent name, any case), and by text', () => {
     const reviewer = session({ board_state: 'working', agent_handle: 'reviewer', agent_name: 'code-review', result_excerpt: 'Found 3 issues' });
+    const legacy = session({ agent_name: 'meta', agent_handle: null });
+    expect(boardAgentOf(legacy)).toBe('mykortix');
+    expect(matchesBoardFilters(legacy, { agents: ['mykortix'] }, 'Audit')).toBe(true);
     expect(boardAgentOf(reviewer)).toBe('reviewer');
     expect(boardAgentOf(session({ agent_handle: null, agent_name: 'writer' }))).toBe('writer');
     expect(matchesBoardFilters(reviewer, { states: ['working'] }, 'Audit')).toBe(true);
@@ -155,8 +159,29 @@ describe('filters', () => {
     expect(matchesBoardFilters(reviewer, { agents: ['writer'] }, 'Audit')).toBe(false);
     expect(matchesBoardFilters(reviewer, { text: 'issues' }, 'Audit')).toBe(true);
     expect(matchesBoardFilters(reviewer, { text: 'audit' }, 'Audit')).toBe(true);
+    expect(matchesBoardFilters(reviewer, { text: reviewer.session_id }, 'Audit')).toBe(true);
     expect(matchesBoardFilters(reviewer, { text: 'deploy' }, 'Audit')).toBe(false);
     expect(matchesBoardFilters(reviewer, {}, 'Audit')).toBe(true);
+  });
+
+  test('boardSessionTitle never falls back to a raw UUID branch prefix', () => {
+    const unnamedWithExcerpt = session({
+      name: null,
+      custom_name: null,
+      branch_name: '2cba9438-8ec2-4b11-9000-000000000000',
+      result_excerpt: 'Removed the product-engineer agent block from kortix.yaml.',
+    });
+    expect(boardSessionTitle(unnamedWithExcerpt)).toBe(
+      'Removed the product-engineer agent block from kortix.yaml.',
+    );
+
+    const blank = session({
+      name: null,
+      custom_name: null,
+      branch_name: 'c193f291-84df-4b11-9000-000000000000',
+      result_excerpt: null,
+    });
+    expect(boardSessionTitle(blank)).toBe('New session');
   });
 });
 
@@ -167,8 +192,18 @@ describe('compactAge', () => {
     expect(compactAge('2026-10-30T11:57:00.000Z', now)).toBe('3m');
     expect(compactAge('2026-10-30T10:00:00.000Z', now)).toBe('2h');
     expect(compactAge('2026-10-26T12:00:00.000Z', now)).toBe('4d');
+    // Past a year a count of days says nothing.
+    expect(compactAge('2025-10-31T12:00:00.000Z', now)).toBe('364d');
+    expect(compactAge('2025-10-30T12:00:00.000Z', now)).toBe('1y');
+    expect(compactAge('2023-09-07T12:00:00.000Z', now)).toBe('3y');
     expect(compactAge('not a date', now)).toBe('');
     // A clock a little ahead of the server is not a negative age.
     expect(compactAge('2026-10-30T12:01:00.000Z', now)).toBe('now');
+  });
+  test('the same age in German; days never turn into months', () => {
+    const ages = ['2026-10-30T11:59:40.000Z', '2026-10-30T11:57:00.000Z', '2026-10-30T10:00:00.000Z', '2026-09-15T12:00:00.000Z'];
+    expect(ages.map((at) => compactAge(at, now, 'de'))).toEqual(['jetzt', '3 Min.', '2 Std.', '45 Tg.']);
+    expect(ages.map((at) => compactAge(at, now))).toEqual(['now', '3m', '2h', '45d']);
+    expect(compactAge('not a date', now, 'de')).toBe('');
   });
 });

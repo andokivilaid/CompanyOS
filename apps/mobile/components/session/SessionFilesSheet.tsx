@@ -12,9 +12,9 @@
  * A tap opens the file's preview in the app's one file sheet, pushed over the
  * list (`components/files/FilePreviewSheet`): the file name as the title, the
  * document as the body
- * (markdown, HTML, CSV, JSON, code, text, image). A file it does not render —
- * a PDF, an Office file, an archive, media (`previewsInline`) — shows its file
- * card and fetches nothing. Copy (text files) sits at the far right of the
+ * (markdown, HTML, CSV, JSON, code, text, image, PDF, DOCX, XLSX, PPTX, zip,
+ * SQLite, video, audio). A file it does not render — a legacy Office file, a
+ * tar (`previewsInline`) — shows its file card and fetches nothing. Copy (text files) sits at the far right of the
  * title row (`titleTrailing`). Bottom: the project drawer's pinned bar
  * (`PinnedBar`) — two equal cells, default size, floating over a fade of the
  * surface while the document scrolls under them: Download (fetches the file,

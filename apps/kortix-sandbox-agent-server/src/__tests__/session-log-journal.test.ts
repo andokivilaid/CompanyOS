@@ -7,7 +7,7 @@
  * guard, the 404 and 409 fallbacks, back-off on 503, 5xx and network errors,
  * the 3 s bound before the turn-end relay, and the flush on the daemon's stop.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
 import { createHash, randomBytes } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -195,14 +195,18 @@ function fakeApi(
 ) {
   const received: Received[] = []
   const turnEnds: number[] = []
+  const turnBodies: Array<{ kind?: string; timing?: Record<string, number> }> = []
   const server = Bun.serve({
     port,
     hostname: '127.0.0.1',
     async fetch(request) {
       const url = new URL(request.url)
       if (url.pathname.endsWith('/turn-stream')) {
-        const body = (await request.json()) as { kind?: string }
-        if (body.kind === 'end') turnEnds.push(performance.now())
+        const body = (await request.json()) as { kind?: string; timing?: Record<string, number> }
+        if (body.kind === 'end') {
+          turnEnds.push(performance.now())
+          turnBodies.push(body)
+        }
         return Response.json({ ok: true })
       }
       // The boot reconcile reads the manifest on every box; 503 (ingest off) restores nothing and keeps the store.
@@ -215,7 +219,7 @@ function fakeApi(
   })
   servers.push(server)
   process.env.KORTIX_API_URL = `http://127.0.0.1:${server.port}`
-  return { received, turnEnds, port: server.port }
+  return { received, turnEnds, turnBodies, port: server.port }
 }
 
 const putIds = (r: Received[]) => r.flatMap((x) => x.body.puts.map((p) => p.message.message_id))
@@ -260,6 +264,72 @@ describe('session-log journal', () => {
     expect(first!.body.threads.map((t) => t.thread_id)).toEqual(['thr_root'])
     expect(first!.body.session).toEqual({ title: 'A synthetic title' })
     expect(journal.clean).toBe(true)
+  })
+
+  test.each([0, 3_000, 15_000])('a %i ms deadline before collection finishes reports false and still acknowledges the late batch once', async (budget) => {
+    const api = fakeApi()
+    const fake = fakeAdapter()
+    fake.put('m1', 1, 'late history')
+    const held = Promise.withResolvers<void>()
+    const changes = fake.port.changes.bind(fake.port)
+    const journal = new SessionLogJournal({
+      ...fake.port,
+      async changes(cursors) {
+        await held.promise
+        return changes(cursors)
+      },
+    }, { generation: 1 })
+
+    try {
+      jest.useFakeTimers()
+      try {
+        const flushed = journal.flush(budget)
+        jest.advanceTimersByTime(budget)
+        expect(await flushed).toBe(false)
+        expect(journal.clean).toBe(true) // Collection has not populated the dirty set.
+        expect(api.received).toHaveLength(0)
+      } finally {
+        jest.useRealTimers()
+        held.resolve()
+      }
+      await until(() => api.received.length > 0 && journal.clean)
+      expect(putIds(api.received)).toEqual(['m1'])
+      expect(await journal.flush()).toBe(true)
+      expect(api.received).toHaveLength(1)
+    } finally {
+      await journal.stop(0)
+    }
+  })
+
+  test('an already dirty POST reports false at the deadline and can acknowledge afterward', async () => {
+    const received = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const api = fakeApi(async (body) => {
+      received.resolve()
+      await held.promise
+      return ack(body)
+    })
+    const fake = fakeAdapter()
+    fake.put('m1', 1, 'slow acknowledgement')
+    const journal = new SessionLogJournal(fake.port, { generation: 1 })
+    try {
+      jest.useFakeTimers()
+      try {
+        const flushed = journal.flush()
+        await received.promise
+        expect(journal.clean).toBe(false)
+        jest.advanceTimersByTime(3_000)
+        expect(await flushed).toBe(false)
+      } finally {
+        jest.useRealTimers()
+        held.resolve()
+      }
+      await until(() => journal.clean)
+      expect(await journal.flush()).toBe(true)
+      expect(putIds(api.received)).toEqual(['m1'])
+    } finally {
+      await journal.stop(0)
+    }
   })
 
   test('a dirty set over 1 MB gzipped goes in several batches of at most 1 MB, in order', async () => {
@@ -777,19 +847,25 @@ describe('session-log journal', () => {
     if (!journal) throw new Error('journal did not start')
 
     const started = performance.now()
-    expect(await relayTurnEnd({ runtimeSessionId: 'ses_root', messageId: 'msg_user', status: 'idle' })).toBe(true)
+    expect(await relayTurnEnd({ runtimeSessionId: 'ses_root', messageId: 'msg_user', status: 'idle', timing: { first_output_to_native_end_ms: 17 } })).toBe(true)
 
     expect(api.turnEnds).toHaveLength(1)
     const held = api.turnEnds[0]! - started
     expect(held).toBeGreaterThanOrEqual(2_900)
     expect(held).toBeLessThan(5_500)
     expect(journal.clean).toBe(false)
+    // Deadline elapsed, not an acknowledgement: report only time spent waiting.
+    expect(api.turnBodies[0]?.timing).toMatchObject({ first_output_to_native_end_ms: 17 })
+    const wait = api.turnBodies[0]?.timing?.journal_flush_wait_ms
+    expect(wait).toBeGreaterThanOrEqual(2_900)
+    expect(wait).toBeLessThan(5_500)
+    expect(Object.keys(api.turnBodies[0]?.timing ?? {}).sort()).toEqual(['first_output_to_native_end_ms', 'journal_flush_wait_ms'])
 
     await until(() => journal.clean, 8_000)
     expect(putIds(api.received)).toEqual(['m1', 'm1'])
   }, 20_000)
 
-  test('the daemon stop flushes the journal before the harness stops and the process exits', async () => {
+  test('the daemon stop flushes records finalized by the harness before the process exits', async () => {
     const order: string[] = []
     fakeApi((body) => {
       order.push(`journal ${body.puts.map((p) => p.message.message_id).join(',')}`)
@@ -800,13 +876,13 @@ describe('session-log journal', () => {
     const journal = startSessionLogJournal(fake.port, { generation: 1 })
     if (!journal) throw new Error('journal did not start')
     const proxy = { port: 0, reload: () => {}, stop: async () => {} }
-    const harness = { stop: async () => void order.push('harness.stop') }
+    const harness = { stop: async () => { order.push('harness.stop'); fake.put('m2', 2, 'finalized during stop') } }
     const shutdown = installShutdownHandlers(harness, proxy, undefined, { exit: (code) => void order.push(`exit ${code}`) })
 
     shutdown({ reason: 'agent-swap', exitCode: 75 })
     await until(() => order.includes('exit 75'))
 
-    expect(order).toEqual(['journal m1', 'harness.stop', 'exit 75'])
+    expect(order).toEqual(['harness.stop', 'journal m1,m2', 'exit 75'])
     expect(journal.clean).toBe(true)
   })
 
@@ -925,6 +1001,46 @@ describe('attachment bytes (P2.13)', () => {
     // Asked once per boot: a later collection that re-exports the message sends nothing more.
     expect(await journal.flush()).toBe(true)
     expect(api.calls).toEqual(['GET PNG', 'PUT PNG image/png'])
+  })
+
+  test('an upload held past the flush deadline reports false, then sends one revision with the exact bytes', async () => {
+    const uploading = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    const api = blobApi(async (method): Promise<'store'> => {
+      if (method === 'PUT') {
+        uploading.resolve()
+        await held.promise
+      }
+      return 'store'
+    })
+    const journal = new SessionLogJournal(imageAdapter().port, { generation: 0 })
+    try {
+      jest.useFakeTimers()
+      try {
+        const flushed = journal.flush()
+        await uploading.promise
+        jest.advanceTimersByTime(3_000)
+        expect(await flushed).toBe(false)
+        expect(journal.clean).toBe(true)
+        expect(api.posted).toHaveLength(0)
+        expect(api.objects.size).toBe(0)
+        // A mid-turn flush while the same attachment pass runs must not upload again.
+        const midTurn = journal.flush(0)
+        jest.advanceTimersByTime(0)
+        expect(await midTurn).toBe(false)
+      } finally {
+        jest.useRealTimers()
+        held.resolve()
+      }
+      await until(() => api.posted.length > 0 && journal.clean)
+      expect(api.objects.get(digest)).toEqual(PNG)
+      expect(api.posted.map(refsOf)).toEqual([[own(digest)]])
+      expect(await journal.flush()).toBe(true)
+      expect(api.posted).toHaveLength(1)
+      expect(api.calls).toEqual(['GET PNG', 'PUT PNG image/png'])
+    } finally {
+      await journal.stop(0)
+    }
   })
 
   test('a failed upload sends the record with blob: at once; the next collection retries and re-sends it with the stored ref', async () => {

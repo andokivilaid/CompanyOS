@@ -259,9 +259,30 @@ function BrandingDocumentEffect({ branding }: { branding: AccountBranding | null
       if (next !== current) document.title = next;
     };
     rewrite();
-    const observer = new MutationObserver(rewrite);
-    observer.observe(document.head, { childList: true, subtree: true, characterData: true });
-    return () => observer.disconnect();
+    const titleEl = document.head.querySelector('title');
+    const titleObserver = new MutationObserver(rewrite);
+    const observeTitle = (el: HTMLTitleElement | null) => {
+      titleObserver.disconnect();
+      if (el) titleObserver.observe(el, { childList: true, characterData: true, subtree: true });
+    };
+    observeTitle(titleEl);
+    // Watch only direct `<title>` additions in `<head>` (not `<style>`/`<link>`/`<script>` mutations).
+    const headObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        for (const node of Array.from(m.addedNodes)) {
+          if (node instanceof HTMLTitleElement) {
+            observeTitle(node);
+            rewrite();
+            return;
+          }
+        }
+      }
+    });
+    headObserver.observe(document.head, { childList: true });
+    return () => {
+      titleObserver.disconnect();
+      headObserver.disconnect();
+    };
   }, [appName]);
 
   return null;

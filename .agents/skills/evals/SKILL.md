@@ -53,6 +53,15 @@ in Files is the content.
 - **Retry one trial** inside its job (`/trials/{id}/retry`): the trial must
   have ended and be the last run of its attempt; an ended job reopens.
   **Rerun** makes a new job and refuses a job that has not ended (`409`).
+- **A route answers a job or a trial only through `evals/caller-view.ts`**
+  (`jobsSeen`, `trialsAsSeen`), never with `serializeJob` or `serializeTrial`:
+  the rows hold text of config files. With `path_access` on, a trial of a
+  hidden task is not found; its instruction, error text and files need read on
+  the task's folder; the config of a suite's job needs read on the file that
+  declares the suite (`config_withheld`). `planTasks` takes the test for a
+  closed task and drops it before the caller's `task_names` runs, so no answer
+  depends on a guessed name. `partial` names the paths that also hold one: a
+  job on them answers `403` unless `task_names` names open tasks in full.
 - **Compare** (`GET /evals/compare?jobs=a,b[,…]&by=`) uses the last run of
   each attempt; `change` is the last job against the first. The CLI
   `compare` prints it.
@@ -162,6 +171,16 @@ message, never a new agent in the same sandbox).
   `since`); its timeout counts from the message.
 - Not yet: a step's own healthcheck, artifacts or separate verifier (refused
   with a reason).
+
+### Script identity in a fresh workspace
+
+`oracle`, `nop`, and their step setup scripts run as My Kortix in a fresh
+workspace. Reference solutions can therefore make the same workspace changes
+as the agent being measured, without bypassing Kortix rules. Non-fresh trials
+keep the job's approved sandbox agent (My Kortix cannot boot a task image).
+Seed pre-existing agents in `environment/workspace/kortix.yaml`, including the
+base worker and built-in My Kortix, rather than creating them in `setup.sh`.
+Setup and solution scripts must fail on command errors (`set -euo pipefail`).
 
 ## Verify a change locally
 

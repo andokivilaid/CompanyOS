@@ -10,6 +10,7 @@ import { cn } from '../../lib/utils';
 import { useKortixComputerStore } from '../../internal/stores/kortix-computer-store';
 import { XIcon as X } from '@phosphor-icons/react';
 import { useSyncExternalStore } from 'react';
+import { useInPanelTab } from './in-panel-tab';
 
 /** Closes the detail. Exported so a body with its own toolbar can host it. */
 export function CloseButton({
@@ -22,13 +23,14 @@ export function CloseButton({
   variant?: 'secondary' | 'ghost';
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  if (useInPanelTab()) return null;
   return (
     <Button
       variant={variant}
       size="icon"
       onClick={onClose}
       aria-label={tI18nComplete.raw('text7d9eb7acb13e')}
-      className="size-7 shrink-0 active:scale-[0.96]"
+      className="shrink-0"
     >
       {/* `size-3.5`, not `size-4`: an X is a full-bleed glyph — it fills its
           own box corner to corner, where an arrow or a caret leaves margin. At
@@ -68,6 +70,10 @@ function useFullscreenSnapshot(): boolean {
  * offers), open/docked → collapses it. One button, one place, always the
  * opposite of whatever the sidebar currently is.
  *
+ * It lands exactly on the page's own opener, `3.5` steps (12.9px) from the
+ * pane's edge in a `SESSION_BAR_CLASS` bar: each host's `className` adds what
+ * its bar's padding leaves short.
+ *
  * `useOptionalSidebar` (not `useSidebar`) on purpose — the Easy panel also
  * mounts on /debug/tools, which has no `SidebarProvider`, and `useSidebar`
  * throws outside one.
@@ -76,8 +82,9 @@ export function DetailSidebarToggle({ className }: { className?: string }) {
   const panelFullscreen = useFullscreenSnapshot();
   const isMobile = useIsMobile();
   const sidebar = useOptionalSidebar();
+  const inTab = useInPanelTab();
 
-  if (!panelFullscreen || isMobile || !sidebar) return null;
+  if (inTab || !panelFullscreen || isMobile || !sidebar) return null;
 
   const { state, toggleSidebar, peek, peekEnter, peekLeave } = sidebar;
   // Owner direction (supersedes the show-in-every-state round): the docked
@@ -99,7 +106,8 @@ export function DetailSidebarToggle({ className }: { className?: string }) {
         variant="ghost"
         size="icon"
         className={cn(
-          'text-muted-foreground hover:text-foreground shrink-0 active:scale-[0.96]',
+          // The page's own `SidebarToggle`: same ink, so going full screen never changes the button.
+          'hover:bg-sidebar-accent hover:text-sidebar-foreground shrink-0 active:scale-[0.96]',
           className,
         )}
       >

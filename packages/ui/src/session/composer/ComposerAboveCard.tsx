@@ -10,15 +10,13 @@ import type { ReactNode } from 'react';
 import { COMPOSER_INPUT_SLOT_CLASS, type SessionChatInputProps } from './composer';
 import type { ComposerQuote } from './composer-logic';
 import { QuoteList } from './quote-list';
+import { SmoothHeight } from './smooth-height';
 
 /**
- * A full-width bar between a docked question and the card (the notice). The
- * question, this bar, and the card read as one surface: square top, and the
- * side segments of the ring the question starts and the card ends. The clip
- * keeps only the side ring, so no ring line crosses a seam.
+ * The notice bar while an ask is docked: a square middle row of the muted
+ * tray, between the ask and the card. It carries the tray's side borders only.
  */
-const DOCKED_MIDDLE_LAYER_CLASS =
-  'ring-muted/15 rounded-t-none ring-3 [clip-path:inset(0_-8px_0_-8px)]';
+const DOCKED_MIDDLE_LAYER_CLASS = 'rounded-none border-y-0';
 
 /**
  * The composer's stack ABOVE the card: the `'above'` `/` dock anchor, the
@@ -33,8 +31,6 @@ export interface ComposerAboveCardDerived {
   quotes: ComposerQuote[];
   quoteListLabels: { count: string; expand: string; collapse: string; remove: string };
   handleRemoveQuote: (id: string) => void;
-  /** Inside a space: the ask about an agent the last message named from outside it (`menus/space-mentions.ts`). */
-  spaceAsk?: ReactNode;
 }
 
 export type ComposerAboveCardProps = SessionChatInputProps & ComposerAboveCardDerived;
@@ -44,7 +40,6 @@ export function ComposerAboveCard({
   quotes,
   quoteListLabels,
   handleRemoveQuote,
-  spaceAsk = null,
   aboveSlot,
   inputSlot,
   notice = null,
@@ -57,7 +52,7 @@ export function ComposerAboveCard({
   const showQueueStrip = Boolean(inputSlot);
 
   return (
-    <>
+    <SmoothHeight>
     {/*
       The "still waking" notice. Above the card, in flow, so it pushes the
       composer down rather than covering anything — the same reasoning as the
@@ -93,8 +88,6 @@ export function ComposerAboveCard({
         onRemove={handleRemoveQuote}
       />
     </div>
-
-    {spaceAsk ? <div className="mb-2 w-full">{spaceAsk}</div> : null}
 
     {/* The queued messages: their own card, under the reply quotes. */}
     {aboveSlot && <div className="mb-2 w-full empty:hidden">{aboveSlot}</div>}
@@ -133,8 +126,10 @@ export function ComposerAboveCard({
             data-composer-strip
             className={cn(
               COMPOSER_INPUT_SLOT_CLASS,
-              questionActive &&
-                'bg-background ring-muted/15 ring-3 [clip-path:inset(-8px_-8px_0_-8px)]',
+              // Docked: this strip is the top of the tray around the card
+              // (`COMPOSER_DOCK_TRAY_BOTTOM_CLASS` in `ComposerCard` is the rest).
+              // It keeps its top and side borders, so the tray reads as one box.
+              questionActive && 'pt-0.5 pb-0',
             )}
           >
             {inputSlot}
@@ -149,7 +144,7 @@ export function ComposerAboveCard({
             // wrapper's sibling rule). Under a docked question it also
             // carries the side ring.
             className={cn(
-              'bg-sidebar border-border flex w-full items-center gap-2 rounded-t-xl border border-b-0 px-3 py-1.5',
+              'bg-card border-border flex w-full items-center gap-2 rounded-t-2xl border border-b-0 px-3 py-1.5',
               questionActive && DOCKED_MIDDLE_LAYER_CLASS,
             )}
           >
@@ -165,7 +160,6 @@ export function ComposerAboveCard({
               <Button
                 type="button"
                 variant="ghost"
-                size="xs"
                 className="text-muted-foreground hover:text-foreground h-auto shrink-0 px-1.5 py-0.5 text-xs"
                 onClick={onNoticeRetry}
               >
@@ -177,6 +171,6 @@ export function ComposerAboveCard({
 
       </div>
     )}
-    </>
+    </SmoothHeight>
   );
 }

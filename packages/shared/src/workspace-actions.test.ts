@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   LEGACY_ACTION_BY_WORKSPACE,
   WORKSPACE_ACTION_BY_LEGACY,
+  isHumanOnlyAction,
   isLegacyAction,
   isWorkspaceAction,
   toLegacyAction,
@@ -12,10 +13,10 @@ const legacy = Object.keys(WORKSPACE_ACTION_BY_LEGACY);
 const workspace = Object.values(WORKSPACE_ACTION_BY_LEGACY);
 
 describe('workspace action alias map', () => {
-  test('is a bijection: 84 legacy names, 84 distinct workspace names', () => {
-    expect(legacy).toHaveLength(84);
-    expect(new Set(workspace).size).toBe(84);
-    expect(Object.keys(LEGACY_ACTION_BY_WORKSPACE)).toHaveLength(84);
+  test('is a bijection: 88 legacy names, 88 distinct workspace names', () => {
+    expect(legacy).toHaveLength(88);
+    expect(new Set(workspace).size).toBe(88);
+    expect(Object.keys(LEGACY_ACTION_BY_WORKSPACE)).toHaveLength(88);
   });
 
   test('every workspace name starts with workspace. and no legacy name does', () => {
@@ -67,4 +68,18 @@ describe('workspace action alias map', () => {
     expect(toWorkspaceAction('project.settings.write')).toBe('workspace.settings.write');
     expect(toWorkspaceAction('account.write')).toBe('workspace.account.write');
   });
+});
+
+
+test('session.list short name normalizes without granting session.read', () => {
+  expect(toLegacyAction('session.list')).toBe('project.session.list');
+  expect(toLegacyAction('workspace.session.list')).toBe('project.session.list');
+  expect(toLegacyAction('session.read')).toBe('session.read');
+});
+
+test('config.automerge has one workspace name and is not HUMAN_ONLY', () => {
+  expect(toWorkspaceAction('project.config.automerge')).toBe('workspace.config.automerge');
+  expect(toLegacyAction('workspace.config.automerge')).toBe('project.config.automerge');
+  expect(isHumanOnlyAction('project.config.automerge')).toBe(false);
+  expect(isHumanOnlyAction('workspace.config.automerge')).toBe(false);
 });

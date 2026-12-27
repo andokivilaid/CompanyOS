@@ -49,18 +49,20 @@ beforeEach(() => {
     requested.push(path);
     const offset = Number(new URL(String(url)).searchParams.get('offset') ?? '0');
     const limit = Number(new URL(String(url)).searchParams.get('limit') ?? '50');
+    const paginated = new URL(String(url)).searchParams.get('paginated') === 'true';
     if (serverRows) {
-      // Fake Platinum: honours `state`, newest-first order is the array order.
+      // Fake Platinum: honours `state`, newest-first order is the array order. Without
+      // `paginated=true` it answers the bare array, as Platinum does.
       const state = new URL(String(url)).searchParams.get('state');
       const matching = serverRows.filter((row) => !state || row.state === state);
       const rows = matching.slice(offset, offset + limit);
       return new Response(
-        JSON.stringify({ rows, total: matching.length, has_more: offset + rows.length < matching.length }),
+        JSON.stringify(paginated ? { rows, total: matching.length, has_more: offset + rows.length < matching.length } : rows),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
     const page = pages[offset / limit] ?? { rows: [], has_more: false };
-    return new Response(JSON.stringify(page), {
+    return new Response(JSON.stringify(paginated ? page : page.rows ?? []), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
@@ -96,26 +98,20 @@ test('returns only running boxes that carry this environment’s ownership marke
   expect(listed[0]!.createdAt?.toISOString()).toBe('2026-08-12T00:00:00.000Z');
 });
 
-test('pages until has_more is false', async () => {
-  pages = [
-    {
-      rows: [{ id: 'sbx_a', state: 'running', metadata: MANAGED, created_at: '2026-08-12T00:00:00Z' }],
-      has_more: true,
-    },
-    {
-      rows: [{ id: 'sbx_b', state: 'running', metadata: MANAGED, created_at: '2026-08-12T00:00:00Z' }],
-      has_more: false,
-    },
-  ];
+test('asks for no total and stops at the first short page: each page of a paginated walk counted the whole org', async () => {
+  const running = (i: number) => ({ id: `sbx_r${i}`, state: 'running', metadata: MANAGED, created_at: '2026-08-12T00:00:00Z' });
+  serverRows = Array.from({ length: 250 }, (_, i) => running(i));
 
   const { PlatinumProvider } = await import('./platinum');
   const listed = await new PlatinumProvider().listManagedRunningSandboxes();
 
-  expect(listed.map((box) => box.externalId)).toEqual(['sbx_a', 'sbx_b']);
+  expect(listed).toHaveLength(250);
+  // One region (no US control plane configured), its own rows only, never a merged list.
   expect(requested).toEqual([
-    '/v1/sandboxes?paginated=true&limit=200&offset=0&state=running&regions=all',
-    '/v1/sandboxes?paginated=true&limit=200&offset=200&state=running&regions=all',
+    '/v1/sandboxes?limit=200&offset=0&state=running&regions=local',
+    '/v1/sandboxes?limit=200&offset=200&state=running&regions=local',
   ]);
+  expect(requested.some((path) => path.includes('paginated') || path.includes('regions=all'))).toBe(false);
 });
 
 test('a box with no readable creation time reports createdAt null so the reaper skips it', async () => {

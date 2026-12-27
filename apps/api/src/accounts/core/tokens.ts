@@ -3,6 +3,7 @@ import { json, errors, auth } from '../../openapi';
 import { userAccountNameRows } from '../../iam/membership-read';
 import { accountRolesForUser } from '../../iam/read-models';
 import { reportSignupWithoutWorkspace } from './signup-event';
+import { analyticsSource } from '../../middleware/analytics-source';
 import { isNoWorkspaceError } from '../../shared/no-workspace';
 import {
   PatPolicyError,
@@ -20,7 +21,8 @@ import {
   type CreateAccountTokenResult,
 } from '../../repositories/account-tokens';
 import { ACCOUNT_ACTIONS, assertAuthorized, authorize } from '../../iam';
-import { actorOf, type Actor } from '../../iam/actor';
+import { actorOf } from '../../iam/actor';
+import { actsAsFullIdentity } from '../../iam/person-credential';
 import { isUuid } from '../../shared/validate';
 import { loadProjectForUser } from '../../projects/lib/access';
 import {
@@ -102,21 +104,10 @@ export function isTruthyFlag(raw: string | undefined): boolean {
   return raw === '' || raw === 'true' || raw === '1';
 }
 
-/**
- * Whether the caller holds the person's full identity: a browser session, or an
- * unscoped personal access token. Only such a caller may mint or revoke a
- * personal token on the `token.personal.*` leaves. Every other credential — a
- * project-scoped PAT, an agent session, a service account, a third-party
- * `kortix_oat_` OAuth token, a sandbox API key — keeps needing the admin
- * `token.create` / `token.revoke` leaves, so it can never turn itself into a
- * wider or longer-lived bearer than the one it holds.
- */
-export function actsAsFullIdentity(authType: string | undefined, actor: Actor): boolean {
-  const credential = actor.credential;
-  if (authType === 'supabase') return credential.kind === 'jwt';
-  if (authType === 'pat') return credential.kind === 'pat' && credential.projectId === null;
-  return false;
-}
+// Only a caller with the person's full identity may mint or revoke a personal
+// token on the `token.personal.*` leaves; every other credential keeps needing
+// the admin `token.create` / `token.revoke` leaves (iam/person-credential.ts).
+export { actsAsFullIdentity } from '../../iam/person-credential';
 
 /** A browser session, or a personal key bound to no workspace and no session. */
 export function isPersonCaller(c: Context): boolean {
@@ -171,6 +162,9 @@ accountsRouter.openapi(
   createRoute({
     method: 'get',
     path: '/me',
+    operationId: 'me.get',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'agent',
     tags: ['accounts'],
     summary: 'Identity probe for CLI + dashboard nav',
     ...auth,
@@ -214,7 +208,7 @@ accountsRouter.openapi(
   // whether to report the `user_signed_up` event.
   let memberships = await loadMemberships();
   if (memberships.length === 0 && authType === 'supabase') {
-    reportSignupWithoutWorkspace(userId);
+    reportSignupWithoutWorkspace(userId, analyticsSource(c));
   }
   if (authType === 'supabase' && userEmail) {
     await autoClaimPendingInvites(userId, userEmail);
@@ -270,6 +264,9 @@ accountsRouter.openapi(
   createRoute({
     method: 'get',
     path: '/me/tokens',
+    operationId: 'me.tokens.list',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['accounts'],
     summary: 'List your personal keys',
     ...auth,
@@ -294,6 +291,9 @@ accountsRouter.openapi(
   createRoute({
     method: 'delete',
     path: '/me/tokens/self',
+    operationId: 'me.tokens.revoke_self',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'local',
     tags: ['accounts'],
     summary: 'Revoke the personal key this request authenticated with',
     ...auth,
@@ -319,6 +319,9 @@ accountsRouter.openapi(
   createRoute({
     method: 'delete',
     path: '/me/tokens/{tokenId}',
+    operationId: 'me.tokens.delete',
+    'x-kortix-action': 'none',
+    'x-kortix-exposure': 'human',
     tags: ['accounts'],
     summary: 'Revoke one of your personal keys, or delete a revoked one',
     ...auth,
@@ -355,6 +358,9 @@ accountsRouter.openapi(
   createRoute({
     method: 'get',
     path,
+    operationId: path === '/tokens' ? 'accounts.tokens.list' : 'tokens.list',
+    'x-kortix-action': ACCOUNT_ACTIONS.TOKEN_READ,
+    'x-kortix-exposure': 'agent',
     tags: ['accounts'],
     summary: path === '/tokens' ? 'List CLI PATs for the active account' : 'List CLI PATs of a workspace',
     ...auth,
@@ -420,6 +426,9 @@ accountsRouter.openapi(
   createRoute({
     method: 'post',
     path,
+    operationId: path === '/tokens' ? 'accounts.tokens.create' : 'tokens.create',
+    'x-kortix-action': ACCOUNT_ACTIONS.TOKEN_CREATE,
+    'x-kortix-exposure': 'human',
     tags: ['accounts'],
     summary: path === '/tokens' ? 'Mint a key (deprecated: mint workspace keys under /v1/workspaces/{workspaceId}/tokens)' : 'Mint a workspace key (plaintext returned once)',
     ...(path === '/tokens'
@@ -475,6 +484,9 @@ accountsRouter.openapi(
   createRoute({
     method: 'delete',
     path,
+    operationId: path === '/tokens/{tokenId}' ? 'accounts.tokens.delete' : 'tokens.delete',
+    'x-kortix-action': ACCOUNT_ACTIONS.TOKEN_REVOKE,
+    'x-kortix-exposure': 'human',
     tags: ['accounts'],
     summary: 'Revoke a PAT, or explicitly delete a revoked personal key',
     ...auth,

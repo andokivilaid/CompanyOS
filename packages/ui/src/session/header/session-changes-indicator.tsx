@@ -88,7 +88,7 @@ export function SessionChangesIndicator({ sessionId }: { sessionId: string }) {
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <Hint side="bottom" sideOffset={4} delayDuration={300} label={label}>
+      <Hint side="bottom" sideOffset={4} label={label}>
         <PopoverTrigger asChild>
           <Button variant="ghost" size="icon" aria-label={label} className="relative">
             {/* A number on a 32px ghost button is a second thing to read for
@@ -110,7 +110,7 @@ export function SessionChangesIndicator({ sessionId }: { sessionId: string }) {
             one baseline grid: `items-center` on a size-9 tile against a
             two-line block centres both against each other. */}
         <div className="border-border flex items-center gap-3 border-b px-4 py-3.5">
-          <span className="bg-kortix-yellow/10 text-kortix-yellow flex size-9 shrink-0 items-center justify-center rounded-sm">
+          <span className="bg-kortix-yellow/10 text-kortix-yellow flex size-9 shrink-0 items-center justify-center rounded-md">
             <FilesIcon className="size-5" weight="fill" />
           </span>
           <div className="min-w-0 flex-1">
@@ -145,7 +145,7 @@ export function SessionChangesIndicator({ sessionId }: { sessionId: string }) {
                 <li
                   key={file.file}
                   title={file.file}
-                  className="flex items-center gap-2 rounded-md px-2 py-1 text-xs"
+                  className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs"
                 >
                   <span
                     className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[meta.tone])}
@@ -175,13 +175,13 @@ export function SessionChangesIndicator({ sessionId }: { sessionId: string }) {
         {/* Secondary left, primary right — the old 50/50 grid gave "look" and
             "send for review" the same weight, so neither read as the next step. */}
         <div className="border-border flex items-center justify-between gap-2 border-t px-3 py-2.5">
-          <Button variant="ghost" size="sm" onClick={viewChanges}>
+          <Button variant="ghost" onClick={viewChanges}>
             {tI18nHardcoded.raw(
               'autoFeaturesSessionHeaderSessionChangesIndicatorJsxTextViewChangesaf192a3b',
             )}
           </Button>
           {canOpen ? (
-            <Button size="sm" onClick={openChangeRequest} disabled={asking}>
+            <Button onClick={openChangeRequest} disabled={asking}>
               {asking ? <Loading className="size-3.5 shrink-0" /> : null}
               {tI18nHardcoded.raw(
                 'autoFeaturesSessionHeaderSessionChangesIndicatorJsxTextOpenChangedc3b8624',

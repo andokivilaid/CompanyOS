@@ -45,7 +45,7 @@ export function InteractionSection() {
                 <li key={label}>
                   <button
                     type="button"
-                    className="hover:bg-hover text-foreground flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-none"
+                    className="hover:bg-hover text-foreground flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-none"
                   >
                     <Icon className="text-muted-foreground size-4 shrink-0" />
                     {label}
@@ -58,7 +58,7 @@ export function InteractionSection() {
             label="Press"
             about="Add motion-safe:active:scale-[0.96] to the control. Button does not ship it. Nothing else."
           >
-            <Button variant="secondary" size="sm" className="motion-safe:active:scale-[0.96]">
+            <Button variant="secondary" className="motion-safe:active:scale-[0.96]">
               Press and hold
             </Button>
           </SpecCell>
@@ -66,7 +66,7 @@ export function InteractionSection() {
             label="Focus"
             about="Tab into the field: border-ring plus a 3px ring-ring/15 halo."
           >
-            <Input size="sm" placeholder="Tab here" className="max-w-48" aria-label="Focus demo" />
+            <Input size="md" placeholder="Tab here" className="max-w-48" aria-label="Focus demo" />
           </SpecCell>
         </SpecGrid>
       </Spec>

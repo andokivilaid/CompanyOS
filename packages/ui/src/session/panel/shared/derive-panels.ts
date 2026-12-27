@@ -26,14 +26,14 @@ import {
   type WebSearchSource,
 } from '@kortix/sdk';
 import { getToolPrimaryArg, normalizeName } from '../../tool/tool-meta';
-import { extractReadableHtml } from '@kortix/shared';
+import { extractReadableHtml, safeHttpUrl } from '@kortix/shared';
 import {
   contextLabelForTool,
   createArtifactKind,
   familyForTool,
   narrationToolName as humanizeToolName,
 } from '@kortix/sdk';
-import { imageGenView, parseReachable, toolCallMetadata, toolKind, type ToolCallBlock } from '@kortix/sdk';
+import { imageGenView, parseReachable, toolCallMetadata, toolKind, type ArtifactKind, type ToolCallBlock } from '@kortix/sdk';
 import { multiAgentTool, parseKortixToolResult } from '../../tool/tools/kortix-tool-card';
 
 export interface OutputItemBase {
@@ -74,6 +74,11 @@ type AppOutputItem = OutputItemBase & {
    * output they actually wanted is the one they can't reach.
    */
   url: string;
+  /**
+   * The box the app runs in, when it is not this session's: a Bot's task runs
+   * in a box of its own, and its `localhost` is that box's.
+   */
+  sandboxId?: string;
   presentationName?: never;
 };
 
@@ -83,6 +88,8 @@ type ArtifactLinkOutputItem = OutputItemBase & {
   path?: never;
   url: string;
   presentationName?: never;
+  /** The artifact's kind, when known (one this session published): its row shows the kind glyph. */
+  artifactKind?: ArtifactKind;
 };
 
 export type OutputItem = ArtifactOutputItem | AppOutputItem | ArtifactLinkOutputItem;
@@ -541,13 +548,13 @@ function fetchUrlsOf(input: Record<string, unknown>): string[] {
   if (typeof input.url === 'string') raw.push(input.url);
   if (typeof input.urls === 'string') raw.push(...input.urls.split(','));
   else if (Array.isArray(input.urls)) raw.push(...input.urls);
-  const out: string[] = [];
+  const out = new Set<string>();
   for (const value of raw) {
     if (typeof value !== 'string') continue;
     const url = value.trim();
-    if (url && !out.includes(url)) out.push(url);
+    if (url) out.add(url);
   }
-  return out;
+  return [...out];
 }
 
 /**
@@ -664,3 +671,6 @@ export function deriveContext(calls: ToolCallBlock[]): {
 
   return { files, web, tools };
 }
+
+/** The web pages one turn consulted: the SDK owns it, so mobile shows the same list. */
+export { deriveTurnSources, type TurnSource } from '@kortix/sdk';

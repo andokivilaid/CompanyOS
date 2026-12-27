@@ -9,10 +9,10 @@
   "objects": {
     "actions": {
       "key": "0f1e2d3c4b5a69788796a5b4c3d2e1f0/2026/10/01/1790845260500-x2.actions.jsonl.zst",
-      "plain_sha256": "746dccbdb388a04c1afc9455217841071d6684798b538ad89d21bad78ce8b1dc",
-      "plain_size": 517,
-      "sha256": "746dccbdb388a04c1afc9455217841071d6684798b538ad89d21bad78ce8b1dc",
-      "size": 517
+      "plain_sha256": "ad460767aa8cc7bd88ddec06f604c49add6963c03edaff725408da4ec9d4cc87",
+      "plain_size": 518,
+      "sha256": "ad460767aa8cc7bd88ddec06f604c49add6963c03edaff725408da4ec9d4cc87",
+      "size": 518
     }
   },
   "privacy": {
@@ -21,8 +21,8 @@
   },
   "schema": 2,
   "screenshots": [
-    "sha256-7b6cb5121fb2067306b9a09d61076d1f762596ea41227477d7e74cf330837fc4.jpg",
-    "sha256-9b5b4d091c83719d86f2eafc74e4fbcf35189e188152638d278dc018432b2198.jpg"
+    "sha256-032a1fcf02ff18bf74a34a698786dcf7c07870a3dfa12bc0f28a5e04e5a80502.jpg",
+    "sha256-0e11a93e9c39b52c449c998b318a80bf58aebb568fe0e4ea60d7a53a465cf9bb.jpg"
   ],
   "segment_id": 2,
   "start_ms": 1790845260500

@@ -63,6 +63,14 @@ const messages = {
       useProjectDefault: 'Use the project default',
       empty: 'No secrets are available for this agent.',
       loading: 'Loading secrets…',
+      yours: 'Yours',
+    },
+    layers: {
+      fromAgent: 'From this Agent',
+      fromYou: 'From you',
+      addYourAccess: 'Add your access',
+      fromYouHint: 'Applies to this chat from the next message.',
+      myKortix: 'My Kortix works as you. It can reach everything you can.',
     },
   },
 };
@@ -121,6 +129,84 @@ describe('session scope editors', () => {
 
   test('reports catalog failures instead of rendering an empty selection', () => {
     expect(renderSecrets({}, unavailable)).toContain('Secret access is unavailable');
+  });
+});
+
+// Flag `kortix_v2_ux`: the same draft, drawn as "From this Agent" and "From you".
+describe('layered secrets (kortix_v2_ux)', () => {
+  const withOwn: SessionScopeSelectionCatalog = {
+    ...catalog,
+    secrets: {
+      status: 'ready',
+      items: [
+        { identifier: 'EXAMPLE_API_KEY', name: 'EXAMPLE_API_KEY' },
+        { identifier: 'EXAMPLE_PERSONAL_TOKEN', name: 'EXAMPLE_PERSONAL_TOKEN', own: true },
+      ],
+    },
+  };
+  const render = (draft: SessionScopeDraft, scopeCatalog: SessionScopeSelectionCatalog, myKortix: boolean) =>
+    renderToStaticMarkup(
+      withTranslations(
+        <SessionSecretsEditor draft={draft} catalog={scopeCatalog} onChange={() => {}} layers={{ myKortix }} />,
+      ),
+    );
+
+  test('a custom Agent lists its own secrets and folds the person\'s, closed and off', () => {
+    const html = render({ secrets: null }, withOwn, false);
+    expect(html).toContain('From this Agent');
+    expect(html).toContain('EXAMPLE_API_KEY');
+    expect(html).toContain('From you');
+    expect(html).toContain('aria-expanded="false"');
+    // Folded: the person's secret is not drawn until the group opens.
+    expect(html).not.toContain('EXAMPLE_PERSONAL_TOKEN');
+    expect(html).not.toContain('My Kortix works as you');
+  });
+
+  test('a person\'s secret already added keeps the group open', () => {
+    const html = render({ secrets: ['EXAMPLE_API_KEY', 'EXAMPLE_PERSONAL_TOKEN'] }, withOwn, false);
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('EXAMPLE_PERSONAL_TOKEN');
+  });
+
+  test('no secret of the person: no "From you" group', () => {
+    expect(render({ secrets: null }, catalog, false)).not.toContain('From you');
+  });
+
+  test('My Kortix shows the one line in place of "From you"', () => {
+    const html = render({ secrets: null }, catalog, true);
+    expect(html).toContain('My Kortix works as you. It can reach everything you can.');
+    expect(html).not.toContain('From you');
+  });
+
+  test('My Kortix with a named grant: no "everything you can" line, the person\'s secrets stay', () => {
+    const html = render({ secrets: ['EXAMPLE_PERSONAL_TOKEN'] }, withOwn, true);
+    expect(html).not.toContain('My Kortix works as you');
+    expect(html).toContain('From you');
+    expect(html).toContain('EXAMPLE_PERSONAL_TOKEN');
+  });
+
+  test('My Kortix with every secret denied: no "everything you can" line', () => {
+    const empty: SessionScopeSelectionCatalog = { ...catalog, secrets: { status: 'ready', items: [] } };
+    const html = render({ secrets: [] }, empty, true);
+    expect(html).not.toContain('My Kortix works as you');
+  });
+
+  test('an Agent with no secrets of its own keeps "Use the project default" on top', () => {
+    const onlyOwn: SessionScopeSelectionCatalog = {
+      ...catalog,
+      secrets: { status: 'ready', items: [{ identifier: 'EXAMPLE_PERSONAL_TOKEN', name: 'EXAMPLE_PERSONAL_TOKEN', own: true }] },
+    };
+    const html = render({ secrets: [] }, onlyOwn, false);
+    expect(html).not.toContain('From this Agent');
+    expect(html).toContain('Use the project default');
+    expect(html.indexOf('Use the project default')).toBeLessThan(html.indexOf('From you'));
+  });
+
+  test('an empty catalog keeps "Use the project default", so an empty list stays possible', () => {
+    const empty: SessionScopeSelectionCatalog = { ...catalog, secrets: { status: 'ready', items: [] } };
+    const html = render({ secrets: null }, empty, false);
+    expect(html).toContain('Use the project default');
+    expect(html).toContain('No secrets are available for this agent.');
   });
 });
 

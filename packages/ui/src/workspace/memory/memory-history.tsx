@@ -3,7 +3,7 @@
 import type { ProjectMemoryPage, ProjectMemoryVersion } from '@kortix/sdk';
 import { useProjectMemoryHistory, useUpdateProjectMemoryPage } from '@kortix/sdk/react';
 import { diffLines } from 'diff';
-import { useMemo, type MouseEvent } from 'react';
+import { type MouseEvent, useEffect, useMemo, useRef } from 'react';
 
 import { useLocale, useTranslations } from '../../i18n';
 import { relativeTime } from '../../internal/lib/relative-time';
@@ -95,19 +95,33 @@ export function MemoryHistory({
   previewId,
   onPreview,
   onRestored,
+  quiet = false,
 }: {
   projectId: string;
   page: ProjectMemoryPage;
   previewId: string | null;
   onPreview: (versionId: string | null, covered?: boolean) => void;
   onRestored: () => void;
+  /** Inside a settings pane, opened from a menu. */
+  quiet?: boolean;
 }) {
   const t = useTranslations('spaces.memory');
   const { history, versions } = useMemoryVersions(projectId, page.page_id);
   const { restore, restoring } = useRestoreMemoryVersion(projectId, page, onRestored);
 
+  // The menu that opened it is gone with the page it sat on: the sheet takes the keyboard, so Escape is its own.
+  const header = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!quiet) return;
+    const timer = setTimeout(() => header.current?.closest<HTMLElement>('[data-slot="split-sheet-content"]')?.focus({ preventScroll: true }));
+    return () => clearTimeout(timer);
+  }, [quiet]);
+
   return (
     <SplitSheetContent
+      // In the reader's own margins: a tint would draw a box inside the pane.
+      // Opened from a menu, by key as often as by pointer: it shows at once.
+      className={quiet ? 'bg-transparent transition-none' : undefined}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !previewId || hasOpenFloatingLayer()) return;
         // Handled here, so the sheet stays open.
@@ -115,7 +129,7 @@ export function MemoryHistory({
         onPreview(null);
       }}
     >
-      <SplitSheetHeader closeLabel={t('close')}>
+      <SplitSheetHeader ref={header} closeLabel={t('close')}>
         <SplitSheetTitle>{t('history.title')}</SplitSheetTitle>
         <SplitSheetDescription>{t('history.description', { title: page.title })}</SplitSheetDescription>
       </SplitSheetHeader>
@@ -125,7 +139,7 @@ export function MemoryHistory({
             size="sm"
             title={t('history.loadError')}
             action={
-              <Button variant="outline" size="sm" onClick={() => history.refetch()}>
+              <Button variant="outline" onClick={() => history.refetch()}>
                 {t('retry')}
               </Button>
             }
@@ -195,7 +209,7 @@ function VersionRow({
   return (
     <li
       aria-current={previewed || undefined}
-      className={cn('flex items-start gap-2.5 rounded-md px-2.5 py-2', previewed && 'bg-active')}
+      className={cn('flex items-start gap-2.5 rounded-lg px-2.5 py-2', previewed && 'bg-active')}
     >
       <MemoryAuthorAvatar author={version.author} name={name} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -211,14 +225,13 @@ function VersionRow({
         {canPreview || canRestore ? (
           <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
             {canPreview ? (
-              <Button variant="outline" size="toolbar" className={ACTION} aria-pressed={previewed} onClick={onPreview}>
+              <Button variant="outline" className={ACTION} aria-pressed={previewed} onClick={onPreview}>
                 {t('history.preview')}
               </Button>
             ) : null}
             {canRestore ? (
               <Button
                 variant="outline"
-                size="toolbar"
                 className={ACTION}
                 disabled={restoring}
                 aria-busy={restoring || undefined}

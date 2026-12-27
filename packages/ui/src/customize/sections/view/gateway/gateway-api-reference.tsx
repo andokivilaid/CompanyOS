@@ -129,7 +129,6 @@ export function GatewayQuickstartCode({ gatewayUrl }: { gatewayUrl: string | nul
           <Button
             type="button"
             variant="ghost"
-            size="xs"
             className="gap-1.5"
             aria-label={copied ? tI18nComplete.raw('text8d525e5f158b') : undefined}
             onClick={() => void copy(sample.code)}
@@ -263,7 +262,7 @@ export function GatewayFirstRequest({
         </Tabs>
       </div>
 
-      <div className="bg-muted/40 overflow-hidden rounded-lg border">
+      <div className="bg-muted/40 overflow-hidden rounded-xl border">
         <div className="flex items-center justify-between gap-3 border-b py-2 pr-2 pl-3">
           <span className="flex min-w-0 items-center gap-2">
             <Badge variant="default" size="xs">
@@ -276,7 +275,6 @@ export function GatewayFirstRequest({
           <Button
             type="button"
             variant="ghost"
-            size="xs"
             className="gap-1.5"
             aria-label={copied ? tI18nComplete.raw('text8d525e5f158b') : undefined}
             onClick={() => void copy(samples[lang].code)}
@@ -338,7 +336,7 @@ export function GatewayFirstRequest({
           {t.rich('envHint', {
             base: `${gatewayBase(gatewayUrl)}/v1`,
             code: (chunks) => (
-              <code className="bg-muted text-foreground rounded-sm px-1 py-0.5 font-mono text-xs">
+              <code className="bg-muted text-foreground rounded-md px-1 py-0.5 font-mono text-xs">
                 {chunks}
               </code>
             ),

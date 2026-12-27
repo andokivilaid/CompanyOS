@@ -23,9 +23,9 @@ function isChannelFor(e: Entry, platform: ChannelPlatform): boolean {
  * platform-owned Slack channel (`kortix_slack`) AND a user-defined Slack
  * connector, hide the user one so there's exactly one "Slack". Two spellings of
  * "user-defined" exist and both must collapse:
- *   - the legacy literal slug `slack` (a Pipedream Slack added before the
+ *   - the legacy literal slug `slack` (a managed Slack app added before the
  *     picker hid it, like older projects still carry), and
- *   - a managed profile the catalogue add flow created (Composio / Pipedream
+ *   - a managed profile the catalogue add flow created (Composio
  *     OAuth), which lands under a GENERATED slug (`slack-<random>`) that no
  *     slug check ever matched — the KRTX-2353 duplicate.
  * Managed profiles are matched by APP identity (the toolkit/app slug persisted
@@ -35,7 +35,7 @@ function isChannelFor(e: Entry, platform: ChannelPlatform): boolean {
  * stay; it's just not listed in the dashboard or offered to the agent, and it
  * reappears unchanged the moment the channel is disconnected.
  */
-const SLACK_MANAGED_APP_SLUGS = new Set(['slack', 'slack_v2']);
+const SLACK_MANAGED_APP_SLUGS = new Set(['slack']);
 
 function isManagedSlackApp(entry: { config?: unknown }): boolean {
   const app = (entry.config as { app?: unknown } | null | undefined)?.app;
@@ -62,7 +62,7 @@ export function hideSupersededSlack<T extends { slug: string; providerType: stri
  * `slack`) to the reserved slug, then add the declaration if missing. `changed`
  * says whether anything was rewritten — callers commit only when true, so it's
  * idempotent. Mutates entries in place for the rename (same objects the manifest
- * holds), matching the trigger CRUD path. A user-defined Pipedream `slack` is
+ * holds), matching the trigger CRUD path. A user-defined `slack` app is
  * left untouched (it's hidden from the list, not rewritten).
  */
 export function withChannelDeclaration(

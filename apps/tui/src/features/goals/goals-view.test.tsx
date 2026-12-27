@@ -185,7 +185,7 @@ describe('<GoalsView/> list', () => {
     failed.renderer.destroy();
 
     const empty = await testRender(
-      <GoalsView {...props({ rows: [], emptyHint: 'n  start a goal' })} />,
+      <GoalsView {...props({ rows: [] })} />,
       SIZE,
     );
     await empty.flush();

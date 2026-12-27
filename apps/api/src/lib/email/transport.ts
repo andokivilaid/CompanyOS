@@ -252,9 +252,11 @@ export async function sendEmail(msg: EmailMessage): Promise<EmailSendResult> {
 
 /**
  * RESEND_FROM_EMAIL substitutes a verified sender on the Resend leg only, while
- * the intended address is preserved as Reply-To. It exists because the primary
- * from-domain is not verified in the Resend team; it applies to no other
- * provider, so the Resend variant of the message is built separately.
+ * the intended address is preserved as Reply-To. Kortix cloud sets it to
+ * noreply@kortix.com so replies reach the human inbox (hi@kortix.com). Never
+ * point it at kortix.cloud: that domain serves user previews and lands in
+ * spam. It applies to no other provider, so the Resend variant of the message
+ * is built separately.
  */
 function applyLegacyResendSenderOverride(
   msg: ResolvedEmailMessage,

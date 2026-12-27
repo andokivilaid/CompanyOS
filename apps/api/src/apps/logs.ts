@@ -16,8 +16,8 @@ export function deploymentEventsAsLogs(
     entries: selected.map((event, index) => ({
       cursor: start + index + 1,
       time: event.createdAt.toISOString(),
-      source: event.type === 'build_log' ? 'build' : 'kortix',
-      line: event.type === 'build_log' ? event.message : `[${event.type}] ${event.message}`,
+      source: event.type === 'build_log' ? 'build' : event.type === 'machine_log' ? 'machine' : 'kortix',
+      line: event.type === 'build_log' || event.type === 'machine_log' ? event.message : `[${event.type}] ${event.message}`,
     })),
     next_cursor: start + selected.length,
   };

@@ -42,15 +42,22 @@ export function serializeForInlineScript(value: unknown): string {
   );
 }
 
+/** Session tokens never ride a custom-scheme deep link, neither in query nor fragment (KRTX-6025). */
+const SESSION_TOKEN_PARAMS: readonly string[] = ['access_token', 'refresh_token'];
+
 /**
  * Build the `kortix://auth/callback` deep link from an inbound web callback.
- * A supplied transport marker is omitted; every value is re-encoded via
- * URLSearchParams before it reaches either native client.
+ * A supplied transport marker is omitted, and session tokens are dropped
+ * outright; every remaining value is re-encoded via URLSearchParams before it
+ * reaches either native client. Handoff credentials travel as a one-time code
+ * (`mobile-handoff.ts`), never as an access or refresh token.
  */
 export function buildNativeDeepLink(searchParams: URLSearchParams, transportFlag?: string): string {
   const forwardParams = new URLSearchParams();
   for (const [k, v] of searchParams) {
-    if (!transportFlag || k !== transportFlag) forwardParams.set(k, v);
+    if (transportFlag && k === transportFlag) continue;
+    if (SESSION_TOKEN_PARAMS.includes(k)) continue;
+    forwardParams.set(k, v);
   }
   const qs = forwardParams.toString();
   return `kortix://auth/callback${qs ? `?${qs}` : ''}`;
@@ -68,15 +75,23 @@ export function buildMobileDeepLink(searchParams: URLSearchParams): string {
   return buildNativeDeepLink(searchParams);
 }
 
-/** Render the native handoff document, optionally starting the app automatically. */
+/**
+ * Render the native handoff document, optionally starting the app automatically.
+ *
+ * The handoff carries only non-secret values and a one-time code in the query.
+ * The page's hash is never copied onto the deep link, so a legacy callback
+ * fragment can never place a session token into a custom-scheme URL. The
+ * mobile page only offers the link: it never navigates, because iOS Safari
+ * rejects a scripted custom-scheme navigation.
+ */
 function buildNativeBounceHtml(deepLink: string, autoOpen: boolean): string {
   const hrefSafe = escapeHtmlAttribute(deepLink);
   const scriptSafe = serializeForInlineScript(deepLink);
   const message = autoOpen
     ? `Opening Kortix… you can close this tab.<br/>
-    If nothing happens, <a href="${hrefSafe}">click here</a> to open the app.`
+    If nothing happens, <a id="kortix-open" href="${hrefSafe}">click here</a> to open the app.`
     : `Your sign-in is ready.<br/>
-    <a href="${hrefSafe}">Open Kortix</a> to continue.`;
+    <a id="kortix-open" href="${hrefSafe}">Open Kortix</a> to continue.`;
   const automaticRedirect = autoOpen
     ? `<script>window.location.replace(${scriptSafe});</script>`
     : '';

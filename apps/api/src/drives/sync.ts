@@ -12,6 +12,13 @@ import type { RecordedDriveMount } from './service';
 /** The box env var that turns the daemon's drive sync on. */
 export const DRIVE_SYNC_ENV = 'KORTIX_DRIVE_SYNC';
 
+/**
+ * Set with {@link DRIVE_SYNC_ENV} on a Platinum box that holds copies of
+ * single files its person picked (drives/own-files.ts): its daemon asks for
+ * them (`/mounts?copies=1`) and syncs only them, beside the mounted folders.
+ */
+export const DRIVE_COPIES_ENV = 'KORTIX_DRIVE_COPIES';
+
 /** The sandbox metadata key that marks a box whose drives are synced, not mounted. */
 export const DRIVE_SYNC_METADATA_KEY = 'driveSync';
 

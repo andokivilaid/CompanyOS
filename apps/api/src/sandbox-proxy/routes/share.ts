@@ -13,7 +13,8 @@ import type { Context, TypedResponse } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { resolveProvider } from '../provider'
 import { combinedAuth } from '../../middleware/auth'
-import { canAccessPreviewSandbox } from '../../shared/preview-ownership'
+import { canAccessPreviewSandbox, previewAdminMfaRequired } from '../../shared/preview-ownership'
+import { adminMfaRequiredBody } from '../../shared/admin-mfa'
 import { PREVIEW_SANDBOX_DENIED_MESSAGE } from '../../shared/dead-credential-log'
 import { makeOpenApiApp, json, errors, auth } from '../../openapi'
 import { shareUpstreamResult } from '../share-upstream'
@@ -99,6 +100,8 @@ async function ensureShareAccess(c: Context, sandboxId: string): Promise<
   if (accountId && await canAccessPreviewSandbox({ previewSandboxId: sandboxId, accountId })) {
     return null
   }
+  // A platform admin whose session did not pass TOTP (CASA ASVS 3.3.1).
+  if (await previewAdminMfaRequired(userId)) return c.json(adminMfaRequiredBody(), 403)
   return c.json({ error: PREVIEW_SANDBOX_DENIED_MESSAGE }, 403)
 }
 
@@ -149,6 +152,9 @@ shareApp.openapi(
   createRoute({
     method: 'post',
     path: '/',
+    operationId: 'preview.shares.create',
+    'x-kortix-action': 'project.read',
+    'x-kortix-exposure': 'agent',
     tags: ['preview'],
     summary: 'Create a public share link for a sandbox port',
     ...auth,
@@ -207,6 +213,9 @@ shareApp.openapi(
   createRoute({
     method: 'get',
     path: '/',
+    operationId: 'preview.shares.list',
+    'x-kortix-action': 'project.read',
+    'x-kortix-exposure': 'agent',
     tags: ['preview'],
     summary: 'List public share links for a sandbox',
     ...auth,
@@ -239,6 +248,9 @@ shareApp.openapi(
   createRoute({
     method: 'delete',
     path: '/{token}',
+    operationId: 'preview.shares.delete',
+    'x-kortix-action': 'project.read',
+    'x-kortix-exposure': 'agent',
     tags: ['preview'],
     summary: 'Revoke a public share link',
     ...auth,

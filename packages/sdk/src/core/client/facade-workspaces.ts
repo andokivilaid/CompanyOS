@@ -19,6 +19,8 @@ export function bindWorkspaces() {
     update: P.updateWorkspace,
     /** Create a whole workspace in one call. */
     create: P.createWorkspace,
+    /** The regions this deployment offers a workspace (`region` on `create`), and the default. */
+    regions: P.listWorkspaceRegions,
     /** Delete a workspace; its owners can restore it until it is erased. */
     delete: P.deleteWorkspace,
     /** Restore a deleting workspace. */
@@ -45,6 +47,11 @@ export function bindWorkspaceCore(workspaceId: string) {
     setup: (input?: P.SetupWorkspaceInput) => P.setupWorkspace(workspaceId, input),
     /** The account behind the workspace, for an older `Account*` call. */
     accountId: () => P.resolveWorkspaceAccountId(workspaceId),
+    /** Where the workspace's Files and sessions run. `set` works until the workspace has Files or sessions. */
+    region: {
+      get: () => P.getWorkspaceRegion(workspaceId),
+      set: (region: P.WorkspaceRegionId) => P.setWorkspaceRegion(workspaceId, region),
+    },
     members: {
       list: () => P.listWorkspaceMembers(workspaceId),
       invite: (input: P.InviteWorkspaceMemberInput) => P.inviteWorkspaceMember(workspaceId, input),

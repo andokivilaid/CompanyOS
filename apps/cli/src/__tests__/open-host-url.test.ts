@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 test('open commands ignore frontend environment from a different API deployment', async () => {
   const root = mkdtempSync(join(tmpdir(), 'kortix-open-host-'));
@@ -27,7 +28,7 @@ test('open commands ignore frontend environment from a different API deployment'
       ['projects', 'open', projectId],
       ['sessions', 'open', sessionId, '--project', projectId],
     ]) {
-      const child = Bun.spawn([process.execPath, resolve(import.meta.dir, '../index.ts'), ...args, '--host', 'selected'], {
+      const child = Bun.spawn([...cliCommand, ...args, '--host', 'selected'], {
         cwd: root, stdout: 'pipe', stderr: 'pipe', env: {
           ...process.env, KORTIX_CONFIG_FILE: config, KORTIX_NO_UPDATE_CHECK: '1',
           KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', KORTIX_API_URL: 'https://api.kortix.com',

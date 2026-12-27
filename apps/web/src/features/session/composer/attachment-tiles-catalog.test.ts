@@ -16,6 +16,8 @@ describe('attachment tile catalog strings', () => {
     expect(Object.keys(copy).sort()).toEqual([
       'didNotUpload',
       'failureReason',
+      'pastedNotLoaded',
+      'pastedNotShown',
       'retryNamed',
       'uploadFailed',
     ]);
@@ -28,5 +30,9 @@ describe('attachment tile catalog strings', () => {
     expect(copy.uploadFailed).toBe('Upload fehlgeschlagen. Prüfen Sie Ihre Verbindung.');
     expect(copy.retryNamed('fehler.pdf')).toBe('Upload von fehler.pdf erneut versuchen');
     expect(copy.didNotUpload('fehler.pdf')).toBe('fehler.pdf wurde nicht hochgeladen.');
+    expect(copy.pastedNotLoaded()).toBe('Text fehlt. Neu einfügen.');
+    expect(copy.pastedNotShown()).toBe(
+      'Dieses Gerät hat den Text nicht mehr zum Anzeigen. Die hochgeladene Datei ist weiterhin angehängt.',
+    );
   });
 });

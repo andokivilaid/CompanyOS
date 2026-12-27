@@ -4,6 +4,7 @@ import { setCurrentRuntime } from '../session/current-runtime';
 import * as F from './client';
 import { ApiError } from '../http/api/errors';
 import { RuntimeNotReadyError } from '../runtime/client';
+import { isRuntimeStartingError } from '../http/runtime-errors';
 
 // Capture daemon requests by overriding ONLY the bottom-most seam
 // (`globalThis.fetch`) instead of `mock.module('../http/auth', ...)` — the
@@ -163,6 +164,26 @@ test('deleteFile/mkdir/renameFile throw ApiError (with status) on a daemon failu
   await expect(F.deleteFile('/workspace/x')).rejects.toBeInstanceOf(ApiError);
   await expect(F.mkdir('/workspace/y')).rejects.toBeInstanceOf(ApiError);
   await expect(F.renameFile('/workspace/a', '/workspace/b')).rejects.toBeInstanceOf(ApiError);
+});
+
+test('a refusal in the API envelope `{ error: true, message }` reads as its message, never "true"', async () => {
+  globalThis.fetch = mock(async () =>
+    new Response(JSON.stringify({ error: true, message: 'Not authorized to access this session', status: 403 }), {
+      status: 403,
+      headers: { 'content-type': 'application/json' },
+    }),
+  ) as unknown as typeof fetch;
+  await expect(F.readBlob('/workspace/a.txt')).rejects.toMatchObject({
+    status: 403,
+    message: 'Not authorized to access this session',
+  });
+  await expect(F.listFiles('/workspace')).rejects.toMatchObject({ message: 'Not authorized to access this session' });
+  await expect(F.mkdir('/workspace/y')).rejects.toMatchObject({
+    message: 'Mkdir failed (403): Not authorized to access this session',
+  });
+  await expect(F.uploadFile(new Blob(['x']), '/workspace/a.txt')).rejects.toMatchObject({
+    message: 'Upload failed (403): Not authorized to access this session',
+  });
 });
 
 // ── explicit baseUrl param (internal plumbing for `kortix.session(pid, sid).files`)
@@ -925,6 +946,92 @@ test('concurrent readBlob calls keep the raw reads in flight bounded', async () 
   expect(blobs).toHaveLength(30);
   expect(maxInFlight).toBe(8);
   expect(inFlight).toBe(0);
+});
+
+test('an aborted readBlob gives its slot back, so the next read starts at once', async () => {
+  // The live event stream refetches every open file on each `file.edited`; the
+  // refetch cancels the previous read. A cancelled read that kept downloading
+  // held one of the 8 slots until its whole file arrived, so a few large open
+  // files starved every other preview (KRTX-5752).
+  const started: string[] = [];
+  globalThis.fetch = mock((input: unknown, init: RequestInit = {}) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const signal = input instanceof Request ? input.signal : init.signal;
+    started.push(url);
+    if (url.includes('fresh')) return Promise.resolve(new Response('ok', { status: 200 }));
+    return new Promise<Response>((_, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  }) as unknown as typeof fetch;
+
+  const controllers = Array.from({ length: 8 }, () => new AbortController());
+  const stuck = controllers.map((c, i) => F.readBlob(`/workspace/big-${i}.mp4`, undefined, c.signal));
+  await Bun.sleep(10);
+  expect(started).toHaveLength(8);
+
+  const queued = new AbortController();
+  const waiting = F.readBlob('/workspace/queued.png', undefined, queued.signal);
+  queued.abort();
+  await expect(waiting).rejects.toBeDefined();
+
+  for (const c of controllers) c.abort();
+  await Promise.allSettled(stuck);
+  const fresh = await F.readBlob('/workspace/fresh.png');
+  expect(await fresh.text()).toBe('ok');
+  // The aborted reads fell back to nothing, and the aborted queued read never fetched.
+  expect(started.filter((u) => u.includes('queued'))).toHaveLength(0);
+  expect(started.filter((u) => u.includes('/file/content'))).toHaveLength(0);
+});
+
+test('an abort during the base64 fallback of a daemon without /file/raw ends that download too', async () => {
+  let contentSignal: AbortSignal | undefined;
+  globalThis.fetch = mock((input: unknown, init: RequestInit = {}) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const signal = input instanceof Request ? input.signal : init.signal;
+    if (url.includes('/file/raw')) return Promise.resolve(new Response('{"error":"not found"}', { status: 404 }));
+    contentSignal = signal ?? undefined;
+    return new Promise<Response>((_, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  }) as unknown as typeof fetch;
+
+  const controller = new AbortController();
+  const read = F.readBlob('/workspace/legacy.mp4', undefined, controller.signal);
+  await Bun.sleep(10);
+  expect(contentSignal).toBeDefined();
+  controller.abort();
+  await expect(read).rejects.toBeDefined();
+  expect(contentSignal?.aborted).toBe(true);
+});
+
+test('fileRawRevision reads the daemon ETag with HEAD /file/raw, else size and modification time', async () => {
+  globalThis.fetch = mock(async (input: unknown, init: RequestInit = {}) => {
+    calls.push({ url: input instanceof Request ? input.url : String(input), method: (input instanceof Request ? input.method : init.method) ?? 'GET' });
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes('gone')) return new Response(null, { status: 404 });
+    const headers: Record<string, string> = { 'content-length': '41814289', 'last-modified': 'Sun, 13 Dec 2026 03:17:00 GMT' };
+    if (!url.includes('legacy')) headers.etag = 'W/"1234-41814289-1797131820123.4567"';
+    return new Response(null, { status: 200, headers });
+  }) as unknown as typeof fetch;
+  expect(await F.fileRawRevision('/workspace/clips/a.mp4')).toBe('W/"1234-41814289-1797131820123.4567"');
+  expect(await F.fileRawRevision('/workspace/clips/legacy.mp4')).toBe('41814289 Sun, 13 Dec 2026 03:17:00 GMT');
+  expect(calls.at(-2)).toMatchObject({ url: 'http://sbx.test/file/raw?path=clips%2Fa.mp4', method: 'HEAD' });
+  await expect(F.fileRawRevision('/workspace/gone.mp4')).rejects.toMatchObject({ status: 404 });
+});
+
+test('a not-ready 503 to fileRawRevision reads as a computer still starting', async () => {
+  // A HEAD answer has no body to say "sandbox not ready", so the status must.
+  globalThis.fetch = mock(async () => new Response(null, { status: 503 })) as unknown as typeof fetch;
+  const error = await F.fileRawRevision('/workspace/clips/a.mp4').catch((e: unknown) => e);
+  expect(error).toMatchObject({ status: 503 });
+  expect(isRuntimeStartingError(error)).toBe(true);
+});
+
+test('fileRawUrl names the daemon raw-bytes route a media element streams', () => {
+  expect(F.fileRawUrl('/workspace/clips/a b.mp4', 'http://sbx.test/p/ext-1/8000')).toBe(
+    'http://sbx.test/p/ext-1/8000/file/raw?path=clips%2Fa%20b.mp4',
+  );
+  expect(F.fileRawUrl('/tmp/x.wav')).toBe(`http://sbx.test/file/raw?path=${encodeURIComponent('/tmp/x.wav')}`);
 });
 
 // ── uploadNativeFile: a React Native `{ uri }` part, sent through the transport ──

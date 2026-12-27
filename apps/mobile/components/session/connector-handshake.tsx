@@ -11,7 +11,8 @@
  * connect sheets, as it heads web's connect dialog.
  */
 import * as React from 'react';
-import { Image, View } from 'react-native';
+import { Image } from 'expo-image';
+import { View } from 'react-native';
 import Svg, { Circle, SvgUri } from 'react-native-svg';
 import { useColorScheme } from 'nativewind';
 
@@ -38,7 +39,7 @@ interface ConnectorAppMarkProps {
 const SVG_LOGO = /\.svg(?:[?#]|$)|^https:\/\/logos\.composio\.dev\//i;
 
 export function ConnectorAppMark({ name, iconUrl, size, radius, connected = false }: ConnectorAppMarkProps) {
-  // React Native's `Image` decodes no SVG, and most catalogue logos are SVG.
+  // Most catalogue logos are SVG and draw with `SvgUri`.
   // A logo `Image` rejects gets one more attempt as SVG before the monogram.
   const [failed, setFailed] = React.useState<{ url: string; as: 'image' | 'svg' } | null>(null);
   const failure = failed && failed.url === iconUrl ? failed.as : null;
@@ -74,7 +75,8 @@ export function ConnectorAppMark({ name, iconUrl, size, radius, connected = fals
         ) : (
           <Image
             source={{ uri: iconUrl }}
-            resizeMode="contain"
+            contentFit="contain"
+            cachePolicy="memory-disk"
             onError={() => setFailed({ url: iconUrl, as: 'image' })}
             style={box}
           />

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { KortixAccount, KortixProject, MyAccountInvite } from '@kortix/sdk';
 
-import { ProjectSelectorView, type InlineCreateProps, type ProjectSelectorViewProps } from './project-selector';
+import { ProjectSelectorView, type ProjectSelectorViewProps } from './project-selector';
 import { buildWorkspaceRows } from '@kortix/ui/workspace/project-selector/project-selector-model';
 
 function account(id: string, role: KortixAccount['account_role'], name: string): KortixAccount {
@@ -41,29 +41,10 @@ function render(overrides: Partial<ProjectSelectorViewProps>): string {
     onOpenProject: () => {},
     onRetryAll: () => {},
     onLogOut: () => {},
+    createForm: createElement('form', { 'data-testid': 'create-form-slot' }),
     ...overrides,
   };
   return renderToStaticMarkup(createElement(ProjectSelectorView, props));
-}
-
-function inlineCreate(overrides: Partial<InlineCreateProps> = {}): InlineCreateProps {
-  return {
-    name: 'Amber Falcon',
-    nameError: null,
-    canSubmit: true,
-    submitting: false,
-    phase: null,
-    error: null,
-    canRetry: false,
-    onNameChange: () => {},
-    onNameBlur: () => {},
-    onSubmit: () => {},
-    onRetry: () => {},
-    openingMore: false,
-    onOpenMore: () => {},
-    onWarmMore: () => {},
-    ...overrides,
-  };
 }
 
 const twoAccounts = buildWorkspaceRows({
@@ -75,44 +56,22 @@ const twoAccounts = buildWorkspaceRows({
 });
 
 describe('ProjectSelectorView — create or join', () => {
-  test('0 workspaces, 0 invites: "Create a workspace", one primary create button, the invite hint', () => {
+  // KRTX-5440: the empty state is the shared create form, the one
+  // `/workspaces/new` renders, not a second form of its own.
+  test('0 workspaces, 0 invites: the shared create form and nothing else of the chooser', () => {
     const html = render({});
-    expect(html).toContain('Create a workspace');
-    expect(html).toContain('A workspace is where your company works with Kortix');
-    expect(html).toContain('data-testid="selector-create"');
-    expect(html).toContain('href="/workspaces/new"');
-    expect(html).toContain('Invited? Open the invite link from your email, or ask an admin to invite user@example.com.');
-    expect(html).not.toContain('data-testid="selector-project"');
-  });
-
-  test('0 workspaces with the inline form: the name field, a submit button, More options to /workspaces/new', () => {
-    const html = render({ inlineCreate: inlineCreate() });
-    expect(html).toContain('Create a workspace');
-    expect(html).toContain('data-testid="selector-create-form"');
-    expect(html).toContain('value="Amber Falcon"');
-    expect(html).toMatch(/<button[^>]*type="submit"[^>]*data-testid="selector-create"/);
-    expect(html).toContain('href="/workspaces/new"');
-    expect(html).toContain('data-testid="selector-create-more"');
-    expect(html).toContain('Invited? Open the invite link from your email');
-  });
-
-  test('More options shows a busy state while /workspaces/new opens', () => {
-    const idle = render({ inlineCreate: inlineCreate() });
-    expect(idle).not.toMatch(/data-testid="selector-create-more"[^>]*aria-busy/);
-    const opening = render({ inlineCreate: inlineCreate({ openingMore: true }) });
-    expect(opening).toMatch(/aria-busy="true"[^>]*data-testid="selector-create-more"|data-testid="selector-create-more"[^>]*aria-busy="true"/);
-  });
-
-  test('a create in flight replaces the page with the handoff', () => {
-    const html = render({ inlineCreate: inlineCreate({ submitting: true }) });
-    expect(html).not.toContain('data-testid="selector-create-form"');
-    expect(html).toContain('Amber Falcon');
+    expect(html).toContain('data-testid="create-form-slot"');
+    expect(html).not.toContain('data-testid="selector-create"');
+    expect(html).not.toContain('More options');
+    expect(html).not.toContain('Choose a workspace');
   });
 
   // Finding 38: the create primes the list with the new workspace before the
-  // route changes; the handoff must stay up, not flash the chooser.
-  test('a create in flight keeps the handoff even after the new workspace joined the list', () => {
-    const html = render({ workspaces: twoAccounts, inlineCreate: inlineCreate({ submitting: true }) });
+  // route changes; the create form (its handoff) must stay up, not flash the
+  // chooser.
+  test('a create in flight keeps the create form even after the new workspace joined the list', () => {
+    const html = render({ workspaces: twoAccounts, creating: true });
+    expect(html).toContain('data-testid="create-form-slot"');
     expect(html).not.toContain('Choose a workspace');
     expect(html).not.toContain('data-testid="selector-workspaces"');
   });
@@ -132,9 +91,9 @@ describe('ProjectSelectorView — create or join', () => {
     expect(html).not.toContain(`href="/workspaces/${first!.workspaceId}"`);
   });
 
-  test('with workspaces the inline form is not shown: one create link', () => {
-    const html = render({ workspaces: twoAccounts, inlineCreate: inlineCreate() });
-    expect(html).not.toContain('data-testid="selector-create-form"');
+  test('with workspaces the create form is not shown: one create link', () => {
+    const html = render({ workspaces: twoAccounts });
+    expect(html).not.toContain('data-testid="create-form-slot"');
     expect(html).toContain('href="/workspaces/new"');
   });
 
@@ -144,7 +103,7 @@ describe('ProjectSelectorView — create or join', () => {
       lists: [{ accountId: 'a', data: [], isError: false }],
     });
     const html = render({ workspaces });
-    expect(html).toContain('Create a workspace');
+    expect(html).toContain('data-testid="create-form-slot"');
     expect(html).not.toContain('Me');
   });
 
@@ -187,12 +146,14 @@ describe('ProjectSelectorView — create or join', () => {
     expect(html).toContain('No workspace yet');
     expect(html).toContain('Ask an admin to invite user@example.com.');
     expect(html).not.toContain('data-testid="selector-create"');
+    expect(html).not.toContain('data-testid="create-form-slot"');
   });
 
   test('a total failure replaces the list', () => {
     const total = render({ loadFailed: true });
     expect(total).toContain('Could not load your workspaces');
     expect(total).not.toContain('data-testid="selector-create"');
+    expect(total).not.toContain('data-testid="create-form-slot"');
   });
 
   test('the account menu (which holds Log out) is always present', () => {

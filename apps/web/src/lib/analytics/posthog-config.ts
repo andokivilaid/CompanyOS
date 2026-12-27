@@ -2,13 +2,15 @@
  * PostHog rules that decide what leaves the browser. Pure functions, no
  * posthog-js import: `posthog-client.ts` applies them, the unit test pins them.
  *
- * 1. Where to send. A project key belongs to kortix.com (and loopmaxxing.sh,
- *    the developer landing it serves). Any other host —
- *    dev, staging, a self-hosted install, a white-label domain, a PR preview —
- *    gets no key,
- *    so posthog-js is never even downloaded there. Project keys are public by
- *    design (every visitor's browser receives them); they authorize writes
- *    only. Local runs opt in with NEXT_PUBLIC_POSTHOG_KEY.
+ * 1. Where to send (decision 2026-12-07, `@kortix/shared/posthog-projects`).
+ *    kortix.com (and loopmaxxing.sh, the developer landing it serves) sends
+ *    to the production project. dev.kortix.com and staging.kortix.com send to
+ *    the dev project, a separate PostHog organization: the production key is
+ *    never on those hosts. Any other host — a self-hosted install, a
+ *    white-label domain, a PR preview — gets no key, so posthog-js is never
+ *    even downloaded there. Project keys are public by design (every
+ *    visitor's browser receives them); they authorize writes only. Local runs
+ *    opt in with NEXT_PUBLIC_POSTHOG_KEY, never the production key.
  * 2. Consent. Storage needs the visitor's analytics consent from the CookieYes
  *    banner. Without it the client keeps its ids in memory only.
  * 3. What a URL may say. Signed-in and capability-token pages carry customer
@@ -28,6 +30,8 @@
  *    (`REPLAY_CONTENT_SELECTOR`). Every input, link targets off our origin
  *    and image sources are hidden; frames are blocked. Page URLs follow
  *    rule 3. A click event on those pages keeps the same interface text.
+ *    Dev, staging and local runs record every session that is not rejected,
+ *    so an agent can test its change; production keeps the rates.
  */
 
 /** Our own interface text (`UiTextIndex` in `replay-text.ts`). */
@@ -35,98 +39,90 @@ export interface UiText {
   has(text: string): boolean;
 }
 
+import { POSTHOG_PRODUCTION_KEY, type AnalyticsEnvironment } from '@kortix/shared/posthog-projects';
+
 import { locales } from '@/i18n/catalog.mjs';
 import { analyticsLocation, isAnalyticsExcludedPath } from '@/lib/analytics/url-policy';
 
-/** EU Cloud project 334925, which collects kortix.com. Public: a write-only client key. */
-export const POSTHOG_PROJECT_KEY = 'phc_nPL2v9FLjKUyXvaabr4tdvCCRTCUw4nUt6GqsnAeTAHs';
+/** The production project's key (organization "Kortix", project 334925). */
+export const POSTHOG_PROJECT_KEY = POSTHOG_PRODUCTION_KEY;
 export const POSTHOG_UI_HOST = 'https://eu.posthog.com';
 /** Same-origin reverse proxy (next.config.ts rewrites to eu.i.posthog.com). */
 export const POSTHOG_API_HOST = '/ingest';
 
-export type AnalyticsEnvironment = 'production' | 'staging' | 'dev' | 'local';
-
-/** Hosts that send to the Kortix project, with the environment they report. */
-// Production only (decision 2026-11-06): the free plan has one project, and
-// dev and staging traffic in it is noise. They report nothing.
-const HOST_ENVIRONMENTS: Record<string, AnalyticsEnvironment> = {
-  'kortix.com': 'production',
-  'www.kortix.com': 'production',
-  // The developer landing (Loopmaxxing) on its own domain: the setup prompt is copied there.
-  'loopmaxxing.sh': 'production',
-  'www.loopmaxxing.sh': 'production',
-};
-
-function isLocalHost(hostname: string): boolean {
-  return (
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '[::1]' ||
-    hostname.endsWith('.localhost')
-  );
-}
-
-/**
- * Hosts whose sessions may be recorded. loopmaxxing.sh is not one yet: its
- * CookieYes banner does not load there, so a visitor could not reject.
- */
-const REPLAY_HOSTS = new Set(['kortix.com', 'www.kortix.com']);
-
-export interface PostHogProject {
-  key: string;
-  environment: AnalyticsEnvironment;
-  /** Session replay may run on this host (`shouldRecordSession`). */
-  replay: boolean;
-}
-
-/**
- * The project this page reports to, or null when it must not report at all.
- * `localKey` is NEXT_PUBLIC_POSTHOG_KEY: it enables a local run and nothing
- * else, so a self-host image built with the variable still sends nothing.
- */
-export function posthogProjectForHost(
-  hostname: string,
-  localKey: string | undefined,
-): PostHogProject | null {
-  const host = hostname.toLowerCase();
-  const environment = HOST_ENVIRONMENTS[host];
-  if (environment) return { key: POSTHOG_PROJECT_KEY, environment, replay: REPLAY_HOSTS.has(host) };
-  if (isLocalHost(host) && localKey?.startsWith('phc_')) {
-    return { key: localKey, environment: 'local', replay: true };
-  }
-  return null;
-}
+// Which host reports to which project lives in `@kortix/shared/posthog-projects`:
+// the docs site (`blume-components/SetupPrompt.astro`) picks its key the same way.
+export {
+  posthogProjectForHost,
+  type AnalyticsEnvironment,
+  type PostHogProject,
+} from '@kortix/shared/posthog-projects';
 
 export type AnalyticsConsent = 'granted' | 'denied' | 'unknown';
 
 /**
- * The analytics answer stored by the CookieYes banner (loaded through GTM on
- * marketing pages). Its cookie reads
- * `consentid:…,consent:yes,action:yes,necessary:yes,analytics:yes,…`;
- * `action:yes` means the visitor answered. A region where the banner grants
- * by default writes `analytics:yes` without an action, which is a grant.
+ * The fields of the CookieYes banner's cookie (loaded through GTM on marketing
+ * pages), or null when there is none or it does not decode. The cookie reads
+ * `consentid:…,consent:yes,action:yes,necessary:yes,analytics:yes,advertisement:yes,…`;
+ * `action:yes` means the visitor answered.
  */
-export function readAnalyticsConsent(cookieHeader: string): AnalyticsConsent {
+function readConsentCookie(cookieHeader: string): Map<string, string> | null {
   const raw = cookieHeader
     .split(/;\s*/)
     .find((part) => part.startsWith('cookieyes-consent='))
     ?.slice('cookieyes-consent='.length);
-  if (!raw) return 'unknown';
+  if (!raw) return null;
   let decoded: string;
   try {
     decoded = decodeURIComponent(raw);
   } catch {
-    return 'unknown';
+    return null;
   }
-  const fields = new Map(
+  return new Map(
     decoded.split(',').map((pair) => {
       const index = pair.indexOf(':');
       return [pair.slice(0, index).trim(), pair.slice(index + 1).trim()] as const;
     }),
   );
-  if (fields.get('analytics') === 'yes') return 'granted';
+}
+
+/**
+ * One category's answer. A region where the banner grants by default writes
+ * `<category>:yes` without an action, which is a grant.
+ */
+function consentFor(fields: Map<string, string> | null, category: string): AnalyticsConsent {
+  if (!fields) return 'unknown';
+  if (fields.get(category) === 'yes') return 'granted';
   if (fields.get('action') === 'yes') return 'denied';
   return 'unknown';
+}
+
+/** The analytics answer: it decides storage (rule 6 in the product-analytics skill). */
+export function readAnalyticsConsent(cookieHeader: string): AnalyticsConsent {
+  return consentFor(readConsentCookie(cookieHeader), 'analytics');
+}
+
+/**
+ * The advertising answer from the same banner. Every event carries it as
+ * `ad_consent`. The PostHog destination that uploads sign-ups and booked calls
+ * to Google Ads sends only events with `ad_consent: 'granted'` (decision
+ * 2026-12-11: a visitor who did not accept advertising cookies is never sent).
+ */
+export function readAdConsent(cookieHeader: string): AnalyticsConsent {
+  return consentFor(readConsentCookie(cookieHeader), 'advertisement');
+}
+
+/**
+ * The same answer as a person property. Server events (`subscription_activated`,
+ * the "card connected" conversion) cannot read the banner cookie, so the
+ * Google Ads destination reads it from the person. Only an answer is written:
+ * a second browser that was never asked must not overwrite one.
+ */
+export function adConsentPersonProperty(
+  cookieHeader: string,
+): { ad_consent: 'granted' | 'denied' } | undefined {
+  const answer = readAdConsent(cookieHeader);
+  return answer === 'unknown' ? undefined : { ad_consent: answer };
 }
 
 /** Signed-in and capability-token pages. Their paths and text are customer data. */
@@ -179,7 +175,6 @@ const ROUTE_WORDS = new Set([
   'oauth',
   'preview',
   'github',
-  'connections',
   'start',
   'chat',
   'space',
@@ -200,6 +195,8 @@ const ROUTE_WORDS = new Set([
   'members',
   'tokens',
   'api-keys',
+  // Settings › Keys and secrets (`/workspaces/<id>/settings/keys`).
+  'keys',
   'webhooks',
   'schedules',
   'secrets',
@@ -386,14 +383,20 @@ export function sessionFraction(sessionId: string): number {
   return (hash >>> 0) / 0x1_0000_0000;
 }
 
-/** Whether this session is recorded. A rejection in the banner always wins. */
+/**
+ * Whether this session is recorded. A rejection in the banner always wins.
+ * Outside production every session records: an agent that tests a change on
+ * dev or staging needs its own session, and the dev project has its own quota.
+ */
 export function shouldRecordSession(input: {
   replay: boolean;
+  environment: AnalyticsEnvironment;
   consent: AnalyticsConsent;
   tier: ReplayTier;
   sessionId: string;
 }): boolean {
   if (!input.replay || input.consent === 'denied') return false;
+  if (input.environment !== 'production') return true;
   return sessionFraction(input.sessionId) < REPLAY_RATES[input.tier];
 }
 
@@ -411,7 +414,7 @@ function withoutLocale(pathname: string): string {
 export function replayMasksPage(pathname: string, signedIn: boolean): boolean {
   if (signedIn || isPrivatePath(pathname)) return true;
   const path = withoutLocale(pathname);
-  return path === '/auth' || path.startsWith('/auth/');
+  return path === '/auth' || path.startsWith('/auth/') || path === '/signup';
 }
 
 /**

@@ -1,3 +1,7 @@
+'use client';
+
+import { useSyncExternalStore } from 'react';
+
 import { AppleMark, ChromeMark, LinuxMark, PlayStoreMark, WindowsMark } from '@/components/brand/brand-logos';
 import { Button } from '@/components/ui/marketing/button';
 import { useTranslations } from '@/i18n/use-translations';
@@ -7,7 +11,13 @@ import { KORTIX_EXTENSION_STORE_URL } from '@kortix/ui/internal/chrome/extension
 import { DesktopCardImage, MobileCardImage } from './card-images';
 import { localizedDownloadContent } from './content';
 import type { DesktopOs, MobileOs, Platform } from '@kortix/ui/internal/lib/detect-os';
-import { DESKTOP_ORDER, MOBILE_ORDER, isMobilePlatform } from '@kortix/ui/internal/lib/detect-os';
+import {
+  DESKTOP_ORDER,
+  MOBILE_ORDER,
+  detectPlatform,
+  isMobilePlatform,
+  normalizePlatform,
+} from '@kortix/ui/internal/lib/detect-os';
 import { MobileQrRow } from './mobile-qr-row';
 import type { CardRow } from './platform-card';
 import { PlatformCard } from './platform-card';
@@ -25,29 +35,26 @@ const MOBILE_MARKS: Record<MobileOs, CardRow['Mark']> = {
 };
 
 /**
- * The Desktop card, the Mobile card, the Chrome extension and the Terminal block. The /download page
- * and the in-app Download App modal both render THIS, so the two surfaces stay
- * one design.
+ * The Desktop card, the Mobile card, the Chrome extension and the Terminal block of the public
+ * /download page. In the app, Apps and extensions is the download surface and
+ * links here for every installer (KRTX-5116).
  *
- * `sizes` is optional: the page resolves installer sizes from GitHub on the
- * server, the modal does not. A missing size drops out of the meta line.
+ * `sizes` is optional: the page resolves installer sizes from GitHub when it
+ * prerenders. A missing size drops out of the meta line.
  *
- * A desktop visitor gets the QR row in the Mobile card: they are not on the
- * phone the store link is for, so the code carries the link to it. A phone
- * visitor gets the store buttons only.
+ * The page is prerendered, so the visitor's platform is read here, in the
+ * browser: `?platform=` first, then the user agent. A client navigation fills
+ * the visitor's own button on its first frame. The prerendered HTML fills none
+ * until hydration, never a wrong one. A phone visitor sees the Mobile card
+ * first and no QR row (`pointer-coarse`), from the first paint.
  */
-export function DownloadOptions({
-  detected,
-  sizes,
-}: {
-  detected: Platform;
-  sizes?: Partial<Record<DesktopOs, string>>;
-}) {
+export function DownloadOptions({ sizes }: { sizes?: Partial<Record<DesktopOs, string>> }) {
+  const detected = useSyncExternalStore(subscribeNever, visitorPlatform, noPlatformOnServer);
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tComputers = useTranslations('computers');
   const { desktopCard, mobileCard, desktopRows, mobileRows } =
     localizedDownloadContent(tI18nComplete);
-  const onPhone = isMobilePlatform(detected);
+  const onPhone = detected !== null && isMobilePlatform(detected);
 
   return (
     <div className="space-y-4">
@@ -78,11 +85,11 @@ export function DownloadOptions({
         <PlatformCard
           // Desktop sits left and Mobile right at md+, always. On the stacked
           // phone layout a phone visitor sees the Mobile card first.
-          className={onPhone ? 'order-first md:order-none' : undefined}
+          className="max-md:pointer-coarse:order-first"
           image={<MobileCardImage />}
           title={mobileCard.title}
           description={mobileCard.description}
-          aside={onPhone ? null : <MobileQrRow />}
+          aside={<MobileQrRow />}
           rows={MOBILE_ORDER.map((os) => ({
             id: os,
             label: mobileRows[os].label,
@@ -101,6 +108,22 @@ export function DownloadOptions({
   );
 }
 
+// The platform never changes while the page is open: nothing to subscribe to.
+function subscribeNever(): () => void {
+  return () => {};
+}
+
+function visitorPlatform(): Platform {
+  return (
+    normalizePlatform(new URLSearchParams(window.location.search).get('platform')) ??
+    detectPlatform(window.navigator.userAgent)
+  );
+}
+
+function noPlatformOnServer(): null {
+  return null;
+}
+
 /**
  * Kortix in Chrome, public in the Chrome Web Store since 2026-11-21. One row,
  * the Terminal block's shape: the extension has no platform to pick. Its
@@ -109,7 +132,7 @@ export function DownloadOptions({
 function ChromeExtensionBlock() {
   const t = useTranslations('chrome');
   return (
-    <section className="bg-popover flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border px-5 py-4">
+    <section className="bg-popover flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-5 py-4">
       <ChromeMark className="text-foreground size-5 shrink-0" />
       <h2 className="text-foreground text-base font-medium">{t('pill')}</h2>
       <p className="text-muted-foreground w-full text-sm sm:w-auto sm:flex-1">{t('connectDescription')}</p>

@@ -2,15 +2,15 @@
 // egress-enforced path any more.
 //
 // It used to decide everything: Platinum had a credential edge to arm, every
-// other provider had none, and a session carrying a boundary secret on one of
-// those failed provisioning outright unless the project carried the in-guest
-// shim opt-in flag. One mechanism now serves all three — the guest holds a
-// HANDLE and the broker route substitutes the real value server-side — so the
-// arm, the edge and the flag are gone.
+// other provider (Daytona, E2B, since removed) had none, and a session carrying
+// a boundary secret on one of those failed provisioning outright unless the
+// project carried the in-guest shim opt-in flag. One mechanism now serves every
+// row — the guest holds a HANDLE and the broker route substitutes the real
+// value server-side — so the arm, the edge and the flag are gone.
 //
-// Every row runs against all three providers and every row must be identical. A
-// table where two providers differ is the branch this file exists to keep
-// deleted.
+// Platinum is the only provider. A stored row that still names a removed
+// provider must get the identical outcome: a branch on the provider is what
+// this file exists to keep deleted.
 //
 // The probe is the secret-CRUD fan-out rather than the prompt path, because the
 // fan-out is the caller that does NOT fail soft — a refusal reaches its report
@@ -20,11 +20,10 @@ import { config } from '../../config';
 
 import * as realSecrets from '../secrets';
 import * as realSecretGrant from './secret-grant';
-import type { ProviderName } from '../../platform/providers';
 import type { NetworkBoundarySecretBinding } from '../../secrets/network-boundary';
 
 /** Which provider the single active sandbox row reports for the case in flight. */
-let sandboxProvider: ProviderName = 'daytona';
+let sandboxProvider = 'platinum';
 let envPushes: Array<{ url: string }> = [];
 
 const SESSION_ROW = {
@@ -122,10 +121,11 @@ beforeEach(() => {
 
   __resetNetworkBoundaryArmCacheForTests();
   envPushes = [];
-  sandboxProvider = 'daytona';
+  sandboxProvider = 'platinum';
 });
 
-const PROVIDERS: ProviderName[] = ['platinum', 'daytona'];
+/** The live provider, then a stored row that still names a removed one. */
+const PROVIDERS = ['platinum', 'daytona'];
 
 describe('egress-enforced delivery is provider-independent', () => {
   for (const provider of PROVIDERS) {
@@ -138,14 +138,14 @@ describe('egress-enforced delivery is provider-independent', () => {
       expect(result.results).toHaveLength(1);
       expect(result.results[0].status).toBe('synced');
       expect(result.results[0].reason).toBeUndefined();
-      // The env push is the delivery. Before the unification, daytona
-      // never reached it: the arm refused first and the sandbox got nothing.
+      // The env push is the delivery. Before the unification, a non-Platinum
+      // row never reached it: the arm refused first and the sandbox got nothing.
       expect(envPushes).toHaveLength(1);
     });
   }
 
-  test('every provider produces byte-identical outcomes', async () => {
-    const outcomes: Array<{ provider: ProviderName; status: string; pushes: number }> = [];
+  test('a row on a removed provider gets the byte-identical outcome of a Platinum row', async () => {
+    const outcomes: Array<{ provider: string; status: string; pushes: number }> = [];
     for (const provider of PROVIDERS) {
       __resetNetworkBoundaryArmCacheForTests();
       envPushes = [];

@@ -34,13 +34,13 @@ describe('parse + validate', () => {
   });
 
   test('enforces limits lang-core skips', () => {
-    const long = parseGenui(`root = Stack([n])\nn = Callout("info", "${'x'.repeat(401)}")`);
+    const long = parseGenui(`root = Stack([n])\nn = Callout("info", "")`);
     // The only child fails, so the root Stack (min 1 child) fails too: the block renders its fallback.
     expect(long.root).toBeNull();
     expect(long.issues.map((i) => `${i.code}:${i.component}`)).toEqual(['schema:Callout', 'schema:Stack', 'no-root:undefined']);
-    const many = parseGenui('root = Stack([r, ok])\nr = StatRow([a, a, a, a, a])\na = Stat("x", "1")\nok = Badge("kept")');
-    // The StatRow (max 4) fails; its 5 valid Stats are blocks, so they take its place in the Stack.
-    expect((many.root?.props.children as { type: string }[]).map((c) => c.type)).toEqual(['Stat', 'Stat', 'Stat', 'Stat', 'Stat', 'Badge']);
+    const many = parseGenui('root = Stack([r, ok])\nr = StatRow([a, a, a, a, a, a, a, a, a])\na = Stat("x", "1")\nok = Badge("kept")');
+    // The StatRow (max 8) fails; its 9 valid Stats are blocks, so they take its place in the Stack.
+    expect((many.root?.props.children as { type: string }[]).map((c) => c.type)).toEqual([...Array(9).fill('Stat'), 'Badge']);
   });
 
   test('Map takes zoom before route: Map(markers, source, zoom?, route?)', () => {
@@ -54,10 +54,28 @@ describe('parse + validate', () => {
     expect(map.props.route).toEqual([[1, 2], [3, 4]]);
   });
 
-  test('Stat delta allows 24 characters and rejects 25', () => {
+  test('Stat takes a tone after unit, and drops an unknown one but keeps the number', () => {
+    const stat = (tone: string) => parseGenui(`root = Stat("Open bugs", "12", "-9 this week", "down", null, "${tone}")`);
+    const props = (tone: string) => (stat(tone).root!.props.children as { props: Record<string, unknown> }[])[0]!.props;
+    expect(props('good').tone).toBe('good');
+    expect(props('great')).toMatchObject({ value: '12', delta: '-9 this week' });
+    expect(props('great').tone).toBeUndefined();
+  });
+
+  test('every chart takes a title as its last argument', () => {
+    const chart = (code: string) =>
+      (parseGenui(code).root!.props.children as { props: Record<string, unknown> }[])[0]!.props.title;
+    expect(chart('root = BarChart(["Q1"], [s], "billing", "USD", "Revenue by quarter")\ns = Series("Revenue", [1])')).toBe('Revenue by quarter');
+    expect(chart('root = LineChart(["Q1", "Q2"], [s], "billing", null, "Revenue by quarter")\ns = Series("Revenue", [1, 2])')).toBe('Revenue by quarter');
+    expect(chart('root = PieChart([a, b], "billing", null, null, "Cost by service")\na = Slice("A", 1)\nb = Slice("B", 2)')).toBe('Cost by service');
+  });
+
+  test('a long Stat delta is shortened, and the Stat stays', () => {
     const stat = (delta: string) => parseGenui(`root = Stack([s])\ns = Stat("Open rate", "31%", "${delta}")`);
     expect(stat('x'.repeat(24)).issues).toEqual([]);
-    expect(stat('x'.repeat(25)).issues.map((i) => i.code)).toContain('schema');
+    const long = stat('+12 points since the last quarter');
+    expect(long.issues).toEqual([]);
+    expect((long.root!.props.children as { props: { delta: string } }[])[0]!.props.delta).toBe('+12 points since the…');
   });
 
   test('rejects a component in the wrong slot', () => {
@@ -115,24 +133,27 @@ describe('parse + validate', () => {
     expect(issues.map((i) => i.code)).toEqual(['wrong-child', 'no-root']);
   });
 
-  test('Steps takes up to 12 Steps; a 13th fails the schema', () => {
-    const steps = Array.from({ length: 13 }, (_, i) => `s${i} = Step("Step ${i}")`);
-    const twelve = parseGenui(`root = Steps([${steps.slice(0, 12).map((_, i) => `s${i}`).join(', ')}])\n${steps.slice(0, 12).join('\n')}`);
-    expect(twelve.issues).toEqual([]);
-    expect((twelve.root?.props.children as { type: string }[]).map((c) => c.type)).toEqual(['Steps']);
-    const thirteen = parseGenui(`root = Steps([${steps.map((_, i) => `s${i}`).join(', ')}])\n${steps.join('\n')}`);
-    expect(thirteen.issues.map((i) => `${i.code}:${i.component}`)).toContain('schema:Steps');
+  test('Steps takes up to 24 Steps; a 25th fails the schema', () => {
+    const steps = Array.from({ length: 25 }, (_, i) => `s${i} = Step("Step ${i}")`);
+    const most = parseGenui(`root = Steps([${steps.slice(0, 24).map((_, i) => `s${i}`).join(', ')}])\n${steps.slice(0, 24).join('\n')}`);
+    expect(most.issues).toEqual([]);
+    expect((most.root?.props.children as { type: string }[]).map((c) => c.type)).toEqual(['Steps']);
+    const over = parseGenui(`root = Steps([${steps.map((_, i) => `s${i}`).join(', ')}])\n${steps.join('\n')}`);
+    expect(over.issues.map((i) => `${i.code}:${i.component}`)).toContain('schema:Steps');
   });
 
-  test('Checklist takes up to 20 items; a 21st fails the schema', () => {
+  test('Checklist takes up to 60 items; a 61st fails the schema', () => {
     const items = (n: number) => JSON.stringify(Array.from({ length: n }, (_, i) => `Item ${i}`));
-    expect(parseGenui(`root = Checklist("Pack", ${items(20)})`).issues).toEqual([]);
-    expect(parseGenui(`root = Checklist("Pack", ${items(21)})`).issues.map((i) => `${i.code}:${i.component ?? ''}`)).toEqual(['schema:Checklist', 'no-root:']);
+    expect(parseGenui(`root = Checklist("Pack", ${items(60)})`).issues).toEqual([]);
+    expect(parseGenui(`root = Checklist("Pack", ${items(61)})`).issues.map((i) => `${i.code}:${i.component ?? ''}`)).toEqual(['schema:Checklist', 'no-root:']);
   });
 
-  test('a Checklist item over 120 characters fails the schema and drops the Checklist', () => {
-    expect(parseGenui(`root = Checklist("Pack", ["Valid passport", "${'x'.repeat(120)}"])`).issues).toEqual([]);
-    expect(parseGenui(`root = Checklist("Pack", ["Valid passport", "${'x'.repeat(121)}"])`).issues.map((i) => `${i.code}:${i.component ?? ''}`)).toEqual(['schema:Checklist', 'no-root:']);
+  test('a Checklist item over 120 characters is shortened, and the Checklist stays', () => {
+    const { root, issues } = parseGenui(`root = Checklist("Pack", ["Valid passport", "${'x'.repeat(121)}"])`);
+    expect(issues).toEqual([]);
+    const items = (root!.props.children as { props: { items: string[] } }[])[0]!.props.items;
+    expect(items[0]).toBe('Valid passport');
+    expect(items[1]).toHaveLength(120);
   });
 
   test('after the stream ends, an unfinished statement is dropped as cut-off; siblings stay', () => {
@@ -238,7 +259,7 @@ describe('parse + validate', () => {
     expect(chart.props.source).toBe('UN Tourism 2024');
     expect(issues.map((i) => `${i.code}:${i.component}`)).toEqual(['schema:BarChart']);
     // A required argument that fails still drops the component.
-    const bad = parseGenui('root = Stack([c, ok])\nc = Callout("info", "' + 'x'.repeat(401) + '")\nok = Badge("fine")');
+    const bad = parseGenui('root = Stack([c, ok])\nc = Callout("info", "")\nok = Badge("fine")');
     expect((bad.root?.props.children as { type: string }[]).map((n) => n.type)).toEqual(['Badge']);
   });
 
@@ -317,7 +338,7 @@ describe('salvage: a node that fails its schema gives up its valid subtrees', ()
   });
 
   test('a root that fails becomes a Stack of its valid subtrees', () => {
-    const names = Array.from({ length: 13 }, (_, i) => `b${i}`);
+    const names = Array.from({ length: 25 }, (_, i) => `b${i}`);
     const block = [`root = Stack([${names.join(', ')}])`, ...names.map((name) => `${name} = Badge("${name}")`)].join('\n');
     const { root, issues } = parseGenui(block);
     expect(root?.type).toBe('Stack');
@@ -326,7 +347,7 @@ describe('salvage: a node that fails its schema gives up its valid subtrees', ()
   });
 
   test('a root with no valid subtree stays null', () => {
-    const { root, issues } = parseGenui(`root = Stack([n])\nn = Callout("info", "${'x'.repeat(401)}")`);
+    const { root, issues } = parseGenui(`root = Stack([n])\nn = Callout("info", "")`);
     expect(root).toBeNull();
     expect(issues.map((i) => i.code)).toEqual(['schema', 'schema', 'no-root']);
   });
@@ -335,7 +356,7 @@ describe('salvage: a node that fails its schema gives up its valid subtrees', ()
     const block = `root = Stack([tabs, end])
 tabs = Tabs([t1, t2, t3])
 t1 = Tab("One", [a])
-t2 = Tab("${'L'.repeat(31)}", [b])
+t2 = Tab("", [b])
 t3 = Tab("Three", [c])
 a = Badge("a")
 b = Table(["k"], [["2"]])
@@ -362,7 +383,7 @@ end = Badge("end")`;
   test('salvaged subtrees keep their limits: an unsafe URL is still removed', () => {
     const block = `root = Stack([tabs])
 tabs = Tabs([t1, t2])
-t1 = Tab("${'L'.repeat(31)}", [card])
+t1 = Tab("", [card])
 t2 = Tab("Two", [x])
 card = Card("Title", "Body", null, "javascript:x")
 x = Badge("x")`;
@@ -579,6 +600,73 @@ describe('hidden fan-out (statements split exactly as lang-core splits them)', (
     const { root, issues } = parseGenui(lines.join('\n'));
     expect(issues).toEqual([]);
     expect((root?.props.children as unknown[]).length).toBe(3);
+  });
+
+  test('a Card price written in the rating or reviews place shows as the price', () => {
+    const at = (args: string) => parseGenui(`root = Card("Plane", null, null, null, null, null, ${args})`).root!.props.children as { props: Record<string, unknown> }[];
+    expect(at('null, "from about €60 to €110"')[0]!.props.price).toBe('from about €60 to €110');
+    expect(at('"about 40 USD"')[0]!.props.price).toBe('about 40 USD');
+    // A price of its own wins, and text without a number is not a price.
+    expect(at('null, "from €60", "€75"')[0]!.props.price).toBe('€75');
+    expect(at('null, "many"')[0]!.props.price).toBeUndefined();
+  });
+
+  test.each([
+    ['a number where text is expected', 'root = Stat("Bugs", 12)', 'Stat', 'value', '12'],
+    ['numbers as chart categories', 'root = BarChart([2024, 2025], [Series("V", [1, 2])], "src")', 'BarChart', 'categories', ['2024', '2025']],
+    ['a number as a meta line', 'root = RankedList([RankedItem("A", "b", 5)])', 'RankedList', 'items.0.meta', '5'],
+    ['text where numbers are expected', 'root = BarChart(["A", "B"], [Series("V", ["1,200", "$900.50"])], "src")', 'BarChart', 'series.0.values', [1200, 900.5]],
+    ['a share written with its sign', 'root = PieChart([Slice("A", "60%"), Slice("B", 40)], "src")', 'PieChart', 'slices.0.value', 60],
+    ['a comparison keeps every value in its row', 'root = Compare([CompareItem("A", [1, "x"]), CompareItem("B", [2, "y"])], ["Price", "Kind"])', 'Compare', 'items.0.values', ['1', 'x']],
+    ['a rating and a review count in quotes', 'root = Card("A", null, null, null, null, null, "4.5", "1,234")', 'Card', 'reviews', 1234],
+  ])('%s still shows', (_, code, type, path, expected) => {
+    const { root, issues } = parseGenui(code);
+    expect(issues).toEqual([]);
+    const node = (root!.props.children as { type: string; props: Record<string, unknown> }[])[0]!;
+    expect(node.type).toBe(type);
+    const value = path.split('.').reduce<unknown>((at, key) => {
+      const holder = at as { props?: Record<string, unknown> } & Record<string, unknown>;
+      return holder.props ? holder.props[key] : holder[key];
+    }, node);
+    expect(value).toEqual(expected);
+  });
+
+  test('text that is not one plain number never becomes a made-up number', () => {
+    const { root, issues } = parseGenui('root = Stack([c, ok])\nc = PieChart([Slice("A", "about 5"), Slice("B", "1.2M")], "src")\nok = Badge("fine")');
+    expect((root?.props.children as { type: string }[]).map((n) => n.type)).toEqual(['Badge']);
+    expect(issues.length).toBeGreaterThan(0);
+  });
+
+  test('text past its limit is shortened at a word, so the item it belongs to stays', () => {
+    const reason = 'List the people you already know and write to each of them. '.repeat(6);
+    const { root, issues } = parseGenui(`root = RankedList([a, b])\na = RankedItem("First", "${reason}")\nb = RankedItem("Second", "Short")`);
+    expect(issues).toEqual([]);
+    const items = (root!.props.children as { props: { items: { props: Record<string, string> }[] } }[])[0]!.props.items;
+    expect(items.map((item) => item.props.title)).toEqual(['First', 'Second']);
+    expect(items[0]!.props.reason!.length).toBeLessThanOrEqual(240);
+    expect(items[0]!.props.reason).toMatch(/\w…$/);
+  });
+
+  test('a long table, checklist or list shows instead of nothing', () => {
+    const many = (count: number, one: (i: number) => string) => Array.from({ length: count }, (_, i) => one(i)).join(', ');
+    for (const code of [
+      `root = Table(["A"], [${many(60, (i) => `["r${i}"]`)}])`,
+      `root = Table(["A"], [["${'word '.repeat(60)}"]])`,
+      `root = Checklist("Bring", [${many(25, (i) => `"i${i}"`)}])`,
+      `root = RankedList([${many(12, (i) => `RankedItem("T${i}", "r")`)}])`,
+      `root = StatRow([${many(6, (i) => `Stat("L${i}", "${i}")`)}])`,
+      `root = Stat("Average first response time across every channel", "1.4", null, null, "h")`,
+    ]) {
+      const { root, issues } = parseGenui(code);
+      expect(issues).toEqual([]);
+      expect(root!.props.children as unknown[]).toHaveLength(1);
+    }
+  });
+
+  test('an address is never shortened: a cut link opens the wrong page', () => {
+    const href = `https://example.com/${'a'.repeat(2100)}`;
+    const { root } = parseGenui(`root = Stack([l, b])\nl = Link("Open", "${href}")\nb = Badge("x")`);
+    expect(JSON.stringify(root)).not.toContain('…');
   });
 });
 

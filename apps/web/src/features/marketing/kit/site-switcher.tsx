@@ -47,7 +47,7 @@ export function SiteSwitcher({ className }: { className?: string }) {
           <Link
             href={site.href}
             aria-current={site.id === current ? 'page' : undefined}
-            className="text-muted-foreground hover:text-foreground aria-[current=page]:text-foreground outline-ring duration-moderate flex h-8 items-center rounded-sm px-1.5 whitespace-nowrap transition-colors focus-visible:outline-2"
+            className="text-muted-foreground hover:text-foreground aria-[current=page]:text-foreground outline-ring duration-moderate flex h-8 items-center rounded-md px-1.5 whitespace-nowrap transition-colors focus-visible:outline-2"
           >
             {site.label}
           </Link>

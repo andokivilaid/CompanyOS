@@ -1,4 +1,5 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
+import { ApiError } from '../../http/api/errors';
 import { configureKortix } from '../../http/config';
 import {
   activateConnection,
@@ -28,17 +29,13 @@ import {
   listDiscoverSections,
   getDiscoverConnectorTools,
   installDiscoverConnector,
-  listPipedreamApps,
-  listPipedreamSections,
   listSessionConnectRequests,
   type ConnectorConnectResult,
   connectorConnect,
   connectorFinalize,
   deleteConnectorCredential,
-  pipedreamConnect,
-  pipedreamConnectConnection,
-  pipedreamFinalize,
-  pipedreamFinalizeConnection,
+  connectionConnect,
+  connectionFinalize,
   pollConnectionOAuth2DeviceAuthorization,
   registerConnectionOAuth2Client,
   putConnectionOAuth2Application,
@@ -56,6 +53,12 @@ import {
   upsertConnectorPolicySet,
   listConnectorAgents,
   getConnectorRulesMatrix,
+  getAgentConnectorAccess,
+  getConnectorAccessView,
+  listConnectorAccess,
+  setAgentConnectorAccess,
+  connectorRulesHeld,
+  type AgentConnectorAccessCell,
   setConnectorOAuth2ClientCredentials,
   type ConnectorAgentRow,
   type ConnectorRulesMatrix,
@@ -273,6 +276,22 @@ test('MCP authorization discovery and dynamic client registration', async () => 
   expect(registered.application.client_id).toBe('issued-client');
 });
 
+test('registerConnectionOAuth2Client: a refused registration rejects without the global error toast', async () => {
+  // Every sign-in start that registers shows the reason itself. A global
+  // toast on top showed the same refusal twice (Figma MCP, 2026-11-29).
+  const errors: unknown[] = [];
+  configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'tok', onError: (e) => errors.push(e) });
+  try {
+    nextResponse = { status: 400, body: { error: 'The authorization server refused the OAuth2 client registration (403): provider_error' } };
+    await expect(
+      registerConnectionOAuth2Client('P1', 'connection-1', { registration_endpoint: 'https://auth.example.test/register' }),
+    ).rejects.toThrow('refused the OAuth2 client registration');
+    expect(errors).toHaveLength(0);
+  } finally {
+    configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'tok' });
+  }
+});
+
 test('a catalogue app on a Kortix OAuth client: discovery says kortix_client, registration sends no endpoint', async () => {
   nextResponse = {
     status: 200,
@@ -372,11 +391,11 @@ test('connection methods use the canonical connection route contract', async () 
   expect(last().url).toContain('/connectors/gmail/oauth2/connection');
 
   nextResponse = { status: 200, body: { token: 'connect-token' } };
-  await pipedreamConnectConnection('P1', 'connection-1');
+  await connectionConnect('P1', 'connection-1');
   expect(last().url).toContain('/connections/connection-1/connect');
 
   nextResponse = { status: 200, body: { connected: true } };
-  await pipedreamFinalizeConnection('P1', 'connection-1');
+  await connectionFinalize('P1', 'connection-1');
   expect(last().url).toContain('/connections/connection-1/connect/finalize');
 });
 
@@ -415,7 +434,7 @@ const composioFinalizeResultTypecheck: import('./connectors').ConnectorFinalizeR
 const composioStatusTypecheck: import('./connectors').ConnectorConnectStatus = {
   configured: true,
   provider: 'composio',
-  providers: ['composio', 'pipedream'],
+  providers: ['composio'],
 };
 const composioToolkitPageTypecheck: import('./connectors').ConnectToolkitsPage = {
   provider: 'composio',
@@ -756,18 +775,6 @@ test('setConnectorName PUTs { name }', async () => {
   expect(last().body).toEqual({ name: 'Team Slack' });
 });
 
-test('pipedreamConnect POSTs an empty body to the connect endpoint', async () => {
-  nextResponse = {
-    status: 200,
-    body: { connectUrl: 'https://pipedream.com/connect/x' },
-  };
-  const result = await pipedreamConnect('P1', 'github');
-  expect(last().url).toContain('/connectors/workspaces/P1/connectors/github/connect');
-  expect(last().method).toBe('POST');
-  expect(last().body).toEqual({});
-  expect(result.connectUrl).toContain('pipedream.com');
-});
-
 test('createConnector POSTs the draft as the raw body', async () => {
   nextResponse = { status: 200, body: { ok: true } };
   const draft: import('./connectors').ConnectorDraftInput = {
@@ -903,14 +910,6 @@ test('deleteConnector DELETEs the connector by slug', async () => {
   expect(last().method).toBe('DELETE');
 });
 
-test('listPipedreamApps GETs with no query string when no optional params are given', async () => {
-  nextResponse = { status: 200, body: { apps: [], hasMore: false } };
-  await listPipedreamApps('P1');
-  expect(last().url).toContain('/connectors/workspaces/P1/pipedream/apps');
-  expect(last().url).not.toContain('?');
-  expect(last().method).toBe('GET');
-});
-
 test('listConnectToolkits GETs the Composio-first toolkit catalog with pagination', async () => {
   nextResponse = {
     status: 200,
@@ -982,101 +981,6 @@ test('listConnectSections GETs without a query string when unparameterised', asy
   nextResponse = { status: 200, body: { provider: 'composio', sections: [], categories: [] } };
   await listConnectSections('P1');
   expect(last().url).toMatch(/\/connectors\/workspaces\/P1\/connect\/sections$/);
-});
-
-test('listPipedreamApps GETs with q + cursor as query params when given', async () => {
-  nextResponse = {
-    status: 200,
-    body: { apps: [], nextCursor: 'c2', hasMore: true },
-  };
-  const result = await listPipedreamApps('P1', 'slack', 'c1');
-  expect(last().url).toContain('/connectors/workspaces/P1/pipedream/apps?');
-  expect(last().url).toContain('q=slack');
-  expect(last().url).toContain('cursor=c1');
-  expect(result.nextCursor).toBe('c2');
-});
-
-test('listPipedreamApps surfaces the catalogue total the API reports', async () => {
-  // The browse UI states "Showing 192 of 2,713" against this number. Without
-  // it a paged surface can only ever quote what it has already fetched, which
-  // reads as a catalogue of 192.
-  nextResponse = {
-    status: 200,
-    body: { apps: [], total: 2713, nextCursor: 'c2', hasMore: true },
-  };
-  const result = await listPipedreamApps('P1');
-  expect(result.total).toBe(2713);
-});
-
-test('listPipedreamApps tolerates an API build that reports no total', async () => {
-  // The field is additive, so an older deployment omits it. Callers fall back
-  // to the loaded count; what must not happen is a throw or a `NaN`.
-  nextResponse = { status: 200, body: { apps: [], hasMore: false } };
-  const result = await listPipedreamApps('P1');
-  expect(result.total).toBeUndefined();
-});
-
-test('listPipedreamApps accepts an options object with a category', async () => {
-  // Category filtering is served from the API's snapshot of the whole
-  // catalogue. Pipedream's own /apps endpoint accepts a category parameter and
-  // ignores it, so this parameter is meaningful only to the Kortix API.
-  nextResponse = { status: 200, body: { apps: [], categories: [], total: 0, hasMore: false, indexReady: true } };
-  await listPipedreamApps('P1', { q: 'sap', category: 'Business Management', cursor: '48', limit: 24 });
-  expect(last().url).toContain('q=sap');
-  expect(last().url).toContain('category=Business+Management');
-  expect(last().url).toContain('cursor=48');
-  expect(last().url).toContain('limit=24');
-});
-
-test('listPipedreamApps keeps the positional (q, cursor) signature working', async () => {
-  // Published API. The options object is additive; the old call shape must not
-  // change behaviour for any consumer pinned to the current major.
-  nextResponse = { status: 200, body: { apps: [], categories: [], total: 0, hasMore: false, indexReady: true } };
-  await listPipedreamApps('P1', 'slack', 'c1');
-  expect(last().url).toContain('q=slack');
-  expect(last().url).toContain('cursor=c1');
-  expect(last().url).not.toContain('category=');
-});
-
-test('listPipedreamApps surfaces the category facet and index readiness', async () => {
-  nextResponse = {
-    status: 200,
-    body: {
-      apps: [],
-      categories: [{ key: 'Marketing', label: 'Marketing', count: 207 }],
-      total: 207,
-      hasMore: false,
-      indexReady: true,
-    },
-  };
-  const result = await listPipedreamApps('P1');
-  expect(result.categories).toEqual([{ key: 'Marketing', label: 'Marketing', count: 207 }]);
-  expect(result.indexReady).toBe(true);
-});
-
-test('listPipedreamSections GETs the browse page in one request', async () => {
-  nextResponse = {
-    status: 200,
-    body: {
-      sections: [{ key: 'Marketing', label: 'Marketing', total: 207, apps: [] }],
-      categories: [],
-      indexReady: true,
-    },
-  };
-  const result = await listPipedreamSections('P1', { perCategory: 6, maxCategories: 12 });
-  expect(last().url).toContain('/connectors/workspaces/P1/pipedream/sections?');
-  expect(last().url).toContain('perCategory=6');
-  expect(last().url).toContain('maxCategories=12');
-  // The section states its category's TRUE size, not the length of `apps` —
-  // that is what lets a heading say "Marketing · 207" over six cards.
-  expect(result.sections[0]?.total).toBe(207);
-});
-
-test('listPipedreamSections GETs without a query string when unparameterised', async () => {
-  nextResponse = { status: 200, body: { sections: [], categories: [], indexReady: false } };
-  await listPipedreamSections('P1');
-  expect(last().url).not.toContain('?');
-  expect(last().method).toBe('GET');
 });
 
 test('listDiscoverConnectors GETs a searchable cursor page', async () => {
@@ -1190,12 +1094,12 @@ test('getDiscoverConnector GETs detail by encoded catalogue id', async () => {
 test('getConnectStatus GETs the deployment-wide connect-status endpoint', async () => {
   nextResponse = {
     status: 200,
-    body: { configured: true, provider: 'pipedream' },
+    body: { configured: true, provider: 'composio' },
   };
   const result = await getConnectStatus();
   expect(last().url).toContain('/connectors/connect-status');
   expect(last().method).toBe('GET');
-  expect(result).toEqual({ configured: true, provider: 'pipedream' });
+  expect(result).toEqual({ configured: true, provider: 'composio' });
 });
 
 test('setConnectorCredential PUTs { value }', async () => {
@@ -1231,15 +1135,6 @@ test('setConnectorCredential returns the re-sync the credential ran', async () =
   nextResponse = { status: 200, body: { ok: true, sync: { synced: 1, errors } } };
   const result = await setConnectorCredential('P1', 'linear', 'sekret');
   expect(result.sync?.errors).toEqual(errors);
-});
-
-test('pipedreamFinalize POSTs an empty body to the connect/finalize endpoint', async () => {
-  nextResponse = { status: 200, body: { connected: true, accountId: 'acc_1' } };
-  const result = await pipedreamFinalize('P1', 'github');
-  expect(last().url).toContain('/connectors/workspaces/P1/connectors/github/connect/finalize');
-  expect(last().method).toBe('POST');
-  expect(last().body).toEqual({});
-  expect(result).toEqual({ connected: true, accountId: 'acc_1' });
 });
 
 test('connection lifecycle uses the typed project connection routes', async () => {
@@ -1316,12 +1211,12 @@ test('member connection creation is owner-scoped by the API and never accepts an
   expect(last().body).toEqual({ connector_alias: 'gmail', label: 'My Gmail' });
 });
 
-test('connection-specific Pipedream connect and finalize bind the OAuth identity to the connection', async () => {
+test('connectionConnect and connectionFinalize bind the sign-in to the connection', async () => {
   nextResponse = {
     status: 200,
-    body: { connectUrl: 'https://pipedream.test/connect' },
+    body: { connectUrl: 'https://connect.example.test/connect' },
   };
-  await pipedreamConnectConnection('P1', 'connection-member', {
+  await connectionConnect('P1', 'connection-member', {
     success_redirect_uri: 'kortix://connected',
   });
   expect(last().url).toContain('/workspaces/P1/connections/connection-member/connect');
@@ -1332,7 +1227,7 @@ test('connection-specific Pipedream connect and finalize bind the OAuth identity
     status: 200,
     body: { connected: true, accountId: 'acc-member' },
   };
-  await pipedreamFinalizeConnection('P1', 'connection-member');
+  await connectionFinalize('P1', 'connection-member');
   expect(last().url).toContain('/workspaces/P1/connections/connection-member/connect/finalize');
   expect(last().method).toBe('POST');
   expect(last().body).toEqual({});
@@ -1531,12 +1426,6 @@ test('connectorConnect forwards the owner the new account is created under', asy
 
   nextResponse = { status: 200, body: { connectUrl: 'https://connect.composio.dev/link/y' } };
   await connectorConnect('P1', 'gmail', { owner: 'me' });
-  expect(last().body).toEqual({ owner: 'me' });
-});
-
-test('pipedreamConnect, the published alias, carries the owner too', async () => {
-  nextResponse = { status: 200, body: { connectUrl: 'https://connect.composio.dev/link/z' } };
-  await pipedreamConnect('P1', 'gmail', { owner: 'me' });
   expect(last().body).toEqual({ owner: 'me' });
 });
 
@@ -1784,7 +1673,7 @@ test('checkMcpServerSignIn POSTs the server URL and returns whether sign-in is o
   });
 });
 
-test('listConnectorMoves GETs the Pipedream connectors and the Kortix app each moves to', async () => {
+test('listConnectorMoves GETs the Composio connectors and the Kortix app each moves to', async () => {
   const move = {
     slug: 'gmail',
     name: 'Gmail',
@@ -1798,7 +1687,7 @@ test('listConnectorMoves GETs the Pipedream connectors and the Kortix app each m
   nextResponse = { status: 200, body: { moves: [move] } };
   const moves: import('./connectors').ConnectorMove[] = await listConnectorMoves('p1');
   expect(moves).toEqual([move]);
-  const provider: 'pipedream' | 'composio' = moves[0]!.provider;
+  const provider: 'composio' = moves[0]!.provider;
   expect(provider).toBe('composio');
   expect(last()).toEqual({ url: 'http://test.local/workspaces/p1/connector-moves', method: 'GET', body: undefined });
 });
@@ -1844,6 +1733,68 @@ test('getConnectorRulesMatrix GETs connectors × agents', async () => {
   expect(matrix.agents[0]?.cells.gmail?.granted).toBe(false);
 });
 
+test('getAgentConnectorAccess GETs one agent: each connector, the accounts it runs as and the rule set of each', async () => {
+  nextResponse = {
+    status: 200,
+    body: {
+      agent: 'worker',
+      connectors: [
+        {
+          slug: 'gmail', name: 'Gmail', built_in: false, policy_sets: ['read_only'], granted: true, source: 'access', policy_set: null,
+          accounts: [{ connection_id: 'c1', label: 'Sales team', owner_type: 'project', policy_set: null, default: true }],
+          runs_as: { connection_id: 'c1', label: 'Sales team' }, problem: null, has_hidden_default: false,
+        },
+      ],
+    },
+  };
+  const result = await getAgentConnectorAccess('P1', 'worker');
+  expect(last().url).toContain('/connectors/workspaces/P1/agents/worker/access');
+  expect(last().method).toBe('GET');
+  const cell: AgentConnectorAccessCell | undefined = result.connectors[0];
+  expect(cell?.runs_as?.label).toBe('Sales team');
+  const hidden: boolean | undefined = cell?.has_hidden_default;
+  expect(hidden).toBe(false);
+});
+
+test('an access cell says when its default account is one the caller is not shown (has_hidden_default)', async () => {
+  nextResponse = {
+    status: 200,
+    body: {
+      agent: 'worker',
+      connectors: [
+        {
+          slug: 'gmail', name: 'Gmail', built_in: false, policy_sets: [], granted: true, source: 'access', policy_set: null,
+          accounts: [], runs_as: null, problem: 'no_account', has_hidden_default: true,
+        },
+      ],
+    },
+  };
+  const cell: AgentConnectorAccessCell | undefined = (await getAgentConnectorAccess('P1', 'worker')).connectors[0];
+  expect(cell?.has_hidden_default).toBe(true);
+});
+
+test('getConnectorAccessView GETs every connector × every agent in one request', async () => {
+  nextResponse = { status: 200, body: { connectors: [{ slug: 'gmail', name: 'Gmail', built_in: false, policy_sets: [], available_accounts: [] }], agents: [{ agent: 'worker', cells: { gmail: { granted: true, source: 'access', policy_set: null, accounts: [], runs_as: null, problem: 'no_account' } } }] } };
+  const view = await getConnectorAccessView('P1');
+  expect(last().url).toContain('/connectors/workspaces/P1/access');
+  expect(view.agents[0]?.cells.gmail?.problem).toBe('no_account');
+});
+
+test('listConnectorAccess GETs one connector: each agent with the same cell', async () => {
+  nextResponse = { status: 200, body: { slug: 'gmail', name: 'Gmail', built_in: false, policy_sets: [], available_accounts: [], agents: [{ agent: 'worker', granted: false, source: 'none', policy_set: null, accounts: [], runs_as: null, problem: null }] } };
+  const result = await listConnectorAccess('P1', 'gmail');
+  expect(last().url).toContain('/connectors/workspaces/P1/connectors/gmail/access');
+  expect(result.agents[0]?.source).toBe('none');
+});
+
+test('setAgentConnectorAccess PUTs the accounts with their rule sets; [] returns the agent to kortix.yaml', async () => {
+  nextResponse = { status: 200, body: { ok: true, agent: 'worker', slug: 'gmail', accounts: [] } };
+  await setAgentConnectorAccess('P1', 'worker', 'gmail', [{ connection_id: 'c1', policy_set: 'read_only', default: true }]);
+  expect(last().url).toContain('/connectors/workspaces/P1/agents/worker/access/gmail');
+  expect(last().method).toBe('PUT');
+  expect(last().body).toEqual({ accounts: [{ connection_id: 'c1', policy_set: 'read_only', default: true }] });
+});
+
 test('setConnectorOAuth2ClientCredentials PUTs the client credentials and reads the first expiry', async () => {
   nextResponse = { status: 200, body: { ok: true, slug: 'billing', account: 'default', expires_at: '2026-10-24T12:00:00.000Z' } };
   const result = await setConnectorOAuth2ClientCredentials('P1', 'billing', {
@@ -1863,4 +1814,73 @@ test('installDiscoverConnector passes as_new_profile and reads an existing profi
   const result = await installDiscoverConnector('P1', { id: 'kortix:deepwiki', as_new_profile: true });
   expect(last().body).toEqual({ id: 'kortix:deepwiki', as_new_profile: true });
   expect(result.existing).toBe(true);
+});
+
+
+test('abandoned OAuth revokes only a still-pending account', async () => {
+  await revokeConnection('P1', 'pending-account', { pendingOnly: true });
+  expect(last()).toMatchObject({ method: 'PUT', body: { pending_only: true } });
+});
+
+test('launchConnectionOAuth2Authorization sends the ticket with the browser cookies and returns the provider URL', async () => {
+  let init: RequestInit | undefined;
+  let url = '';
+  globalThis.fetch = mock(async (input: unknown, opts?: RequestInit) => {
+    url = String(input);
+    init = opts;
+    return Response.json({
+      authorization_url: 'https://identity.example.com/authorize?state=s',
+      expires_at: '2026-12-05T12:00:00.000Z',
+    });
+  }) as unknown as typeof fetch;
+  const { launchConnectionOAuth2Authorization } = await import('./connectors');
+  const result = await launchConnectionOAuth2Authorization('P1', 'connection-1', 'signed.ticket');
+  expect(url).toBe('http://test.local/workspaces/P1/connections/connection-1/oauth2/launch');
+  expect(init?.method).toBe('POST');
+  // The binding cookie is set on this response: without `include` the browser drops it.
+  expect(init?.credentials).toBe('include');
+  expect(JSON.parse(String(init?.body))).toEqual({ ticket: 'signed.ticket' });
+  expect(result.authorization_url).toBe('https://identity.example.com/authorize?state=s');
+});
+
+// ─── A held rule change is a suggestion, never a saved one ──────────────────
+
+/** The 202 body of a rule change the API holds for a person (`heldChangeAnswer`): no `status` field on the wire. */
+const HELD_WIRE = {
+  held: true as const,
+  change_request: { cr_id: 'cr-9', number: 9, url: 'https://kortix.example.test/review?id=cr:cr-9' },
+  reason: { code: 'config_level_insufficient', text: 'Saving this change needs manage on /Config/agents/support.yaml. Its author has write there.' },
+  message: 'Nothing was saved yet: a person must merge change request #9 to apply this change.',
+};
+const caughtError = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => error);
+
+test('every rule change the API holds (202) throws the held answer: access, rules, set create, rename and delete', async () => {
+  const writes: Array<[string, () => Promise<unknown>]> = [
+    ['access', () => setAgentConnectorAccess('P1', 'support', 'gmail', [{ connection_id: 'c1', policy_set: '@support' }])],
+    ['rules', () => setConnectorPolicies('P1', 'gmail', [], { policySet: '@support' })],
+    ['create', () => upsertConnectorPolicySet('P1', 'gmail', '@support', { description: 'Own rules' })],
+    ['rename', () => renameConnectorPolicySet('P1', 'gmail', 'outreach', 'sales')],
+    ['delete', () => deleteConnectorPolicySet('P1', 'gmail', '@support')],
+  ];
+  for (const [name, write] of writes) {
+    calls = [];
+    nextResponse = { status: 202, body: HELD_WIRE };
+    const error = await caughtError(write());
+    expect([name, error instanceof ApiError]).toEqual([name, true]);
+    expect(error).toMatchObject({ status: 202, code: 'connector_rules_held', message: HELD_WIRE.message });
+    expect(connectorRulesHeld(error)).toEqual({ status: 'held', ...HELD_WIRE });
+    expect(calls).toHaveLength(1);
+  }
+});
+
+test('a saved rule change resolves as before; only the full held shape is a suggestion', async () => {
+  nextResponse = { status: 200, body: { ok: true, agent: 'support', slug: 'gmail', accounts: [] } };
+  expect(await setAgentConnectorAccess('P1', 'support', 'gmail', [])).toEqual({ ok: true, agent: 'support', slug: 'gmail', accounts: [] } as never);
+  // A body with `held: true` and no change request is not a held answer.
+  nextResponse = { status: 200, body: { ok: true, held: true, message: 'x' } };
+  expect(await setConnectorPolicies('P1', 'gmail', [])).toEqual({ ok: true, held: true, message: 'x' } as never);
+  // Another error is no suggestion.
+  expect(connectorRulesHeld(new ApiError('Not found', { status: 404, code: 'agent_not_found' }))).toBeNull();
+  expect(connectorRulesHeld(new Error('x'))).toBeNull();
+  expect(connectorRulesHeld(null)).toBeNull();
 });

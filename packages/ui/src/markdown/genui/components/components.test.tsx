@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
+import { MissingPicture } from './image-frame';
 import { GenuiBlock, GenuiPending, genuiComponents as webGenuiComponents } from '../index';
 
 Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true });
@@ -113,24 +114,63 @@ y = CompareItem("Y", ["short"])`);
     expect(html).not.toContain('justify-between');
   });
 
-  test('a 10-item ranked list keeps rank 10 on one line, right-aligned in a fixed rank lane; #1 leads', () => {
-    const ids = Array.from({ length: 10 }, (_, i) => `r${i + 1}`);
-    const html = render(
-      [`root = Stack([list])`, `list = RankedList([${ids.join(', ')}])`, ...ids.map((id, i) => `${id} = RankedItem("Option ${i + 1}", "Reason")`)].join('\n'),
-    );
+  test('a ranked list keeps rank 10 on one line, right-aligned in a fixed rank lane; #1 leads', () => {
+    const ranked = (count: number) => {
+      const ids = Array.from({ length: count }, (_, i) => `r${i + 1}`);
+      return render(
+        [`root = Stack([list])`, `list = RankedList([${ids.join(', ')}])`, ...ids.map((id, i) => `${id} = RankedItem("Option ${i + 1}", "Reason")`)].join('\n'),
+      );
+    };
+    // Ten items fold to five with a control that says how many there are; seven show in full.
+    expect(ranked(10).match(/<li /g)).toHaveLength(5);
+    expect(ranked(10)).toMatch(/aria-expanded="false"[^>]*>Show all 10</);
+    const html = ranked(7);
+    expect(html).not.toContain('Show all');
     const rank = (n: number) => html.match(new RegExp(`<span class="([^"]*)">${n}</span>`))?.[1] ?? '';
-    for (const n of [1, 9, 10]) {
+    for (const n of [1, 6, 7]) {
       expect(rank(n)).toContain('whitespace-nowrap');
       expect(rank(n)).toContain('text-right');
       expect(rank(n).split(' ')).toContain('w-5');
     }
     // The winner leads: ink rank and a larger title; the runners-up are muted and dense.
     expect(rank(1)).toContain('text-foreground');
-    expect(rank(9)).toContain('text-muted-foreground');
-    expect(html).toMatch(/<span class="text-foreground min-w-0 font-medium text-balance text-base[^"]*">Option 1<\/span>/);
-    expect(html).toMatch(/<span class="text-foreground min-w-0 font-medium text-balance text-sm[^"]*">Option 2<\/span>/);
+    expect(rank(7)).toContain('text-muted-foreground');
+    expect(html).toMatch(/<span class="text-foreground min-w-0 font-medium text-balance[^"]*text-base[^"]*">Option 1<\/span>/);
+    expect(html).toMatch(/<span class="text-foreground min-w-0 font-medium text-balance[^"]*text-sm[^"]*">Option 2<\/span>/);
     // No tiles: a row is not a boxed square any more.
     expect(html).not.toContain('size-10 shrink-0 items-center justify-center');
+  });
+
+  test('a table folds past 12 rows, aligns written amounts right, and links a cell that is only an address', () => {
+    const rows = (count: number) => Array.from({ length: count }, (_, i) => `["Row ${i + 1}", "$${i + 1},200", "https://www.example.com/${i}/long"]`).join(', ');
+    const table = (count: number) => render(`root = Table(["Name", "Spend", "Page"], [${rows(count)}])`);
+    expect(table(24)).toContain('>Row 10<');
+    expect(table(24)).not.toContain('>Row 11<');
+    expect(table(24)).toContain('Show all 24');
+    expect(table(12)).toContain('>Row 12<');
+    expect(table(12)).not.toContain('Show all');
+    const html = table(2);
+    expect(html).toMatch(/<td[^>]*class="[^"]*text-right tabular-nums[^"]*">\$1,200<\/td>/);
+    expect(html).toMatch(/<a href="https:\/\/www\.example\.com\/0\/long"[^>]*>example\.com<\/a>/);
+    // The first column stays while the rest scrolls sideways on a phone.
+    expect(html).toMatch(/<td[^>]*class="[^"]*max-sm:sticky[^"]*">Row 1<\/td>/);
+  });
+
+  test('badges and links in one Stack sit side by side at their own width, whichever direction was written', () => {
+    for (const direction of ['', ', "row"']) {
+      const html = render(`root = Stack([a, b]${direction})\na = Badge("Healthy", "good")\nb = Badge("Degraded", "warn")`);
+      expect(html).toMatch(/^<div class="flex flex-wrap items-baseline/);
+      expect(html).not.toContain('flex-1');
+    }
+  });
+
+  test('a picture that fails leaves one quiet row with its name, never a broken-image frame', async () => {
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(<MissingPicture name="Weekly sales" />);
+    });
+    expect(JSON.stringify(tree.toJSON())).toContain('Weekly sales');
+    await act(async () => tree.unmount());
   });
 
   test('tab labels truncate with the full label on hover, in a row that scrolls', () => {
@@ -176,6 +216,18 @@ y = CompareItem("Y", ["$20", "$21"])`}
     expect(errors.filter((error) => error.includes('same key'))).toEqual([]);
   });
 
+  test('a table still being written shows its header and the rows it has finished, never a half-written one', () => {
+    const code = 'root = Table(["Step", "Process"], [["1", "Melt the wax"], ["2", "Pour it"]], "Candles")';
+    const at = (written: string) =>
+      renderToStaticMarkup(
+        <GenuiBlock code={code.slice(0, code.indexOf(written) + written.length)} streaming components={webGenuiComponents} renderMarkdown={md} renderPending={GenuiPending} />,
+      ).replace(/<[^>]*>/g, '|').replace(/\|+/g, '|');
+    expect(at('[["1", "Melt')).toBe('|Step|Process|');
+    expect(at('["2", "Pour')).toBe('|Step|Process|1|Melt the wax|');
+    // The caption comes last, and stands above the table: it waits until it is whole.
+    expect(at('"Can')).toBe('|Step|Process|1|Melt the wax|2|Pour it|');
+  });
+
   test('pending heavy nodes reserve height; pending text nodes render nothing', () => {
     const table = renderToStaticMarkup(<>{GenuiPending({ id: 't', type: 'Table', props: {}, partial: true })}</>);
     expect(table).toContain('min-h-[160px]');
@@ -202,11 +254,11 @@ y = CompareItem("Y", ["$20", "$21"])`}
     expect(caption('Caption b')).toContain('opacity-0');
     expect(caption('Caption b')).toContain('group-hover/image:opacity-100');
     const six = render(`root = Stack([${ids(6).join(', ')}])\n${ids(6).map(img).join('\n')}`);
-    expect(six).toContain('f.png');
+    expect(six).toContain('Photo f');
     const seven = render(`root = Stack([${ids(7).join(', ')}])\n${ids(7).map(img).join('\n')}`);
     expect(seven).toContain('+2');
-    expect(seven).toContain('e.png');
-    expect(seven).not.toContain('f.png');
+    expect(seven).toContain('Photo e');
+    expect(seven).not.toContain('Photo f');
     const one = render(`root = Stack([a, l])\n${img('a')}\nl = Link("Book", "https://example.com/book")`);
     expect(one).not.toContain('data-gallery-tile');
     expect(one).toContain('Caption a');
@@ -230,7 +282,8 @@ y = Badge("Heritage")`);
     expect(html).toContain('From 24,000 INR');
     expect(html).toContain('Colaba, South Mumbai');
     expect(html).not.toContain('Luxury · Heritage');
-    expect(html).toMatch(/<span data-slot="badge" class="[^"]*ring-0[^"]*">Luxury<\/span>/);
+    // A borderless badge: no ring class at all.
+    expect(html).toMatch(/<span data-slot="badge" class="(?![^"]*\bring-)[^"]*">Luxury<\/span>/);
     expect(html).not.toContain('fill-kortix-yellow');
     // A card without a photo has no photo column and no rating row.
     expect(html.match(/aspect-ratio:/g)).toHaveLength(1);
@@ -238,18 +291,21 @@ y = Badge("Heritage")`);
 
 
 
-  test('a Stat is a cell of the StatRow band and a larger number on its own; the delta color follows the sign', () => {
+  test('a Stat is a cell of the StatRow band and a larger number on its own; the color says good or bad, the arrow says up or down', () => {
     const html = render(`root = Stack([row, solo])
 row = StatRow([a, b])
 a = Stat("Revenue", "1.2M", "+12%", "up")
-b = Stat("Churn", "3.1", "-0.8", "down")
+b = Stat("Churn", "3.1", "-0.8", "down", null, "good")
 solo = Stat("Seats", "418")`);
-    expect(html).toContain('bg-border grid');
-    expect(html.match(/bg-background px-4 py-3/g)).toHaveLength(2);
+    expect(html).toContain('bg-border flex flex-wrap gap-px');
+    // Each cell grows, so three metrics on a phone leave no hole in the last line.
+    expect(html.match(/bg-background flex-\[1_1_8rem\] px-4 py-3/g)).toHaveLength(2);
     expect(html.match(/font-medium tracking-tight tabular-nums text-lg/g)).toHaveLength(2);
     expect(html).toContain('font-medium tracking-tight tabular-nums text-xl');
     expect(html).toMatch(/text-kortix-green[^>]*><svg[\s\S]*?\+12%/);
-    expect(html).toMatch(/text-kortix-red[^>]*><svg[\s\S]*?-0\.8/);
+    // Less churn is good news: a down arrow in green. With no tone, down stays red.
+    expect(html).toMatch(/text-kortix-green[^>]*><svg[\s\S]*?-0\.8/);
+    expect(render('root = Stat("Revenue", "1.1M", "-3%")')).toMatch(/text-kortix-red[^>]*><svg[\s\S]*?-3%/);
   });
   test('without a hint, cards start as a list: a small whole thumbnail beside the text, hairlines between rows', () => {
     const html = render(`root = Stack([list])
@@ -258,7 +314,7 @@ a = Card("Python", "General-purpose.", "Language", "https://example.com/python.p
 b = Card("Go", "Backend.", "Language", "https://example.com/go.png")`);
     expect(html).toContain('<ul class="divide-border flex flex-col divide-y">');
     expect(html.match(/<li data-card="[^"]+" class="flex gap-4 py-4/g)).toHaveLength(2);
-    expect(html.match(/bg-muted size-26 shrink-0/g)).toHaveLength(2);
+    expect(html.match(/bg-muted size-20 shrink-0 self-start sm:size-26/g)).toHaveLength(2);
     // Before an image loads its shape is unknown and counts as a photo: it fills the box, no inset.
     expect(html).toContain('[&amp;_img]:object-cover');
     expect(html).not.toContain('p-1.5 [&amp;_img]:object-contain');
@@ -271,15 +327,17 @@ a = Card("Option A", "No changes.", "60 to 90 min", "https://example.com/a.jpg",
 pick = Badge("Best for a first flight", "good")
 quiet = Badge("Quiet")
 b = Card("Option B", "Cheaper.", "70 to 100 min")`);
-    // The title row: the title on the left, the badges on the right, before the price line.
-    expect(list).toMatch(/<div class="flex items-baseline justify-between gap-3">[\s\S]*?Option A[\s\S]*?<div class="flex shrink-0 flex-wrap justify-end gap-1\.5"><span data-slot="badge" class="[^"]*"><svg[^]*?<\/svg>Best for a first flight<\/span><span data-slot="badge" class="[^"]*">Quiet<\/span><\/div><\/div>[\s\S]*?about 40 USD/);
+    // The title row: the title on the left, the badges on the right, before the price line. In a narrow column the
+    // title keeps 9rem and the badges wrap under it, so a name never breaks one letter a line.
+    expect(list).toMatch(/<div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span class="[^"]*flex-\[1_1_9rem\][^"]*">[\s\S]*?Option A[\s\S]*?<div class="flex min-w-0 flex-wrap gap-1\.5"><span data-slot="badge" class="[^"]*"><svg[^]*?<\/svg>Best for a first flight<\/span><span data-slot="badge" class="[^"]*">Quiet<\/span><\/div><\/div>[\s\S]*?about 40 USD/);
     expect(list).not.toContain('Best for a first flight · Quiet');
     expect(list).not.toContain('pt-0.5 [&amp;&gt;span]:bg-muted');
     // Secondary, normal case, sans, own padding, no ring; no tone tint, no square dot.
     const badges = [...list.matchAll(/<span data-slot="badge" class="([^"]*)"/g)].map((m) => m[1]!.split(' '));
     expect(badges).toHaveLength(2);
     for (const cls of badges) {
-      expect(cls).toEqual(expect.arrayContaining(['bg-secondary/80', 'normal-case', 'font-sans', 'ring-0', 'px-2', 'py-0.5']));
+      expect(cls).toEqual(expect.arrayContaining(['bg-secondary/80', 'normal-case', 'font-sans', 'px-2', 'py-0.5']));
+      expect(cls.filter((c) => /^ring-/.test(c))).toEqual([]);
       expect(cls).not.toContain('uppercase');
       expect(cls).not.toContain('font-mono');
     }
@@ -313,14 +371,14 @@ s3 = Step("Airport One", "Check in and board.")`);
     expect(html).not.toContain('data-fallback');
     expect(html.match(/<li class="flex gap-4">/g)).toHaveLength(3);
     // One photo box; the default policy shows the click-to-load button for a remote host until the viewer asks.
-    expect(html.match(/bg-muted size-26 shrink-0 overflow-hidden rounded-lg/g)).toHaveLength(1);
+    expect(html.match(/bg-muted size-20 shrink-0 sm:size-26 overflow-hidden rounded-xl/g)).toHaveLength(1);
     expect(html).toContain('Load image from example.com');
     // Rows 2 and 3 have no photo: in a list with photos, their number fills a photo-sized tile, so every row
     // has the same 80px thumbnail. The <ol> already reads "item 2 of 3": the tile is hidden from screen readers.
-    expect(html).toMatch(/<span aria-hidden="true" class="[^"]*size-26[^"]*rounded-lg font-mono text-sm tabular-nums">2<\/span>/);
-    expect(html).toMatch(/size-26[^"]*rounded-lg font-mono text-sm tabular-nums">3<\/span>/);
+    expect(html).toMatch(/<span aria-hidden="true" class="[^"]*sm:size-26[^"]*rounded-xl font-mono text-sm tabular-nums">2<\/span>/);
+    expect(html).toMatch(/sm:size-26[^"]*rounded-xl font-mono text-sm tabular-nums">3<\/span>/);
     expect(html).not.toContain('rounded-full font-mono');
-    expect(html.match(/flex shrink-0 flex-col items-center w-26/g)).toHaveLength(3);
+    expect(html.match(/flex shrink-0 flex-col items-center w-20 sm:w-26/g)).toHaveLength(3);
     // A hairline joins each row to the next; the last row has none. min-h-5 keeps it visible on a row whose
     // text is shorter than its photo.
     expect(html.match(/bg-border my-1\.5 min-h-5 w-px flex-1/g)).toHaveLength(2);

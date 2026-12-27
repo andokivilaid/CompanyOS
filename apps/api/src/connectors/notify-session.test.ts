@@ -83,12 +83,23 @@ test('a DELETED session is skipped — there is no agent left to tell', async ()
 
 test('a named account is told by name, once per account, so a second account is not deduped away', async () => {
   const account = { connectionId: 'conn-2', label: "Dad's Gmail" };
-  await notifyConnectorSession('session-1', 'project-1', 'user-1', 'gmail', 'gmail', account);
+  await notifyConnectorSession('session-1', 'project-1', 'user-1', 'gmail', 'gmail', { account });
   expect(enqueued).toHaveLength(1);
   expect(enqueued[0].text).toBe(connectorConnectedPrompt('gmail', 'gmail', account));
   expect(enqueued[0].text).toContain('--account "Dad\'s Gmail"');
   expect(enqueued[0].idempotencyKey).toBe('connector-connected:session-1:gmail:conn-2');
   expect(enqueued[0].clientMessageId).toBe('connector-connected:gmail:conn-2');
+});
+
+test('a second sign-in the session asked for is a new event, not a duplicate of the first', async () => {
+  for (const signInId of ['sign-in-1', 'sign-in-2']) {
+    await notifyConnectorSession('session-1', 'project-1', 'user-1', 'gmail', 'gmail', { signInId });
+  }
+  expect(enqueued.map((row) => row.idempotencyKey)).toEqual([
+    'connector-connected:session-1:gmail:sign-in-1',
+    'connector-connected:session-1:gmail:sign-in-2',
+  ]);
+  expect(enqueued[1].clientMessageId).toBe('connector-connected:gmail:sign-in-2');
 });
 
 test('the account name is one shell word however it is spelled', () => {

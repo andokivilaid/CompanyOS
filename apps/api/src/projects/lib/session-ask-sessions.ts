@@ -8,6 +8,8 @@ export interface AskSessionRow {
   sessionId: string;
   createdBy: string | null;
   origin: string | null;
+  /** `project_sessions.agent_name` as stored: `default` and the old My Kortix slug included. */
+  agentName: string | null;
   spaceId: string | null;
   title: string | null;
 }
@@ -21,6 +23,7 @@ export async function readAskSessions(projectId: string, sessionIds: readonly st
       sessionId: projectSessions.sessionId,
       createdBy: projectSessions.createdBy,
       origin: projectSessions.origin,
+      agentName: projectSessions.agentName,
       spaceId: projectSessions.spaceId,
       metadata: projectSessions.metadata,
     })

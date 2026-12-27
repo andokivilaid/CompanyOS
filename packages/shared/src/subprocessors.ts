@@ -11,7 +11,17 @@
  * the row takes effect `addedOn` + 37 days: every customer gets 30 to 37 days.
  * Send the subprocessor no customer data before that date.
  *
- * Changing an existing row (purpose, location) needs no `addedOn`.
+ * Changing an existing row (purpose, location) needs no `addedOn`. Delete the
+ * row of a vendor that no longer receives customer data; that sends no email.
+ *
+ * Prefer a vendor or region in the EU. A row whose location is outside the EU
+ * also needs its EU data boundary decision in the same PR
+ * (apps/api/src/accounts/data-boundary.ts): the `compliance` skill, section
+ * "EU data residency for a new service".
+ *
+ * `tests/unit/subprocessors.test.ts` ties the list to the code: every key of
+ * the prod API environment (`apps/api/.env.prod`) is classified there, a vendor
+ * key needs a row, and a row needs evidence that the vendor is still used.
  */
 
 export type Subprocessor = {
@@ -27,7 +37,7 @@ export const SUBPROCESSOR_NOTICE_DAYS = 30;
 /** The time a merged row has to reach prod before its notice gives fewer than 30 days. */
 export const SUBPROCESSOR_RELEASE_DAYS = 7;
 
-export const SUBPROCESSORS_UPDATED = "2026-11-19";
+export const SUBPROCESSORS_UPDATED = "2026-12-07";
 
 /** The first day `row` may process customer personal data (`YYYY-MM-DD`), or null for an established row. */
 export function subprocessorEffectiveDate(row: Subprocessor): string | null {
@@ -49,118 +59,80 @@ export function formatSubprocessorDate(day: string): string {
   });
 }
 
+/**
+ * Platinum Inference serves every Kortix-managed model. These are the upstream
+ * ids of Platinum's model tables (`UpstreamName` in Platinum
+ * `apps/api/src/inferenceModels.ts`) that may receive Kortix customer data, and
+ * the row that names each one. An upstream that is not here gets no Kortix
+ * customer data, a fallback included: add its row (with `addedOn`) and its id
+ * here first, then route to it from the row's effective date.
+ * `tests/unit/subprocessors.test.ts` checks that every value is a row.
+ */
+export const PLATINUM_INFERENCE_UPSTREAMS: Readonly<Record<string, string>> = {
+  morph: "OpenCode Zen; Morph",
+  zen: "OpenCode Zen; Morph",
+  google: "Google LLC",
+  inworld: "Theai, Inc. (Inworld AI)",
+  // Announced for EU dictation; Platinum has no Mistral route yet.
+  mistral: "Mistral AI",
+};
+
+/** Treg's operator: Kortix Toolbox sends it no customer data before this row's effective date. */
+export const TREG_SUBPROCESSOR_NAME = "Superdesign Dev Pty Ltd";
+
 export const SUBPROCESSORS_CORE: readonly Subprocessor[] = [
   {
     name: "Amazon Web Services, Inc.",
     purpose:
-      "Hosting of the API and gateway, storage, secrets, transactional email (SES), inference for Kortix-managed AI models (Amazon Bedrock)",
-    location: "United Kingdom",
+      "Hosting of the API and gateway, storage, secrets, transactional email (SES)",
+    location: "Germany",
   },
   {
     name: "Supabase, Inc.",
     purpose: "Database and authentication",
-    location: "United Kingdom",
+    location: "Germany",
   },
   {
     name: "Cloudflare, Inc.",
-    purpose: "DNS, content delivery, web application firewall",
+    purpose:
+      "DNS, content delivery, web application firewall, and the proxy in front of the Kortix and Kortix Platinum APIs",
     location: "Global edge network",
   },
   {
     name: "Vercel Inc.",
     purpose: "Website and web app hosting, web analytics",
-    location: "Global edge network; functions in United Kingdom",
+    location: "Global edge network; functions in Germany",
   },
   {
     name: "Scaleway SAS",
-    purpose: "Servers and storage for agent sandboxes (Kortix Platinum, EU)",
-    location: "France, Netherlands, Poland",
-  },
-  {
-    name: "Hivelocity, Inc.",
-    purpose: "Servers for agent sandboxes (Kortix Platinum, US)",
-    location: "United States",
-  },
-  {
-    name: "Wasabi Technologies, LLC",
-    purpose: "Storage of sandbox templates and customer volume data (Kortix Platinum, US)",
-    location: "United States",
-    addedOn: "2026-10-27",
+    purpose:
+      "Servers and storage for agent sandboxes and their files, and the sandbox control plane (Kortix Platinum, EU)",
+    location: "Netherlands",
   },
   {
     name: "PlanetScale, Inc.",
-    purpose: "Sandbox control-plane database",
-    location: "Germany",
-  },
-  {
-    name: "Daytona Platforms, Inc.",
-    purpose: "Secondary agent sandbox provider",
-    location: "United States",
-  },
-  {
-    name: "OpenRouter, Inc.",
-    purpose: "Routing of requests to Kortix-managed AI models",
-    location: "United States",
-  },
-  {
-    name: "CoreWeave, Inc.; Fireworks AI, Inc.; Decart",
-    purpose:
-      "Inference for Kortix-managed AI models, reached through OpenRouter",
-    location: "United States",
+    purpose: "Sandbox control-plane database (Kortix Platinum)",
+    location: "Germany; United States for the US region",
   },
   {
     name: "OpenCode Zen; Morph",
-    purpose: "Inference for Kortix-managed AI models, reached directly",
+    purpose:
+      "Inference for Kortix-managed AI models, through Kortix Platinum Inference",
     location: "United States",
   },
   {
-    name: "Deep Infra, Inc.",
+    name: "Theai, Inc. (Inworld AI)",
     purpose:
-      "Inference for Kortix-managed AI models, reached through OpenRouter or directly",
+      "Speech-to-text for dictation and text-to-speech for voice, for Kortix-managed audio models",
     location: "United States",
-    addedOn: "2026-10-18",
+    addedOn: "2026-12-03",
   },
   {
-    name: "Together Computer Inc.",
+    name: "Google LLC",
     purpose:
-      "Inference for Kortix-managed AI models, reached through OpenRouter or directly",
+      "Inference for Kortix-managed AI models (Gemini), through Kortix Platinum Inference; second speech-to-text and text-to-speech service for dictation and voice",
     location: "United States",
-    addedOn: "2026-10-18",
-  },
-  {
-    name: "Baseten Labs, Inc.",
-    purpose:
-      "Inference for Kortix-managed AI models, reached through OpenRouter or directly",
-    location: "United States",
-    addedOn: "2026-10-18",
-  },
-  {
-    name: "Parasail",
-    purpose:
-      "Inference for Kortix-managed AI models, reached through OpenRouter or directly",
-    location: "United States",
-    addedOn: "2026-10-18",
-  },
-  {
-    name: "Modal Labs, Inc.",
-    purpose:
-      "Inference for Kortix-managed AI models, reached through OpenRouter or directly",
-    location: "United States",
-    addedOn: "2026-10-18",
-  },
-  {
-    name: "Groq, Inc.",
-    purpose:
-      "Inference for Kortix-managed AI models, reached through OpenRouter or directly",
-    location: "United States",
-    addedOn: "2026-10-18",
-  },
-  {
-    name: "Cerebras Systems Inc.",
-    purpose:
-      "Inference for Kortix-managed AI models, reached through OpenRouter or directly",
-    location: "United States",
-    addedOn: "2026-10-18",
+    addedOn: "2026-12-03",
   },
   {
     name: "GitHub, Inc.",
@@ -168,9 +140,9 @@ export const SUBPROCESSORS_CORE: readonly Subprocessor[] = [
     location: "United States",
   },
   {
-    name: "Resend, Inc.; Mailtrap (Railsware)",
+    name: "Resend, Inc.",
     purpose:
-      "Transactional email delivery (fallback providers); agent email inboxes, when you connect one (Resend)",
+      "Transactional email delivery (fallback provider); agent email inboxes, when you connect one",
     location: "United States",
   },
   {
@@ -191,8 +163,15 @@ export const SUBPROCESSORS_CORE: readonly Subprocessor[] = [
   },
   {
     name: "Tavily; Serper; Firecrawl",
-    purpose: "Web search and page retrieval when an agent uses these tools",
+    purpose:
+      "Web search and page retrieval when an agent uses these tools, in workspaces without the EU data boundary",
     location: "United States",
+  },
+  {
+    name: TREG_SUBPROCESSOR_NAME,
+    purpose: "Data tools in Kortix Toolbox (Treg) when an agent uses them",
+    location: "United States",
+    addedOn: "2026-12-05",
   },
   {
     name: "Plain",
@@ -208,14 +187,35 @@ export const SUBPROCESSORS_CORE: readonly Subprocessor[] = [
 
 export const SUBPROCESSORS_OPTIONAL: readonly Subprocessor[] = [
   {
-    name: "Composio",
-    purpose: "Managed connectors to third-party apps, when you connect one",
+    name: "Hivelocity, Inc.",
+    purpose:
+      "Servers and the control plane for agent sandboxes in the US region (Kortix Platinum), when your workspace uses it",
     location: "United States",
   },
   {
-    name: "Pipedream, Inc.",
+    name: "Wasabi Technologies, LLC",
     purpose:
-      "Managed sign-in and actions for third-party apps, when you connect one",
+      "Storage of sandbox templates and files in the US region (Kortix Platinum), when your workspace uses it",
+    location: "United States",
+    addedOn: "2026-10-27",
+  },
+  {
+    name: "Mistral AI",
+    purpose:
+      "Speech-to-text for dictation, in workspaces with the EU data boundary on",
+    location: "European Union",
+    addedOn: "2026-12-03",
+  },
+  {
+    name: "Telnyx LLC",
+    purpose:
+      "Agent phone numbers: text messages, calls and call recordings, when you add a number",
+    location: "United States",
+    addedOn: "2026-12-03",
+  },
+  {
+    name: "Composio",
+    purpose: "Managed connectors to third-party apps, when you connect one",
     location: "United States",
   },
   {

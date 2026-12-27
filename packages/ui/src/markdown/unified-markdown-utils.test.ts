@@ -3,6 +3,8 @@ import { describe, expect, test } from 'bun:test';
 import { isKnownLanguage } from './code/shiki-highlighter';
 import {
   LANGUAGE_ALIASES,
+  extractLinkReferenceDefinitions,
+  findSettledStreamingSplit,
   hasLinkReferenceDefinition,
   isInternalUrl,
   isLinkSafeHref,
@@ -272,5 +274,58 @@ describe('remoteImageHost', () => {
     expect(
       remoteImageHost('http://localhost:3000/a.png', 'https://api.example.com/v1/p/sbx/3000/a.png'),
     ).toBeNull();
+  });
+});
+
+describe('findSettledStreamingSplit', () => {
+  test('never splits inside CRLF or trailing-space $$ display math blocks', () => {
+    const crlf = '$$\r\na + b\r\n\r\nc + d\r\n$$\r\n\r\nAfter math';
+    const cutCrlf = findSettledStreamingSplit(crlf);
+    expect(crlf.slice(cutCrlf)).toBe('After math');
+
+    const trailingSpace = '$$ \na + b\n\nc + d\n$$  \n\nAfter space math';
+    const cutSpace = findSettledStreamingSplit(trailingSpace);
+    expect(trailingSpace.slice(cutSpace)).toBe('After space math');
+
+    const unclosedCrlf = '$$\r\na + b\r\n\r\nc + d';
+    expect(findSettledStreamingSplit(unclosedCrlf)).toBe(0);
+  });
+
+  test('never splits inside LaTeX \\[ ... \\] display math blocks', () => {
+    const inside = '\\[\na + b\n\nc + d';
+    expect(findSettledStreamingSplit(inside)).toBe(0);
+
+    const closed = '\\[\na + b\n\nc + d\n\\]\n\nAfter bracket math';
+    const cut = findSettledStreamingSplit(closed);
+    expect(closed.slice(cut)).toBe('After bracket math');
+
+    // Escaped backslash `\\[` is literal text, not a math opener.
+    const escaped = 'Literal \\\\[\n\nNext paragraph';
+    const escapedCut = findSettledStreamingSplit(escaped);
+    expect(escaped.slice(escapedCut)).toBe('Next paragraph');
+  });
+
+  test('never splits inside multi-line HTML block containers like <details>', () => {
+    const open = '<details>\n<summary>More</summary>\n\nBody line 1\n\nBody line 2';
+    expect(findSettledStreamingSplit(open)).toBe(0);
+
+    const closed = '<details>\n<summary>More</summary>\n\nBody\n\n</details>\n\nAfter details';
+    const cut = findSettledStreamingSplit(closed);
+    expect(closed.slice(cut)).toBe('After details');
+
+    // Inline backtick code spans with literal HTML tags do not block splitting.
+    const inlineCode = 'Use `<details>` to collapse.\n\nNext paragraph';
+    const inlineCut = findSettledStreamingSplit(inlineCode);
+    expect(inlineCode.slice(inlineCut)).toBe('Next paragraph');
+  });
+});
+
+describe('extractLinkReferenceDefinitions', () => {
+  test('skips definitions inside CRLF and trailing-space $$ display math blocks', () => {
+    const md = '$$\r\n[1]: https://inside-math.example\r\n$$\r\n\r\n[2]: https://outside.example';
+    expect(extractLinkReferenceDefinitions(md)).toBe('[2]: https://outside.example');
+
+    const trailing = '$$ \n[1]: https://inside-math.example\n$$ \n\n[2]: https://outside.example';
+    expect(extractLinkReferenceDefinitions(trailing)).toBe('[2]: https://outside.example');
   });
 });

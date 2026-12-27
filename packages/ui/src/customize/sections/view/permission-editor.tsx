@@ -1,19 +1,13 @@
 'use client';
 
 import { useTranslations as useI18nTranslations } from '../../../i18n';
-/** The tool-permission editor — a default action plus per-tool rules (a bare
- *  action, or a map of path/command patterns to actions). */
+/** The tool permissions editor (`tool_permissions`, AD93): a default action
+ *  plus per-tool rules (a bare action, or a map of path/command patterns to
+ *  actions), each set with the one Allow / Ask / Block control (AD94). */
 
 import { Button } from '../../../primitives/button';
 import Hint from '../../../primitives/hint';
 import { Input } from '../../../primitives/input';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../../primitives/select';
 import type { PermissionAction, PermissionConfig, PermissionRule } from '@kortix/sdk';
 import { PlusIcon as Plus, TrashIcon as Trash2 } from '@phosphor-icons/react';
 import { AnimatePresence, m } from 'motion/react';
@@ -22,58 +16,50 @@ import {
   PERMISSION_ACTION_LABEL,
   PERMISSION_ACTION_ONLY_GROUP_LABEL,
   PERMISSION_ACTION_ONLY_KEYS,
-  PERMISSION_ACTIONS,
   PERMISSION_KEY_HELP,
   PERMISSION_KEY_LABEL,
   PERMISSION_RULE_GROUPS,
-  PERMISSION_RULE_KEYS,
 } from './agent-editor-catalog';
 import { SettingsRow, SettingsRowGroup } from '../../../primitives/settings-row';
 import { SettingsSubsectionHeader } from '../../../primitives/settings-subsection-header';
 import { EditorSection } from './agent-editor-primitives';
+import { AllowAskBlockControl } from '../../shared/allow-ask-block-control';
+import { agentRuleAction, agentRuleChoice } from '../../shared/tool-rules';
 
 type PermObject = Record<string, PermissionRule | PermissionAction | undefined>;
 
-/** `Select` reads `""` as no value, so the inherit state carries a sentinel. */
-const INHERIT = '__inherit__';
+/** The action a tool with no rule of its own takes: no rule at all is `allow`. */
+const RUNTIME_DEFAULT: PermissionAction = 'allow';
 
 /**
- * The one allow/ask/deny picker, bound to `PermissionAction`.
- *
- * Pass `inheritLabel` where the key can fall back to the runtime default — it
- * becomes a NAMED first option. The control this replaced hid that state behind
- * clicking the already-active segment, so nothing on screen said it existed.
- * Omit it where an action is mandatory (a pattern rule always resolves).
+ * One agent action on the Allow / Ask / Block control. `fallback` is what an
+ * unset key does: the control lights it in muted ink beside "Default", and
+ * Reset unsets the key. Without `fallback` the action is mandatory (a pattern
+ * rule), and the control has no Default and Reset slot.
  */
-function ActionSelect({
+function ActionControl({
   value,
   onChange,
-  inheritLabel,
+  fallback,
   label,
 }: {
   value: PermissionAction | undefined;
   onChange: (v: PermissionAction | undefined) => void;
-  inheritLabel?: string;
-  label?: string;
+  fallback?: PermissionAction;
+  label: string;
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
+  const unsettable = fallback !== undefined;
   return (
-    <Select
-      value={value ?? (inheritLabel ? INHERIT : undefined)}
-      onValueChange={(next) => onChange(next === INHERIT ? undefined : (next as PermissionAction))}
-    >
-      <SelectTrigger variant="outline" aria-label={label} className="h-8 w-[112px] text-xs">
-        <SelectValue placeholder={tI18nComplete.raw('text1ad7a1e28408')} />
-      </SelectTrigger>
-      <SelectContent>
-        {inheritLabel ? <SelectItem value={INHERIT}>{inheritLabel}</SelectItem> : null}
-        {PERMISSION_ACTIONS.map((action) => (
-          <SelectItem key={action} value={action}>
-            {PERMISSION_ACTION_LABEL[action]}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <AllowAskBlockControl
+      label={label}
+      value={agentRuleChoice(value)}
+      onChange={(choice) => onChange(agentRuleAction(choice))}
+      defaultAction={fallback ? (agentRuleChoice(fallback) as Exclude<ReturnType<typeof agentRuleChoice>, 'default'>) : undefined}
+      defaultNote={unsettable ? tI18nComplete.raw('text21b111cbfe6e') : undefined}
+      resetLabel={unsettable ? tI18nComplete.raw('textdaee7606b339') : undefined}
+      resetHint={unsettable ? tI18nComplete.raw('textbc5b45ae7b60') : undefined}
+    />
   );
 }
 
@@ -103,15 +89,18 @@ function PermissionKeyName({ permKey }: { permKey: string }) {
   );
 }
 
-/** One action-typed key: a bare allow/ask/deny/inherit, plus expandable
+/** One action-typed key: Allow / Ask / Block or the default, plus expandable
  *  pattern → action rules. */
 function PermissionRuleRow({
   label,
   rule,
+  fallback,
   onChange,
 }: {
   label: string;
   rule: PermissionRule | PermissionAction | undefined;
+  /** What the key does while unset: the default for every tool. */
+  fallback: PermissionAction;
   onChange: (next: PermissionRule | undefined) => void;
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
@@ -149,10 +138,10 @@ function PermissionRuleRow({
       <div className="flex items-center justify-between gap-3">
         <PermissionKeyName permKey={label} />
         <div className="flex shrink-0 items-center gap-1.5">
-          <ActionSelect
+          <ActionControl
             value={bare}
             onChange={setBare}
-            inheritLabel={tI18nComplete.raw('text3f72f0385768')}
+            fallback={fallback}
             label={tI18nComplete('textfaaaefbff336', {
               value0: PERMISSION_KEY_LABEL[label] ?? label,
             })}
@@ -165,7 +154,6 @@ function PermissionRuleRow({
           <Button
             type="button"
             variant={isMap || showRules ? 'secondary' : 'outline'}
-            size="sm"
             className="gap-1 px-2 text-xs"
             aria-expanded={showRules}
             onClick={() => setShowRules((s) => !s)}
@@ -185,7 +173,7 @@ function PermissionRuleRow({
             transition={{ type: 'spring', duration: 0.3, bounce: 0 }}
             className="overflow-hidden"
           >
-            <div className="bg-muted/40 space-y-1.5 rounded-md p-2">
+            <div className="bg-muted/40 space-y-1.5 rounded-lg p-2">
               {ruleCount === 0 ? (
                 <p className="text-muted-foreground px-1 pt-0.5 text-xs text-pretty">
                   {tI18nComplete.raw('text8d1833ac5f65')}
@@ -201,7 +189,7 @@ function PermissionRuleRow({
                     className="h-8 flex-1 font-mono text-xs"
                     onChange={(e) => renameRule(pattern, e.target.value)}
                   />
-                  <ActionSelect
+                  <ActionControl
                     value={action}
                     label={tI18nComplete('text494cb0162c19', {
                       value0: pattern || tI18nComplete.raw('textc6fbcde46fa9'),
@@ -214,7 +202,6 @@ function PermissionRuleRow({
                       variant="ghost"
                       size="icon"
                       aria-label={tI18nComplete.raw('text3fab7379af90')}
-                      className="size-8"
                       onClick={() => removeRuleEntry(pattern)}
                     >
                       <Trash2 className="size-3.5 shrink-0" />
@@ -225,7 +212,6 @@ function PermissionRuleRow({
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
                 className="h-7 gap-1 px-2 text-xs"
                 onClick={addRule}
               >
@@ -240,7 +226,7 @@ function PermissionRuleRow({
 }
 
 /**
- * The whole "Tools" section — collapsed by default.
+ * The tool permissions section (`tool_permissions`).
  *
  * Fourteen tools, each with a three-way action and an optional pattern list, is
  * the longest thing in the editor and the thing fewest agents change. It opens
@@ -260,18 +246,20 @@ export function ToolsSection({
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   // A bare string is one action applied to EVERY tool, not one customized
   // tool — the old count printed "1" for it, which read as "one tool changed"
-  // when it is the widest setting available.
+  // when it is the widest setting available. `*` is that default beside
+  // per-tool rules, not a tool.
+  const customized = permission && typeof permission === 'object' ? Object.keys(permission).filter((key) => key !== '*').length : 0;
   const summary =
     typeof permission === 'string'
       ? `Every tool set to ${PERMISSION_ACTION_LABEL[permission as PermissionAction] ?? permission}`
-      : permission && Object.keys(permission).length > 0
-        ? `${Object.keys(permission).length} tool${Object.keys(permission).length === 1 ? '' : 's'} customized`
+      : customized > 0
+        ? `${customized} tool${customized === 1 ? '' : 's'} customized`
         : 'Every tool follows the runtime default';
 
   return (
     <EditorSection
       title={title ?? tI18nComplete.raw('textea93d6a262ec')}
-      description={tI18nComplete.raw('text765f388e2ce6')}
+      description={tI18nComplete.raw('textecb48af54c2d')}
       lead={title === undefined}
       bare
     >
@@ -294,18 +282,26 @@ function PermissionEditor({
 }) {
   const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
   const obj = asPermObject(permission);
-  const bareDefault = typeof permission === 'string' ? (permission as PermissionAction) : undefined;
-  const allKeys = [...PERMISSION_RULE_KEYS, ...PERMISSION_ACTION_ONLY_KEYS];
+  // The default for every tool: a bare action alone, or the `*` key beside per-tool rules.
+  const starDefault = typeof obj['*'] === 'string' ? (obj['*'] as PermissionAction) : undefined;
+  const bareDefault = typeof permission === 'string' ? (permission as PermissionAction) : starDefault;
+  const fallback = bareDefault ?? RUNTIME_DEFAULT;
+  const perTool = Object.keys(obj).some((key) => key !== '*');
 
-  const setDefault = (v: PermissionAction | undefined) => onChange(v);
+  /** Write per-tool rules and the default in the smallest form: a bare action when no tool has its own rule. */
+  const write = (rules: PermObject, every: PermissionAction | undefined) => {
+    const next: PermObject = { ...rules };
+    delete next['*'];
+    if (Object.keys(next).length === 0) return onChange(every);
+    onChange((every ? { ...next, '*': every } : next) as PermissionConfig);
+  };
+  // Changing the default keeps every per-tool rule (it used to replace them all).
+  const setDefault = (v: PermissionAction | undefined) => write(perTool ? obj : {}, v);
   const setKey = (key: string, value: PermissionRule | PermissionAction | undefined) => {
-    const base: PermObject = bareDefault
-      ? (Object.fromEntries(allKeys.map((k) => [k, bareDefault])) as PermObject)
-      : obj;
-    const next: PermObject = { ...base };
+    const next: PermObject = { ...obj };
     if (value === undefined) delete next[key];
     else next[key] = value;
-    onChange(Object.keys(next).length ? (next as PermissionConfig) : undefined);
+    write(next, bareDefault);
   };
 
   return (
@@ -316,15 +312,15 @@ function PermissionEditor({
           description={
             bareDefault
               ? tI18nComplete.raw('textabba11786cee')
-              : Object.keys(obj).length > 0
+              : perTool
                 ? `${summary}.`
                 : tI18nComplete.raw('texte640da5d14fd')
           }
         >
-          <ActionSelect
+          <ActionControl
             value={bareDefault}
             onChange={setDefault}
-            inheritLabel={tI18nComplete.raw('text8d2dd4e8c7ca')}
+            fallback={RUNTIME_DEFAULT}
             label={tI18nComplete.raw('text9b99443d24c5')}
           />
         </SettingsRow>
@@ -333,12 +329,13 @@ function PermissionEditor({
       {PERMISSION_RULE_GROUPS.map((group) => (
         <section key={group.label} className="space-y-3">
           <SettingsSubsectionHeader title={group.label} />
-          <div className="bg-popover divide-border divide-y rounded-md border">
+          <div className="bg-popover divide-border divide-y rounded-lg border">
             {group.keys.map((key) => (
               <PermissionRuleRow
                 key={key}
                 label={key}
                 rule={obj[key]}
+                fallback={fallback}
                 onChange={(next) => setKey(key, next)}
               />
             ))}
@@ -348,14 +345,14 @@ function PermissionEditor({
 
       <section className="space-y-3">
         <SettingsSubsectionHeader title={PERMISSION_ACTION_ONLY_GROUP_LABEL} />
-        <div className="bg-popover divide-border divide-y rounded-md border">
+        <div className="bg-popover divide-border divide-y rounded-lg border">
           {PERMISSION_ACTION_ONLY_KEYS.map((key) => (
             <div key={key} className="flex items-center justify-between gap-3 px-4 py-3">
               <PermissionKeyName permKey={key} />
-              <ActionSelect
+              <ActionControl
                 value={typeof obj[key] === 'string' ? (obj[key] as PermissionAction) : undefined}
                 onChange={(v) => setKey(key, v)}
-                inheritLabel={tI18nComplete.raw('text3f72f0385768')}
+                fallback={fallback}
                 label={PERMISSION_KEY_LABEL[key] ?? key}
               />
             </div>

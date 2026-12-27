@@ -188,7 +188,7 @@ describe('drive-model', () => {
     );
     expect(driveWebUrl(web, 'p1', '/', null)).toBe('https://dev.kortix.com/workspaces/p1/drive');
     expect(featureFlagsWebUrl(web, 'p1')).toBe(
-      'https://dev.kortix.com/workspaces/p1/admin/feature-flags',
+      'https://dev.kortix.com/workspaces/p1/settings/feature-flags',
     );
   });
 

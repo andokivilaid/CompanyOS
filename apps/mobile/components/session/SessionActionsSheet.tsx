@@ -9,16 +9,21 @@
  *
  * Layout (board 11b): the `KortixBottomSheetModal` title row, titled with
  * the session, close at the far left (Back while Rename or Share shows); one untitled
- * group of Rename · Share (when `can_manage_sharing !== false`) · Pin or
+ * group of Rename · Share (everyone: a member who may not change access reads
+ * who has it and still gets Copy link / Share…, web's Share button) · Pin or
  * Unpin · Archive or Unarchive · Restart sandbox · Stop (running only, both
  * need `can_manage_lifecycle !== false`);
  * then Delete session alone in its own group, destructive. Rename and Share
  * push in place of the options (`sheet-push`), one sheet for the whole flow.
- * Delete confirms in an `AlertDialog` that opens only after the sheet has
+ * Delete confirms in `PendingConfirmDialog` (native alert on iOS) that opens only after the sheet has
  * closed — never two overlays at once.
  *
  * COR-148 (Jay, 2026-09-24): four rows sit above Rename, in their own
  * untitled group — Open change request · View changes · Files · Compact.
+ * Subagents (KRTX-5564) leads that group while the open thread's project
+ * session has sub-agents, also with a runtime sub-session of it on screen:
+ * the count the thread header's chip used to show. It closes the sheet, then
+ * opens the sub-agent list (`onOpenSubAgents`).
  * Files (KRTX-1636) closes the sheet, then opens the project's Files page
  * as a sub-page over the thread (`onOpenFiles`), so back returns to that
  * thread; it shows for the open thread even when the sandbox is asleep. Open change
@@ -35,7 +40,7 @@
  * `session.compact` (pi). View changes and Compact need the live
  * runtime, so they show only for the thread on screen; a drawer long press on
  * another session shows none of the four. Rules:
- * `lib/session/session-actions.ts`. Export transcript is not on mobile.
+ * `lib/session/session-actions.ts`.
  *
  * Pin and Archive (KRTX-2418) change only the viewer's own list, so every
  * viewer who can open the session gets them, whatever its lifecycle
@@ -49,10 +54,16 @@
  * Controlled by an imperative ref (`present(session)`), so a caller needs no
  * state of its own: mount one instance and call `ref.current?.present(session)`
  * from a tap or a long press.
+ *
+ * The mutations live in `useSessionActions` (owner, 2026-12-08): on iOS the
+ * thread's `···` and a row's long press open the system menus instead, which
+ * run the same actions, and open this sheet only for its pages —
+ * `present(session, 'share')` or `present(session, { page: 'changes' })`.
+ * This sheet stays the whole menu on Android and on a binary without the
+ * native modules.
  */
 import * as React from 'react';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import Animated from 'react-native-reanimated';
@@ -71,65 +82,41 @@ import {
   SquareIcon as Square,
   StackIcon,
   TrashIcon as Trash2,
+  TreeStructureIcon,
 } from '@/lib/icons';
 
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
+import { PendingConfirmDialog } from '@/components/kortix/pending-confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
 import { KortixBottomSheetModal, useCloseThen, useContentSheetBottomInset } from '@/components/kortix/sheet';
 import { POP_IN, PUSH_IN, SheetBackButton } from '@/components/kortix/sheet-push';
-import { useToast } from '@/components/kortix/toast-provider';
 import { useConfirmDialog } from '@/components/kortix/confirm-dialog';
-import { useSessionPromptRequestStore } from '@/stores/session-prompt-request-store';
 import { SessionChangeFileView, SessionChangesList } from '@/components/session/SessionChangesView';
 import { SessionRenameForm } from '@/components/session/SessionRenameForm';
 import { SessionShareForm } from '@/components/session/SessionShareForm';
-import { useSandboxContext } from '@/contexts/SandboxContext';
 import { haptics } from '@/lib/haptics';
-import { REVIEW_CONTROL_ACTIONS, changeRequestControlsFrom } from '@kortix/sdk';
-import { useCans, useSummarizeRuntimeSession } from '@kortix/sdk/react';
-import { useRuntimeSupports } from '@/lib/session/runtime-capabilities';
 import { useSessionChanges } from '@/hooks/useSessionChanges';
-import { sessionStatus as readSessionStatus, useSessionStatus } from '@/lib/session/session-store';
 import { useSessionRuntime } from '@/components/session/SessionRuntime';
 import {
+  NO_SESSION_ACTIONS_LIVE,
+  SESSION_DELETE_MESSAGE,
+  CRITICAL_CONFIRM,
+  useSessionActionsContext,
+  useSessionMenuSnapshot,
+  type SessionActions,
+} from '@/components/session/use-session-actions';
+import {
   isOpenThreadSession,
-  changeRequestBaseRef,
-  openChangeRequestPrompt,
   sessionActionRows,
   sessionListActions,
-  sessionListChange,
+  subAgentCountFor,
   type ChangedFile,
   type SessionListAction,
 } from '@/lib/session/session-actions';
-import { cachedSessionRow, projectKeys, sessionListKeys } from '@/lib/projects/hooks';
-import {
-  deleteProjectSession,
-  restartProjectSession,
-  setSessionArchived,
-  setSessionPinned,
-  stopProjectSession,
-  type ProjectSession,
-  type SessionListState,
-} from '@/lib/projects/projects-client';
+import { cachedSessionRow } from '@/lib/projects/hooks';
+import type { ProjectSession } from '@/lib/projects/projects-client';
 import { sessionDisplayStatus, sessionDisplayTitle } from '@/lib/session/session-list';
-import {
-  applyToSessionCache,
-  listStateAfter,
-  withoutSession,
-  writeListState,
-  writeSessionLists,
-} from '@/lib/session/session-cache-write';
-import { useTabStore } from '@/stores/tab-store';
 
 /** The sheet's view: its actions, or a form pushed over them. */
 type SheetView = 'options' | 'rename' | 'share' | 'changes' | 'change-file';
@@ -148,38 +135,52 @@ const PARENT_VIEW: Record<Exclude<SheetView, 'options'>, SheetView> = {
   'change-file': 'changes',
 };
 /** What runs once the sheet has closed: a follow-up overlay, never two at once. */
-type AfterClose = 'delete' | 'open-cr' | 'compact' | 'files' | null;
+type AfterClose = 'delete' | 'open-cr' | 'compact' | 'files' | 'subagents' | 'archive' | 'restart' | 'stop' | null;
 
 /** A view `present` can open straight to, skipping the options. */
-export type SessionActionsInitialView = 'rename';
+export type SessionActionsInitialView = 'rename' | 'share' | 'changes';
 
 export interface SessionActionsSheetRef {
   /**
-   * Open the sheet for this session. `initialView: 'rename'` (COR-140) opens
-   * straight to the Rename view instead of the options list — what the
-   * thread header's title tap uses, so a rename has exactly one
-   * implementation. Back returns to the options, same as a normal push → Back.
+   * Open the sheet for this session. `initialView: 'rename'` (COR-140),
+   * `'share'` (the People sheet's Add people, the iOS menu's Share) or
+   * `'changes'` (the iOS menu's View changes) opens straight to that view
+   * instead of the options list, so each has exactly one implementation.
+   * The string form: Back returns to the options, same as a normal push →
+   * Back. `{ page }` (the iOS menus): that page is the sheet's root, so it
+   * shows the close button, never Back to the options.
    */
-  present: (session: ProjectSession, initialView?: SessionActionsInitialView) => void;
+  present: (
+    session: ProjectSession,
+    initialView?: SessionActionsInitialView | { page: SessionActionsInitialView }
+  ) => void;
 }
 
 export interface SessionActionsSheetProps {
   projectId: string;
   /**
+   * ProjectScreen's one `useSessionActions` instance, shared with the iOS
+   * menus: one delete guard, one undo mutation.
+   */
+  actions: SessionActions;
+  /**
    * The Files row, after the sheet has closed: push the project's Files page
    * over the thread (ProjectScreen, `openSubPage('page:files-nav')`).
    */
   onOpenFiles?: () => void;
+  /** The Subagents row, after the sheet has closed: open the sub-agent list. */
+  onOpenSubAgents?: () => void;
 }
 
 export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, SessionActionsSheetProps>(
-  function SessionActionsSheet({ projectId, onOpenFiles }, ref) {
-    const insets = useSafeAreaInsets();
+  function SessionActionsSheet({ projectId, actions, onOpenFiles, onOpenSubAgents }, ref) {
     const sheetBottomInset = useContentSheetBottomInset();
-    const toast = useToast();
     const queryClient = useQueryClient();
     const { t } = useTranslation();
-    const cans = useCans({ projectId }, REVIEW_CONTROL_ACTIONS);
+    // The mutations, shared with the iOS menus (`actions`). The open
+    // thread's runtime state comes from the provider's store
+    // (`SessionActionsLiveBridge`): the rows below read it for that thread only.
+    const live = useSessionMenuSnapshot(useSessionActionsContext())?.live ?? NO_SESSION_ACTIONS_LIVE;
 
     // The freshest copy of the session: a caller may have long-pressed a row
     // from a list that has since refetched, and Rename/Share should never
@@ -208,13 +209,11 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
     const liveRow = (session: ProjectSession) =>
       cachedSessionRow(queryClient, projectId, session.session_id) ?? session;
 
-    const invalidateSessions = React.useCallback(
-      () => queryClient.invalidateQueries({ queryKey: projectKeys.projectSessions(projectId) }),
-      [queryClient, projectId]
-    );
-
     const actionSheetRef = React.useRef<BottomSheetModal>(null);
     const [sheetView, setSheetView] = React.useState<SheetView>('options');
+    // The view the sheet opened on: the options, or a page a native menu
+    // opened directly (`present(session, { page })`). Back never leaves it.
+    const [rootView, setRootView] = React.useState<SheetView>('options');
     // True once the user came back from Rename: only then the options slide in.
     const [returning, setReturning] = React.useState(false);
     const [menuSession, setMenuSession] = React.useState<ProjectSession | null>(null);
@@ -226,30 +225,27 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
     const { deferAfterClose, takeAfterClose } = useCloseThen<Exclude<AfterClose, null>>();
 
     // ── COR-148: Open change request · View changes · Compact ──
-    const { sandboxUrl } = useSandboxContext();
     // The thread on screen, keyed by its runtime session id (SessionPage's `sessionId`).
-    const activeSessionId = useTabStore((s) => s.activeSessionId);
+    const activeSessionId = live.activeSessionId;
+    const sandboxUrl = live.sandboxUrl;
     const isOpenThread = !!menuSession && isOpenThreadSession(menuSession, activeSessionId);
     const liveSessionId = isOpenThread ? activeSessionId : null;
-    // The bound session's runtime: the branch diff and the compaction state
-    // are read from it, so both wait for it.
+    // The bound session's runtime: the branch diff is read from it, so it waits for it.
     const runtime = useSessionRuntime();
     const changesQuery = useSessionChanges(isOpenThread && !!runtime?.switched);
-    const runtimeStatus = useSessionStatus(liveSessionId);
-    const isBusy = runtimeStatus?.type === 'busy' || runtimeStatus?.type === 'retry';
-    const isCompacting = !!liveSessionId && liveSessionId === runtime?.runtimeSessionId && runtime.isCompacting;
-    // The SDK picks the model (config default, the thread's last model, then the
-    // first connected one) and tracks the compaction it starts.
-    const compactSession = useSummarizeRuntimeSession();
-    const canCompact = useRuntimeSupports(sandboxUrl, 'session.compact');
+    const isBusy = isOpenThread && live.busy;
+    const isCompacting = isOpenThread && live.compacting;
+    const canCompact = live.canCompact;
     const { confirm, dialog: confirmDialog } = useConfirmDialog();
     // The session a Compact tap was for, kept past the sheet's close.
     const compactTargetRef = React.useRef<{ sessionId: string } | null>(null);
 
-    const present = React.useCallback((session: ProjectSession, initialView?: SessionActionsInitialView) => {
+    const present = React.useCallback<SessionActionsSheetRef['present']>((session, initial) => {
       haptics.medium();
       setMenuSession(session);
+      const initialView = typeof initial === 'string' ? initial : initial?.page;
       if (initialView) setSheetView(initialView);
+      setRootView(typeof initial === 'object' ? initial.page : 'options');
     }, []);
     React.useImperativeHandle(ref, () => ({ present }), [present]);
 
@@ -270,51 +266,49 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
     const [deleteTitle, setDeleteTitle] = React.useState('');
     const [deleteFailed, setDeleteFailed] = React.useState(false);
 
+    const { compact } = actions;
     const runCompact = React.useCallback(() => {
       const target = compactTargetRef.current;
       compactTargetRef.current = null;
-      if (!target) return;
-      // The session may have started working while the dialog was up.
-      const status = readSessionStatus(target.sessionId);
-      if (status?.type === 'busy' || status?.type === 'retry') {
-        haptics.warning();
-        toast.error('The session is working. Compact it when it stops.');
-        return;
-      }
-      haptics.medium();
       // No progress or success toast: the thread's compaction divider mounts
       // at once (the SDK marks the session compacting) and becomes the
       // server's compaction turn.
-      compactSession.mutate(target, {
-        onError: (error) => {
-          haptics.warning();
-          toast.error(error instanceof Error && error.message ? error.message : 'Unable to compact the session. Try again.');
-        },
-      });
-    }, [compactSession, toast]);
+      if (target) compact(target.sessionId);
+    }, [compact]);
 
     const handleSheetDismiss = React.useCallback(() => {
       const session = menuSession;
       const next = takeAfterClose();
       setMenuSession(null);
       setSheetView('options');
+      setRootView('options');
       setReturning(false);
       setChangeFile(null);
       if (!session || !next) return;
       if (next === 'delete') {
+        // A delete still runs: keep its target, so its answer shows under its own title.
+        if (actions.deletePending) return;
         setDeleteFailed(false);
         setDeleteTitle(sessionDisplayTitle(session));
         setConfirmDelete(session);
       } else if (next === 'open-cr') {
-        if (!liveSessionId) return;
-        useSessionPromptRequestStore
-          .getState()
-          .requestSend(liveSessionId, openChangeRequestPrompt(changeRequestBaseRef(session)));
-        haptics.success();
-        toast.success('Asked your agent to propose these changes for review.');
+        actions.requestChangeRequest(session);
       } else if (next === 'files') {
         // Pushed only now, so the page animates over the thread, not under the sheet.
         onOpenFiles?.();
+      } else if (next === 'subagents') {
+        onOpenSubAgents?.();
+      } else if (next === 'archive' || next === 'restart' || next === 'stop') {
+        // Asks first (owner, 2026-12-08): the native alert on iOS, AlertDialog on Android.
+        const copy = CRITICAL_CONFIRM[next];
+        confirm({
+          title: copy.title(sessionDisplayTitle(session)),
+          description: copy.message,
+          confirmLabel: copy.button,
+          destructive: true,
+          onConfirm: () =>
+            next === 'archive' ? actions.runListAction(session, 'archive') : actions.runLifecycle(session, next),
+        });
       } else if (next === 'compact') {
         confirm({
           title: 'Compact session',
@@ -324,7 +318,7 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
           onConfirm: runCompact,
         });
       }
-    }, [menuSession, confirm, runCompact, liveSessionId, toast, takeAfterClose, onOpenFiles]);
+    }, [menuSession, confirm, runCompact, actions, takeAfterClose, onOpenFiles, onOpenSubAgents]);
 
     const pushView = React.useCallback((view: Exclude<SheetView, 'options'>) => {
       haptics.tap();
@@ -359,170 +353,47 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
     );
     const closeSheet = React.useCallback(() => actionSheetRef.current?.dismiss(), []);
 
-    // Restart and Stop open no overlay: close the sheet and run at once.
-    const busyRef = React.useRef(new Set<string>());
-    const runLifecycle = React.useCallback(
-      async (
-        session: ProjectSession,
-        kind: 'restart' | 'stop',
-        call: (projectId: string, sessionId: string) => Promise<unknown>,
-        messages: { success: string; failure: string }
-      ) => {
-        const key = `${kind}:${session.session_id}`;
-        if (busyRef.current.has(key)) return;
-        busyRef.current.add(key);
-        try {
-          await call(projectId, session.session_id);
-          haptics.success();
-          toast.success(messages.success);
-        } catch {
-          haptics.warning();
-          toast.error(messages.failure);
-        } finally {
-          busyRef.current.delete(key);
-          void invalidateSessions();
-        }
-      },
-      [projectId, toast, invalidateSessions]
-    );
-
+    // Restart, Stop and Archive close the sheet, then ask (`closeThen` → the
+    // after-close confirm). Pin, Unpin and Unarchive run at once.
     const handleRestart = React.useCallback(() => {
       if (!menuSession) return;
       haptics.tap();
-      actionSheetRef.current?.dismiss();
-      void runLifecycle(menuSession, 'restart', restartProjectSession, {
-        success: 'Session restarting',
-        failure: 'Unable to restart the session. Try again.',
-      });
-    }, [menuSession, runLifecycle]);
+      closeThen('restart');
+    }, [menuSession, closeThen]);
 
     const handleStop = React.useCallback(() => {
       if (!menuSession) return;
       haptics.tap();
-      actionSheetRef.current?.dismiss();
-      void runLifecycle(menuSession, 'stop', stopProjectSession, {
-        success: 'Session stopped',
-        failure: 'Unable to stop the session. Try again.',
-      });
-    }, [menuSession, runLifecycle]);
+      closeThen('stop');
+    }, [menuSession, closeThen]);
 
-    // ── Pin and archive (KRTX-2418): the viewer's own list only ──
-    const writeListStateEverywhere = React.useCallback(
-      (sessionId: string, state: SessionListState) =>
-        writeSessionLists(queryClient, sessionListKeys(queryClient, projectId), (cached, key) =>
-          writeListState(cached, key, sessionId, state)
-        ),
-      [queryClient, projectId]
-    );
-    const listState = useMutation({
-      mutationFn: ({ sessionId, action }: { sessionId: string; action: SessionListAction }) => {
-        const change = sessionListChange(action);
-        return 'pinned' in change
-          ? setSessionPinned(projectId, sessionId, change.pinned)
-          : setSessionArchived(projectId, sessionId, change.archived);
-      },
-      onMutate: async ({ sessionId, action }) => {
-        // A refetch in flight would land the old state over the new one.
-        await queryClient.cancelQueries({ queryKey: projectKeys.projectSessions(projectId) });
-        const row = cachedSessionRow(queryClient, projectId, sessionId) ?? {};
-        const state = listStateAfter(row, sessionListChange(action), new Date().toISOString());
-        return { undo: writeListStateEverywhere(sessionId, state) };
-      },
-      onSuccess: (state, { sessionId, action }) => {
-        writeListStateEverywhere(sessionId, state);
-        haptics.success();
-        // An archived session leaves the list: Undo brings it back.
-        toast.success(
-          t(`sessions.${action}Done`),
-          action === 'archive'
-            ? {
-                action: {
-                  label: t('sessions.undo'),
-                  kind: 'undo',
-                  onPress: () => {
-                    listState.mutate({ sessionId, action: 'unarchive' });
-                  },
-                },
-              }
-            : undefined
-        );
-      },
-      onError: (_error, { action }, context) => {
-        context?.undo();
-        haptics.warning();
-        toast.error(t(`sessions.${action}Failed`));
-      },
-      // The server stays the source: the list drops an archived row, and the
-      // Pinned and Archived views take theirs in the server's order. Not
-      // awaited, like Rename.
-      onSettled: () => {
-        void queryClient.invalidateQueries({ queryKey: projectKeys.projectSessions(projectId) });
-      },
-    });
+    // KRTX-2418: the viewer's own list only.
     const runListAction = (action: SessionListAction) => {
       if (!menuSession) return;
       haptics.tap();
+      if (action === 'archive') {
+        closeThen('archive');
+        return;
+      }
       actionSheetRef.current?.dismiss();
-      listState.mutate({ sessionId: menuSession.session_id, action });
+      actions.runListAction(menuSession, action);
     };
 
-    // ── Delete ──
-    const deleteSession = useMutation({
-      mutationFn: (session: ProjectSession) => deleteProjectSession(projectId, session.session_id),
-    });
-
-    // Set from the tap: `isPending` flips only once the request starts, after
-    // the list write below, and a second tap in between would delete twice.
-    const deletingRef = React.useRef(false);
+    // ── Delete: the dialog confirms, `useSessionActions` deletes ──
+    const deleteSession = actions.deleteSession;
     const confirmDeleteSession = React.useCallback(async () => {
-      if (!confirmDelete || deletingRef.current) return;
-      deletingRef.current = true;
+      if (!confirmDelete) return;
       haptics.medium();
       setDeleteFailed(false);
-      let undo = () => {};
-      try {
-        // The row leaves the drawer and the Sessions page behind the dialog
-        // now, and comes back if the server refuses. A refetch in flight would
-        // put it back first, so it is cancelled. The paged list only: the flat
-        // one names the open thread, which keeps its title until the delete
-        // succeeds.
-        // Paged lists and children only (keys longer than the flat list's).
-        const listKeys = sessionListKeys(queryClient, projectId).filter((key) => key.length > 2);
-        await queryClient.cancelQueries({ queryKey: projectKeys.projectSessions(projectId) });
-        undo = writeSessionLists(queryClient, listKeys, (cached) =>
-          applyToSessionCache<ProjectSession>(cached, (rows) =>
-            withoutSession(rows, confirmDelete.session_id)
-          )
-        );
-        await deleteSession.mutateAsync(confirmDelete);
-        // Drop the session's tab, so the store never points at a deleted
-        // session and no dead tab survives — matters most when this was the
-        // open thread: closing its tab clears `activeSessionId`, and the
-        // project stack's view route pops itself back to home.
-        const tabs = useTabStore.getState();
-        const rootId = confirmDelete.runtime_session_id;
-        if (rootId) {
-          tabs.closeTab(rootId);
-        } else if (tabs.activeSessionId === confirmDelete.session_id) {
-          tabs.navigateToSession(null);
-        }
-        haptics.success();
-        toast.success('Session deleted');
-        setConfirmDelete(null);
-      } catch {
-        undo();
-        haptics.warning();
-        setDeleteFailed(true);
-      } finally {
-        deletingRef.current = false;
-        void invalidateSessions();
-      }
-    }, [confirmDelete, deleteSession, projectId, queryClient, toast, invalidateSessions]);
+      const deleted = await deleteSession(confirmDelete);
+      // `null`: a delete already runs (a second tap); that delete's own confirm reports it.
+      if (deleted === true || deleted === null) setConfirmDelete(null);
+      else if (deleted === false) setDeleteFailed(true);
+    }, [confirmDelete, deleteSession]);
 
     const menuStatus = menuSession ? sessionDisplayStatus(menuSession) : null;
     const canManageLifecycle = menuSession?.can_manage_lifecycle !== false;
-    const canOpenChangeRequest = changeRequestControlsFrom(cans).canOpen;
-    const canManageSharing = menuSession?.can_manage_sharing !== false;
+    const canOpenChangeRequest = live.canOpenChangeRequest;
     const listActions = menuSession ? sessionListActions(liveRow(menuSession)) : null;
     const topRows = sessionActionRows({
       isOpenThread,
@@ -537,8 +408,10 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
       },
       busy: isBusy,
       compacting: isCompacting,
+      subAgents: menuSession ? subAgentCountFor(menuSession, live.subAgents) : 0,
     });
     const hasTopRows =
+      topRows.subAgents.visible ||
       topRows.openChangeRequest.visible || topRows.viewChanges.visible || topRows.files.visible || topRows.compact.visible;
 
     return (
@@ -561,7 +434,9 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
                 ? sessionDisplayTitle(menuSession)
                 : 'Session'
           }
-          titleLeading={sheetView !== 'options' ? <SheetBackButton onPress={popView} /> : undefined}
+          // The root view shows the close button: on a page opened directly,
+          // Back would reveal the options the user never asked for.
+          titleLeading={sheetView !== rootView ? <SheetBackButton onPress={popView} /> : undefined}
           enableDynamicSizing
           enablePanDownToClose
           onDismiss={handleSheetDismiss}
@@ -580,10 +455,22 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
                     project edge matches the title row's inset; 18pt between
                     the two groups, the settings screens' gap. */}
                 <View className="px-4" style={{ gap: 18 }}>
-                  {/* COR-148: the session's work first — Open change request ·
-                      View changes · Compact — in their own group on top. */}
+                  {/* COR-148: the session's work first — Subagents · Open change
+                      request · View changes · Compact — in their own group on top. */}
                   {hasTopRows ? (
                     <SettingsGroup>
+                      {topRows.subAgents.visible ? (
+                        <SettingsRow
+                          icon={TreeStructureIcon}
+                          label="Subagents"
+                          value={topRows.subAgents.value}
+                          right={null}
+                          onPress={() => {
+                            haptics.tap();
+                            closeThen('subagents');
+                          }}
+                        />
+                      ) : null}
                       {topRows.openChangeRequest.visible ? (
                         <SettingsRow
                           icon={GitPullRequestIcon}
@@ -634,9 +521,7 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
                   ) : null}
                   <SettingsGroup>
                     <SettingsRow icon={Pencil} label="Rename" onPress={() => pushView('rename')} />
-                    {canManageSharing ? (
-                      <SettingsRow icon={ShareNetworkIcon} label="Share" onPress={() => pushView('share')} />
-                    ) : null}
+                    <SettingsRow icon={ShareNetworkIcon} label="Share" onPress={() => pushView('share')} />
                     {/* KRTX-2418: the viewer's own list, so no permission gate. */}
                     {listActions ? (
                       <SettingsRow
@@ -714,38 +599,21 @@ export const SessionActionsSheet = React.forwardRef<SessionActionsSheetRef, Sess
           </SheetScrollView>
         </KortixBottomSheetModal>
 
-        <AlertDialog
+        <PendingConfirmDialog
           open={!!confirmDelete}
           onOpenChange={(open) => {
-            // Keep the dialog up until an in-flight delete settles.
-            if (!open && !deleteSession.isPending) setConfirmDelete(null);
-          }}>
-          <AlertDialogContent className="rounded-3xl">
-            <AlertDialogHeader>
-              <AlertDialogTitle>Delete session</AlertDialogTitle>
-              <AlertDialogDescription className={deleteFailed ? 'text-destructive' : undefined}>
-                {deleteFailed
-                  ? 'Unable to delete. Check your connection and try again.'
-                  : `Delete “${deleteTitle}”? Its sandbox is removed. You can restore the session for 30 days. After that, its messages, files and branch are deleted.`}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel asChild disabled={deleteSession.isPending}>
-                <Button variant="secondary" size="lg" className="rounded-full">
-                  <Text>Cancel</Text>
-                </Button>
-              </AlertDialogCancel>
-              <Button
-                variant="destructive"
-                size="lg"
-                className="rounded-full"
-                disabled={deleteSession.isPending}
-                onPress={confirmDeleteSession}>
-                <Text>{deleteSession.isPending ? 'Deleting…' : 'Delete session'}</Text>
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+            if (!open) setConfirmDelete(null);
+          }}
+          pending={actions.deletePending}
+          title={`Delete “${deleteTitle}”?`}
+          description={
+            deleteFailed ? 'Unable to delete. Check your connection and try again.' : SESSION_DELETE_MESSAGE
+          }
+          descriptionError={deleteFailed}
+          confirmLabel="Delete"
+          confirmVariant="destructive"
+          onConfirm={() => void confirmDeleteSession()}
+        />
 
         {/* Compact's confirm. */}
         {confirmDialog}

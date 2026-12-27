@@ -70,9 +70,8 @@ beforeAll(async () => {
   ]);
   // A RUNNING session the member OWNS. Ownership matters: `mayChangeSessionModel`
   // gates on owner-or-manager (a live model change moves the model of someone
-  // else's running session), and `canChangeSessionModel` refuses a
-  // terminal status. Both must be satisfied for the role floor to be what this
-  // suite is actually reading.
+  // else's running session). It must be satisfied for the role floor to be what
+  // this suite is actually reading.
   await db.insert(projectSessions).values({
     sessionId: SESSION,
     accountId: ACCOUNT,

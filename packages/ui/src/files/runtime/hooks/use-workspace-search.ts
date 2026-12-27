@@ -17,13 +17,13 @@
 
 import { type WorkspaceSearchEntry } from '@kortix/sdk/workspace-search';
 import type { FindMatch } from '../../../internal/files/types';
-import { useRuntimeStore } from '@kortix/sdk/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { findText } from '../../../internal/files/runtime-files';
 import {
   searchWorkspaceFileEntries,
   searchWorkspaceFilePaths,
 } from '../search/workspace-search-service';
+import { useFilesScope } from './use-files-scope';
 
 // ── Types ────────────────────────────────────────────────────────────────
 
@@ -77,7 +77,7 @@ export function useWorkspaceSearch(
   query: string,
   options?: UseWorkspaceSearchOptions,
 ): WorkspaceSearchState {
-  const serverUrl = useRuntimeStore((state) => state.getActiveServerUrl());
+  const scope = useFilesScope();
   const {
     debounceMs = 150,
     maxResults = 50,
@@ -150,7 +150,7 @@ export function useWorkspaceSearch(
     maxTextResults,
     apiLimit,
     minQueryLength,
-    serverUrl,
+    scope,
   ]);
 
   const hasResults = results.length > 0 || textResults.length > 0;

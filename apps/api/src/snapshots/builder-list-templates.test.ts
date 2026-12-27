@@ -28,7 +28,7 @@ const HEALTHY_TEMPLATE = {
   name: 'Default',
   isShared: true,
   source: 'platform' as const,
-  provider: 'daytona',
+  provider: 'platinum',
   image: null,
   dockerfilePath: null,
   entrypoint: null,
@@ -93,12 +93,14 @@ mock.module('./templates', () => ({
   refreshTemplateState: async () => {},
   resolveTemplateBySlug: async () => HEALTHY_TEMPLATE,
   resolveTemplateForBuildSlug: async () => HEALTHY_TEMPLATE,
+  // projects/config-volume/project-folder-import.ts imports it; never called here.
+  templateDockerfilePaths: async () => [],
 }));
 
 mock.module('../config', () => ({
   config: {
     isProviderEnabled: () => true,
-    sandboxProvider: 'daytona',
+    sandboxProvider: 'platinum',
     host: 'test',
   },
 }));

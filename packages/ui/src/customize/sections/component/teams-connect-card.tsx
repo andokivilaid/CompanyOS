@@ -86,15 +86,15 @@ export function TeamsChannelMock() {
   return (
     <div className="flex flex-1" style={TEAMS_UI}>
       <div className="bg-muted/60 flex w-12 shrink-0 flex-col items-center gap-3 py-4">
-        <span className="size-5 rounded-md bg-(--teams-brand)" />
-        <span className="bg-muted-foreground/25 size-5 rounded-md" />
-        <span className="bg-muted-foreground/25 size-5 rounded-md" />
-        <span className="bg-muted-foreground/25 size-5 rounded-md" />
+        <span className="size-5 rounded-lg bg-(--teams-brand)" />
+        <span className="bg-muted-foreground/25 size-5 rounded-lg" />
+        <span className="bg-muted-foreground/25 size-5 rounded-lg" />
+        <span className="bg-muted-foreground/25 size-5 rounded-lg" />
       </div>
       <div className="bg-muted/30 flex w-28 shrink-0 flex-col gap-3 border-e px-3 py-4">
         <span className="bg-muted-foreground/40 mb-1 h-2.5 w-14 rounded-full" />
         <span className="bg-muted-foreground/20 h-2 w-16 rounded-full" />
-        <span className="bg-background -mx-1.5 flex h-6 items-center rounded-md border px-1.5">
+        <span className="bg-background -mx-1.5 flex h-6 items-center rounded-lg border px-1.5">
           <span className="bg-muted-foreground/50 h-2 w-12 rounded-full" />
         </span>
         <span className="bg-muted-foreground/20 h-2 w-14 rounded-full" />
@@ -109,7 +109,7 @@ export function TeamsChannelMock() {
         </div>
 
         <div className="bg-muted/30 flex flex-1 flex-col justify-between gap-4 p-4">
-          <div className="bg-background overflow-hidden rounded-md border shadow-xs">
+          <div className="bg-background overflow-hidden rounded-lg border shadow-xs">
             <div className="flex gap-2.5 p-3">
               <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-(--teams-avatar) text-xs font-semibold text-(--teams-avatar-text)">
                 M
@@ -143,7 +143,7 @@ export function TeamsChannelMock() {
             </div>
           </div>
 
-          <div className="bg-background flex h-9 items-center rounded-md border px-3">
+          <div className="bg-background flex h-9 items-center rounded-lg border px-3">
             <span className="bg-muted h-2 w-24 rounded-full" />
           </div>
         </div>

@@ -1,8 +1,8 @@
 // A Space tab (`/space/<groupId>`) reads the Space's own name and icon, the
 // way the sidebar row does (KRTX-5034): from the cached space list, with
 // Spaces while it loads and Unavailable once it loaded without that Space.
-import type { ProjectSessionGroup } from '@kortix/sdk';
-import { qk } from '@kortix/sdk/react';
+import type { App, ProjectSessionGroup } from '@kortix/sdk';
+import { qk, workspaceAppsKey } from '@kortix/sdk/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, test } from 'bun:test';
 import { NextIntlClientProvider, useTranslations } from 'next-intl';
@@ -28,10 +28,11 @@ function Tab({ path }: { path: string }) {
   return <TabLabel route={tabRoute(path, P)} projectId={P} pinned={false} preview={false} t={t} />;
 }
 
-function render(path: string, groups?: ProjectSessionGroup[]): string {
+function render(path: string, groups?: ProjectSessionGroup[], apps?: Array<Partial<App>>): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } });
   client.setQueryData(qk.project.summary(P), { project_id: P, experimental: { session_groups: true } });
   if (groups) client.setQueryData(qk.project.sessionGroups(P), groups);
+  if (apps) client.setQueryData(workspaceAppsKey(P), apps);
   const html = renderToStaticMarkup(
     <NextIntlClientProvider locale="en" timeZone="UTC" messages={messages}>
       <QueryClientProvider client={client}>
@@ -60,5 +61,25 @@ describe('Space tab label', () => {
 
   test('reads Unavailable once the list loaded without the Space', () => {
     expect(text(render(`/workspaces/${P}/space/g%201`, []))).toBe('Unavailable');
+  });
+});
+
+test('the old Tasks address reads as the Agents tab it redirects to', () => {
+  expect(text(render(`/workspaces/${P}/tasks?view=scheduled`))).toBe(text(render(`/workspaces/${P}/agent`)));
+});
+
+describe('App tab label', () => {
+  const app = (over: Partial<App>): Partial<App> => ({ app_id: 'app-1', slug: 'pipeline', name: 'Pipeline', icon_url: null, ...over });
+
+  test("draws the App's own icon beside its name", () => {
+    const html = render(`/workspaces/${P}/apps?app=app-1`, undefined, [app({ icon_url: 'https://api.example.test/v1/apps/icons/token-1' })]);
+    expect(html).toContain('data-slot="app-icon"');
+    expect(text(html)).toBe('Pipeline');
+  });
+
+  test('an App with no icon keeps the App glyph in the same slot', () => {
+    const html = render(`/workspaces/${P}/apps?app=app-1`, undefined, [app({})]);
+    expect(html).toContain('data-slot="app-icon"');
+    expect(html).toContain('data-slot="avatar-fallback"');
   });
 });

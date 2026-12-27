@@ -28,7 +28,6 @@
   --dmx-bloom-level: 0;
   transform-origin: center;
   transform: none;
-  will-change: opacity;
 }
 
 .dmx-root.dmx-dot-shape-circle .dmx-dot {
@@ -93,7 +92,6 @@
         )
         currentColor
     );
-  will-change: opacity, filter;
 }
 
 /* Halo: modestly wider falloff than selective bloom (same --dmx-bloom-level on each dot). */
@@ -119,7 +117,6 @@
         )
         currentColor
     );
-  will-change: opacity, filter;
 }
 
 /* Bloom strength comes from inline --dmx-bloom-level (see opacityToBloomLevel). */

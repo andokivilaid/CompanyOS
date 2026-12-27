@@ -18,6 +18,7 @@ export const OUTLINE = [
       { label: 'Overview', href: '/guide/#how-it-works' },
       { label: 'How the pieces fit', href: '/guide/#how-the-pieces-fit' },
       { label: 'Get started', href: '/guide/#get-started' },
+      { label: 'Set up with your coding agent', href: '/guide/#set-up-with-your-coding-agent' },
     ],
   },
   {

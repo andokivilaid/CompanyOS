@@ -34,7 +34,7 @@ describe('Git tab: the manifest row shows the open issues', () => {
   test('state=issues: the count, each issue with its location and key, and the Fix action', () => {
     const html = render(WARNING);
     expect(html).toContain('1 warning');
-    expect(html).toContain('kortix.yaml:96:5');
+    expect(html).toContain('Line 96');
     expect(html).toContain('apps.sample.monthly_budget_usd');
     expect(html).toContain('is retired and ignored');
     expect(html).toContain('Everything still runs.');

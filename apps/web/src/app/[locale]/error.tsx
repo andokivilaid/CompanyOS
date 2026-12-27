@@ -132,10 +132,10 @@ export default function Error({
         </div>
 
         <div className="flex items-center gap-2">
-          <Button asChild size="sm">
+          <Button asChild>
             <Link href="/">{tI18nHardcoded.raw('i18nComplete.text3a78695388b3')}</Link>
           </Button>
-          <Button onClick={handleReset} size="sm" variant="secondary">
+          <Button onClick={handleReset} variant="secondary">
             {tI18nHardcoded.raw('autoAppErrorJsxTextTryAgain3351b1d3')}
           </Button>
         </div>

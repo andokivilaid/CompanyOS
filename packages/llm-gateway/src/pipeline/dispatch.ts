@@ -12,7 +12,7 @@ import { resolveTransportKind } from '../transports/route-kind';
 import { MAX_RELAYED_RETRY_AFTER_SECONDS, clampRetryAfterSeconds, providerClientErrorBody } from './error-response';
 import { applyGenerationDefaults } from './generation-defaults';
 import { type SubscriptionUsage, subscriptionUsageFromHeaders } from '../usage/subscription-usage';
-import { type CircuitBreakers, breakerKey, tripsBreaker, upstreamBreakers } from './circuit-breaker';
+import { type CircuitBreakers, upstreamBreakers } from './circuit-breaker';
 import { publicUpstreamError, shownModel, shownProvider } from './public-identity';
 
 /**
@@ -29,7 +29,8 @@ import { publicUpstreamError, shownModel, shownProvider } from './public-identit
  * 1. A variant of the same candidate: without `reasoning_effort` when a Bedrock
  *    model refuses that parameter, or the `global.` then `us.` inference
  *    profile when Bedrock refuses a bare model id.
- * 2. The next candidate of the same model: the next pool key after a 429.
+ * 2. The next candidate of the same model: the next pool key after a 429, or
+ *    after a ChatGPT account that does not run the model (`modelRefusal`).
  * 3. The first candidate of the next fallback model, when the failure matches
  *    `fallbackOn`. A BYOK request (an own key or ChatGPT plan, billing `none`)
  *    falls back to a Kortix-billed model only when the project chose that chain
@@ -73,6 +74,8 @@ export interface DispatchContext {
   notePoolRateLimit?: (secretId: string, seconds: number) => Promise<void>;
   /** `GatewayHooks.notePoolUsage`, bound to the request's principal. */
   notePoolUsage?: (secretId: string, usage: SubscriptionUsage) => Promise<void>;
+  /** `GatewayHooks.noteModelRefused`, bound to the request's principal. */
+  noteModelRefused?: (descriptor: UpstreamDescriptor, message: string) => Promise<void>;
   /** `GatewayHooks.refreshCredential`, bound to the request's principal. */
   refreshCredential?: (descriptor: UpstreamDescriptor) => Promise<UpstreamDescriptor | null>;
   /**
@@ -183,7 +186,7 @@ function capOutputTokens(body: Record<string, unknown>, cap: number): Record<str
 }
 
 /** Fallback models beyond this many are ignored. The API accepts at most 8 per chain. */
-const MAX_FALLBACK_MODELS = 8;
+export const MAX_FALLBACK_MODELS = 8;
 
 // 4xx statuses that mean "this upstream will not serve you now" rather than
 // "the request is wrong": the model is unavailable (404 — OpenAI's
@@ -192,9 +195,20 @@ const MAX_FALLBACK_MODELS = 8;
 // 5xx, and every failure without an HTTP status (network, timeout).
 const LIMIT_STATUSES = new Set([402, 403, 404, 429]);
 
-// Cross-region inference profile prefixes to try, best first. `global.` serves
-// every commercial region; `us.` is the widest regional profile.
-const BEDROCK_PROFILE_PREFIXES = ['global.', 'us.'] as const;
+// Cross-region inference profile prefixes to try, best first, for the
+// endpoint's region. `global.` serves every commercial region and may route a
+// request to any of them; `eu.` stays inside EU regions. An `eu-*` endpoint
+// tries `eu.` first, so a bare id never leaves the EU on its own; under an EU
+// data boundary (`descriptor.dataBoundary`) it tries nothing else: the
+// customer chose an EU region, and the gateway never moves it out. Every other
+// endpoint keeps `global.` then `us.`, the widest regional profile: the
+// customer chose a region outside the EU, boundary or not.
+export function bedrockProfilePrefixes(descriptor: Pick<UpstreamDescriptor, 'region' | 'dataBoundary'>): readonly string[] {
+  if ((descriptor.region ?? '').trim().toLowerCase().startsWith('eu-')) {
+    return descriptor.dataBoundary === 'eu' ? ['eu.'] : ['eu.', 'global.'];
+  }
+  return ['global.', 'us.'];
+}
 
 interface Attempt {
   descriptor: UpstreamDescriptor;
@@ -210,6 +224,8 @@ interface Failure {
   status?: number;
   response?: Response;
   error?: unknown;
+  /** The provider's words when this pooled account does not run the model (`modelRefusal`). */
+  modelRefused?: string;
 }
 
 function isBedrock(descriptor: UpstreamDescriptor): boolean {
@@ -217,11 +233,13 @@ function isBedrock(descriptor: UpstreamDescriptor): boolean {
 }
 
 // A Bedrock descriptor whose resolved id carries no profile prefix — the only
-// shape the inference-profile variant applies to.
+// shape the inference-profile variant applies to. An ARN or a path is never a
+// bare id: a profile prefix in front of it makes no valid id.
 function bedrockBareModelId(descriptor: UpstreamDescriptor): string | null {
   if (descriptor.kind !== 'bedrock') return null;
   const id = descriptor.resolvedModel;
-  if (!id || /^(global|us|eu|jp|apac|au|ca|sa|us-gov)\./.test(id)) return null;
+  if (!id || id.startsWith('arn:') || id.includes('/')) return null;
+  if (/^(global|us|eu|jp|apac|au|ca|sa|us-gov)\./.test(id)) return null;
   return id;
 }
 
@@ -243,11 +261,11 @@ function isPoolPeer(head: UpstreamDescriptor, candidate: UpstreamDescriptor): bo
 }
 
 // Whether `candidate`, a later candidate of the same model, takes over after
-// `failure`. Pool keys take a 429, and a 401 from a login that stayed refused
-// after its refresh.
+// `failure`. Pool keys take a 429, a 401 from a login that stayed refused
+// after its refresh, and a 400 from an account that does not run the model.
 function peerTakesOver(head: UpstreamDescriptor, candidate: UpstreamDescriptor, failure: Failure): boolean {
   if (!isPoolPeer(head, candidate)) return false;
-  return failure.status === 429 || (failure.status === 401 && Boolean(failure.attempt.descriptor.refreshableCredential));
+  return failure.status === 429 || Boolean(failure.modelRefused) || (failure.status === 401 && Boolean(failure.attempt.descriptor.refreshableCredential));
 }
 
 function refreshable(descriptor: UpstreamDescriptor, ctx: DispatchContext): boolean {
@@ -313,6 +331,24 @@ export async function fallbackCandidates(
   return own;
 }
 
+/** The provider's error body: a relayed response's, read from a clone, or a thrown error's. */
+async function failureBody(failure: Failure): Promise<string> {
+  if (failure.response) return failure.response.clone().text().catch(() => '');
+  return failure.error instanceof UpstreamHttpError ? failure.error.body : '';
+}
+
+/**
+ * ChatGPT's 400 when the ACCOUNT does not run the model, whatever the request
+ * says: "The 'gpt-6.2-sol' model is not supported when using Codex with a
+ * ChatGPT account." An account gets it for every paid model once its plan ends.
+ */
+const MODEL_REFUSED = /[^"\n]*model is not supported when using Codex with a ChatGPT account\.?/i;
+
+/** The provider's sentence when `body` says a ChatGPT account does not run the model, else undefined. */
+export function modelRefusal(status: number | undefined, body: string): string | undefined {
+  return status === 400 ? MODEL_REFUSED.exec(body)?.[0].trim() : undefined;
+}
+
 /** ChatGPT's plan limit window is a week; an account rests at most a week and a day. */
 const MAX_USAGE_LIMIT_REST_SECONDS = 8 * 24 * 60 * 60;
 
@@ -322,9 +358,7 @@ const MAX_USAGE_LIMIT_REST_SECONDS = 8 * 24 * 60 * 60;
  * 30 s rest made every request in the window pay one more refused call.
  */
 async function usageLimitResetSeconds(failure: Failure): Promise<number | undefined> {
-  const text = failure.response
-    ? await failure.response.clone().text().catch(() => '')
-    : failure.error instanceof UpstreamHttpError ? failure.error.body : '';
+  const text = await failureBody(failure);
   let error: unknown;
   try {
     error = (JSON.parse(text) as { error?: unknown }).error;
@@ -348,7 +382,9 @@ function retryAfterOf(failure: Failure): string | null | undefined {
 /**
  * A pooled subscription account's every response, 200 or 429, names its plan
  * usage in headers. The transport may translate the response and drop them, so
- * they are read here, at the fetch.
+ * they are read here, at the fetch. A 400 is not reported: it may be the
+ * account refusing the model, and the host reads a report as the account
+ * serving again (it clears the refusal `noteModelRefused` stored).
  */
 function withUsageReport(
   fetchImpl: FetchImpl, secretId: string | undefined, note: DispatchContext['notePoolUsage'],
@@ -356,7 +392,7 @@ function withUsageReport(
   if (!secretId || !note) return fetchImpl;
   return async (input, init) => {
     const response = await fetchImpl(input, init);
-    const usage = subscriptionUsageFromHeaders(response.headers);
+    const usage = response.status === 400 ? null : subscriptionUsageFromHeaders(response.headers);
     if (usage) void note(secretId, usage).catch(() => undefined);
     return response;
   };
@@ -413,9 +449,14 @@ export async function dispatch(
     ].filter(Boolean).join(':');
   };
 
+  /** The pooled accounts asked so far, per model. */
+  const asked = new Set<string>();
+  const askedKey = (onModel: string, descriptor: UpstreamDescriptor): string => `${onModel}:${descriptor.poolSecretId}`;
+
   const run = async (attempt: Attempt): Promise<Response | Failure> => {
     attempts += 1;
     candidatesTried.push(label(attempt));
+    asked.add(askedKey(attempt.model, attempt.descriptor));
     let payload: Record<string, unknown> | null = firstBody ?? withDefaults(retained!, attempt);
     firstBody = null;
     const fetchImpl = withUpstreamHeadersTimeout(
@@ -452,6 +493,23 @@ export async function dispatch(
     }
   };
 
+  // Tell the host an account does not run the model, so the next requests go to
+  // another account first. Awaited: `otherAccounts` asks the host right after.
+  const noteModelRefused = async (failure: Failure): Promise<void> => {
+    const { descriptor } = failure.attempt;
+    if (!descriptor.poolSecretId || failure.status !== 400) return;
+    failure.modelRefused = modelRefusal(failure.status, await failureBody(failure));
+    if (!failure.modelRefused || !ctx.noteModelRefused) return;
+    try {
+      await ctx.noteModelRefused(descriptor, failure.modelRefused);
+    } catch (error) {
+      logger.error('[gateway] a refused model could not be recorded on its account', {
+        secretId: descriptor.poolSecretId,
+        error: errorText(error),
+      });
+    }
+  };
+
   // Records a failure the plan moves past. The final failure is not recorded
   // here: the caller presents it and traces it as the request's own error.
   const movePast = async (failure: Failure, next: Attempt): Promise<void> => {
@@ -464,6 +522,7 @@ export async function dispatch(
       `[gateway] ${requestId}: ${descriptor.provider} failed for ${descriptor.resolvedModel ?? model} (${failure.status ?? 'network error'}); trying ${label(next)}: ${message.slice(0, 300)}`,
     );
     const shown = descriptor.publicProvider ? publicUpstreamError(failure.status ?? 0, message, model) : null;
+    const refused = shown ? undefined : (failure.modelRefused ?? modelRefusal(failure.status, message));
     attemptFailures.push({
       attempt: attemptFailures.length + 1,
       provider: shownProvider(descriptor),
@@ -471,8 +530,8 @@ export async function dispatch(
       resolvedModel: shownModel(descriptor, model),
       stage: 'dispatch',
       status: failure.status,
-      code: shown ? shown.code : failure.status ?? 'network_error',
-      message: shown ? shown.message : message,
+      code: shown ? shown.code : refused ? 'model_refused' : failure.status ?? 'network_error',
+      message: shown ? shown.message : refused ?? message,
     });
   };
 
@@ -497,7 +556,7 @@ export async function dispatch(
     if (!needsInferenceProfile(failure.error)) return null;
     const bareId = attempt.profile?.bareId ?? bedrockBareModelId(descriptor);
     const prefixIndex = attempt.profile ? attempt.profile.index + 1 : 0;
-    const prefix = BEDROCK_PROFILE_PREFIXES[prefixIndex];
+    const prefix = bedrockProfilePrefixes(descriptor)[prefixIndex];
     if (!bareId || !prefix) return null;
     return {
       ...attempt,
@@ -531,6 +590,16 @@ export async function dispatch(
     }
   };
 
+  // A person's own account resolves alone. When it does not run the model, the
+  // host, asked again, answers the accounts shared with them. Once per model.
+  const askedAgain = new Set<string>();
+  const otherAccounts = async (head: UpstreamDescriptor, failure: Failure): Promise<readonly UpstreamDescriptor[]> => {
+    if (!failure.modelRefused || askedAgain.has(model)) return [];
+    askedAgain.add(model);
+    const resolved = await ctx.resolveCandidates(model).catch(() => []);
+    return resolved.filter((candidate) => isPoolPeer(head, candidate) && !asked.has(askedKey(model, candidate)));
+  };
+
   const nextAttempt = async (failure: Failure): Promise<Attempt | null> => {
     if (!retained) return null;
     const refreshed = await refreshedAttempt(failure);
@@ -542,6 +611,12 @@ export async function dispatch(
       if (!peerTakesOver(head, candidates[next]!, failure)) continue;
       index = next;
       return { descriptor: candidates[next]!, model };
+    }
+    const others = await otherAccounts(head, failure);
+    if (others.length) {
+      candidates = others;
+      index = 0;
+      return { descriptor: others[0]!, model };
     }
     while (modelIndex < fallbackModels.length && fallbackTakesOver(plan.fallbackOn ?? 'transient', failure)) {
       model = fallbackModels[modelIndex]!;
@@ -573,9 +648,8 @@ export async function dispatch(
   const breakers = ctx.breakers ?? upstreamBreakers;
   let attempt = first;
   for (;;) {
-    const key = breakerKey(attempt.descriptor, attempt.model);
-    const admitted = breakers.allow(key);
-    if (!admitted) {
+    const circuit = breakers.attempt(attempt.descriptor, attempt.model);
+    if (!circuit.admitted) {
       // The circuit is open: skip this upstream without an attempt, as a
       // rate limit would (pool peers and fallback models take over). With
       // nothing else to try, it is tried anyway.
@@ -597,36 +671,22 @@ export async function dispatch(
         continue;
       }
     }
-    // Every attempt reports exactly one outcome to its circuit: success,
-    // failure, or release (no verdict). A half-open probe that ends with no
-    // verdict would otherwise refuse every later caller. Only an admitted
-    // attempt can hold the probe, so only it releases one.
-    const admittedAt = breakers.now();
-    let reported = false;
     let result: Response | Failure;
     try {
       result = await run(attempt);
       if (result instanceof Response) {
-        breakers.success(key, admittedAt);
-        reported = true;
+        circuit.success();
         const { descriptor, model: servedModel } = attempt;
         return { descriptor, model: servedModel, attempts, candidatesTried, attemptFailures, response: result };
       }
       if (result.error instanceof ClientAbortError || ctx.signal?.aborted) return finish(result);
-      if (tripsBreaker(result.status)) {
-        const state = breakers.failure(key, {
-          provider: attempt.descriptor.provider,
-          model: attempt.descriptor.resolvedModel ?? attempt.model,
-          reason: result.status === undefined ? 'network_error' : String(result.status),
-          publicListing: attempt.descriptor.billingMode !== 'none',
-        });
-        reported = true;
-        if (state === 'open') logger.warn(`[gateway] ${requestId}: ${attempt.descriptor.provider} circuit OPEN for ${attempt.descriptor.resolvedModel ?? attempt.model} (${result.status ?? 'network error'})`);
-      }
+      const state = circuit.failure(result.status);
+      if (state === 'open') logger.warn(`[gateway] ${requestId}: ${attempt.descriptor.provider} circuit OPEN for ${attempt.descriptor.resolvedModel ?? attempt.model} (${result.status ?? 'network error'})`);
     } finally {
-      if (!reported && admitted) breakers.release(key);
+      circuit.release();
     }
     await notePoolRateLimit(result);
+    await noteModelRefused(result);
     const next = await nextAttempt(result);
     if (!next) return finish(result);
     await movePast(result, next);

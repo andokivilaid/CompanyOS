@@ -88,6 +88,16 @@ Subcommands:
                                     name ChatGPT; claude names Claude.
                                     Includes the logins stored on the
                                     workspace (--workspace, default: linked).
+  pause <label>                     Pause one provider key or ChatGPT/Claude
+                                    account: the gateway skips it until it is
+                                    resumed. <label> is its name under Models
+                                    → Providers (any case), or its id.
+  resume <label>                    Resume a paused key or account.
+  limit <label> <percent|off>       Stop using a ChatGPT or Claude account
+                                    while its 5-hour or weekly window is at or
+                                    above <percent> (1–99); it serves again
+                                    when that window resets. off removes the
+                                    limit.
   retry [<provider>]                End the rate-limit rest of the account's
                                     stored provider accounts now (e.g. after
                                     resetting ChatGPT usage). openai, chatgpt
@@ -99,11 +109,15 @@ Subcommands:
                                     default: linked).
   custom ls [--json]                List custom OpenAI-compatible endpoints.
   custom set <id> --base-url <url> --model <model>[=<name>] [--model …]
-             [--name <name>] [--key-stdin]
+             [--import-models] [--name <name>] [--key-stdin]
                                     Create or replace an endpoint. --model
-                                    repeats; it replaces the model list.
-                                    --name defaults to <id>. --key-stdin
-                                    saves the API key read from stdin as
+                                    repeats; it replaces the model list
+                                    (at most 500). --import-models adds
+                                    every model the endpoint's GET /models
+                                    lists, read by Kortix with the saved
+                                    key; run it again to refresh. --name
+                                    defaults to <id>. --key-stdin saves
+                                    the API key read from stdin as
                                     CUSTOM_<ID>_API_KEY.
   custom rm <id>                    Remove the endpoint and its
                                     CUSTOM_<ID>_API_KEY secret.
@@ -231,6 +245,7 @@ const LABEL_MAX = 100;
 type NamedAccount = Pick<
   AccountSecretResource,
   'secret_id' | 'label' | 'provider_id' | 'name' | 'access_mode' | 'created_by' | 'granted_user_ids' | 'verification'
+  | 'paused_at' | 'usage_limit_percent'
 >;
 
 interface NamedAccounts {
@@ -259,6 +274,12 @@ function accessText(account: NamedAccount, viewerId: string): string {
   return `${access.count} member${access.count === 1 ? '' : 's'}`;
 }
 
+/** A key's or login's own controls, as the web card says them: paused, or the usage limit. Empty: neither. */
+function controlText(account: NamedAccount): string {
+  if (account.paused_at) return 'paused';
+  return account.usage_limit_percent ? `stops at ${account.usage_limit_percent}%` : '';
+}
+
 /** The CLI name of a stored provider id (`amazon-bedrock` → `bedrock`); other ids as stored. */
 function cliProviderName(providerId: string): string {
   return Object.entries(PROVIDER_CATALOG_ID).find(([, id]) => id === providerId)?.[0] ?? providerId;
@@ -280,7 +301,7 @@ export async function runProviders(argv: string[]): Promise<number> {
   let json = false;
   let catalog = false;
   let search: string | undefined;
-  let custom: CustomFlags = { models: [], keyStdin: false };
+  let custom: CustomFlags = { models: [], keyStdin: false, importModels: false };
   let tokenStdin = false;
   let claude: ClaudeFlags = { start: false, private: false };
   let label: string | undefined;
@@ -314,6 +335,7 @@ export async function runProviders(argv: string[]): Promise<number> {
         baseUrl: takeFlagValue(rest, ['--base-url']),
         models: takeFlagValues(rest, ['--model']),
         keyStdin: takeFlagBool(rest, ['--key-stdin']),
+        importModels: takeFlagBool(rest, ['--import-models']),
       };
     }
   } catch (err) {
@@ -355,6 +377,14 @@ export async function runProviders(argv: string[]): Promise<number> {
     case 'remove':
     case 'unset':
       return providersRm(rest[0], label, ctxOpts);
+    case 'pause':
+    case 'resume':
+      return providersControl(rest[0], { paused: sub === 'pause' }, ctxOpts, json);
+    case 'limit': {
+      const limit = parseUsageLimit(rest[1]);
+      if (limit === undefined) return fail('limit takes a whole percent from 1 to 99, or off: kortix providers limit <label> 80');
+      return providersControl(rest[0], { usage_limit_percent: limit }, ctxOpts, json);
+    }
     case 'retry':
       return providersRetry(rest[0], accountFlag, ctxOpts, json);
     case 'usage':
@@ -368,6 +398,65 @@ export async function runProviders(argv: string[]): Promise<number> {
 }
 
 /** A stored account as `GET /accounts/:id/secret-resources` lists it (no value). */
+/** `80` → 80, `off` → null; anything else (0, 100, 50.5, a word) → undefined. */
+export function parseUsageLimit(value: string | undefined): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value.toLowerCase() === 'off') return null;
+  if (!/^\d{1,2}$/.test(value)) return undefined;
+  const percent = Number(value);
+  return percent >= 1 && percent <= 99 ? percent : undefined;
+}
+
+/**
+ * `pause`, `resume` and `limit`: one PATCH to the key or login named by its label (any case) or
+ * id, among the ones Models → Providers lists. Two with one label: the ids say which.
+ */
+async function providersControl(
+  target: string | undefined,
+  controls: { paused?: boolean; usage_limit_percent?: number | null },
+  opts: CtxOpts,
+  json: boolean,
+): Promise<number> {
+  if (!target?.trim()) return fail('name the key or account: its label under Models → Providers, or its id');
+  const ctx = await resolveProjectContext(opts);
+  if (!ctx) return 1;
+  let named: NamedAccounts;
+  try {
+    named = await listNamedAccounts(ctx);
+  } catch (err) {
+    return surfaceApiError(err);
+  }
+  const accounts = named.accounts.filter((a) => a.provider_id);
+  const byId = accounts.filter((a) => a.secret_id === target);
+  const matches = byId.length ? byId : accounts.filter((a) => a.label.toLowerCase() === target.trim().toLowerCase());
+  if (matches.length !== 1) {
+    const listed = (matches.length ? matches : accounts)
+      .map((a) => `  ${a.secret_id}  ${cliProviderName(a.provider_id!)}  ${quoted(a.label)}`).join('\n');
+    process.stderr.write(`${status.err(matches.length
+      ? `${matches.length} keys or accounts are named ${quoted(target)}. Name one by its id:`
+      : `No provider key or account named ${quoted(target)}.${accounts.length ? ' These exist:' : ''}`)}\n${listed ? `${listed}\n` : ''}`);
+    return 1;
+  }
+  const account = matches[0]!;
+  let saved: NamedAccount;
+  try {
+    saved = await ctx.client.patch<NamedAccount>(`/workspaces/${ctx.projectId}/secret-resources/${encodeURIComponent(account.secret_id)}`, controls);
+  } catch (err) {
+    return surfaceApiError(err);
+  }
+  if (json) {
+    emitJson(saved);
+    return 0;
+  }
+  const name = quoted(account.label);
+  const said = controls.paused === true ? `Paused ${name}. The gateway skips it until you run \`kortix providers resume ${quoted(account.label)}\`.`
+    : controls.paused === false ? `Resumed ${name}. The gateway uses it again.`
+      : controls.usage_limit_percent ? `${name} stops at ${controls.usage_limit_percent}% of its 5-hour or weekly window, and serves again when that window resets.`
+        : `${name} has no usage limit.`;
+  process.stdout.write(`${status.ok(said)}\n`);
+  return 0;
+}
+
 interface StoredAccount { secret_id: string; label: string; provider_id: string | null; cooldown_until: string | null }
 
 /** ChatGPT connections are stored under the `codex` provider id. */
@@ -578,14 +667,17 @@ async function providersLs(opts: CtxOpts, json = false): Promise<number> {
 
   if (accounts.length > 0) {
     const rows = accounts
-      .map((a) => ({ provider: cliProviderName(a.provider_id!), label: a.label, access: accessText(a, named.viewerId) }))
+      .map((a) => ({ provider: cliProviderName(a.provider_id!), label: a.label, access: accessText(a, named.viewerId), state: controlText(a) }))
       .sort((x, y) => x.provider.localeCompare(y.provider) || x.label.localeCompare(y.label));
     process.stdout.write(`  ${C.bold}Provider keys and accounts${C.reset} ${C.dim}(web: Models → Providers)${C.reset}\n`);
     const nameW = Math.max(...rows.map((r) => r.provider.length), 14);
     const labelW = Math.max(...rows.map((r) => r.label.length), 5);
-    process.stdout.write(`  ${C.dim}${pad('PROVIDER', nameW)}   ${pad('LABEL', labelW)}   WHO CAN USE IT${C.reset}\n`);
+    const accessW = Math.max(...rows.map((r) => r.access.length), 14);
+    const stated = rows.some((r) => r.state);
+    process.stdout.write(`  ${C.dim}${pad('PROVIDER', nameW)}   ${pad('LABEL', labelW)}   ${stated ? `${pad('WHO CAN USE IT', accessW)}   STATE` : 'WHO CAN USE IT'}${C.reset}\n`);
     for (const r of rows) {
-      process.stdout.write(`  ${pad(r.provider, nameW)}   ${pad(r.label, labelW)}   ${C.dim}${r.access}${C.reset}\n`);
+      const access = stated ? `${pad(r.access, accessW)}   ${r.state}` : r.access;
+      process.stdout.write(`  ${pad(r.provider, nameW)}   ${pad(r.label, labelW)}   ${C.dim}${access}${C.reset}\n`);
     }
     process.stdout.write('\n');
   }
@@ -661,6 +753,22 @@ const claudeSharingText = (sharing: ClaudeSharing) =>
  */
 interface ClaudeFlags { start: boolean; flow?: string; code?: string; share?: string; private: boolean }
 
+/**
+ * Before a model provider is set up: the EU data boundary's notice when the
+ * workspace has it on (stderr, so `--json` output stays clean). The boundary
+ * refuses no provider; where its data goes depends on the provider and its
+ * setup. The text is the API's (`GET /workspaces/:id/data-boundary`, the
+ * `models` part). A failed read prints nothing.
+ */
+async function warnDataBoundary(ctx: ProjectCtx): Promise<void> {
+  const boundary = await ctx.client
+    .get<{ boundary: 'eu' | null; parts?: Array<{ id: string; detail: string }> }>(`/workspaces/${ctx.projectId}/data-boundary`)
+    .catch(() => null);
+  if (boundary?.boundary !== 'eu') return;
+  const detail = boundary.parts?.find((part) => part.id === 'models')?.detail ?? '';
+  process.stderr.write(`${status.warn('The EU data boundary is on.')}\n  ${C.dim}${detail}${C.reset}\n\n`);
+}
+
 async function claudeLogin(opts: CtxOpts, tokenStdin: boolean, flags: ClaudeFlags, json: boolean): Promise<number> {
   if (flags.share !== undefined && flags.share !== 'private' && flags.share !== 'workspace') {
     return fail('--share is private or workspace');
@@ -669,6 +777,7 @@ async function claudeLogin(opts: CtxOpts, tokenStdin: boolean, flags: ClaudeFlag
   if (flags.start && (flags.flow || tokenStdin)) return fail('--start begins a sign-in: run --flow <id> --code <code> after it');
   const ctx = await resolveProjectContext(opts);
   if (!ctx) return 1;
+  await warnDataBoundary(ctx);
   // --private or --share private keeps it to the caller; --share workspace asks for everyone; else the caller's permission decides.
   const sharing: ClaudeSharing =
     flags.private || flags.share === 'private' ? { mode: 'private' } : flags.share === 'workspace' ? { mode: 'project' } : await claudeSharing(ctx);
@@ -760,6 +869,7 @@ async function providersLogin(provider: string | undefined, opts: CtxOpts): Prom
   }
   const ctx = await resolveProjectContext(opts);
   if (!ctx) return 1;
+  await warnDataBoundary(ctx);
 
   // Kick off the device-code flow.
   let flow: OauthFlowStartResponse;
@@ -889,6 +999,7 @@ async function providersSet(
 
   const ctx = await resolveProjectContext(opts);
   if (!ctx) return 1;
+  await warnDataBoundary(ctx);
 
   if (single) {
     let named: NamedAccounts;
@@ -1128,7 +1239,12 @@ async function deleteProviderKeys(ctx: ProjectCtx, keys: NamedAccount[]): Promis
 
 // ── custom OpenAI-compatible endpoints ────────────────────────────────────
 
-interface CustomFlags { name?: string; baseUrl?: string; models: string[]; keyStdin: boolean }
+interface CustomFlags { name?: string; baseUrl?: string; models: string[]; keyStdin: boolean; importModels: boolean }
+
+/** The key secret of a custom provider: `CUSTOM_<ID>_API_KEY` (the API's `customProviderSecretName`). */
+function customSecretName(id: string): string {
+  return `CUSTOM_${id.toUpperCase().replace(/-/g, '_')}_API_KEY`;
+}
 
 /** `--model id=Name` → `{ id, name }`; a bare id names itself. */
 export function parseCustomModel(value: string): { id: string; name: string } {
@@ -1153,7 +1269,9 @@ async function providersCustom(
   if (!id) return missing('a custom provider id');
   if (action !== 'set') return customRm(id, opts);
   if (!flags.baseUrl) return fail('Pass --base-url <url> (the OpenAI-compatible API root, e.g. https://host/v1).');
-  if (flags.models.length === 0) return fail('Pass at least one --model <model>[=<name>].');
+  if (flags.models.length === 0 && !flags.importModels) {
+    return fail('Pass at least one --model <model>[=<name>], or --import-models.');
+  }
 
   let key: string | undefined;
   if (flags.keyStdin) {
@@ -1162,25 +1280,28 @@ async function providersCustom(
   }
   const ctx = await resolveProjectContext(opts);
   if (!ctx) return 1;
+  await warnDataBoundary(ctx);
   const base = `/workspaces/${ctx.projectId}/custom-providers`;
   let provider: CustomLlmProvider;
   try {
-    provider = await ctx.client.put<CustomLlmProvider>(`${base}/${encodeURIComponent(id)}`, {
-      name: flags.name ?? id,
-      base_url: flags.baseUrl,
-      models: flags.models.map(parseCustomModel),
-    });
     if (key) {
       // The same write the web Custom form makes: the gateway spends the key,
-      // the sandbox never sees it.
+      // the sandbox never sees it. Saved before the endpoint: the save reads
+      // the endpoint's `GET /models` with it.
       await ctx.client.post<ProjectSecret>(`/workspaces/${ctx.projectId}/secrets`, {
-        name: provider.secret_name,
+        name: customSecretName(id),
         value: key,
         strategy: 'broker',
         consumer: 'llm_gateway',
       });
-      provider = { ...provider, has_key: true };
     }
+    provider = await ctx.client.put<CustomLlmProvider>(`${base}/${encodeURIComponent(id)}`, {
+      name: flags.name ?? id,
+      base_url: flags.baseUrl,
+      models: flags.models.map(parseCustomModel),
+      ...(flags.importModels ? { import_models: true } : {}),
+    });
+    if (key) provider = { ...provider, has_key: true };
   } catch (err) {
     return surfaceApiError(err);
   }

@@ -20,7 +20,9 @@ export function ChainStepTrigger({
         data-status={status}
         className={cn(
           'text-foreground/80 hover:text-foreground',
-          'flex w-full cursor-pointer items-center gap-3',
+          // `py-0.5`: the same 25px row a tool row draws (`TOOL_ROW_CLASS`),
+          // so a group or a thought sits on the chain's pitch.
+          'flex w-full cursor-pointer items-center gap-3 py-0.5',
           'text-left text-sm leading-[1.5] transition-colors',
         )}
       >

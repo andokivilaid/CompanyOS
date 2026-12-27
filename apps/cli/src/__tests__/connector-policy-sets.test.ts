@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // Black-box: the real CLI process against a fake API that answers the
 // connector policy-set routes (connectors/routes/settings.ts) and the agent
@@ -10,7 +11,6 @@ import { join, resolve } from 'node:path';
 // Each test spawns 1-2 CLI processes; a cold start on a loaded box passes 5 s.
 setDefaultTimeout(30_000);
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT = 'proj_sets';
 const EX = `/v1/connectors/workspaces/${PROJECT}/connectors`;
 
@@ -126,7 +126,7 @@ async function runCli(args: string[], configFile?: string) {
   for (const key of ['KORTIX_API_URL', 'KORTIX_CLI_TOKEN', 'KORTIX_FRONTEND_URL', 'KORTIX_PROJECT_ID', 'KORTIX_TOKEN', 'BASH_ENV']) {
     delete env[key];
   }
-  const proc = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd: tmp, env, stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn({ cmd: [...cliCommand, ...args], cwd: tmp, env, stdout: 'pipe', stderr: 'pipe' });
   const timeout = setTimeout(() => proc.kill(), 15_000);
   const [code, stdout, stderr] = await Promise.all([
     proc.exited,
@@ -152,6 +152,15 @@ describe('kortix connectors policy sets + agents scope --policy-set', () => {
     server?.stop(true);
     server = null;
     rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test('named-set replacement removes all duplicates and retains unrelated conditions', async () => {
+    const config = writeConfig(startServer());
+    const retained = { match: 'read_*', action: 'always_run', conditions: [{ arg: 'scope', match: 'synthetic' }] };
+    rules.read_only = [{ match: 'send_*', action: 'block' }, retained, { match: 'send_*', action: 'always_run' }];
+    const r = await runCli(['connectors', 'policy', 'gmail', '--policy-set', 'read_only', 'set', 'send_*', 'ask', '--project', PROJECT], config);
+    expect(r.code).toBe(0);
+    expect(writes()).toEqual([{ method: 'PUT', path: `${EX}/gmail/policies?policy_set=read_only`, body: { policies: [retained, { match: 'send_*', action: 'require_approval' }] } }]);
   });
 
   test('policy <slug> --policy-set <name> set writes that set and keeps other rules', async () => {

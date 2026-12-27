@@ -50,6 +50,42 @@ function proxiedRequest(): Parameters<typeof respondFromUpstream>[0] {
 }
 
 
+test('a prompt response binds its runtime-minted message id without consuming the caller response', async () => {
+  const req = proxiedRequest();
+  req.method = 'POST';
+  req.remainingPath = '/kortix/runtime/sessions/root/prompt';
+  req.turnIdentity = { runtimeSessionId: 'root', messageId: null };
+  let acceptedId: string | null | undefined;
+  req.turn.accept = async () => { acceptedId = req.turnIdentity?.messageId; };
+  const body = JSON.stringify({ message_id: 'minted-by-runtime' });
+  const response = await respondFromUpstream(req, { requestBody: undefined } as unknown as Parameters<typeof respondFromUpstream>[1],
+    new Response(body, { status: 202, headers: { 'content-type': 'application/json' } }), 'stall-key');
+  expect(acceptedId).toBe('minted-by-runtime');
+  expect(await response.text()).toBe(body);
+});
+
+test('missing, malformed and error receipts keep the original acceptance path', async () => {
+  for (const [status, body] of [[202, '{'], [202, '{"message_id":17}'], [202, '{}'], [500, '{"message_id":"not-accepted"}']] as const) {
+    const req = proxiedRequest();
+    req.method = 'POST';
+    req.remainingPath = '/kortix/runtime/sessions/root/prompt';
+    req.turnIdentity = { runtimeSessionId: 'root', messageId: null };
+    await respondFromUpstream(req, { requestBody: undefined } as unknown as Parameters<typeof respondFromUpstream>[1],
+      new Response(body, { status, headers: { 'content-type': 'application/json' } }), 'stall-key');
+    expect(req.turnIdentity.messageId).toBeNull();
+  }
+});
+
+test('a caller-supplied message id is never replaced by the receipt', async () => {
+  const req = proxiedRequest();
+  req.method = 'POST';
+  req.remainingPath = '/kortix/runtime/sessions/root/prompt';
+  req.turnIdentity = { runtimeSessionId: 'root', messageId: 'caller-message' };
+  await respondFromUpstream(req, { requestBody: undefined } as unknown as Parameters<typeof respondFromUpstream>[1],
+    Response.json({ message_id: 'other-message' }, { status: 202 }), 'stall-key');
+  expect(req.turnIdentity.messageId).toBe('caller-message');
+});
+
 describe('parseDaemonTiming', () => {
   test('reads the daemon and lag entries out of a Server-Timing header', () => {
     const parsed = parseDaemonTiming('daemon;dur=8550.2, lag;dur=1230, read;dur=1.1');

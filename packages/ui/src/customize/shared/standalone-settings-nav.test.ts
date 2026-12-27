@@ -66,7 +66,7 @@ describe('buildStandaloneCapabilityNav', () => {
   test('navigate() to a sibling top-level Customize tab routes there', () => {
     const { nav, pushed } = navFor('members');
     nav.navigate('secrets');
-    expect(pushed).toEqual(['/workspaces/p1/admin/secrets']);
+    expect(pushed).toEqual(['/workspaces/p1/settings/secrets']);
   });
 
   test('navigate() to the page it is already on is a no-op, not a self-route', () => {

@@ -138,6 +138,8 @@ describe('each classifier keeps its own code membership', () => {
       '08003',
       '08006',
       '53300',
+      '28P01',
+      '28000',
       'CONNECTION_CLOSED',
       'CONNECTION_ENDED',
       'CONNECTION_DESTROYED',

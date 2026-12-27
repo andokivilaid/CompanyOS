@@ -203,6 +203,27 @@ function mergeRefs<T>(refs: Array<React.Ref<T> | undefined>): React.RefCallback<
 }
 
 /** Reads a slice of the command state; re-renders when it changes. */
+/**
+ * Highlights the row whose value is `value`, as if the user had moved to it.
+ * For a host that restores a highlight: the row that opened a sub-page, on
+ * the way back.
+ */
+export function useCommandSelect(): (value: string) => boolean {
+  const store = useStore();
+  const context = useCommand();
+  return React.useCallback(
+    (value: string) => {
+      const next = value.trim().toLowerCase();
+      // Only a row that is on screen: a hidden value would leave Enter dead.
+      const rows = context.commandRef.current?.querySelectorAll<HTMLElement>(VALID_ITEM_SELECTOR);
+      if (!rows || !Array.from(rows).some((el) => el.getAttribute(VALUE_ATTR) === next)) return false;
+      store.setState('value', next);
+      return true;
+    },
+    [store, context],
+  );
+}
+
 export function useCommandState<T>(selector: (state: CommandState) => T): T {
   const store = useStore();
   const get = () => selector(store.snapshot());
@@ -657,6 +678,16 @@ export type CommandItemProps = Omit<DivProps, 'disabled' | 'onSelect' | 'value'>
   forceMount?: boolean;
 };
 
+/**
+ * The last pointer position an item saw. Chromium sends a pointermove with
+ * the SAME coordinates when the layout changes under a resting cursor (a
+ * keystroke re-ranks the rows, a sub-page opens). Without this check that
+ * synthetic move selected whichever row slid under the idle cursor and took
+ * the highlight off the first result the keyboard was about to Enter.
+ * Module scope: one pointer per document.
+ */
+const lastPointer = { x: Number.NaN, y: Number.NaN };
+
 export const CommandItemCore = React.forwardRef<HTMLDivElement, CommandItemProps>(
   (props, forwardedRef) => {
     const id = React.useId();
@@ -696,6 +727,13 @@ export const CommandItemCore = React.forwardRef<HTMLDivElement, CommandItemProps
       store.setState('value', value.current as string, true);
     }
 
+    function onPointerMove(e: React.PointerEvent) {
+      if (e.clientX === lastPointer.x && e.clientY === lastPointer.y) return;
+      lastPointer.x = e.clientX;
+      lastPointer.y = e.clientY;
+      select();
+    }
+
     if (!render) return null;
 
     const { disabled, value: _value, onSelect: _onSelect, forceMount: _forceMount, ...etc } = props;
@@ -711,7 +749,7 @@ export const CommandItemCore = React.forwardRef<HTMLDivElement, CommandItemProps
         aria-selected={selected || undefined}
         data-disabled={disabled || undefined}
         data-selected={selected || undefined}
-        onPointerMove={disabled ? undefined : select}
+        onPointerMove={disabled ? undefined : onPointerMove}
         onClick={disabled ? undefined : onSelect}
       >
         {props.children}

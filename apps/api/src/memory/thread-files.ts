@@ -22,7 +22,7 @@ import { AGENT_HANDLE_KEY } from '@kortix/api-contract/multi-agent';
 import { isMyKortixAgentName, spaceDriveFolders } from '@kortix/shared';
 import { sql } from 'drizzle-orm';
 import { mountedAt, type NotesMount, oneLine } from '../drives/folders';
-import { findProjectDrive, listFolderGrants, personalFolderFor, readSessionDriveMounts, type DriveRow } from '../drives/service';
+import { findProjectDrive, listFolderGrants, memberPersonalFolder, readSessionDriveMounts, type DriveRow } from '../drives/service';
 import { DriveStorageError } from '../drives/volumes';
 import { logger } from '../lib/logger';
 import { db } from '../shared/db';
@@ -238,7 +238,8 @@ export async function threadFilesTurn(input: { sessionId: string }): Promise<Thr
   const drive = await findProjectDrive(row.project_id);
   if (!drive) return null;
   const grants = row.space_kind === 'dm' ? await listFolderGrants(drive) : [];
-  const spaceFolder = spaceFolderOf(row, (userId) => personalFolderFor(grants, userId));
+  const dmPersonal = row.space_kind === 'dm' && row.space_dm_user_id ? await memberPersonalFolder(drive, grants, row.space_dm_user_id) : null;
+  const spaceFolder = spaceFolderOf(row, (userId) => (userId === row.space_dm_user_id ? dmPersonal : null));
   if (!spaceFolder) return null;
   const isRoot = row.session_id === row.root_session_id;
   const paths = threadDrivePaths(spaceFolder, threadDirOf(row.root_session_id, row.root_metadata));

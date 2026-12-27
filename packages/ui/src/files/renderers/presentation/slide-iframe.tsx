@@ -64,7 +64,7 @@ export const SlideIframe = memo(
       <div className="flex h-full w-full items-center justify-center bg-transparent">
         <div
           ref={containerRef}
-          className="relative overflow-hidden rounded-lg bg-transparent"
+          className="relative overflow-hidden rounded-xl bg-transparent"
           style={{
             width: '100%',
             maxWidth: '100%',
@@ -81,7 +81,7 @@ export const SlideIframe = memo(
               value0: slide.number,
               value1: slide.title,
             })}
-            className="rounded-xl border-0"
+            className="rounded-2xl border-0"
             // Agent-written slides keep same-origin only on a preview origin
             // of their own, never on this app's or the API's origin.
             sandbox={framePolicy('slide', frameSrc).sandbox}

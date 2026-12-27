@@ -37,14 +37,12 @@ test('one Apps page: no Backends tab, page, palette entry or flag remains in the
 
 test('the detail modal takes its body and its capability items from app.capabilities', () => {
   const detail = read('features/apps/app-detail.tsx');
-  const view = read('features/apps/apps-view.tsx');
   expect(detail).toContain("const preview = appCan(app, 'preview');");
   expect(detail).toContain("appCan(app, 'member_tokens') ? (");
   expect(detail).toContain("canRollback={canDeploy && appCan(app, 'rollback')}");
   expect(detail).toContain('{canDeploy && canSleep ? (');
   // An App without a preview never asks for an access session (the API answers 409).
   expect(detail).toContain('session: canAccess && preview');
-  expect(view).toContain('session: canAccess && preview');
   // The header shows the App, not its wiring: no uses / used-by links, service chips or labels.
   expect(detail).not.toMatch(/app\.uses|app\.used_by|AppServices|app\.labels/);
 });

@@ -134,7 +134,7 @@ export function ImageSearchTool({ call, defaultOpen, forceOpen, locked }: ToolPr
                   href={imgUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="group relative aspect-square overflow-hidden rounded-sm"
+                  className="group relative aspect-square overflow-hidden rounded-md"
                   title={title}
                 >
                   <img

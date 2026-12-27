@@ -5,10 +5,17 @@
 # Remove the template: delete this file, `support.json`, `agents/support.md`, the `skills/support-*/` folders,
 # and its line under `imports:` in kortix.yaml.
 
+# The machine this template's agent works on. Every session starts with the
+# repository cloned on its own branch; the network is open (no `network` key).
+environments:
+  support:
+    repos:
+      - path: /workspace
+
 agents:
   support:
     description: "The Support Factory: triages every conversation, drafts answers from the docs and the code, hands bugs to engineering, clusters feedback, proposes help-center fixes. Replies are drafts unless a person allows more."
-    mode: primary
+    primary: true
     prompt_file: agents/support.md
     skills:
       - support-loop
@@ -22,10 +29,6 @@ agents:
     secrets: "*"
     connectors: "*"
     tools: "*"
-    # Every session starts with the repository cloned on its own branch.
-    workspace:
-      repos:
-        - path: /workspace
     kortix_permissions:
       - workspace.gitops.read
       - workspace.read
@@ -34,6 +37,7 @@ agents:
       - workspace.connector.read
       - workspace.review.read
       - workspace.review.submit
+    environment: support
 
 skills:
   support-loop: skills/support-loop
@@ -114,7 +118,7 @@ triggers:
         Load the `support-loop` skill and read support.json, then run one pass
         of references/sources/slack.md. Never post into a shared channel.
 
-  # ── Loops: what the conversations teach the product and the docs ─────────────
+  # ── Scheduled triggers: what the conversations teach the product and the docs
 
   - slug: support-feedback-clusters
     name: "Support: weekly feedback clusters"

@@ -8,6 +8,7 @@ import { selectSessionLog, selectSessionLogThread } from '../../core/session-log
 import { toV1 } from '../../core/session-log/v1';
 import { sessionLogRowsFor, sessionLogThreadWithV1Rows } from '../../core/session-log/v1-view';
 import { selectSessionRows } from '../../react/session-transcript-subscription';
+import { createEventCoalescer } from '../../core/stream/event-attempt';
 import { useSyncStore } from './sync-store';
 
 const log: SessionLog = JSON.parse(readFileSync(join(import.meta.dir, '../../../../api-contract/src/__tests__/fixtures/session-log/golden21.v2.json'), 'utf8'));
@@ -128,6 +129,62 @@ describe('selectSessionRows: the v1 hooks read the session log through toV1', ()
   });
 });
 
+// KRTX-4973: an idle send paints an optimistic stub (no time: "the newest thing the user did").
+// The log hid it while it held the same id. A re-open whose newest page started after it let go
+// of that id, and the stub came back below every reply, without its own: the person's old
+// messages piled up at the bottom of the chat until a hard refresh.
+describe('an optimistic send the session log held', () => {
+  const shown = () => {
+    const s = store();
+    const state = s.sessionLogs[SESSION]!;
+    const thread = selectSessionLogThread(state)!;
+    return sessionLogThreadWithV1Rows(state, thread, selectSessionRows(s, thread.thread_id), (id) => s.optimisticEchoOf(thread.thread_id, id)).messages.map((m) => m.message_id);
+  };
+  const sent = () => log.threads[0]!.messages.find((m) => m.role === 'user' && m.seq > 4)!;
+  const after = (seq: number): SessionLogPage => ({ ...page(), messages: page().messages.filter((m) => m.seq > seq + 2), has_more: true });
+  const paint = (id: string) => {
+    store().optimisticAdd(ROOT, { id, sessionID: ROOT, role: 'user', time: {} } as unknown as Message, [{ id: `prt_${id}`, sessionID: ROOT, messageID: id, type: 'text', text: 'sent here' } as Part]);
+    store().markOptimisticInboxBacked(ROOT, id);
+  };
+
+  test('does not come back when a re-open\'s newest page starts after it (page put)', () => {
+    const x = sent();
+    paint(x.message_id);
+    store().applySessionLogPage(SESSION, page());
+    expect(shown().filter((id) => id === x.message_id)).toHaveLength(1);
+    store().dropSessionLog(SESSION);
+    store().applySessionLogPage(SESSION, after(x.seq));
+    expect(shown()).not.toContain(x.message_id);
+  });
+
+  test('does not come back after the stream put it either', () => {
+    const x = sent();
+    paint(x.message_id);
+    store().applySessionLogPage(SESSION, { ...page(), messages: page().messages.filter((m) => m.seq < x.seq) });
+    store().applySessionLogEvent(SESSION, ev('log.message', { rev: 7, message: x }) as never);
+    store().dropSessionLog(SESSION);
+    store().applySessionLogPage(SESSION, after(x.seq));
+    expect(shown()).not.toContain(x.message_id);
+  });
+
+  test('a re-minted echo: the log held the echo id, the stub painted under the wire id does not come back', () => {
+    const x = sent();
+    paint('msg_wire_x');
+    store().registerOptimisticEcho(ROOT, 'msg_wire_x', x.message_id);
+    store().applySessionLogPage(SESSION, page());
+    store().dropSessionLog(SESSION);
+    store().applySessionLogPage(SESSION, after(x.seq));
+    expect(shown()).not.toContain('msg_wire_x');
+    expect(shown()).not.toContain(x.message_id);
+  });
+
+  test('a send the log has not held yet still shows, at the bottom', () => {
+    store().applySessionLogPage(SESSION, page());
+    paint('msg_not_logged');
+    expect(shown().at(-1)).toBe('msg_not_logged');
+  });
+});
+
 // KRTX-2880: a streamed delta costs work proportional to what it changed, not to the transcript.
 describe('session log: per-delta work (KRTX-2880)', () => {
   const delta = (messageId: string, blockId: string, text: string, id?: string) =>
@@ -164,6 +221,48 @@ describe('session log: per-delta work (KRTX-2880)', () => {
     unsubscribe();
     expect(textOf(m.message_id, b.id)).toBe(b.text + wire.map((e) => e.properties.delta).join(''));
     expect(updates).toBe(1);
+  });
+
+  test('a burst scans the thread once, even on replay or with repeated wire ids', () => {
+    const { m, b } = textTarget();
+    const queue = createEventCoalescer(
+      { now: Date.now, setTimeout, clearTimeout },
+      (event) => store().applySessionLogEvent(SESSION, event),
+    );
+    const burst = () => {
+      for (const id of ['A', 'A', 'B', 'C']) queue.push(delta(m.message_id, b.id, id, id));
+      queue.flush();
+    };
+    burst(); // No target yet. These ids must still be accepted on replay.
+    const initial = page();
+    // Count visits to a later record that survives every immutable update.
+    const last = initial.messages.at(-1);
+    if (!last || last.message_id === m.message_id) throw new Error('Missing fixture tail');
+    const id = last.message_id;
+    let reads = 0;
+    Object.defineProperty(last, 'message_id', { enumerable: true, get() { reads++; return id; } });
+    store().applySessionLogPage(SESSION, initial);
+    reads = 0;
+    burst();
+    expect(reads).toBe(1);
+    expect(textOf(m.message_id, b.id)).toBe(`${b.text}ABC`);
+    const before = store().sessionLogs;
+    reads = 0;
+    burst();
+    expect(reads).toBe(1);
+    expect(store().sessionLogs).toBe(before);
+    queue.push(delta(m.message_id, b.id, 'D'));
+    queue.push(delta(m.message_id, b.id, 'E'));
+    queue.flush();
+    expect(textOf(m.message_id, b.id)).toBe(`${b.text}ABCDE`);
+  });
+
+  test('an invalid block in a mixed run cannot consume an id or redirect text', () => {
+    store().applySessionLogPage(SESSION, page());
+    const { m, b } = textTarget();
+    const wire = [delta(m.message_id, 'missing', 'wrong', 'one'), delta(m.message_id, b.id, 'ok', 'one')];
+    store().applySessionLogEvent(SESSION, { type: 'log.block.delta', coalesced: wire, properties: {} } as never);
+    expect(textOf(m.message_id, b.id)).toBe(`${b.text}ok`);
   });
 
   test('golden: the rows after every streamed frame equal a from-scratch conversion of the same state', () => {

@@ -1,7 +1,7 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { Auth } from '../api/auth.ts';
-import type { ApiClient } from '../api/client.ts';
+import { ApiError, type ApiClient } from '../api/client.ts';
 import { kortixFromAuth, withKortixScope } from '../api/sdk.ts';
 import { splitHelp } from '../command-argv.ts';
 import {
@@ -14,6 +14,8 @@ import {
   takeFlagValue,
 } from '../command-helpers.ts';
 import { C, help, pad, status, trim } from '../style.ts';
+import { denialDetailFromBody, SESSION_REPOSITORY_ACCESS_DENIED } from '../token-denial.ts';
+import { projectFolderLocalFile, resolveProjectFolderMount } from './apps-source.ts';
 
 // ── Response shapes (mirror apps/api/src/projects git endpoints) ────────────
 
@@ -140,7 +142,7 @@ export async function runFiles(argv: string[]): Promise<number> {
 
       case 'cat':
       case 'read':
-        return await filesCat(ctx.client, base, refQ, positional[0], json);
+        return await filesCat(ctx, base, refQ, ref, positional[0], json);
 
       case 'search':
         return await filesSearch(ctx.client, base, refQ, positional[0], content, limit, json);
@@ -219,17 +221,23 @@ async function filesLs(
 // ── files cat ──────────────────────────────────────────────────────────────
 
 async function filesCat(
-  client: ApiClient,
+  ctx: FilesCtx,
   base: string,
   refQ: string,
+  ref: string | undefined,
   p: string | undefined,
   json: boolean,
 ): Promise<number> {
   if (!p) return missing('a file path');
   const qs = [`path=${encodeURIComponent(p)}`, refQ].filter(Boolean).join('&');
-  const resp = await client.get<{ path: string; ref: string; content: string }>(
-    `${base}/files/content?${qs}`,
-  );
+  let resp: { path: string; ref: string | null; content: string; drive_path?: string };
+  try {
+    resp = await ctx.client.get<{ path: string; ref: string; content: string }>(`${base}/files/content?${qs}`);
+  } catch (error) {
+    const local = ref ? null : await projectFolderRead(ctx, p, error);
+    if (!local) throw error;
+    resp = { path: p, ref: null, content: local.content, drive_path: local.drivePath };
+  }
   if (json) {
     emitJson(resp);
     return 0;
@@ -237,6 +245,30 @@ async function filesCat(
   process.stdout.write(resp.content);
   if (!resp.content.endsWith('\n')) process.stdout.write('\n');
   return 0;
+}
+
+type FilesCtx = NonNullable<Awaited<ReturnType<typeof resolveProjectContext>>>;
+
+/**
+ * In a session's box with Drive-style access on, the repository route refuses
+ * every file that is not config (403 `session_repository_access_denied`,
+ * reason `git_needs_manage`: git is admin-only, owner decision M1). The file
+ * is in the project folder, which the box mounts at the session's level
+ * (decision AD98): read it there. Null for any other error, a config path, or
+ * a file no mount of this session holds.
+ */
+async function projectFolderRead(ctx: FilesCtx, path: string, error: unknown): Promise<{ content: string; drivePath: string } | null> {
+  if (!(error instanceof ApiError) || error.status !== 403) return null;
+  const denial = denialDetailFromBody(error.body);
+  if (denial.code !== SESSION_REPOSITORY_ACCESS_DENIED || denial.reason !== 'git_needs_manage') return null;
+  const folder = await resolveProjectFolderMount({ auth: ctx.auth, projectId: ctx.projectId, command: 'kortix files cat' }).catch(() => null);
+  const local = folder ? projectFolderLocalFile(folder, path) : null;
+  if (!local) return null;
+  try {
+    return { content: await readFile(local.path, 'utf8'), drivePath: local.drivePath };
+  } catch {
+    return null;
+  }
 }
 
 // ── files search ───────────────────────────────────────────────────────────

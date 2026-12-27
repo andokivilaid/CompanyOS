@@ -17,8 +17,10 @@ import {
   type TurnPermissionRelayBody,
   type TurnQuestionRelayBody,
   type TurnStreamRelayBody,
+  type TurnTiming,
 } from '@kortix/api-contract/runtime-relay'
 import type { RuntimePermissionRequest, RuntimeQuestionRequest, TurnErrorCode } from '@kortix/api-contract/transcript'
+import { setTimeout as delay } from 'node:timers/promises'
 import { logger } from '@/lib/log/logger'
 import { sandboxRelayContext, sessionChannel } from '@/lib/kortix-api/relay-context'
 import { noteControlPlaneResponse, sessionTokenPresumedDead } from '@/lib/kortix-api/session-token-health'
@@ -67,7 +69,8 @@ export function claimInitialTurn(): Promise<InitialTurnClaim | null> {
     let lastError: unknown = null
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        response = await postTurnStream({ kind: 'initial_turn_claim' })
+        // `prompt_body`: this daemon admits `initial_turn.body` (pi/boot.ts).
+        response = await postTurnStream({ kind: 'initial_turn_claim', prompt_body: true })
         if (!response || response.ok || response.status < 500) break
         lastError = new Error(`initial turn claim returned ${response.status}`)
       } catch (error) {
@@ -81,7 +84,7 @@ export function claimInitialTurn(): Promise<InitialTurnClaim | null> {
       throw new Error(`initial turn claim rejected: ${response.status} ${text.slice(0, 200)}`)
     }
     const body = (await response.json()) as {
-      initial_turn?: { prompt?: unknown; context?: unknown; turn_token?: unknown; message_id?: unknown } | null
+      initial_turn?: { prompt?: unknown; context?: unknown; turn_token?: unknown; message_id?: unknown; body?: unknown } | null
     }
     const turn = body.initial_turn
     if (!turn || typeof turn.prompt !== 'string' || typeof turn.turn_token !== 'string' || typeof turn.message_id !== 'string') {
@@ -92,6 +95,7 @@ export function claimInitialTurn(): Promise<InitialTurnClaim | null> {
       ...(typeof turn.context === 'string' && turn.context ? { context: turn.context } : {}),
       turnToken: turn.turn_token,
       messageId: turn.message_id,
+      ...(turn.body && typeof turn.body === 'object' ? { body: turn.body } : {}),
     }
     return claimedInitialTurn
   })().finally(() => {
@@ -145,10 +149,15 @@ export async function relayRuntimeSession(runtimeSessionId: string): Promise<voi
 // A turn's identity is its user message, so one turn relays once however many
 // status frames announce it.
 const relayedTurnBegins = new Map<string, string>()
+const pendingTurnEnds = new Map<string, Promise<boolean>>()
+const pendingTurnBegins = new Map<string, Promise<boolean | null>>()
+const turnRelayKey = (runtimeSessionId: string, messageId: string) => JSON.stringify([runtimeSessionId, messageId])
 
 /** Test seam: clear the per-turn begin dedup. */
 export function resetTurnBeginRelaysForTests(): void {
   relayedTurnBegins.clear()
+  pendingTurnBegins.clear()
+  pendingTurnEnds.clear()
 }
 
 /**
@@ -158,29 +167,48 @@ export function resetTurnBeginRelaysForTests(): void {
  * frame. Skipped while the session credential is presumed dead (KRTX-446).
  */
 export async function relayTurnBegin(runtimeSessionId: string, messageId: string): Promise<void> {
-  if (!sandboxRelayContext() || relayedTurnBegins.get(runtimeSessionId) === messageId) return
-  if (sessionTokenPresumedDead()) return
+  const key = turnRelayKey(runtimeSessionId, messageId)
+  const pending = pendingTurnBegins.get(key)
+  if (pending) {
+    await pending
+    return
+  }
+  const relay = sendTurnBegin(runtimeSessionId, messageId).finally(() => {
+    if (pendingTurnBegins.get(key) === relay) pendingTurnBegins.delete(key)
+  })
+  pendingTurnBegins.set(key, relay)
+  await relay
+}
+
+async function sendTurnBegin(runtimeSessionId: string, messageId: string): Promise<boolean | null> {
+  if (!sandboxRelayContext() || relayedTurnBegins.get(runtimeSessionId) === messageId) return false
+  if (sessionTokenPresumedDead()) return false
+  let uncertain = false
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const response = await postTurnStream({ kind: 'turn_begin', runtime_session_id: runtimeSessionId, turn_message_id: messageId })
-      if (!response) return
+      if (!response) return false
       if (response.ok) {
         // ANY definitive answer dedups: adopted, already open, or already known.
         relayedTurnBegins.set(runtimeSessionId, messageId)
         const data = (await response.json().catch(() => null)) as { outcome?: string } | null
         if (data?.outcome === 'adopted') logger.info('[turn-relay] box-initiated turn adopted', { runtimeSessionId, messageId })
-        return
+        // A retry can see the row an earlier attempt adopted without delivering
+        // its acknowledgement. Ordinary known-message begins still need no retry.
+        return data?.outcome ? data.outcome === 'adopted' || (uncertain && data.outcome === 'known_message') : null
       }
       const text = await response.text().catch(() => '')
       noteControlPlaneResponse(response.status, text)
       logger.warn('[turn-relay] turn-begin relay non-ok', { status: response.status, attempt, body: text.slice(0, 200) })
       // A non-5xx is definitive (KRTX-4456); same rule as relaySteerRead.
-      if (response.status < 500) return
+      if (response.status < 500) return uncertain ? null : false
     } catch (err) {
       logger.warn('[turn-relay] turn-begin relay fetch failed', { err: (err as Error).message, attempt })
     }
+    uncertain = true
     if (attempt < 2) await Bun.sleep(1_000)
   }
+  return null
 }
 
 /**
@@ -255,8 +283,10 @@ export interface TurnEndFrame {
     /** Set by an adapter that knows better than `turnErrorCode` (pi's context overflow). */
     code?: TurnErrorCode
   }
-  /** The turn's last assistant text. apps/api posts it into a chat thread the agent did not answer. */
+  /** The turn's last assistant text, for API consumers that relay turn answers by text. Not a Slack send. */
   finalText?: string
+  /** The turn's time to first output on this box (apps/api `projects/speed`). */
+  timing?: TurnTiming
 }
 
 /**
@@ -292,6 +322,7 @@ function turnEndBody(frame: TurnEndFrame): TurnStreamFrame {
     runtime_session_id: frame.runtimeSessionId,
     turn_message_id: frame.messageId ?? undefined,
     ...(frame.finalText ? { text: frame.finalText.slice(0, FINAL_TEXT_MAX) } : {}),
+    ...(frame.timing ? { timing: frame.timing } : {}),
     ...(error
       ? {
           error_name: error.name,
@@ -311,11 +342,28 @@ function turnEndBody(frame: TurnEndFrame): TurnStreamFrame {
  * 4 attempts with a linear backoff. An answer apps/api did not
  * settle (`turn_completion.outcome` other than closed, already closed or no
  * active turn) retries too, after `reread` re-observes the turn; a settled
- * answer or a non-ok status is definitive. Resolves true only when settled.
+ * answer or a non-ok status is definitive. A no-active-turn answer waits for
+ * an outstanding same-message begin, then reconciles a confirmed or possible
+ * adoption once.
+ * Resolves true only when settled.
  */
-export async function relayTurnEnd(
+export function relayTurnEnd(
   frame: TurnEndFrame,
   options: { reread?: () => Promise<TurnEndFrame | null> } = {},
+): Promise<boolean> {
+  const key = frame.messageId ? turnRelayKey(frame.runtimeSessionId, frame.messageId) : null
+  const pending = key ? pendingTurnEnds.get(key) : undefined
+  if (pending) return pending
+  const relay = sendTurnEnd(frame, options).finally(() => {
+    if (key) pendingTurnEnds.delete(key)
+  })
+  if (key) pendingTurnEnds.set(key, relay)
+  return relay
+}
+
+async function sendTurnEnd(
+  frame: TurnEndFrame,
+  options: { reread?: () => Promise<TurnEndFrame | null> },
 ): Promise<boolean> {
   if (!sandboxRelayContext()) return false
   // A credential the API refused, repeatedly and without contradiction, cannot
@@ -323,11 +371,20 @@ export async function relayTurnEnd(
   if (sessionTokenPresumedDead()) return false
   // The turn's messages go to the session log first, so apps/api can mark the
   // turn durable when it closes it. Bounded at 3 s; the journal keeps retrying.
+  const pendingBegin = frame.messageId ? pendingTurnBegins.get(turnRelayKey(frame.runtimeSessionId, frame.messageId)) : undefined
+  const flushStartedAt = performance.now()
   await flushSessionLogJournal()
+  const flushWaitMs = performance.now() - flushStartedAt
   let current = frame
+  let reconciledBegin = false
   for (let attempt = 1; attempt <= 4; attempt++) {
     try {
-      const response = await postTurnStream(turnEndBody(current))
+      const response = await postTurnStream(turnEndBody({
+        ...current,
+        ...(current.timing && Number.isFinite(flushWaitMs) && flushWaitMs >= 0 && flushWaitMs <= 86_400_000
+          ? { timing: { ...current.timing, journal_flush_wait_ms: flushWaitMs } }
+          : {}),
+      }))
       if (!response) return false
       if (response.ok) {
         const data = (await response.json().catch(() => null)) as {
@@ -337,6 +394,18 @@ export async function relayTurnEnd(
           promoted_prompt_id?: string | null
         } | null
         const outcome = data?.turn_completion?.outcome
+        if (outcome === 'no_active_turn' && pendingBegin && !reconciledBegin && current.runtimeSessionId === frame.runtimeSessionId && current.messageId === frame.messageId) {
+          // The ordering wait expired, not the begin request. A confirmed adoption
+          // or a lost acknowledgement gets one same-message reconciliation. The API
+          // still checks its identity; never re-read a newer turn.
+          const adopted = await Promise.race([pendingBegin, delay(31_000, null, { ref: false })])
+          if (adopted === null) return false
+          if (adopted) {
+            reconciledBegin = true
+            attempt -= 1
+            continue
+          }
+        }
         const settled = outcome === undefined || outcome === 'closed' || outcome === 'already_closed' || outcome === 'no_active_turn'
         if (settled) {
           if (data?.ok) logger.info('[turn-relay] turn end relayed', { status: current.status, errorName: current.error?.name, runtimeSessionId: current.runtimeSessionId, attempt })
@@ -354,7 +423,7 @@ export async function relayTurnEnd(
           attempt,
         })
         if (attempt < 4) {
-          current = (await options.reread?.().catch(() => null)) ?? current
+          if (!reconciledBegin) current = (await options.reread?.().catch(() => null)) ?? current
           await Bun.sleep(1_000 * attempt)
         }
         continue
@@ -432,6 +501,7 @@ export interface RelayedAsk {
   approved?: boolean
   grant?: string
   answers?: string[][]
+  reviewUrl?: string
 }
 
 function relayedAsk(body: unknown): RelayedAsk {
@@ -440,6 +510,7 @@ function relayedAsk(body: unknown): RelayedAsk {
   if (typeof ask.live_wait_ms === 'number' && Number.isFinite(ask.live_wait_ms) && ask.live_wait_ms >= 0) out.liveWaitMs = ask.live_wait_ms
   if (ask.approved === true) out.approved = true
   if (typeof ask.grant === 'string' && ask.grant) out.grant = ask.grant
+  if (typeof ask.review_url === 'string' && ask.review_url) out.reviewUrl = ask.review_url
   return out
 }
 

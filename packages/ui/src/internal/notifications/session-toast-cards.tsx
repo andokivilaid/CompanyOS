@@ -11,7 +11,7 @@ import { cn } from '../lib/utils';
  * artboard 02.
  */
 
-const CARD = 'bg-background text-foreground smooth-shadow-ring-sm rounded-xl';
+const CARD = 'bg-background text-foreground smooth-shadow-ring-sm rounded-2xl';
 
 export function SessionFailedCard({
   title,
@@ -89,7 +89,7 @@ export function SessionStackCard({
             onDismiss();
             onOpen(item.sessionId);
           }}
-          className="group hover:bg-foreground/5 flex items-center gap-2.5 rounded-md px-2 py-2 text-left transition-colors"
+          className="group hover:bg-foreground/5 flex items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors"
         >
           <span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-3.5">
             {toastIcon(item.failed ? 'error' : 'success')}

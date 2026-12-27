@@ -3,7 +3,9 @@
 import { Button } from '../../primitives/button';
 import { STATUS_TEXT } from '../../primitives/status';
 import { QuestionPrompt } from '../prompts/question-prompt';
-import { SessionConnectCard } from '../prompts/session-connect-card';
+import { BrowserRequestCard } from '../prompts/browser-request-card';
+import { SessionConnectCard, useSessionConnectRequests } from '../prompts/session-connect-card';
+import { SessionSchedulingPauseCard } from './scheduling-pause-card';
 import { GenericTool } from './generic-tool';
 import {
   BasicTool,
@@ -39,6 +41,7 @@ import {
   sessionLogCallStatus,
   sessionLogOpenCall,
   toolCallConnectorSignIns,
+  toolCallScheduledTriggers,
   toolKind,
   type ToolCallBlock,
 } from '@kortix/sdk';
@@ -87,8 +90,7 @@ function PermissionPromptInline({ permission, onReply }: PermissionPromptInlineP
         <Button
           disabled={replying}
           onClick={() => void handleReply('reject')}
-          variant="muted"
-          size="xs"
+          variant="secondary"
           className="hover:text-destructive hover:bg-destructive/10"
         >
           {tHardcodedUi.raw('i18nComplete.text05a2d7332eb9')}
@@ -97,11 +99,10 @@ function PermissionPromptInline({ permission, onReply }: PermissionPromptInlineP
           disabled={replying}
           onClick={() => void handleReply('always')}
           variant="outline"
-          size="xs"
         >
           {tHardcodedUi.raw('componentsSessionToolRenderers.line8026JsxTextAllowAlways')}
         </Button>
-        <Button disabled={replying} onClick={() => void handleReply('once')} variant="default" size="xs">
+        <Button disabled={replying} onClick={() => void handleReply('once')} variant="default">
           {tHardcodedUi.raw('componentsSessionToolRenderers.line8034JsxTextAllowOnce')}
         </Button>
       </div>
@@ -175,6 +176,12 @@ function ToolPartRendererImpl({
   // `kortix_connectors` tool): their Connect card draws under the row. A call
   // that failed (an error, a shell exit other than 0) started none.
   const signIns = useMemo(() => toolCallConnectorSignIns(call), [call]);
+  // The schedules this call armed (`kortix_schedules`, `kortix loop`, `kortix
+  // triggers add`): while the workspace pauses its triggers, the paused card
+  // draws under the row. The project comes from the session that can act on it;
+  // a read-only view has none and draws no card.
+  const scheduled = useMemo(() => toolCallScheduledTriggers(call), [call]);
+  const sessionProjectId = useSessionConnectRequests()?.projectId ?? null;
 
   // The SDK's verdict on tools that never render (a todo read, context bookkeeping).
   if (!shouldShowToolPart(call)) return null;
@@ -302,6 +309,13 @@ function ToolPartRendererImpl({
                   {toolElement}
 
                   {signIns.length > 0 && <SessionConnectCard calls={signIns} className="mt-1.5" />}
+
+                  {/* The agent's request_human: its take-over card waits on the person under the call. */}
+                  <BrowserRequestCard call={call} className="mt-1.5" />
+
+                  {scheduled.length > 0 && sessionProjectId && (
+                    <SessionSchedulingPauseCard projectId={sessionProjectId} triggers={scheduled} className="mt-1.5" />
+                  )}
 
                   {permission && onPermissionReply && (
                     <div className="mt-1.5">

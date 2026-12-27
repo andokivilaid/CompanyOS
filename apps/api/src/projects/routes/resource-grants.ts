@@ -14,6 +14,9 @@ import {
   projectHasResource,
   projectResourcesFromConfig,
   loadConfigWithFiles,
+  skillId,
+  unreadConfigOf,
+  unregisteredKortixSkills,
 } from '../lib/project-resources';
 import { auth, errors, json, lenientBody } from '../../openapi';
 import { accountMemberRow } from '../../iam/membership-read';
@@ -26,6 +29,7 @@ import { isUuid } from '../../shared/validate';
 import { readJsonObject } from '../../shared/http-body';
 import { rethrowDatabaseError } from '../../shared/database-errors';
 import { workspaceIdParam } from '../../shared/route-params';
+import { onAgentGrantChange } from '../../drives/agent-folder';
 
 /**
  * At most one forced mirror refresh per project per window. A miss is the only
@@ -61,13 +65,16 @@ export function registerResourceGrantsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/resource-grants',
+      operationId: 'resource_grants.list',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'List resource grants of a project',
       ...auth,
       request: { params: z.object({ workspaceId: z.string() }) },
       responses: { 200: json(z.any(), 'Resource grants + grantable resources'), ...errors(404) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const started = performance.now();
       const stages: Record<string, number> = {};
@@ -102,18 +109,25 @@ export function registerResourceGrantsRoutes(): void {
         skills: { id: string; name: string }[];
       } = { agents: [], skills: [] };
       let configLoaded = false;
+      let liveSkillIds = new Set<string>();
       try {
         const config = await loadConfigWithFiles(loaded.row);
         const fromConfig = projectResourcesFromConfig(config);
         const scopeByAgent = new Map(config.agents.map((a) => [a.name, a.scope]));
-        resources.agents = fromConfig.agents.map((a) => ({
+        // What an agent declares is its file's text: left out for an agent whose file the caller may not read.
+        const unread = await unreadConfigOf(loaded.actor, projectId, loaded.row);
+        resources.agents = fromConfig.agents.map((a) => (unread?.agent(a.id) ? a : {
           ...a,
           declares: {
             secrets: scopeByAgent.get(a.id)?.env ?? 'all',
             connectors: scopeByAgent.get(a.id)?.connectors ?? 'all',
           },
         }));
-        resources.skills = fromConfig.skills;
+        // A skill is shared in Files (`/Config/skills/<slug>`): one hidden from the caller is not listed, as in `GET detail`.
+        const kortix = new Set(unread ? unregisteredKortixSkills(config) : []);
+        const skillFiles = new Map((config.skills ?? []).map((s) => [skillId(s), s.path]));
+        resources.skills = unread ? fromConfig.skills.filter((s) => kortix.has(s.name) || !unread.skill(s.id, skillFiles.get(s.id))) : fromConfig.skills;
+        liveSkillIds = new Set(fromConfig.skills.map((s) => s.id));
         configLoaded = true;
       } catch (err) {
         console.warn('[resource-grants] config load failed', {
@@ -129,7 +143,6 @@ export function registerResourceGrantsRoutes(): void {
       // Only checked when the config actually loaded (a transient repo failure
       // must not mass-flag).
       const liveAgentIds = new Set(resources.agents.map((r) => r.id));
-      const liveSkillIds = new Set(resources.skills.map((r) => r.id));
       const isOrphan = (type: string, id: string) => {
         if (!configLoaded) return false;
         return type === 'agent'
@@ -210,6 +223,9 @@ export function registerResourceGrantsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/resource-grants',
+      operationId: 'resource_grants.create',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Grant a member or group access to a project resource',
       ...auth,
@@ -225,7 +241,7 @@ export function registerResourceGrantsRoutes(): void {
       },
       responses: { 201: json(z.any(), 'The created grant'), ...errors(400, 404) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
@@ -333,13 +349,16 @@ export function registerResourceGrantsRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/resource-grants/{grantId}',
+      operationId: 'resource_grants.delete',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE,
+      'x-kortix-exposure': 'agent',
       tags: ['access'],
       summary: 'Remove a resource grant',
       ...auth,
       request: { params: z.object({ workspaceId: z.string(), grantId: z.string() }) },
       responses: { 200: json(z.any(), 'OK'), ...errors(404) },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const grantId = c.req.param('grantId');
       // grant_id is a uuid column — a malformed id is a clean 404 (same as missing),
@@ -358,8 +377,11 @@ export function registerResourceGrantsRoutes(): void {
       // An agent or skill grant only. A secret's or a connector account's
       // audience grant is refused (404): it changes through that object's own
       // audience setting.
+      const target = (await listResourceGrants(projectId)).find((grant) => grant.grantId === grantId);
       const removed = await deleteResourceGrant(grantId, projectId, loaded.row.accountId);
       if (!removed) return c.json({ error: 'grant not found' }, 404);
+      // A person who lost a Bot loses its folder in their running boxes too. Detached: the revoke never waits on the boxes.
+      if (target?.resourceType === 'agent') void onAgentGrantChange(projectId, target.resourceId);
       return c.json({ ok: true });
     },
   );

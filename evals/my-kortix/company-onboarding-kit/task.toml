@@ -1,0 +1,43 @@
+schema_version = "1.4"
+multi_step_reward_strategy = "final"
+
+[metadata]
+capability = "company setup"
+category = "company setup"
+difficulty = "medium"
+requires_flags = ["reminders"]
+
+[metadata.kortix]
+# Every trial runs in a workspace of its own, made for it and deleted after it.
+workspace = "fresh"
+budget_usd = 5
+
+[agent]
+timeout_sec = 900.0
+
+[verifier]
+timeout_sec = 300.0
+
+[verifier.env]
+# One judge model for every run: scores from two judges do not compare.
+KORTIX_EVAL_JUDGE_MODEL = "deepseek-v4.1-flash"
+
+[[steps]]
+name = "remember"
+# The trial stops at the first step that does not pass.
+min_reward = 1.0
+
+[[steps]]
+name = "doc"
+# The trial stops at the first step that does not pass.
+min_reward = 1.0
+
+[[steps]]
+name = "remind"
+# The trial stops at the first step that does not pass.
+min_reward = 1.0
+
+[[steps]]
+name = "recall"
+# The trial stops at the first step that does not pass.
+min_reward = 1.0

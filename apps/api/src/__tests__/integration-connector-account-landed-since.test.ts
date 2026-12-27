@@ -25,7 +25,7 @@ const MINTED = new Date('2026-08-01T12:00:00.000Z');
 const AFTER = new Date('2026-08-01T13:00:00.000Z');
 
 /** One connector per case, so no row of one case answers for another. */
-async function connector(slug: string, providerType: 'pipedream' | 'composio') {
+async function connector(slug: string, providerType: 'mcp' | 'composio') {
   const connectorId = crypto.randomUUID();
   await db.insert(connectors).values({
     connectorId,
@@ -89,22 +89,22 @@ afterAll(async () => {
   await db.delete(accounts).where(eq(accounts.accountId, ACCOUNT));
 });
 
-describe('a credential row (Pipedream, API key, OAuth2)', () => {
+describe('a credential row (API key, OAuth2)', () => {
   test('an account that already existed when the link was minted does not settle it', async () => {
-    const id = await connector('already_there', 'pipedream');
+    const id = await connector('already_there', 'mcp');
     await connection(id, { ownerType: 'project', updatedAt: BEFORE, credentialAt: BEFORE });
     expect(await connectorAccountLandedSince(id, USER_A, MINTED)).toBe(false);
   });
 
   test('a shared account that landed after the mint settles it for every member', async () => {
-    const id = await connector('shared_after', 'pipedream');
+    const id = await connector('shared_after', 'mcp');
     await connection(id, { ownerType: 'project', updatedAt: AFTER, credentialAt: AFTER });
     expect(await connectorAccountLandedSince(id, USER_A, MINTED)).toBe(true);
     expect(await connectorAccountLandedSince(id, null, MINTED)).toBe(true);
   });
 
   test("a member's own account settles it for that member only", async () => {
-    const id = await connector('private_after', 'pipedream');
+    const id = await connector('private_after', 'mcp');
     await connection(id, { ownerType: 'member', ownerId: USER_A, updatedAt: AFTER, credentialAt: AFTER });
     expect(await connectorAccountLandedSince(id, USER_A, MINTED)).toBe(true);
     expect(await connectorAccountLandedSince(id, USER_B, MINTED)).toBe(false);
@@ -112,7 +112,7 @@ describe('a credential row (Pipedream, API key, OAuth2)', () => {
   });
 
   test('an agent-owned binding never settles a link', async () => {
-    const id = await connector('agent_binding', 'pipedream');
+    const id = await connector('agent_binding', 'mcp');
     await connection(id, { ownerType: 'agent', ownerId: 'agent-1', updatedAt: AFTER, credentialAt: AFTER });
     expect(await connectorAccountLandedSince(id, USER_A, MINTED)).toBe(false);
   });

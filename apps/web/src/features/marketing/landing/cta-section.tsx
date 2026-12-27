@@ -1,6 +1,10 @@
 'use client';
 
-import { useRequestDemo } from '@/features/contact/request-demo-provider';
+import {
+  isWorkingSessionPath,
+  useWorkingSessionCopy,
+  useWorkingSessionHref,
+} from '@/features/contact/working-session-copy';
 import { DitherField } from '@/features/marketing/kit/dither-field';
 import { cn } from '@kortix/ui';
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
@@ -35,64 +39,34 @@ export function CtaSection({ content }: { content?: CtaContent } = {}) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const { cta } = getLocalizedLandingContent(tI18nComplete);
   const { user } = useAuth();
-  const openDemo = useRequestDemo();
-  const override = footerCtaFor(usePathname() ?? '/', tI18nComplete);
+  const working = useWorkingSessionCopy();
+  const workingSessionHref = useWorkingSessionHref();
+  const pathname = usePathname() ?? '/';
+  const override = footerCtaFor(pathname, tI18nComplete);
 
   // `latestProjectPath` reads document.cookie, which the server pass cannot
-  // see. Seeding with `/auth` keeps both passes identical and lets the row be a
+  // see. Seeding with `/signup` keeps both passes identical and lets the row be a
   // real anchor: hydration adopts the remembered project afterwards. An anchor
   // is what gives the site's primary closing CTA middle-click, cmd-click and
   // "copy link address" — a button has none of them.
   //
   // `HoverPrefetchLink`, so an anonymous visitor scrolling past the footer does
   // not prefetch an authed route it will never open.
-  const [launchHref, setLaunchHref] = useState('/auth');
+  const [launchHref, setLaunchHref] = useState('/signup');
   useEffect(() => {
     if (!user) return;
     const href = latestProjectPath(user.id);
     setLaunchHref((prev) => (prev === href ? prev : href));
   });
 
-  return (
-    <section id="cta" className="py-24 sm:py-30">
-      {/* Buio's hero dither, as a flat field rather than an orb. It covers
-          only the band above the heading and fades out before the title, so
-          the copy sits on the plain surface. Two mask layers, added: a
-          straight fade that ends at 150px across the full width, and a
-          centred ellipse that carries the middle down to 300px. */}
-      {/* A palette fades by thinning its dots, not by a mask, so its colors stay pure. */}
-      <div
-        className={cn(
-          'pointer-events-none absolute inset-x-0 top-0 h-81.5',
-          !content?.palette &&
-            '[mask-image:linear-gradient(to_bottom,#000,transparent_150px),radial-gradient(50%_300px_at_50%_0,#000,transparent)]',
-        )}
-        aria-hidden
-      >
-        <DitherField className="text-kortix-base" palette={content?.palette} fade={content?.palette ? 'top' : undefined} />
-      </div>
+  if (!content && isWorkingSessionPath(pathname)) return null;
 
-      {content ? (
-        <div className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center px-6 text-center">
-          <h2 className="text-foreground text-2xl font-medium tracking-tight text-balance md:text-3xl lg:text-4xl">
-            {content.title}
-            <span className="text-muted-foreground block">{content.subtitle}</span>
-          </h2>
-          <div className="mt-8 flex w-full flex-col items-stretch gap-3 sm:w-auto sm:flex-row sm:items-center sm:justify-center">
-            {content.actions}
-          </div>
-          {content.trust ? <p className="text-muted-foreground mt-6 text-sm text-pretty">{content.trust}</p> : null}
-        </div>
-      ) : override ? (
-        <div className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center px-6 text-center">
-          <h2 className="text-foreground text-2xl font-medium tracking-tight text-balance md:text-3xl lg:text-4xl">
-            {override.title}
-            <span className="text-muted-foreground block">{override.subtitle}</span>
-          </h2>
-          {override.sub ? (
-            <p className="text-muted-foreground mt-4 text-lg text-pretty">{override.sub}</p>
-          ) : null}
-          <div className="mt-8 flex w-full flex-col items-stretch gap-3 sm:w-auto sm:flex-row sm:items-center sm:justify-center">
+  const title = content?.title ?? override?.title ?? cta.title;
+  const subtitle = content?.subtitle ?? override?.subtitle ?? cta.subtitle;
+  const sub = !content && override?.sub;
+  const trust = content ? content.trust : override ? undefined : cta.trust;
+  const actions = content ? content.actions : override ? (
+    <>
             <MarketingButton
               variant="primary"
               size="md"
@@ -117,38 +91,55 @@ export function CtaSection({ content }: { content?: CtaContent } = {}) {
                 {override.secondary.label}
               </a>
             </MarketingButton>
-          </div>
+    </>
+  ) : (
+    <>
+      <MarketingButton size="md" className="hit-area-y-1 w-full sm:w-auto sm:min-w-36" asChild>
+        <HoverPrefetchLink href={workingSessionHref}>
+          {working('cta')}
+          <ArrowRightIcon />
+        </HoverPrefetchLink>
+      </MarketingButton>
+      <MarketingButton variant="secondary" size="md" className="hit-area-y-1 w-full sm:w-auto sm:min-w-36" asChild>
+        <HoverPrefetchLink href={launchHref} prefetch onClick={trackCtaSignup}>
+          {cta.ctaPrimary}
+        </HoverPrefetchLink>
+      </MarketingButton>
+    </>
+  );
+
+  return (
+    <section id="cta" className="py-24 sm:py-30">
+      {/* Buio's hero dither, as a flat field rather than an orb. It covers
+          only the band above the heading and fades out before the title, so
+          the copy sits on the plain surface. Two mask layers, added: a
+          straight fade that ends at 150px across the full width, and a
+          centred ellipse that carries the middle down to 300px. */}
+      {/* A palette fades by thinning its dots, not by a mask, so its colors stay pure. */}
+      <div
+        className={cn(
+          'pointer-events-none absolute inset-x-0 top-0 h-81.5',
+          !content?.palette &&
+            '[mask-image:linear-gradient(to_bottom,#000,transparent_150px),radial-gradient(50%_300px_at_50%_0,#000,transparent)]',
+        )}
+        aria-hidden
+      >
+        <DitherField className="text-kortix-base" palette={content?.palette} fade={content?.palette ? 'top' : undefined} />
+      </div>
+
+      <div className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center px-6 text-center">
+        <h2 className="text-foreground text-2xl font-medium tracking-tight text-balance md:text-3xl lg:text-4xl">
+          {title}
+          <span className="text-muted-foreground block">{subtitle}</span>
+        </h2>
+        {sub ? (
+          <p className="text-muted-foreground mt-4 text-lg text-pretty">{sub}</p>
+        ) : null}
+        <div className="mt-8 flex w-full flex-col items-stretch gap-3 sm:w-auto sm:flex-row sm:items-center sm:justify-center">
+          {actions}
         </div>
-      ) : (
-        <div className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center px-6 text-center">
-          <h2 className="text-foreground text-2xl font-medium tracking-tight text-balance md:text-3xl lg:text-4xl">
-            {cta.title}
-            <span className="text-muted-foreground block">{cta.subtitle}</span>
-          </h2>
-          <div className="mt-8 flex w-full flex-col items-stretch gap-3 sm:w-auto sm:flex-row sm:items-center sm:justify-center">
-            <MarketingButton
-              variant="primary"
-              size="md"
-              className="hit-area-y-1 w-full sm:w-auto sm:min-w-36"
-              asChild
-            >
-              <HoverPrefetchLink href={launchHref} prefetch onClick={trackCtaSignup}>
-                {cta.ctaPrimary}
-                <ArrowRightIcon />
-              </HoverPrefetchLink>
-            </MarketingButton>
-            <MarketingButton
-              variant="secondary"
-              size="md"
-              className="hit-area-y-1 w-full sm:w-auto sm:min-w-36"
-              onClick={() => openDemo({ source: 'footer-cta' })}
-            >
-              {cta.ctaSecondary}
-            </MarketingButton>
-          </div>
-          <p className="text-muted-foreground mt-6 text-sm text-pretty">{cta.trust}</p>
-        </div>
-      )}
+        {trust ? <p className="text-muted-foreground mt-6 text-sm text-pretty">{trust}</p> : null}
+      </div>
     </section>
   );
 }

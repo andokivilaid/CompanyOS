@@ -16,6 +16,7 @@ const ENV_KEYS = [
 
 let saved: Record<string, string | undefined>;
 let stdout = '';
+let stderr = '';
 let requests: Array<{ url: string; method: string; body: unknown }> = [];
 
 beforeEach(() => {
@@ -31,9 +32,10 @@ beforeEach(() => {
   process.env.KORTIX_DISABLE_SANDBOX_ENV_FILE = '1';
 
   stdout = '';
+  stderr = '';
   requests = [];
   (process.stdout as any).write = (chunk: unknown) => ((stdout += String(chunk)), true);
-  (process.stderr as any).write = (_chunk: unknown) => true;
+  (process.stderr as any).write = (chunk: unknown) => ((stderr += String(chunk)), true);
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
     requests.push({ url: String(input), method: init?.method ?? 'GET', body });
@@ -512,11 +514,64 @@ describe('kortix connectors connections', () => {
     expect(requests.at(-1)?.body).toEqual({ principals: [] });
   });
 
+  test('share --agent allowlists agents on a shared account: one connection grant per agent, through the assignment route', async () => {
+    const connectionId = '11111111-1111-4111-8111-111111111111';
+    const outbound = '44444444-4444-4444-8444-444444444444';
+    let sharedWith: Array<{ grant_id: string; principal_type: string; label: string }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+      requests.push({ url, method: init?.method ?? 'GET', body });
+      const payload = url.endsWith('/workspaces/project-1/agent-identities')
+        ? { agents: [{ service_account_id: outbound, agent_name: 'outbound' }, { service_account_id: 'sa-general', agent_name: 'general' }] }
+        : url.endsWith('/workspaces/project-1/connections')
+          ? { connections: [{ connection_id: connectionId, connector_alias: 'gmail', owner_type: 'project', owner_id: null, status: 'active', shared_with: sharedWith }] }
+          : { assignment_id: 'as-1', role_key: 'agent-user', object_type: 'connection', object_id: connectionId };
+      return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+
+    expect(await runConnectors(['connections', 'share', connectionId, '--agent', 'outbound'])).toBe(0);
+    expect(requests.map(({ url, method, body }) => ({ url, method, body }))).toEqual([
+      { url: 'https://api.test/v1/workspaces/project-1/connections', method: 'GET', body: undefined },
+      { url: 'https://api.test/v1/workspaces/project-1/agent-identities', method: 'GET', body: undefined },
+      {
+        url: 'https://api.test/v1/workspaces/project-1/iam/assignments',
+        method: 'POST',
+        body: {
+          principal_type: 'service_account',
+          principal_id: outbound,
+          role_key: 'agent-user',
+          scope_type: 'project',
+          scope_id: 'project-1',
+          object_type: 'connection',
+          object_id: connectionId,
+        },
+      },
+    ]);
+    expect(stdout).toContain('usable by outbound');
+
+    // An unknown agent writes nothing: no grant to a name that resolves to no one.
+    requests = [];
+    expect(await runConnectors(['connections', 'share', connectionId, '--agent', 'outbound', '--agent', 'nobody'])).toBe(1);
+    expect(requests.filter((r) => r.method === 'POST')).toHaveLength(0);
+
+    // A grant to everyone keeps the account open next to any agent grant: refuse
+    // before any write and name the grant to revoke (KRTX-5245 review).
+    requests = [];
+    sharedWith = [{ grant_id: 'grant-everyone', principal_type: 'project', label: 'Project 1' }];
+    expect(await runConnectors(['connections', 'share', connectionId, '--agent', 'outbound'])).toBe(1);
+    expect(requests.filter((r) => r.method === 'POST')).toHaveLength(0);
+    expect(stderr).toContain('kortix access revoke grant-everyone');
+  });
+
   test('share needs an audience, and --everyone excludes naming people: exit 2 before any request', async () => {
     const connectionId = '11111111-1111-4111-8111-111111111111';
     expect(await runConnectors(['connections', 'share', connectionId])).toBe(2);
     expect(
       await runConnectors(['connections', 'share', connectionId, '--everyone', '--group', 'g-1']),
+    ).toBe(2);
+    expect(
+      await runConnectors(['connections', 'share', connectionId, '--everyone', '--agent', 'outbound']),
     ).toBe(2);
     expect(requests).toHaveLength(0);
   });
@@ -528,7 +583,7 @@ describe('kortix connectors connections', () => {
     expect(requests).toHaveLength(0);
   });
 
-  test('starts and finalizes Pipedream for one connection', async () => {
+  test('starts and finalizes the sign-in of one connection', async () => {
     const connectionId = '11111111-1111-4111-8111-111111111111';
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
@@ -538,8 +593,8 @@ describe('kortix connectors connections', () => {
         body,
       });
       const payload = String(input).endsWith('/connect/finalize')
-        ? { connected: true, accountId: 'apn_1' }
-        : { connectUrl: 'https://pipedream.test/connect', app: 'github' };
+        ? { connected: true, accountId: 'ca_1' }
+        : { connectUrl: 'https://composio.test/connect', app: 'github' };
       return Response.json(payload);
     }) as typeof fetch;
 

@@ -89,7 +89,7 @@ export function SlackChannelMock() {
         <span className="mb-1.5 h-2.5 w-16 rounded-full bg-(--slack-on-sidebar)/50" />
         <span className="h-2 w-14 rounded-full bg-(--slack-on-sidebar)/20" />
         <span className="h-2 w-18 rounded-full bg-(--slack-on-sidebar)/20" />
-        <span className="-mx-1.5 flex h-6 items-center rounded-md bg-(--slack-active) px-1.5">
+        <span className="-mx-1.5 flex h-6 items-center rounded-lg bg-(--slack-active) px-1.5">
           <span className="h-2 w-12 rounded-full bg-(--slack-on-sidebar)/80" />
         </span>
         <span className="h-2 w-16 rounded-full bg-(--slack-on-sidebar)/20" />
@@ -100,7 +100,7 @@ export function SlackChannelMock() {
         <p className="text-foreground border-b px-5 py-3 text-sm font-semibold">{tI18nComplete.raw('textd3d6fcf27034')}</p>
         <div className="flex flex-1 flex-col gap-4 px-5 py-4">
           <div className="flex gap-2.5">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-(--slack-avatar) text-sm font-semibold text-(--slack-on-sidebar)">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-(--slack-avatar) text-sm font-semibold text-(--slack-on-sidebar)">
               M
             </span>
             <div className="min-w-0 text-sm">
@@ -117,7 +117,7 @@ export function SlackChannelMock() {
             </div>
           </div>
           <div className="flex gap-2.5">
-            <span className="bg-background flex size-9 shrink-0 items-center justify-center rounded-lg border">
+            <span className="bg-background flex size-9 shrink-0 items-center justify-center rounded-xl border">
               <Kortix className="size-4" />
             </span>
             <div className="min-w-0 text-sm">
@@ -134,7 +134,7 @@ export function SlackChannelMock() {
             </div>
           </div>
         </div>
-        <div className="mx-5 mb-4 flex h-9 items-center rounded-lg border px-3">
+        <div className="mx-5 mb-4 flex h-9 items-center rounded-xl border px-3">
           <span className="bg-muted h-2 w-28 rounded-full" />
         </div>
       </div>

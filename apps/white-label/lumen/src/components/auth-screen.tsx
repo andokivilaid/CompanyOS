@@ -129,7 +129,6 @@ export function AuthScreen({
             <Button
               type="button"
               variant="link"
-              size="sm"
               className="h-auto w-full p-0"
               onClick={() => {
                 setError(null);
@@ -196,7 +195,6 @@ export function AuthScreen({
           {signUp ? 'Already have an account?' : `New to ${BRAND.name}?`}
           <Button
             variant="link"
-            size="sm"
             className="h-auto p-0"
             onClick={() => {
               setError(null);

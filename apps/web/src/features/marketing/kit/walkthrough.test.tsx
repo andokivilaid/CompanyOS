@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { act, type ComponentType } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -19,11 +19,10 @@ Object.defineProperties(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: { value: true, configurable: true },
 });
 
-// motion reads the reduced-motion preference once per process; the stub lets
-// each test pick it.
-let reducedMotion = false;
-const motion = await import('motion/react');
-mock.module('motion/react', () => ({ ...motion, useReducedMotion: () => reducedMotion }));
+/** The operating system's preference, as the page's media query reads it. */
+const setReducedMotion = (reduce: boolean) => {
+  win.happyDOM.settings.device.prefersReducedMotion = reduce ? 'reduce' : 'no-preference';
+};
 
 const [compliance, enterprise, framework, multiplayer, security, selfHosted, sovereign] =
   await Promise.all([
@@ -49,7 +48,7 @@ const HEROES: { Hero: ComponentType; idPrefix: string; stepMs: number }[] = [
 let root: Root | null = null;
 
 beforeEach(() => {
-  reducedMotion = false;
+  setReducedMotion(false);
   jest.useFakeTimers();
 });
 
@@ -118,7 +117,7 @@ describe.each(HEROES)('$idPrefix walkthrough', ({ Hero, idPrefix, stepMs }) => {
   });
 
   test('never advances under reduced motion', () => {
-    reducedMotion = true;
+    setReducedMotion(true);
     const { tabs } = mount(Hero);
     advance(stepMs * (tabs.length + 1));
     expect(selectedIndex(tabs)).toBe(0);

@@ -4,6 +4,7 @@ import type { ProjectRow, ProjectSessionRow, RequestAuditContext } from '../lib/
 import type { PromptOverridesWire, PromptPartWire } from './prompt-payload';
 import type { SessionCreateError } from '../lib/sessions';
 import type { SessionStartResult } from '../session-open';
+import type { AnalyticsSource } from '../../middleware/analytics-source';
 
 export type SessionInvocationSource =
   | 'ui'
@@ -14,6 +15,8 @@ export type SessionInvocationSource =
   | 'telegram'
   | 'teams'
   | 'discord'
+  | 'phone'
+  | 'imessage'
   | 'trigger:webhook'
   | 'trigger:cron'
   | 'trigger:manual'
@@ -22,23 +25,37 @@ export type SessionInvocationSource =
   | 'trigger:app'
   | 'trigger:reminder'
   | 'trigger:change_request'
+  /** A trigger fired by an event of the workspace event log (`on: { event }`, projects/events/dispatch.ts). */
+  | 'trigger:log'
   | 'system:sandbox-build-fix'
   | 'system:approval-resume'
   | 'system:secret-submitted'
   | 'system:connector-connected'
+  /** The person finished (or the wait ended for) the step the agent asked of them in its browser (`request_human`, connectors/kortix-agent/browser/handoff.ts). */
+  | 'system:browser-request'
+  /** A change request the session opened was merged (`projects/lib/change-request-triggers.ts`). */
+  | 'system:cr-merged'
+  /** A change request the session opened closed after 7 days without activity (`projects/change-request-expiry.ts`). */
+  | 'system:cr-expired'
   /** A background subagent finished a turn: its report, delivered into the parent (`projects/subagent-notice.ts`). */
   | 'system:subagent-finished'
   /** A cross-session message (`send_message`) or its idle notice (`projects/peer-messages`). */
   | 'system:peer-message'
+  /** The session's own box: a background job it started finished, or a Monitor saw an event (`projects/task-notice.ts`). */
+  | 'system:task'
   /** The continuation of a turn a provider-originated `runtime_gone` cut short
    *  when no `continue_session` row took the turn over — the session's own
    *  initial prompt, or an unattended session's row that could not be requeued
    *  (`sandbox-state-sync.ts` `enqueueTurnContinuation`). */
   | 'system:auto-recovery'
+  /** A resize restarted the session's computer while a turn ran: one message to continue (`session-lifecycle/resize.ts`). */
+  | 'system:session-resize'
   /** Kortix started a thread in the person's chat (`projects/routes/chat-threads.ts`, flag `chat`). */
   | 'system:chat-post'
   /** A space's watcher (`projects/lib/space-watch/`, flag `spaces_proactive`): one hidden session per space. */
   | 'system:space-watcher'
+  /** A person's private chat with a Bot, and the answers to its inbox (`projects/lib/bots/`, flag `kortix_v2_ux`). Not `system:`: origin `user`. */
+  | 'bot'
   /** The goal engine (`projects/goals/`, flag `goals`): owner and verifier sessions and their prompts. */
   | 'system:goal'
   /** The eval runner (`projects/evals/`, flag `evals`): one session per trial. */
@@ -49,8 +66,14 @@ export type SessionInvocationSource =
    * person gets (their Drive and memory). The workspace is empty and theirs.
    */
   | 'eval:trial'
-  /** A person's reply on a calendar item an agent session created (`projects/calendar/`, flag `calendar`). */
-  | 'system:calendar'
+  /**
+   * A QualiLoop test conversation (`qualiloop/`): one session per QualiLoop
+   * conversation. Not `system:`, so its origin is `user` and it runs as the
+   * project owner's own private chat, with their Drive and memory.
+   */
+  | 'qualiloop'
+  /** The workspace cache's daily rebuild (`projects/workspace-cache/builder.ts`, flag `platinum_cache`): no model turn. */
+  | 'system:workspace-cache'
   | 'admin';
 
 /** `on_backpressure` is for trigger fires only; see `backpressure.ts`. */
@@ -115,6 +138,12 @@ export interface CreateSessionCommand {
    */
   createCommandId?: string;
   source: SessionInvocationSource;
+  /**
+   * The client that asked (`web`, `desktop`, `mobile`, `cli`, …), for the
+   * product events of the create. `source` has no `desktop`: it is a policy
+   * input, and the desktop app is the web app (`ui`).
+   */
+  analyticsSource?: AnalyticsSource;
   project: ProjectRow;
   userId: string;
   requestingPrincipalType: 'human' | 'service_account';
@@ -136,7 +165,48 @@ export interface CreateSessionCommand {
   apiKeyType?: string | null;
   inSession?: boolean | null;
   callerSessionId?: string | null;
+  /**
+   * The session that asked for this one when the new session is not its child
+   * (a goal's owner or verifier, a chat post, a build fix, an eval trial): the
+   * new session sees at most that session's part of its person's files
+   * (`file-scope.ts`). It makes no parent link; a child passes
+   * `callerSessionId`, which cuts the same way.
+   */
+  fileScopeFromSessionId?: string | null;
+  /**
+   * Set only by the goal service, for a session of one goal: that goal's own
+   * folder (`Goals/<slug>`), which the session keeps in reach whatever its
+   * file scope (drives/own-files.ts `withGoalFolder`, AD25 clarification).
+   * Never read from a request body.
+   */
+  fileScopeGoalFolder?: string | null;
+  /**
+   * The workspace event that caused this create (a trigger run's,
+   * `projects/lib/trigger-fire.ts`): when a session emitted it, the new
+   * session sees at most that session's part of its person's files
+   * (`file-scope.ts`), also when the run fires later with no request.
+   */
+  fileScopeCauseEventId?: string | null;
   parentActor?: Actor;
+  /**
+   * The Bot whose chat this create makes (flag `kortix_v2_ux`). Set only by
+   * `ensureBotChat`, never from a request body: session create gives the
+   * session the Bot's context and `metadata.bot_id` only with it, and drops a
+   * caller's `bot_id` and `source: bot` without it (`botSessionCreateMarks`).
+   */
+  botChatId?: string | null;
+  /**
+   * The Bot task (`agent_chat_tasks.task_id`) this create starts the session of. Set only by
+   * `createAgentChatTask`, never from a request body: the child run it records is linked to that
+   * task instead of making a Bot-started task.
+   */
+  botTaskId?: string | null;
+  /**
+   * With `botChatId`: the session is the worker of one thread of that agent chat, the thread
+   * whose root message is this id (agent-bots/threads.ts). Set only by the chat's router, never
+   * from a request body: session create records a `thread` run instead of a `chat` run.
+   */
+  agentChatThreadRootId?: string | null;
 }
 
 export interface QueuedCreateSessionPayload {
@@ -156,6 +226,13 @@ export interface QueuedCreateSessionPayload {
   inSession?: boolean | null;
   callerSessionId?: string | null;
   parentActor?: Actor;
+  analyticsSource?: AnalyticsSource;
+  /** `CreateSessionCommand.botChatId`, so a reclaimed Bot chat create stays a Bot chat. */
+  botChatId?: string | null;
+  /** `CreateSessionCommand.botTaskId`, so a queued task create still links its task. */
+  botTaskId?: string | null;
+  /** `CreateSessionCommand.agentChatThreadRootId`, so a queued thread create stays a thread worker. */
+  agentChatThreadRootId?: string | null;
 }
 
 export interface ContinueSessionCommand {
@@ -170,6 +247,12 @@ export interface ContinueSessionCommand {
   /** Legacy plain-text form. Ignored when `parts` is present. */
   text: string;
   userId?: string | null;
+  /**
+   * Who wrote the message, when a channel delivers it: `untrusted` marks the
+   * session untrusted before the message is queued (projects/session-trust.ts).
+   * Absent: a person in the app, or the session itself.
+   */
+  senderTrust?: 'principal' | 'untrusted';
   /** The full prompt body, when the producer has one (the prompt inbox). Text-only
    *  producers keep sending `text` and get the same single-part body as before. */
   parts?: PromptPartWire[];
@@ -192,6 +275,26 @@ export interface ContinueSessionCommand {
    *  them from this turn on (`bindSessionTurnIdentity`). Set by the prompt
    *  route for a non-agent caller; absent keeps the token's identity. */
   bindTurnIdentity?: boolean;
+  /** `userId` is a person whose answer, decision or note this is: the drain
+   *  re-checks, at delivery, that they may run the agent the delivery runs
+   *  (`assertSenderMayRunAgent`). See `QueuedContinueSessionPayload.checkSenderAgent`. */
+  checkSenderAgent?: boolean;
+  /**
+   * The person who wrote this prompt (`inboxPromptPersonId`), when one did.
+   * The model reads their name above it (`author` on the runtime prompt body,
+   * KRTX-5121). Absent for a trigger, a channel relay or another session.
+   */
+  authorUserId?: string | null;
+  /** The person whose first prompt of a new session this is (`firstPromptPersonId`):
+   *  the turn may read their personal memory with no bind. */
+  firstPromptPersonId?: string | null;
+  /** The agent session that sent this prompt (`payload.authorSessionId`). It
+   *  decides the delivery's credential binding (`deliveryCredentialBinding`). */
+  authorSessionId?: string | null;
+  /** Every session whose text a notice batch carries
+   *  (`payload.noticeAuthorSessionIds`): with `authorSessionId`, the sessions
+   *  that decide the turn's reach mark (`deliveryAuthorSessions`). */
+  noticeAuthorSessionIds?: string[] | null;
   /**
    * When an automation prompt (no `clientMessageId`) was queued. A user Stop
    * after it wins: the delivery does not wake the box, and the prompt waits
@@ -243,8 +346,10 @@ export interface StartSessionCommand {
  *                      wrong; it must wait for the runtime to come back rather
  *                      than be given up on. Bounded (see
  *                      `MAX_RUNTIME_UNREACHABLE_RETRIES`).
- *  - `no-session`    — the session does not exist, or the user deleted it.
- *                      Terminal: there is nothing to deliver to, ever.
+ *  - `target-gone`   — the target row is absent, tombstoned, or its workspace
+ *                      was deleted. Terminal, expected customer state.
+ *  - `no-session`    — the target is unavailable or refuses this project.
+ *                      Terminal; not proof of an expected deletion.
  *  - `stale-runtime` — the web session exists, but its computer calls an obsolete
  *                      local API tunnel. Keep the failed prompt; start a new session.
  *  - `failed`        — a genuine delivery refusal that re-trying cannot fix.
@@ -274,6 +379,7 @@ export const DELIVERY_FAILURE_COPY: Record<
   unreachable: "the session's machine could not be reached",
   'not-landed': 'the session accepted it but never recorded it',
   'no-session': 'that session no longer exists',
+  'target-gone': 'that session no longer exists',
   'stale-runtime': STALE_RUNTIME_DELIVERY_ERROR,
   failed: 'the session refused it',
 };
@@ -283,6 +389,8 @@ export type SessionDeliveryOutcome =
   | 'pending'
   | 'unreachable'
   | 'no-session'
+  /** The target row is absent, tombstoned, or belongs to a deleted workspace. */
+  | 'target-gone'
   | 'stale-runtime'
   | 'failed'
   /** The runtime ACCEPTED the prompt and then never wrote the message. Not a

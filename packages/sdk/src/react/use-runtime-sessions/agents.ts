@@ -1,17 +1,17 @@
 'use client';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { getClient } from '../../core/runtime/client';
 import type { Agent } from '../../core/runtime/runtime-types';
 import { runtimeKeys, useRuntimeReady } from './keys';
 import { unwrap } from './shared';
 import { getWorkspaceDetail } from '../../core/rest/projects-client';
 import { projectConfigAgentsToRuntimeAgents } from '../../core/agents/composer-agents';
+import { isSelectableAgent } from '../../core/rest/projects-client/project-agents';
 import { contract } from '../query-contracts';
 import { qk } from '../query-keys';
 
-// Re-export filtered agents hook for UI agent selectors
-export { useVisibleAgents } from '../use-visible-agents';
 // Framework-free since it moved to core; re-exported so `./react` keeps it.
 export { projectConfigAgentsToRuntimeAgents };
 
@@ -68,3 +68,33 @@ export function useRuntimeAgents(options?: { directory?: string; projectId?: str
   });
 }
 
+
+/**
+ * The agents a user can pick, filtered by `isSelectableAgent`.
+ *
+ * Pass `projectId`. It reads the Kortix project config, which lists only the
+ * project's own agents and works before any sandbox exists. Without it the
+ * hook reads the sandbox runtime's agent list, which also contains the
+ * runtime's built-in agents (`build`, `plan`, …) that are not project agents.
+ */
+export function useVisibleAgents(options?: {
+  directory?: string;
+  projectId?: string | null;
+}): Agent[] {
+  const { data: agents = [] } = useRuntimeAgents(options);
+  return useMemo(
+    () => agents.filter(isSelectableAgent),
+    [agents]
+  );
+}
+
+/**
+ * The same list as `useVisibleAgents`: `mode` no longer hides an agent.
+ * Kept for callers.
+ */
+export function useAllVisibleAgents(options?: {
+  directory?: string;
+  projectId?: string | null;
+}): Agent[] {
+  return useVisibleAgents(options);
+}

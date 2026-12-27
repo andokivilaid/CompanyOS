@@ -11,13 +11,12 @@ setTestEnv('SUPABASE_URL', 'http://127.0.0.1:54321');
 setTestEnv('SUPABASE_SERVICE_ROLE_KEY', 'test-service-role');
 setTestEnv('API_KEY_SECRET', 'test-api-key-secret');
 setTestEnv('TUNNEL_SIGNING_SECRET', 'test-tunnel-signing-secret');
-setTestEnv('ALLOWED_SANDBOX_PROVIDERS', 'platinum,daytona');
+setTestEnv('ALLOWED_SANDBOX_PROVIDERS', 'platinum');
 setTestEnv('KORTIX_URL', 'https://api.example.test');
 setTestEnv('FRONTEND_URL', 'http://localhost:3000');
 setTestEnv('INTERNAL_KORTIX_ENV', 'dev');
 setTestEnv('PLATINUM_API_URL', 'https://platinum.test');
 setTestEnv('PLATINUM_API_KEY', 'pt_live_testkey');
-setTestEnv('DAYTONA_API_KEY', 'dt_test');
 
 const {
   decideSessionBoot,
@@ -133,24 +132,32 @@ describe('FIX-A decideSessionBoot — pinned-id boot gating', () => {
     ).toEqual({ bootByTemplateId: null });
   });
 
-  test('rollback: a leftover Platinum id pin does NOT id-boot a Daytona session (name-boot)', () => {
-    // Rolled back to Daytona: the session runs on Daytona, which has no id-boot,
-    // so a stale Platinum id in the pin can never brick boot.
+  test('a pin activated for another provider never id-boots a Platinum session (name-boot)', () => {
+    // A stored routing row from a removed provider (Daytona, since removed)
+    // can still carry a template id: the provider-match guard keeps a
+    // Platinum session from booting a template id that is not Platinum's.
     expect(
       decideSessionBoot({
         killSwitchOn: true,
-        routing: {
-          activeProvider: 'daytona',
-          activeExternalTemplateId: 'tpl_platinum_leftover',
-          activeSnapshotName: null,
-        },
-        providerName: 'daytona',
-        providerSupportsIdBoot: false,
+        routing: { ...pinned, activeProvider: 'daytona', activeExternalTemplateId: 'tpl_other_provider' },
+        providerName: 'platinum',
+        providerSupportsIdBoot: true,
+        imageIsDefault: true,
+        imageSnapshotName: 'snap-project-current',
       }),
     ).toEqual({ bootByTemplateId: null });
-    // And a session whose provider differs from the pin's provider never id-boots.
+  });
+
+  test('a provider without id-boot support name-boots even with a matching pin', () => {
     expect(
-      decideSessionBoot({ killSwitchOn: true, routing: pinned, providerName: 'daytona', providerSupportsIdBoot: true }),
+      decideSessionBoot({
+        killSwitchOn: true,
+        routing: pinned,
+        providerName: 'platinum',
+        providerSupportsIdBoot: false,
+        imageIsDefault: true,
+        imageSnapshotName: 'snap-project-current',
+      }),
     ).toEqual({ bootByTemplateId: null });
   });
 

@@ -24,11 +24,16 @@ import { startApprovalExpirySweeper, stopApprovalExpirySweeper } from './approva
 import { startAuditActivityWorker, stopAuditActivityWorker } from './audit-activity';
 import { startAuditArchiveWorker, stopAuditArchiveWorker } from './audit-archive';
 import { startAuditPartitionWorker, stopAuditPartitionWorker } from './audit-partition';
+import { startEventLogMaintenance, stopEventLogMaintenance } from './event-log-maintenance';
 import { startAuditReconciliationWorker, stopAuditReconciliationWorker } from './audit-reconciliation';
 import { startAuditWebhookWorker, stopAuditWebhookWorker } from './audit-webhook';
 import { startBillingRotation, stopBillingRotation } from './billing-rotation';
+import { startBotRunsJob, stopBotRunsJob } from './bot-runs';
+import { startBotImessageCleanup, stopBotImessageCleanup } from './bot-imessage-cleanup';
+import { startSessionTimings, stopSessionTimings } from './session-timings';
 import { startCaptureWorkers, stopCaptureWorkers } from './capture';
 import { startCaptureHealthWorker, stopCaptureHealthWorker } from './capture-health';
+import { startChangeRequestExpirySweeper, stopChangeRequestExpirySweeper } from './change-request-expiry';
 import { startDiscordGateway, stopDiscordGateway } from './discord-gateway';
 import { startDriveWorkers, stopDriveWorkers } from './drive';
 import { startGatewaySpendBackfillWorker, stopGatewaySpendBackfillWorker } from './gateway-spend-backfill';
@@ -39,14 +44,28 @@ import { startReplaySweeper, stopReplaySweeper } from './replay-sweep';
 import { startProjectMaintenance, stopProjectMaintenance } from './project-maintenance';
 import { startProjectSnapshotWorker, stopProjectSnapshotWorker } from './project-snapshot';
 import { startProviderTransitionWorker, stopProviderTransitionWorker } from './provider-transition';
+import { startPhoneUsageWorker, stopPhoneUsageWorker } from './phone-usage';
+import { startEmailBillingWorker, stopEmailBillingWorker } from './email-billing';
+import { startAppDomainsWorker, stopAppDomainsWorker } from './app-domains';
+import { startBrowserAccountsWorker, stopBrowserAccountsWorker } from './browser-accounts';
+import { startProductUsageWorker, stopProductUsageWorker } from './product-usage';
 import { startResidentialProxyBillingWorker, stopResidentialProxyBillingWorker } from './residential-proxy-billing';
 import { startRetentionErasureWorker, stopRetentionErasureWorker } from './retention-erasure';
+import { startReviewAgentChecksWorker, stopReviewAgentChecksWorker } from './review-agent-checks';
+import { startReviewRemindersWorker, stopReviewRemindersWorker } from './review-reminders';
+import { startSignupTrialRemindersWorker, stopSignupTrialRemindersWorker } from './signup-trial-reminders';
+import { startReviewStaleDismissWorker, stopReviewStaleDismissWorker } from './review-stale-dismiss';
 import { startSessionLogPurgeWorker, stopSessionLogPurgeWorker } from './session-log-purge';
 import { startStorageBillingWorker, stopStorageBillingWorker } from './storage-billing';
 import { startSessionModelFallbackWorker, stopSessionModelFallbackWorker } from './session-model-fallback';
 import { startSpaceWatcher, stopSpaceWatcher } from './space-watcher';
+import { startSpaceMemoryJob, stopSpaceMemoryJob } from './space-memory';
 import { startGoalReconciler, stopGoalReconciler } from './goal-reconciler';
+import { startConfigGitExport, stopConfigGitExport } from './config-git-export';
+import { startOneTreeSwitch, stopOneTreeSwitch } from './one-tree-switch';
+import { startRepoSync, stopRepoSync } from './repo-sync';
 import { startEvalRunner, stopEvalRunner } from './eval-runner';
+import { startWorkspaceCacheBuilder, stopWorkspaceCacheBuilder } from './workspace-cache-builder';
 import { startSlackTurnGc, stopSlackTurnGc } from './slack-turn-gc';
 import { startTeamsTurnGc, stopTeamsTurnGc } from './teams-turn-gc';
 import { startProjectTriggerScheduler, stopProjectTriggerScheduler, triggerSweepStalled } from './trigger-scheduler';
@@ -55,6 +74,7 @@ import { startTunnelForwardExpiry, stopTunnelForwardExpiry } from './tunnel-forw
 import { startWorkspaceIdFillWorker, stopWorkspaceIdFillWorker } from './workspace-id-fill';
 import { startWorkspaceSplitWorker, stopWorkspaceSplitWorker } from './workspace-split';
 import { startLegacyCredentialBackfillWorker, stopLegacyCredentialBackfillWorker } from './legacy-credential-backfill';
+import { startAgentRoleBackfillWorker, stopAgentRoleBackfillWorker } from './agent-role-backfill';
 
 import { startSalesOutbox, stopSalesOutbox } from './sales-outbox';
 
@@ -80,6 +100,9 @@ export const JOBS: readonly Job[] = [
   // Move legacy LLM keys and connector rows to their canonical stores: at
   // boot, then daily. On by default on self-host, off on Kortix cloud.
   { ticks: { 'legacy-credential-backfill': 26 * HOUR }, start: startLegacyCredentialBackfillWorker, stop: stopLegacyCredentialBackfillWorker },
+  // AD86: every agent with no role gets the agent-default role: an hour after
+  // the term starts (the old replicas have drained), then daily.
+  { ticks: { 'agent-role-backfill': 26 * HOUR }, start: startAgentRoleBackfillWorker, stop: stopAgentRoleBackfillWorker },
   // Resume durable sandbox-provider migrations a stop left mid-flight.
   { ticks: { 'provider-transition': 30 * MIN }, start: startProviderTransitionWorker, stop: stopProviderTransitionWorker },
   { ticks: { 'app-deployments': 60 * MIN }, start: startAppDeploymentWorker, stop: stopAppDeploymentWorker },
@@ -88,6 +111,8 @@ export const JOBS: readonly Job[] = [
   { ticks: { 'audit-reconciliation': 15 * MIN }, start: startAuditReconciliationWorker, stop: stopAuditReconciliationWorker },
   // Weekly partitions of kortix.audit_events, 8 weeks ahead.
   { ticks: { 'audit-partitions': 18 * HOUR }, start: startAuditPartitionWorker, stop: stopAuditPartitionWorker },
+  // Weekly partitions of kortix.workspace_events, 8 weeks ahead, and the 30-day source-key prune.
+  { ticks: { 'event-log-maintenance': 18 * HOUR }, start: startEventLogMaintenance, stop: stopEventLogMaintenance },
   // The per-day account activity rollup behind GET /accounts/:id/audit/activity.
   { ticks: { 'audit-activity': 20 * MIN }, start: startAuditActivityWorker, stop: stopAuditActivityWorker },
   // Weeks older than 90 days to S3 (Object Lock). Off by default.
@@ -105,6 +130,17 @@ export const JOBS: readonly Job[] = [
   { ticks: { 'iam-grant-expiry': 10 * MIN }, start: startGrantExpirySweeper, stop: stopGrantExpirySweeper },
   // Connector approvals past expires_at. Never resumes a session.
   { ticks: { 'approval-expiry': 10 * MIN }, start: startApprovalExpirySweeper, stop: stopApprovalExpirySweeper },
+  // Review (flag `review_automation`): reminders about waiting changes on working day 2 and 5,
+  // and the dismissal of a change still waiting after `stale_dismiss_days`. Never merges.
+  { ticks: { 'review-reminders': 45 * MIN }, start: startReviewRemindersWorker, stop: stopReviewRemindersWorker },
+  // Reminder emails for a signup trial Checkout left without a card: 5 min between ticks, up to 50 sends.
+  { ticks: { 'signup-trial-reminders': 30 * MIN }, start: startSignupTrialRemindersWorker, stop: stopSignupTrialRemindersWorker },
+  { ticks: { 'review-stale-dismiss': 3 * HOUR }, start: startReviewStaleDismissWorker, stop: stopReviewStaleDismissWorker },
+  // Agent checks of submitted outputs that a restart cut off (flag `review_outcome`): up to 10 model calls of 150 s per tick, side by side.
+  { ticks: { 'review-agent-checks': 15 * MIN }, start: startReviewAgentChecksWorker, stop: stopReviewAgentChecksWorker },
+  // Change requests agent sessions opened, 7 days without activity (flag `change_request_lifecycle`): closed, 100 per tick.
+  // Stale limit: 10 min between ticks + up to 100 closes with their notices, with margin.
+  { ticks: { 'change-request-expiry': 30 * MIN }, start: startChangeRequestExpirySweeper, stop: stopChangeRequestExpirySweeper },
   { ticks: { 'oauth-sweep': 3 * HOUR }, start: startOAuthSweeper, stop: stopOAuthSweeper },
   // Expired shared Idempotency-Key model answers (KRTX-4612) leave the table.
   { ticks: { 'gateway-replay-sweep': 30 * MIN }, start: startReplaySweeper, stop: stopReplaySweeper },
@@ -134,9 +170,29 @@ export const JOBS: readonly Job[] = [
   { ticks: { 'retention-erasure': 26 * HOUR }, start: startRetentionErasureWorker, stop: stopRetentionErasureWorker },
   // Proactive spaces (flag `spaces_proactive`): wake each watched space's watcher on new events, at most every 10 min.
   { ticks: { 'space-watcher': 10 * MIN }, start: startSpaceWatcher, stop: stopSpaceWatcher },
+  // Spaces (flag `session_groups`, `memory_auto_update` on): file durable facts from idle sessions into the Space memory, 5 Spaces per tick.
+  // Stale limit: 3 min between ticks + up to 5 × ~80 s of model calls, with margin.
+  { ticks: { 'space-memory': 15 * MIN }, start: startSpaceMemoryJob, stop: stopSpaceMemoryJob },
+  // Bots (flag `kortix_v2_ux`): settle child, channel and schedule runs whose session ended without a notice, 500 per tick.
+  { ticks: { 'bot-runs': 30 * MIN }, start: startBotRunsJob, stop: stopBotRunsJob },
+  // Bots over iMessage (flag `kortix_v2_ux`, with a configured provider): answers failed prompts every minute; spent pairing codes and throttle rows hourly, 1000 per table.
+  { ticks: { 'bot-imessage-cleanup': 10 * MIN }, start: startBotImessageCleanup, stop: stopBotImessageCleanup },
+  // Session speed records: sends the records that waited a minute for a missing step, every minute; deletes records past 90 days hourly, 5000 per tick.
+  { ticks: { 'session-timings': 10 * MIN }, start: startSessionTimings, stop: stopSessionTimings },
   // Goals (flag `goals`): finishes partial creates, repairs heartbeats, flags lost owners and stalled verifications.
   { ticks: { 'goal-reconciler': 10 * MIN }, start: startGoalReconciler, stop: stopGoalReconciler },
   { ticks: { 'eval-runner': 10 * MIN }, start: startEvalRunner, stop: stopEvalRunner },
+  // Config volumes (flag `config_volume`): each version becomes one git commit. Every 20 s, 10 projects × 20 versions per tick.
+  // Stale limit: 20 s between ticks + a tick of up to 10 projects' fetch, reads and push, with margin.
+  { ticks: { 'config-git-export': 15 * MIN }, start: startConfigGitExport, stop: stopConfigGitExport },
+  // GitHub sync (a workspace setting): both directions between a repository's default branch, the config and /Project. Every 20 s, 4 workspaces at once.
+  // Stale limit: a first pass copies a whole repository: up to 90 s of writes after its reads, for each workspace in turn.
+  { ticks: { 'repo-sync': 30 * MIN }, start: startRepoSync, stop: stopRepoSync },
+  // Switches to one tree (flag `config_one_tree`) whose process stopped: undone, or finished. Every minute, 5 per tick.
+  // Stale limit: a minute between ticks + 5 switches of a whole repository's files, with margin.
+  { ticks: { 'one-tree-switch': 60 * MIN }, start: startOneTreeSwitch, stop: stopOneTreeSwitch },
+  // Workspace cache (flag `platinum_cache`): each project's daily rebuild by its recorded builder.
+  { ticks: { 'workspace-cache-builder': 20 * MIN }, start: startWorkspaceCacheBuilder, stop: stopWorkspaceCacheBuilder },
   // Idle sessions off a fallback model once their own model serves again.
   { ticks: { 'session-model-fallback': 10 * MIN }, start: startSessionModelFallbackWorker, stop: stopSessionModelFallbackWorker },
   // Closed pending days of the gateway spend running total.
@@ -147,6 +203,15 @@ export const JOBS: readonly Job[] = [
     start: startResidentialProxyBillingWorker,
     stop: stopResidentialProxyBillingWorker,
   },
+  // Phone usage the webhooks could not charge, and each number's monthly rent, 1:1.
+  { ticks: { 'phone-usage': 45 * MIN, 'phone-texting-campaign': 45 * MIN }, start: startPhoneUsageWorker, stop: stopPhoneUsageWorker },
+  // Managed email inboxes: each inbox's 30-day rent at Resend's price (each email is charged by its webhook).
+  { ticks: { 'email-billing': 45 * MIN }, start: startEmailBillingWorker, stop: stopEmailBillingWorker },
+  // App custom domains: DNS checks, the edge, and each active domain's 30-day charge.
+  { ticks: { 'app-domains': 10 * MIN }, start: startAppDomainsWorker, stop: stopAppDomainsWorker },
+  { ticks: { 'browser-accounts': 10 * MIN, 'session-browsers': 10 * MIN }, start: startBrowserAccountsWorker, stop: stopBrowserAccountsWorker },
+  // Per-workspace daily usage of triggers, connectors, apps and artifacts to PostHog. Hourly; only where POSTHOG_PROJECT_KEY is set.
+  { ticks: { 'product-usage-daily': 90 * MIN }, start: startProductUsageWorker, stop: stopProductUsageWorker },
   // Volume storage Platinum metered, charged once per (volume, UTC day, charge).
   { ticks: { 'storage-billing': 3 * HOUR }, start: startStorageBillingWorker, stop: stopStorageBillingWorker },
   // Database-wide tunnel sweeps; every API process ran them before the worker split.

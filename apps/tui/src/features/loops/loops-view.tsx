@@ -128,7 +128,7 @@ export function LoopsView({
   const submit = useCallback(() => {
     if (!prompt.trim()) {
       setField('prompt');
-      setFormError('Enter the prompt the loop sends.');
+      setFormError('Enter the prompt the trigger sends.');
       return;
     }
     const parsed = parseSchedule(schedule);
@@ -218,7 +218,7 @@ export function LoopsView({
     );
     return (
       <box flexDirection="column" width={width}>
-        <text fg={theme.fg}>New loop</text>
+        <text fg={theme.fg}>New trigger</text>
         <text fg={theme.border}>{'─'.repeat(bodyWidth)}</text>
         {line('prompt', 'Prompt', prompt, 'what the session should do each time')}
         {line('schedule', 'Schedule', schedule, SCHEDULE_HINT)}
@@ -263,7 +263,7 @@ export function LoopsView({
     <box flexDirection="column" width={width}>
       {confirming && current ? (
         <box flexDirection="column" width={width}>
-          <text fg={theme.danger}>Delete loop</text>
+          <text fg={theme.danger}>Delete trigger</text>
           <text fg={theme.fg}>{layoutRow(current.title, '', bodyWidth)}</text>
           <text fg={theme.faint}>y delete · n or Esc cancel</text>
         </box>
@@ -285,12 +285,12 @@ export function LoopsView({
         );
       })}
 
-      {loading && rows.length === 0 ? <Spinner label="loading loops" /> : null}
+      {loading && rows.length === 0 ? <Spinner label="loading triggers" /> : null}
       {!loading && !errorMessage && rows.length === 0 ? (
         <box flexDirection="column">
-          <text fg={theme.fg}>No loops in this session</text>
+          <text fg={theme.fg}>No triggers in this session</text>
           <text fg={theme.faint}>
-            A loop sends a prompt to this session on a schedule. Press n.
+            A scheduled trigger sends a prompt to this session. Press n.
           </text>
         </box>
       ) : null}

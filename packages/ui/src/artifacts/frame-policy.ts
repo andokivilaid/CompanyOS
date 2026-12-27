@@ -26,25 +26,56 @@ export function artifactFrameKey(
  * loads in a hidden frame and opens the print dialog for that frame alone. The
  * page posts `artifact-printed` after the dialog closes; the frame then goes.
  */
-export function printArtifact(viewUrl: string): void {
+/** What a print reports: the dialog is about to open, or the page never loaded. */
+export interface PrintArtifactEvents {
+  onOpening?: () => void;
+  onFailed?: () => void;
+}
+
+/** No load in this long: the print failed. */
+const PRINT_LOAD_TIMEOUT_MS = 45_000;
+/** A page served before `artifact-print-opening` existed: its dialog is up within this of its load. */
+const PRINT_OPEN_FALLBACK_MS = 10_000;
+
+export function printArtifact(viewUrl: string, events: PrintArtifactEvents = {}): void {
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', ARTIFACT_IFRAME_SANDBOX);
   frame.setAttribute('aria-hidden', 'true');
   frame.tabIndex = -1;
   frame.style.cssText =
     'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+  let settled = false;
+  const timers: number[] = [];
+  // Once: the dialog opened (or failed); later reports change nothing.
+  const settle = (outcome: 'opening' | 'failed') => {
+    if (settled) return;
+    settled = true;
+    for (const timer of timers) window.clearTimeout(timer);
+    if (outcome === 'opening') events.onOpening?.();
+    else events.onFailed?.();
+  };
   const cleanup = () => {
+    settle('opening');
     window.removeEventListener('message', onMessage);
     frame.remove();
   };
   const onMessage = (event: MessageEvent) => {
-    if (
-      event.source === frame.contentWindow &&
-      (event.data as { kortix?: string } | null)?.kortix === 'artifact-printed'
-    )
-      cleanup();
+    if (event.source !== frame.contentWindow) return;
+    const kortix = (event.data as { kortix?: string } | null)?.kortix;
+    if (kortix === 'artifact-print-opening') settle('opening');
+    if (kortix === 'artifact-printed') cleanup();
   };
   window.addEventListener('message', onMessage);
+  timers.push(
+    window.setTimeout(() => {
+      settle('failed');
+      frame.remove();
+    }, PRINT_LOAD_TIMEOUT_MS),
+  );
+  frame.addEventListener('load', () => {
+    for (const timer of timers) window.clearTimeout(timer);
+    timers.push(window.setTimeout(() => settle('opening'), PRINT_OPEN_FALLBACK_MS));
+  });
   // A dialog left open past this still prints; the frame is only cleanup.
   window.setTimeout(cleanup, 10 * 60_000);
   frame.src = `${viewUrl}?print=1`;

@@ -1,7 +1,18 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 // The package ships every rule its components need. A rule a component
 // depends on that lives only in apps/web's globals.css works in Kortix's app
@@ -19,13 +30,16 @@ const HOST_HOOKS = new Set([
   'kx-below-titlebar',
   'kx-desktop-back',
   'kx-desktop-band-row',
+  'kx-drive-tree-column',
   'kx-fullscreen-modal',
-  'kx-overlay-sidebar-titlebar',
   'kx-project-sidebar-header',
   'kx-project-sidebar-titlebar',
+  'kx-project-sidebar-toolbar',
+  'kx-rail-corner',
   'kx-titlebar-band-height',
   'kx-titlebar-row',
   'kx-titlebar-safe-mt',
+  'kx-titlebar-spacer',
   'kx-titlebar-tabs',
 ]);
 
@@ -75,5 +89,52 @@ describe('stylesheet coverage', () => {
     });
     if (run.status !== 0) throw new Error(`${run.stdout}${run.stderr}`);
     expect(run.stdout).toContain('build-styles: no drift');
+  });
+
+  test('a class only a test writes never reaches styles.css', () => {
+    // The real entry and stylesheets in a throwaway package, so the probe
+    // files never sit in the src/ another test scans.
+    const probe = mkdtempSync(join(tmpdir(), 'kortix-ui-scan-'));
+    const write = (file: string, className: string) => {
+      const path = join(probe, 'src', file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `export const probe = '${className}';\n`);
+    };
+    const build = () => {
+      const run = spawnSync(
+        join(PKG, 'node_modules', '.bin', 'tailwindcss'),
+        ['-i', join(probe, 'scripts', 'styles-entry.css'), '-o', join(probe, 'styles.css'), '--minify'],
+        { cwd: PKG, encoding: 'utf8' },
+      );
+      if (run.status !== 0) throw new Error(`${run.stdout}${run.stderr}`);
+      return readFileSync(join(probe, 'styles.css'), 'utf8');
+    };
+    try {
+      cpSync(join(PKG, 'scripts', 'styles-entry.css'), join(probe, 'scripts', 'styles-entry.css'));
+      cpSync(join(PKG, 'src', 'styles'), join(probe, 'src', 'styles'), {
+        recursive: true,
+        filter: (path) => !path.includes('.test.'),
+      });
+      symlinkSync(join(PKG, 'node_modules'), join(probe, 'node_modules'));
+      write('primitives/card.tsx', 'pl-[7001px]');
+      const productOnly = build();
+      expect(productOnly).toContain('7001px');
+
+      const testFiles = [
+        'primitives/card.test.tsx',
+        'primitives/card.test.ts',
+        'primitives/card.spec.tsx',
+        'primitives/card.spec.ts',
+        'primitives/__tests__/card.tsx',
+        'primitives/__fixtures__/card.tsx',
+        'test-utils/card.tsx',
+      ];
+      testFiles.forEach((file, i) => write(file, `pl-[${8001 + i}px]`));
+      const withTests = build();
+      expect(testFiles.filter((_, i) => withTests.includes(`${8001 + i}px`))).toEqual([]);
+      expect(withTests).toBe(productOnly);
+    } finally {
+      rmSync(probe, { recursive: true, force: true });
+    }
   });
 });

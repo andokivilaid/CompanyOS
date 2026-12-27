@@ -8,7 +8,7 @@ import type {
 } from './index';
 import { updateWorkspaceSandboxProvider } from './index';
 
-test('Platinum, Daytona, and E2B are accepted anywhere consumers select or observe a sandbox provider', () => {
+test('Platinum, E2B, and the deprecated Daytona value kept for compatibility, are accepted anywhere consumers select or observe a sandbox provider', () => {
   const platformProvider: SandboxProviderName = 'platinum';
   const runtimeProvider: ProjectSessionSandbox['provider'] = 'platinum';
   const createProvider: NonNullable<CreateProjectSessionInput['provider']> = 'platinum';

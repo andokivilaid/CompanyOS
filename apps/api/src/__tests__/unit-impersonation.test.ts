@@ -61,6 +61,7 @@ const {
   isImpersonatingAccount,
   isImpersonationBlockedAccount,
   isImpersonationForbiddenPath,
+  sessionCreateSharesBeyondCreator,
   setImpersonationContext,
 } = realImpersonation;
 
@@ -92,6 +93,7 @@ function decide(overrides: Record<string, unknown> = {}) {
     realUserId: ADMIN,
     authType: 'supabase',
     isPlatformAdmin: true,
+    mfaAal: 'aal2',
     path: '/v1/projects',
     // The durable-access entries are method-aware, so the default here is the
     // method they refuse. `/v1/admin/*` is refused for every method.
@@ -127,11 +129,77 @@ const DURABLE_ACCESS_PATHS = [
   '/v1/tunnel/device-auth/CODE123/approve',
   '/v1/tunnel/connections/x',
   '/v1/projects/p1/computers',
+  // Browser accounts: durable signed-in profiles and operator-chosen egress.
+  '/v1/projects/p1/browser-accounts',
+  '/v1/projects/p1/browser-accounts/c1',
+  '/v1/projects/p1/browser-accounts/c1/connect',
+  '/v1/projects/p1/browser-accounts/c1/connect/complete',
+  '/v1/projects/p1/browser-accounts/c1/connect/cancel',
+  // The session browser's live link, take-over and the workspace defaults.
+  '/v1/projects/p1/sessions/s1/browser/live-url',
+  '/v1/projects/p1/sessions/s1/browser/takeover',
+  '/v1/projects/p1/sessions/s1/browser/release',
+  '/v1/projects/p1/browser-defaults',
   // Public shares without expiry = permanent unauthenticated link.
   '/v1/projects/p1/sessions/s1/public-shares',
   // Agent governance written into kortix.yaml.
   '/v1/projects/p1/agents/researcher/scope',
+  '/v1/projects/p1/agents/researcher/grants',
   '/v1/projects/p1/secrets/OPENAI_API_KEY/grant',
+  // Who may use an agent: durable object role rows.
+  '/v1/projects/p1/resource-grants',
+  '/v1/projects/p1/resource-grants/g1',
+  // A team's workspace role, an access request's approval (a new member),
+  // shared provider credentials on both mounts, and OAuth consent (a 30-day token).
+  '/v1/projects/p1/group-grants',
+  '/v1/projects/p1/group-grants/g1',
+  '/v1/workspaces/p1/group-grants/g1',
+  '/v1/projects/p1/access-requests/r1/approve',
+  '/v1/workspaces/p1/access-requests/r1/approve',
+  '/v1/accounts/33333333-3333-4333-8333-333333333333/secret-resources',
+  '/v1/accounts/33333333-3333-4333-8333-333333333333/secret-resources/s1/value',
+  '/v1/workspaces/p1/secret-resources/s1/grants/u1',
+  '/v1/oauth/authorize/consent',
+  // A custom LLM provider (an endpoint that gets later prompts and the provider key), the model defaults that pick it,
+  // and the workspace feature flags (the path_access switch rewrites agent roles and files), on both mounts.
+  '/v1/projects/p1/custom-providers/cp1',
+  '/v1/workspaces/p1/custom-providers/cp1',
+  '/v1/projects/p1/model-defaults',
+  '/v1/projects/p1/features',
+  '/v1/projects/p1/experimental',
+  '/v1/workspaces/p1/features',
+  // Session and session-group sharing, and a public link to one turn's answer.
+  '/v1/projects/p1/sessions/s1/sharing',
+  '/v1/workspaces/p1/sessions/s1/sharing',
+  '/v1/projects/p1/sessions/s1/turns/t1/share',
+  '/v1/projects/p1/session-groups/g1/sharing',
+  // Filing a session into a Space shares it and every session it started with the Space.
+  '/v1/projects/p1/sessions/s1/group',
+  '/v1/workspaces/p1/sessions/s1/group',
+  // Deciding a grant request runs the granting route in-process.
+  '/v1/projects/p1/grant-requests/r1/decide',
+  '/v1/workspaces/p1/grant-requests/r1/decide',
+  // Every channel write binds an external workspace, address or user that keeps reaching the account: the OAuth
+  // completion, email inboxes and installation, and the allowed-user lists, besides the manual connect.
+  '/v1/projects/p1/channels/slack/oauth/complete',
+  '/v1/projects/p1/channels/teams/oauth/complete',
+  '/v1/workspaces/p1/channels/discord/oauth/complete',
+  '/v1/projects/p1/channels/email/inboxes',
+  '/v1/projects/p1/channels/email/installation',
+  '/v1/projects/p1/channels/discord/allowed-users',
+  '/v1/workspaces/p1/channels/telegram/allowed-users/u1',
+  // The model policy beside the model defaults: which models the workspace may use, and the gateway's routing.
+  '/v1/projects/p1/model-access',
+  '/v1/workspaces/p1/model-access',
+  '/v1/projects/p1/model-enablement',
+  '/v1/workspaces/p1/model-enablement',
+  '/v1/projects/p1/gateway/routing-policy',
+  '/v1/workspaces/p1/gateway/routing-policy',
+  '/v1/projects/p1/gateway/routing-policy/agents/reviewer',
+  '/v1/workspaces/p1/gateway/routing-policy/agents/reviewer',
+  // Drive access: Files shares with agents and config shares with people, teams and agents.
+  '/v1/drives/d1/access',
+  '/v1/drives/d1/access/g1',
   // Connector credentials + OAuth state, both mounts; channel binds; and
   // the 7-day public setup-link mints.
   '/v1/projects/p1/connections/me',
@@ -143,14 +211,44 @@ const DURABLE_ACCESS_PATHS = [
   // login, App deploys.
   '/v1/projects/p1/sandbox-templates/t1/build',
   '/v1/projects/p1/change-requests/cr1/merge',
+  // A revert pushes a commit that rewrites the same files on the base branch, as a merge does.
+  '/v1/projects/p1/change-requests/cr1/revert',
   '/v1/projects/p1/oauth/codex/start',
   '/v1/projects/p1/apps',
+  // Config versions: a change, a restore or a revert saves `kortix.yaml` and
+  // the config files as a new version at once, as a change-request merge does.
+  '/v1/projects/p1/config/changes',
+  '/v1/projects/p1/config/restore',
+  '/v1/projects/p1/config/versions/vc_x/revert',
+  // The file editor writes any file, kortix.yaml included: a commit, or a new config version.
+  '/v1/projects/p1/files/content',
+  // Every other route that writes the config: the agent editor (a whole agent block, its permissions
+  // included), the default agent, the skills form, a connector's catalog install and move, the export settings.
+  '/v1/projects/p1/agents/a1/config',
+  '/v1/projects/p1/default-agent',
+  '/v1/projects/p1/skills',
+  '/v1/projects/p1/skills/remove',
+  '/v1/projects/p1/config/export',
+  '/v1/projects/p1/config/export/run',
+  '/v1/projects/p1/connectors/c1/move',
+  '/v1/connectors/projects/p1/discover/install',
+  // Every git write: a collaborator invite (push access to the repository), a provider connect, a repository
+  // created on the provider, a migration, a repository replacement, a stored git credential.
+  '/v1/projects/p1/git/collaborators',
+  '/v1/projects/p1/git/providers/github/connect',
+  '/v1/projects/p1/git/providers/github/repositories',
+  '/v1/projects/p1/git/migrate',
+  '/v1/projects/p1/git/repository',
+  '/v1/projects/p1/git-credential',
   // Machine credentials minted per workspace or account.
   `${ACC_PREFIX}/iam/service-accounts`,
   '/v1/projects/p1/cli-token',
   '/v1/projects/p1/git-token',
   '/v1/projects/p1/gateway/keys',
   '/v1/connectors/projects/p1/policies',
+  // Which accounts and rule set an agent uses on a connector, both spellings.
+  '/v1/connectors/projects/p1/agents/worker/access/slack',
+  '/v1/connectors/workspaces/p1/agents/worker/access/slack',
   // Workspace-keyed PAT mint and revoke.
   `${ACC_PREFIX}/tokens`,
   `${ACC_PREFIX}/tokens/t1`,
@@ -197,6 +295,23 @@ describe('decideImpersonation', () => {
     expect(decide({ grant: null })).toEqual({ ok: false, reason: 'grant_not_found' });
   });
 
+  test('a session that did not pass TOTP (aal1, or no aal claim) may not act as an account', () => {
+    expect(decide({ mfaAal: 'aal1' })).toEqual({ ok: false, reason: 'mfa_required' });
+    expect(decide({ mfaAal: undefined })).toEqual({ ok: false, reason: 'mfa_required' });
+  });
+
+  test('the TOTP check runs last: a stranger at aal1 learns nothing about the grant', () => {
+    expect(decide({ mfaAal: 'aal1', grant: grantRow({ adminUserId: OTHER_ADMIN }) })).toEqual({
+      ok: false,
+      reason: 'grant_not_owned',
+    });
+    expect(decide({ mfaAal: 'aal1', grant: null })).toEqual({ ok: false, reason: 'grant_not_found' });
+    expect(decide({ mfaAal: 'aal1', isPlatformAdmin: false })).toEqual({
+      ok: false,
+      reason: 'not_platform_admin',
+    });
+  });
+
   test('only a logged-in human session may act as an account', () => {
     for (const authType of ['pat', 'apiKey', 'service_account', undefined]) {
       expect(decide({ authType })).toEqual({ ok: false, reason: 'auth_type_not_supported' });
@@ -241,10 +356,13 @@ describe('decideImpersonation', () => {
       '/v1/projects/p1/sessions/s1/public-shares',
       '/v1/tunnel/connections',
       '/v1/tunnel/connections/t1/rotate-token',
-      // Agent governance: both routes commit `kortix.yaml` changes that widen
+      // Agent governance: these routes commit `kortix.yaml` changes that widen
       // what an agent may read in every future session, outliving the grant.
       '/v1/projects/p1/agents/researcher/scope',
+      '/v1/projects/p1/agents/researcher/grants',
       '/v1/projects/p1/secrets/OPENAI_API_KEY/grant',
+      '/v1/projects/p1/resource-grants',
+      '/v1/projects/p1/resource-grants/g1',
       // Connector management, BOTH mounts: connection rows, credentials and
       // OAuth state outlive the grant like any other minted credential.
       '/v1/projects/p1/connections',
@@ -279,6 +397,10 @@ describe('decideImpersonation', () => {
       '/v1/accounts/tokens',
       '/v1/accounts/33333333-3333-4333-8333-333333333333/iam/service-accounts',
       '/v1/tunnel/connections',
+      '/v1/projects/p1/channels',
+      '/v1/projects/p1/channels/discord/allowed-users',
+      '/v1/projects/p1/model-access',
+      '/v1/workspaces/p1/gateway/routing-policy',
     ]) {
       expect(decide({ path, method: 'GET' })).toEqual({
         ok: true,
@@ -336,6 +458,37 @@ describe('decideImpersonation', () => {
     expect(isImpersonationForbiddenPath('/v1/projects/p1', 'PATCH')).toBe(true);
   });
 
+  test('an impersonated session gets route_forbidden on every Drive access write, and keeps reading who has access', () => {
+    for (const [method, path] of [
+      ['PUT', '/v1/drives/d1/access'],
+      ['DELETE', '/v1/drives/d1/access/g1'],
+    ] as const) {
+      expect(decide({ path, method })).toEqual({ ok: false, reason: 'route_forbidden' });
+    }
+    expect(decide({ path: '/v1/drives/d1/access', method: 'GET' })).toEqual({ ok: true, grantId: GRANT, targetAccountId: TARGET });
+  });
+
+  test('an impersonated session gets route_forbidden on every Browser account write, and keeps reading', () => {
+    const writes: Array<[string, string]> = [
+      ['POST', '/browser-accounts'],
+      ['PATCH', '/browser-accounts/c1'],
+      ['DELETE', '/browser-accounts/c1'],
+      ['POST', '/browser-accounts/c1/connect'],
+      ['POST', '/browser-accounts/c1/connect/complete'],
+      ['POST', '/browser-accounts/c1/connect/cancel'],
+    ];
+    for (const prefix of ['/v1/projects/p1', '/v1/workspaces/p1']) {
+      for (const [method, tail] of writes) {
+        expect(isImpersonationForbiddenPath(`${prefix}${tail}`, method), `${method} ${prefix}${tail}`).toBe(true);
+        expect(decide({ path: `${prefix}${tail}`, method })).toEqual({ ok: false, reason: 'route_forbidden' });
+      }
+      for (const tail of ['/browser-accounts', '/browser-accounts/c1']) {
+        expect(isImpersonationForbiddenPath(`${prefix}${tail}`, 'GET')).toBe(false);
+        expect(decide({ path: `${prefix}${tail}`, method: 'GET' })).toEqual({ ok: true, grantId: GRANT, targetAccountId: TARGET });
+      }
+    }
+  });
+
   // The canonical workspace routes reach the same handlers as the legacy
   // names on the list. A canonical spelling must never pass the gate.
   test('the canonical name of every durable-access route is refused too', () => {
@@ -367,6 +520,29 @@ describe('decideImpersonation', () => {
       ['/v1/projects/p1', 'POST'],
       ['/v1/projects/p1/apps/a1/access-session', 'POST'],
       ['/v1/projects/p1/change-requests/cr1/close', 'POST'],
+      // Reading config versions and files creates nothing.
+      ['/v1/projects/p1/config/versions', 'GET'],
+      ['/v1/projects/p1/config/versions/vc_x', 'GET'],
+      ['/v1/projects/p1/files/content', 'GET'],
+      ['/v1/projects/p1/files', 'GET'],
+      ['/v1/projects/p1/agents/a1/config', 'GET'],
+      // Bots: the list and a Bot read, a person's chat and its read mark create no config.
+      ['/v1/projects/p1/bots', 'GET'],
+      ['/v1/projects/p1/bots/b1', 'GET'],
+      ['/v1/projects/p1/bots/b1/chat', 'POST'],
+      ['/v1/projects/p1/bots/b1/read', 'POST'],
+      // Bot tasks: reading the person's tasks creates nothing.
+      ['/v1/projects/p1/bot-tasks', 'GET'],
+      ['/v1/projects/p1/bot-tasks/t1', 'GET'],
+      // A Bot chat's DM: reading it creates nothing.
+      ['/v1/projects/p1/bots/b1/messages', 'GET'],
+      ['/v1/projects/p1/sessions/s1/chat-messages', 'GET'],
+      ['/v1/projects/p1/skills', 'GET'],
+      ['/v1/projects/p1/config/export', 'GET'],
+      ['/v1/accounts/a1', 'GET'],
+      ['/v1/projects/p1/git/connection', 'GET'],
+      ['/v1/projects/p1/git/collaborators', 'GET'],
+      ['/v1/projects/p1/git/providers', 'GET'],
       // The web app's permission probe: a read sent as POST. Refusing it 403s
       // every page the operator opens and toasts "Impersonation grant is not valid".
       ['/v1/accounts/a1/iam/members/u1/effective:batch', 'POST'],
@@ -524,12 +700,15 @@ interface FakeContextOptions {
   path?: string;
   userId?: string;
   authType?: string;
+  /** The session's `aal` claim. Defaults to `aal2`; `null` leaves it unset. */
+  mfaAal?: string | null;
 }
 
 function fakeContext(options: FakeContextOptions = {}) {
   const vars = new Map<string, unknown>();
   vars.set('userId', options.userId ?? ADMIN);
   vars.set('authType', options.authType ?? 'supabase');
+  if (options.mfaAal !== null) vars.set('mfaAal', options.mfaAal ?? 'aal2');
   return {
     vars,
     req: {
@@ -633,6 +812,24 @@ describe('applyImpersonation', () => {
     await expectDenied({ header: '55555555-5555-4555-8555-555555555555' });
   });
 
+  test('the grant owner at aal1 gets 403 admin_mfa_required and the handler never runs', async () => {
+    for (const mfaAal of ['aal1', null]) {
+      state.handlerRan = 0;
+      const out = await run({ header: GRANT, mfaAal });
+      expect(out.ok).toBe(false);
+      expect(state.handlerRan).toBe(0);
+      expect(out.context).toBeNull();
+      const error = (out as { error: { status?: number; res?: Response } }).error;
+      expect(error.status).toBe(403);
+      expect((await error.res!.clone().json()).code).toBe('admin_mfa_required');
+    }
+  });
+
+  test("another admin's grant at aal1 keeps the uniform impersonation_invalid", async () => {
+    state.grant = grantRow({ adminUserId: OTHER_ADMIN });
+    await expectDenied({ header: GRANT, mfaAal: 'aal1' });
+  });
+
   test('a non-JWT credential carrying the header denies', async () => {
     await expectDenied({ header: GRANT, authType: 'pat' });
     await expectDenied({ header: GRANT, authType: 'apiKey' });
@@ -646,6 +843,68 @@ describe('applyImpersonation', () => {
   test('an impersonated request may not mint a durable credential', async () => {
     await expectDenied({ header: GRANT, path: '/v1/accounts/tokens', method: 'POST' });
     await expectDenied({ header: GRANT, path: '/v1/projects/p1/cli-token', method: 'POST' });
+  });
+
+  test('an impersonated request may not save a config version: 403 on each write, the file editor included, on both spellings, before the handler runs', async () => {
+    for (const prefix of ['/v1/projects/p1', '/v1/workspaces/p1']) {
+      for (const leaf of ['config/changes', 'config/restore', 'config/versions/vc_x/revert', 'skills', 'skills/remove', 'config/export/run', 'connectors/c1/move', 'change-requests/cr1/revert']) {
+        await expectDenied({ header: GRANT, path: `${prefix}/${leaf}`, method: 'POST' });
+      }
+      for (const leaf of ['files/content', 'agents/a1/config', 'default-agent', 'config/export']) {
+        await expectDenied({ header: GRANT, path: `${prefix}/${leaf}`, method: 'PUT' });
+      }
+      // A Bot's create and update write its agent block into the config.
+      await expectDenied({ header: GRANT, path: `${prefix}/bots`, method: 'POST' });
+      await expectDenied({ header: GRANT, path: `${prefix}/bots/b1`, method: 'PATCH' });
+      // A Bot task add starts a session as the person; a task change closes or renames their work.
+      await expectDenied({ header: GRANT, path: `${prefix}/bots/b1/tasks`, method: 'POST' });
+      await expectDenied({ header: GRANT, path: `${prefix}/bot-tasks/t1`, method: 'PATCH' });
+      // Asking a Bot for suggestions sends it a message as the person.
+      await expectDenied({ header: GRANT, path: `${prefix}/bots/b1/suggestions`, method: 'POST' });
+      // A post to a Bot chat's DM speaks to the person as their agent.
+      await expectDenied({ header: GRANT, path: `${prefix}/sessions/s1/chat-messages`, method: 'POST' });
+      // A suggestion is the agent's own word to the person, as a post is.
+      await expectDenied({ header: GRANT, path: `${prefix}/sessions/s1/chat-suggestions`, method: 'POST' });
+      // Every git write, the same on both spellings.
+      for (const leaf of ['git/collaborators', 'git/providers/github/connect', 'git/providers/github/repositories', 'git/migrate']) {
+        await expectDenied({ header: GRANT, path: `${prefix}/${leaf}`, method: 'POST' });
+      }
+      for (const leaf of ['git/repository', 'git-credential']) {
+        await expectDenied({ header: GRANT, path: `${prefix}/${leaf}`, method: 'PUT' });
+      }
+    }
+    // The account rename renames the account's one workspace in its config; the catalog install adds a connector.
+    await expectDenied({ header: GRANT, path: '/v1/accounts/a1', method: 'PATCH' });
+    for (const prefix of ['/v1/connectors/projects/p1', '/v1/connectors/workspaces/p1']) {
+      await expectDenied({ header: GRANT, path: `${prefix}/discover/install`, method: 'POST' });
+    }
+    // The handler is the only code that saves: it never ran.
+    expect(state.handlerRan).toBe(0);
+    // Reading a version and a file stays open.
+    const read = await run({ header: GRANT, path: '/v1/workspaces/p1/config/versions/vc_x' });
+    expect(read.ok).toBe(true);
+    const file = await run({ header: GRANT, path: '/v1/workspaces/p1/files/content' });
+    expect(file.ok).toBe(true);
+    expect(state.handlerRan).toBe(2);
+  });
+
+  test('an impersonated request gets 403 on every Browser account write, and its reads still run', async () => {
+    const base = '/v1/projects/p1/browser-accounts';
+    for (const [method, path] of [
+      ['POST', base],
+      ['PATCH', `${base}/c1`],
+      ['DELETE', `${base}/c1`],
+      ['POST', `${base}/c1/connect`],
+      ['POST', `${base}/c1/connect/complete`],
+      ['POST', `${base}/c1/connect/cancel`],
+    ] as const) {
+      await expectDenied({ header: GRANT, method, path });
+    }
+    for (const path of [base, `${base}/c1`]) {
+      const out = await run({ header: GRANT, method: 'GET', path });
+      expect(out.ok).toBe(true);
+      expect(out.context?.targetAccountId).toBe(TARGET);
+    }
   });
 
   test('a denial never falls back to the operator own account', async () => {
@@ -691,5 +950,24 @@ describe('applyImpersonation', () => {
     const out = await run({ header: GRANT, method: 'POST' });
     expect(out.ok).toBe(true);
     expect(state.handlerRan).toBe(1);
+  });
+});
+
+// POST /sessions files a session into a Space or a session group, forks one (the fork lands in its source's Space) or
+// starts a child (it reads its parent's Space): each shares the session past the hour, as PUT /sessions/:id/group does.
+describe('sessionCreateSharesBeyondCreator', () => {
+  test('a create that names a Space, a group, a fork source or a parent, or asks for wider sharing, shares the session', () => {
+    for (const body of [{ space_id: 'sp1' }, { group_id: 'g1' }, { fork_from_session_id: 's1' }, { parent_session_id: 's1' }]) {
+      expect([body, sessionCreateSharesBeyondCreator({ body })]).toEqual([body, true]);
+    }
+    expect(sessionCreateSharesBeyondCreator({ body: {}, visibility: 'project' })).toBe(true);
+    expect(sessionCreateSharesBeyondCreator({ body: {}, visibility: 'restricted' })).toBe(true);
+  });
+
+  test("a private create in no Space shares nothing; a trigger's run is the trigger's choice, not the operator's", () => {
+    expect(sessionCreateSharesBeyondCreator({ body: {} })).toBe(false);
+    expect(sessionCreateSharesBeyondCreator({ body: { space_id: null, group_id: null, prompt: 'hi' }, visibility: 'private' })).toBe(false);
+    expect(sessionCreateSharesBeyondCreator({ body: { space_id: 'sp1' }, visibility: 'project', source: 'trigger:manual' })).toBe(false);
+    expect(sessionCreateSharesBeyondCreator({ body: { group_id: 'g1' }, source: 'ui' })).toBe(true);
   });
 });

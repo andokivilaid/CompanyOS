@@ -90,7 +90,7 @@ export function AllDisplaysStage({
             aria-label={t('display.show', { name: label })}
             onClick={() => onPick(rect.id)}
             className={cn(
-              'focus-visible:ring-ring bg-pane absolute flex flex-col overflow-hidden rounded-sm border outline-none focus-visible:ring-2',
+              'focus-visible:ring-ring bg-pane absolute flex flex-col overflow-hidden rounded-md border outline-none focus-visible:ring-2',
               rect.id === activeId ? 'border-foreground ring-foreground ring-1' : 'border-border',
             )}
             style={{
@@ -107,7 +107,7 @@ export function AllDisplaysStage({
               recorded={recorded(rect.id)}
               label={label}
             />
-            <span className="bg-popover text-foreground absolute bottom-1.5 left-1.5 z-10 max-w-[calc(100%-0.75rem)] truncate rounded-sm border px-1.5 py-0.5 text-xs">
+            <span className="bg-popover text-foreground absolute bottom-1.5 left-1.5 z-10 max-w-[calc(100%-0.75rem)] truncate rounded-md border px-1.5 py-0.5 text-xs">
               {label}
               {rect.id === activeId ? (
                 <span className="text-muted-foreground"> · {t('display.activeBadge')}</span>
@@ -184,7 +184,7 @@ export function DisplayStrip({
     <div
       role="group"
       aria-label={title}
-      className="bg-background flex overflow-hidden rounded-md border select-none"
+      className="bg-background flex overflow-hidden rounded-lg border select-none"
     >
       <div className="bg-popover w-24 shrink-0 border-r py-1.5">
         {displays.map((display) => (

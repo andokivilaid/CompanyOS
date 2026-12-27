@@ -67,7 +67,7 @@ export { bashRowTitle, dedentCommand };
  * tint against, and a square tinted block floating inside the row body's
  * `px-3` gutter reads as a highlight, not a header.
  *
- * One frame, one type rhythm: `border bg-popover rounded-md` around content
+ * One frame, one type rhythm: `border bg-popover rounded-lg` around content
  * panes that share a 12px inset and one `leading-relaxed` line height. That
  * pairing — `[&_code]:text-xs [&_code]:leading-relaxed` over a 12px pane — is
  * the same override `iam/audit-tab.tsx` uses to pull `HighlightedCode` down to
@@ -89,19 +89,44 @@ export { bashRowTitle, dedentCommand };
  */
 function CommandBlock({
   command,
-  output,
-  richOutput,
+  rawOutput,
   exitCode,
   settled,
 }: {
   command: string;
-  output: string;
-  richOutput: React.ReactNode;
+  rawOutput: string;
   exitCode?: number;
   /** The call has finished. Until it has, silence means "not yet", not "none". */
   settled: boolean;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+
+  // Output parsing lives inside CommandBlock so collapsed bash rows perform
+  // zero ANSI stripping, JSON/session parsing, or structured-output scanning.
+  const strippedOutput = useMemo(() => (rawOutput ? stripAnsi(rawOutput) : ''), [rawOutput]);
+  const sessionMeta = useMemo(() => parseSessionMetadataOutput(strippedOutput), [strippedOutput]);
+  const sessionMessages = useMemo(
+    () => (sessionMeta ? null : parseSessionMessagesOutput(strippedOutput)),
+    [strippedOutput, sessionMeta],
+  );
+  const structuredSections = useMemo(() => {
+    if (sessionMeta || sessionMessages || !strippedOutput) return null;
+    const normalized = normalizeToolOutput(strippedOutput);
+    if (!hasStructuredContent(normalized)) return null;
+    return parseStructuredOutput(normalized);
+  }, [strippedOutput, sessionMeta, sessionMessages]);
+  const output = useMemo(() => {
+    if (!strippedOutput || sessionMeta || sessionMessages || structuredSections) return '';
+    return formatBashOutput(strippedOutput).content;
+  }, [strippedOutput, sessionMeta, sessionMessages, structuredSections]);
+  const richOutput = sessionMeta ? (
+    <SessionMetadataList sessions={sessionMeta} />
+  ) : sessionMessages ? (
+    <InlineSessionMessagesList messages={sessionMessages} />
+  ) : structuredSections ? (
+    <StructuredOutput sections={structuredSections} />
+  ) : null;
+
   const hasOutput = Boolean(richOutput || output);
   const failed = typeof exitCode === 'number' && exitCode !== 0;
   // On the panel the row card is the frame and the disclosure body is the
@@ -118,7 +143,7 @@ function CommandBlock({
 
   return (
     // `overflow-hidden` clips the command pane's tint to the rounded frame;
-    // without it the wash pokes square corners past `rounded-md`.
+    // without it the wash pokes square corners past `rounded-lg`.
     <div className={cn('relative overflow-hidden', frame)}>
       {/* The tint rides the scroller, not a wrapper, so no `class="relative"`
           div lands between the card and `max-h-64` — the geometry tests locate
@@ -144,7 +169,7 @@ function CommandBlock({
       </div>
 
       {(hasOutput || settled) && (
-        <div className="border-border/60 border-t">
+        <div className="border-border border-t">
           {richOutput ? (
             richOutput
           ) : output ? (
@@ -181,7 +206,7 @@ function CommandBlock({
             // Muted ink, like the trigger's "Command failed": a failed command
             // is ordinary agent work (it reads the error and tries again), so
             // the words carry the verdict and no color raises an alarm.
-            'border-border/60 border-t py-2 font-mono text-xs tabular-nums text-muted-foreground',
+            'border-border border-t py-2 font-mono text-xs tabular-nums text-muted-foreground',
             // Metadata about the card, not a third pane: it keeps the shorter
             // 8px vertical inset, and only the horizontal one is the surface's
             // to supply.
@@ -216,6 +241,7 @@ function CommandBlock({
  */
 function BashTrigger({
   title,
+  described,
   failed,
   command,
   commandPreview,
@@ -223,6 +249,8 @@ function BashTrigger({
   live,
 }: {
   title: string;
+  /** The title is the call's own description, not a generic verb. */
+  described: boolean;
   failed: boolean;
   command: string;
   commandPreview: string;
@@ -246,14 +274,13 @@ function BashTrigger({
           </TextShimmer>
         ) : (
           <>
-            <span className="text-foreground shrink-0 text-xs">
+            {/* The verb is meta ink; the command is the subject. No colour
+                class on the shimmer: a text colour replaces its transparent
+                fill and the sweep stops showing. */}
+            <span className="text-muted-foreground shrink-0 text-xs">
               {tI18nComplete.raw('text2afb17673ff9')}
             </span>
-            <TextShimmer
-              duration={1}
-              spread={2}
-              className="text-muted-foreground min-w-0 truncate font-mono text-xs"
-            >
+            <TextShimmer duration={1} spread={2} className="min-w-0 truncate font-mono text-xs">
               {commandPreview}
             </TextShimmer>
           </>
@@ -272,19 +299,32 @@ function BashTrigger({
         {/* `truncate`, not `shrink-0`: a description title is a sentence, and
             on a narrow row a rigid one would be clipped mid-word by the
             trigger's `overflow-hidden` instead of ending in an ellipsis. */}
-        {/* On the side panel the command is what the reader scans for: the verb
-            is meta ink and the command is the bright text. The chat keeps the
-            verb bright, the command quiet. */}
-        <span className={cn('min-w-0 truncate', valueFirst ? 'text-muted-foreground' : 'text-foreground')}>
+        {/* Verb + subject. In the chat a description is the subject: it says
+            what the call did, so it is the bright text and the command under
+            it is a dim secondary. Without one, the generic verb ("Ran
+            command") is meta ink and the command is the subject. On the side
+            panel the command is always what the reader scans for. Open, the
+            title stands alone and keeps the ink. */}
+        <span
+          className={cn(
+            'min-w-0 truncate',
+            !open && (valueFirst || !described) ? 'text-muted-foreground' : 'text-foreground',
+          )}
+        >
           {title}
         </span>
         {!open && (
           <>
-            <span className={cn('min-w-0 truncate font-mono', valueFirst ? 'text-foreground' : 'text-muted-foreground')}>
+            <span
+              className={cn(
+                'min-w-0 truncate font-mono',
+                valueFirst || !described ? 'text-foreground' : 'text-muted-foreground/70',
+              )}
+            >
               {commandPreview}
             </span>
             {extraLines > 0 && (
-              <span className="text-muted-foreground shrink-0 tabular-nums">+{extraLines}</span>
+              <span className="text-muted-foreground/70 shrink-0 tabular-nums">+{extraLines}</span>
             )}
           </>
         )}
@@ -298,7 +338,6 @@ export function BashTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
   const input = partInput(call);
   const streamingInput = partStreamingInput(call);
   const metadata = partMetadata(call);
-  const output = partOutput(call);
   const status = partStatus(call);
   const running = useContext(ToolRunningContext);
   const indent = useToolIndent();
@@ -317,34 +356,6 @@ export function BashTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
   // (`preserve-manual-memoization`) — a far worse trade than re-splitting a
   // one-line string.
   const command = dedentCommand(rawCommand);
-  const strippedOutput = useMemo(() => (output ? stripAnsi(output) : ''), [output]);
-
-  const sessionMeta = useMemo(() => parseSessionMetadataOutput(strippedOutput), [strippedOutput]);
-
-  const sessionMessages = useMemo(
-    () => (sessionMeta ? null : parseSessionMessagesOutput(strippedOutput)),
-    [strippedOutput, sessionMeta],
-  );
-
-  const structuredSections = useMemo(() => {
-    if (sessionMeta || sessionMessages || !strippedOutput) return null;
-    const normalized = normalizeToolOutput(strippedOutput);
-    if (!hasStructuredContent(normalized)) return null;
-    return parseStructuredOutput(normalized);
-  }, [strippedOutput, sessionMeta, sessionMessages]);
-
-  const plainOutput = useMemo(() => {
-    if (!strippedOutput || sessionMeta || sessionMessages || structuredSections) return '';
-    return formatBashOutput(strippedOutput).content;
-  }, [strippedOutput, sessionMeta, sessionMessages, structuredSections]);
-
-  const richOutput = sessionMeta ? (
-    <SessionMetadataList sessions={sessionMeta} />
-  ) : sessionMessages ? (
-    <InlineSessionMessagesList messages={sessionMessages} />
-  ) : structuredSections ? (
-    <StructuredOutput sections={structuredSections} />
-  ) : null;
 
   const isStalePending = !command && !running && (status === 'pending' || status === 'running');
 
@@ -401,6 +412,12 @@ export function BashTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
         ) : commandPreview ? (
           <BashTrigger
             title={title}
+            described={
+              !send &&
+              !failed &&
+              typeof input.description === 'string' &&
+              input.description.trim() !== ''
+            }
             failed={failed && !recovered}
             command={command}
             commandPreview={send ? (sendText ?? send.file ?? '') : commandPreview}
@@ -426,8 +443,7 @@ export function BashTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
         <div className={cn(indent && 'mt-1.5', indent)}>
           <CommandBlock
             command={command}
-            output={plainOutput}
-            richOutput={richOutput}
+            rawOutput={partOutput(call)}
             exitCode={exitCode}
             settled={status === 'completed' || status === 'error'}
           />

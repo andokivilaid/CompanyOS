@@ -86,10 +86,10 @@ describe('deploy-dev-changes.sh', () => {
     const r = run({ FILTERS: filters });
     expect(r.stderr).not.toContain('cannot parse');
     expect(r.status).toBe(0);
-    expect(Object.keys(parse(r.stdout))).toEqual(['api', 'gateway', 'frontend', 'cli', 'apps_router', 'terraform']);
+    expect(Object.keys(parse(r.stdout))).toEqual(['api', 'gateway', 'frontend', 'cli', 'apps_router', 'preview_router', 'terraform']);
     // The script decides what builds, so a change to it rebuilds the surfaces
     // it decides for.
-    expect(filters.match(/scripts\/ci\/deploy-dev-changes\.sh/g)?.length).toBe(5);
+    expect(filters.match(/scripts\/ci\/deploy-dev-changes\.sh/g)?.length).toBe(6);
   });
 
   it('refuses empty filters', () => {

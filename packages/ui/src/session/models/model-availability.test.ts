@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  claudePlanToConnect,
   isModelRequiredButUnavailable,
   modelRejectingAttachedImages,
   NO_MODEL_AVAILABLE_ACTION_MESSAGE,
   NO_MODEL_AVAILABLE_MESSAGE,
+  noModelSendAction,
   resolveAvailableSelectedModel,
   isRunnableModel,
   unavailableModelConnection,
@@ -139,25 +141,13 @@ describe('session model availability', () => {
     ).toBe(false);
   });
 
-  test('does not refuse a send while entitlements are still resolving', () => {
-    expect(
-      isModelRequiredButUnavailable({
-        modelRequired: true,
-        selectedModel: null,
-        lockForQuestion: false,
-        entitlementsPending: true,
-      }),
-    ).toBe(false);
-  });
-
-  test('still refuses once every catalog input has landed and none is offered', () => {
+  test('still refuses once the catalog has landed and none is offered', () => {
     expect(
       isModelRequiredButUnavailable({
         modelRequired: true,
         selectedModel: null,
         lockForQuestion: false,
         modelsLoading: false,
-        entitlementsPending: false,
       }),
     ).toBe(true);
   });
@@ -206,5 +196,52 @@ describe('unavailableModelConnection', () => {
     expect(
       unavailableModelConnection({ available: false, availability: 'provider' }, { chatGptAvailable: true }),
     ).toBe('provider');
+  });
+});
+
+/**
+ * KRTX-5442: with no model to run a prompt, Enter and Send both go through
+ * `dispatchSubmission`, and both used to end at a toast (Send was even greyed
+ * out). Where the viewer can reach the provider modal, the send opens it
+ * instead, and Send stays clickable so a click gets there too.
+ */
+describe('a send with no runnable model', () => {
+  test('sends normally when a model is available', () => {
+    expect(noModelSendAction({ modelUnavailable: false, canConnectProvider: true })).toBe('send');
+    expect(noModelSendAction({ modelUnavailable: false, canConnectProvider: false })).toBe('send');
+  });
+
+  test('opens provider setup when the viewer can connect a provider', () => {
+    expect(noModelSendAction({ modelUnavailable: true, canConnectProvider: true })).toBe(
+      'open-provider-setup',
+    );
+  });
+
+  test('is refused with the toast when no provider modal is reachable', () => {
+    expect(noModelSendAction({ modelUnavailable: true, canConnectProvider: false })).toBe('refuse');
+  });
+});
+
+describe('claudePlanToConnect', () => {
+  const claude = (patch: { enabled?: boolean; available?: boolean }) => ({ providerID: 'claude-agent', ...patch });
+  const anthropicKey = { providerID: 'kortix', provider: 'anthropic', available: true };
+
+  test('a Claude plan model the project allows but the caller has not connected', () => {
+    expect(claudePlanToConnect([anthropicKey, claude({ available: false })])).toBe(true);
+  });
+
+  test('a connected Claude plan has nothing to connect', () => {
+    expect(claudePlanToConnect([claude({ available: true })])).toBe(false);
+    expect(claudePlanToConnect([claude({})])).toBe(false);
+  });
+
+  test('a project that turned Claude models off offers no sign-in', () => {
+    expect(claudePlanToConnect([claude({ enabled: false, available: false })])).toBe(false);
+  });
+
+  test('Anthropic API-key models never stand in for a Claude plan', () => {
+    expect(claudePlanToConnect([anthropicKey])).toBe(false);
+    expect(claudePlanToConnect([{ ...anthropicKey, available: false }])).toBe(false);
+    expect(claudePlanToConnect([])).toBe(false);
   });
 });

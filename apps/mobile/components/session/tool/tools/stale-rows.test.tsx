@@ -28,6 +28,8 @@ mock.module('@/components/kortix/text-shimmer', () => ({
   ToolMotionContext,
 }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: host('text') }));
+mock.module('@/lib/utils/fonts', () => ({ FONT_FAMILY: { regular: 'Roobert-Regular' } }));
 mock.module('@/lib/icons', () => ({
   ArrowClockwiseIcon: none,
   CalendarDotsIcon: none,
@@ -75,7 +77,6 @@ mock.module('../shared/navigation', () => ({
 }));
 mock.module('../shared/code-card', () => ({
   HighlightedCode: none,
-  MD_FLUSH_CLASSES: '',
   MarkdownFrontmatterCard: none,
   ToolCode: none,
   ToolCodeCard: none,

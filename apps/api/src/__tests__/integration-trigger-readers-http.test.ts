@@ -52,6 +52,11 @@ describe('reader policy through authenticated HTTP routes', () => {
     const runs = await request(`/triggers/${slug}/runs`);
     expect(runs.status).toBe(200);
     expect((await runs.json()).runs).toEqual([expect.objectContaining({ session_id: sessionId, status: 'fired', run_status: 'failed', run_error: 'Synthetic turn failure' })]);
+    const [run] = await db.select({ id: projectTriggerExecutions.executionId }).from(projectTriggerExecutions).where(eq(projectTriggerExecutions.sessionId, sessionId));
+    if (!run) throw new Error('trigger run fixture missing');
+    const outcome = await request(`/triggers/${slug}/runs/${run.id}/outcome`);
+    expect(outcome.status).toBe(200);
+    expect(await outcome.json()).toMatchObject({ run_id: run.id, outcome: 'unknown', cleanup_session_id: null });
   });
   test('reader-only access grants no mutation even to a member who can start their own sessions', async () => {
     for (const [method, path, body] of [

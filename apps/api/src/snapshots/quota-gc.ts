@@ -6,18 +6,18 @@
  * fingerprint; every Dockerfile/spec edit) mints a NEW name and silently
  * orphans the old one. Nothing else deletes them: the only same-name deletes
  * run while that exact identity is being rebuilt. Measured live (2026-06-12):
- * ~4.5 new snapshots/day against the 100/org Daytona quota — exhaustion in days,
- * at which point every build org-wide starts failing.
+ * ~4.5 new snapshots/day against a 100/org quota — exhaustion in days, at which
+ * point every build org-wide starts failing.
  *
  * This file owns the IO (DB reads, provider deletes). The RULES live in
  * quota-gc-select.ts as a pure function — including the two hard-won invariants:
  * the pressure gate must measure the ORG TOTAL (not just our namespace), and
  * platform defaults must be ranked by freshness (not idle time). See that file's
  * header for why each of those was wrong before, and for the cross-environment
- * safety argument (one Daytona org, many databases).
+ * safety argument (one provider org, many databases).
  *
- * One pass per provider org: Daytona (snapshots, 100/org) and Platinum
- * (templates, `PLATINUM_TEMPLATE_QUOTA`). Platinum ran without a pass until
+ * One pass for the Platinum org (templates, `PLATINUM_TEMPLATE_QUOTA`).
+ * Platinum ran without a pass until
  * 2026-11-19, when prod held 500/500 templates and every build in the org
  * failed with `org_template_quota_exceeded`. The Platinum list route omits
  * `lastUsedAt`, so the pass reads it per template from the detail route, only
@@ -33,11 +33,6 @@ import { type BudgetReportState, decideBudgetReport } from './budget-report-poli
 import { eq, isNotNull, sql } from 'drizzle-orm';
 import { config } from '../config';
 import { logger } from '../lib/logger';
-import {
-  deleteDaytonaSnapshotById,
-  isDaytonaConfigured,
-  listDaytonaSnapshots,
-} from '../shared/daytona';
 import { db } from '../shared/db';
 import { escalateProviderAuthOutage } from '../shared/provider-auth';
 import { projectsView } from '../workspaces/rows';
@@ -45,7 +40,6 @@ import { fetchAllTemplates, productionPlatinumClient, type PlatinumClient } from
 import { templateInUseCount } from './providers/platinum-upload';
 import {
   appDeploymentSnapshotName,
-  DAYTONA_ORG_BUDGET,
   DEFAULT_PREFIX,
   PPWARM_PREFIX,
   QUOTA_GC_MAX_PER_PASS,
@@ -66,7 +60,7 @@ export type QuotaGcObservationStatus =
 export interface QuotaGcResult {
   /** Whether every observation needed for safe deletion and admission succeeded. */
   observationStatus: QuotaGcObservationStatus;
-  /** Org-wide snapshot count — the number the Daytona quota actually meters. */
+  /** Org-wide image count — the number the provider quota actually meters. */
   orgTotal: number;
   /** Snapshots in namespaces we own. */
   managedCount: number;
@@ -80,10 +74,10 @@ export interface QuotaGcResult {
 }
 
 export interface SnapshotQuotaIo {
-  /** The provider whose org this pass reclaims. Defaults to `daytona`. */
-  provider?: 'daytona' | 'platinum';
-  /** The org cap. Defaults to Daytona's. */
-  budget?: OrgImageBudget;
+  /** The provider whose org this pass reclaims. */
+  provider: 'platinum';
+  /** The org cap. */
+  budget: OrgImageBudget;
   isConfigured(): boolean;
   listSnapshots(): Promise<SnapshotLike[]>;
   loadReferencedSnapshotNames(now: number): Promise<Set<string>>;
@@ -111,8 +105,8 @@ export async function loadReferencedSnapshotNames(now: number): Promise<Set<stri
   // as) it holds `status = 'ready'` — the rollback route's own gate
   // (`routes.ts`, `POST /apps/{appId}/rollback`). This protects THIS
   // environment's ready deployments outright; it is not itself what makes a
-  // `kortix-app-` snapshot reapable. dev/staging/prod share the Daytona org
-  // but not a database, so this query is blind to a foreign environment's
+  // `kortix-app-` snapshot reapable. dev/staging/prod can share a provider
+  // org but not a database, so this query is blind to a foreign environment's
   // `ready` row — the actual reap gate is rule 5's idle floor in
   // `quota-gc-select.ts` (see `APP_DEPLOYMENT_PREFIX`'s header for why).
   for (const row of await db
@@ -149,15 +143,6 @@ export async function loadReferencedSnapshotNames(now: number): Promise<Set<stri
   }
   return referenced;
 }
-
-const defaultSnapshotQuotaIo: SnapshotQuotaIo = {
-  provider: 'daytona',
-  budget: DAYTONA_ORG_BUDGET,
-  isConfigured: isDaytonaConfigured,
-  listSnapshots: listDaytonaSnapshots,
-  loadReferencedSnapshotNames,
-  deleteSnapshotById: deleteDaytonaSnapshotById,
-};
 
 /** Parallel template detail reads per batch. */
 const PLATINUM_DETAIL_CONCURRENCY = 6;
@@ -251,11 +236,10 @@ function budgetReportStateFor(provider: string): BudgetReportState {
 
 export async function reconcileSnapshotQuota(
   opts: { dryRun?: boolean; now?: number; budgetState?: BudgetReportState } = {},
-  io: SnapshotQuotaIo = defaultSnapshotQuotaIo,
+  io: SnapshotQuotaIo,
 ): Promise<QuotaGcResult> {
   const dryRun = opts.dryRun ?? false;
-  const provider = io.provider ?? 'daytona';
-  const budget = io.budget ?? DAYTONA_ORG_BUDGET;
+  const { provider, budget } = io;
   const budgetState = opts.budgetState ?? budgetReportStateFor(provider);
   const result: QuotaGcResult = {
     observationStatus: 'provider_not_configured',
@@ -274,7 +258,7 @@ export async function reconcileSnapshotQuota(
   try {
     all = await io.listSnapshots();
   } catch (err) {
-    // The listing failure (the org's Daytona IO — every call 401s when the
+    // The listing failure (the org's provider IO — every call 401s when the
     // org credential is dead) never reaches the maintenance sweep's `.catch`:
     // this pass RESOLVES with the failed status. Escalate here, or a dead
     // key pages nobody from the GC (the G9 probe on PR #12557:

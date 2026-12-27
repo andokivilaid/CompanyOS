@@ -19,12 +19,12 @@ import Hint from '../../primitives/hint';
 import Loading from '../../primitives/loading';
 import { Skeleton } from '../../primitives/skeleton';
 import { useOptionalSidebar } from '../../primitives/sidebar';
+import { useMountAfterOpen } from '../../hooks/use-lazy-dialog';
 import { useIsMobile } from '../../hooks/use-mobile';
 import { useSessionIds } from '../../providers/session-ids';
 import { errorToast, successToast } from '../../primitives/toast';
 import { copyToClipboard } from '../../internal/lib/utils/clipboard';
 import { CompactModal } from './compact-modal';
-import { ExportTranscriptModal } from './export-transcript-modal';
 import { SessionChangesIndicator } from './session-changes-indicator';
 import { SessionParticipantStack } from '../participants/session-participants';
 import { PreviousRepositoryNotice } from '../status/previous-repository-session';
@@ -37,6 +37,9 @@ import { SessionGoalIndicator } from './session-goal-indicator';
 import { SessionRemindersIndicator } from './session-reminders-indicator';
 import { SessionTitleInput } from './session-title-input';
 import { SessionEmbedMenuItem } from './session-embed-menu-item';
+import type { AgentEditorRow } from '../../customize/agents/agent-tabs';
+import { isMyKortixAgentName } from '@kortix/shared';
+import { isMyKortixBot } from '../../lib/bot-identity';
 import { subagentTitle } from '../agents/agent-model';
 import { SubagentHoverCard } from './subagent-hover-card';
 import { Copy } from '../../icons/copy';
@@ -70,7 +73,8 @@ import { Kbd, KbdGroup } from '../../primitives/kbd';
 import { createProjectSession, directSubsessions, restartProjectSession, stopProjectSession } from '@kortix/sdk';
 import {
   qk,
-  useHasSessionDesktop,
+  useBots,
+  useFeatureFlag,
   useProjectSession,
   useRuntimeSupports,
   useSessionChildren,
@@ -87,22 +91,27 @@ import {
   ListBulletsIcon,
   CaretDownIcon,
   CodeSimpleIcon as Code2,
-  FileArrowDownIcon as FileDown,
   FolderSimpleIcon,
-  GlobeSimpleIcon,
-  MonitorIcon,
+  GaugeIcon,
+  AppWindowIcon,
   StackIcon as Layers,
   PencilSimpleIcon,
   PushPinIcon,
   PushPinSlashIcon,
   ArrowCounterClockwiseIcon as RotateCcw,
   ShareNetworkIcon as Share,
+  SlidersHorizontalIcon,
   SquareIcon as Square,
   TerminalIcon,
   TrashIcon,
 } from '@phosphor-icons/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useMemo, useRef, useState } from 'react';
+
+/** The agent's settings dialog, loaded when it first opens. */
+const AgentEditorDialog = lazy(() =>
+  import('../../customize/agents/agent-editor-dialog').then((m) => ({ default: m.AgentEditorDialog })),
+);
 
 const modKey =
   typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
@@ -116,9 +125,9 @@ const DEV_TOOLS: {
   Icon: React.ComponentType<{ className?: string }>;
 }[] = [
     { view: 'terminal', label: 'Terminal', Icon: TerminalIcon },
-    { view: 'browser', label: 'Browser', Icon: GlobeSimpleIcon },
-    // The computer's live screen (`session-desktop.tsx`).
-    { view: 'desktop', label: 'Desktop', Icon: MonitorIcon },
+    // Everything live in one place: the session's artifacts and ports, the
+    // agent's browser and desktop (`browser-live-row.tsx`), then the person's own browsing.
+    { view: 'browser', label: 'Preview', Icon: AppWindowIcon },
     { view: 'files', label: 'Files', Icon: FolderSimpleIcon },
   ];
 
@@ -131,15 +140,18 @@ interface SessionSiteHeaderProps {
   parent?: { onOpen: () => void };
   /** The session works now: its child list polls every 5 s instead of every 30 s. */
   live?: boolean;
+  /** Opens the session's usage details (the ring's "View details" modal). */
+  onShowUsage?: () => void;
 }
 
-export function SessionSiteHeader({
+export const SessionSiteHeader = memo(function SessionSiteHeader({
   sessionId,
   sessionTitle,
   isMobileView,
   leadingAction,
   parent,
   live = false,
+  onShowUsage,
 }: SessionSiteHeaderProps) {
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const tHardcodedUi = useTranslations('hardcodedUi');
@@ -149,14 +161,9 @@ export function SessionSiteHeader({
   const localizedDevTools = useLocalizedUiCatalog(DEV_TOOLS);
   // A host that cannot reach the pty WebSocket turns the terminal off (`config.terminalEnabled`).
   const { terminalEnabled, publicSharesEnabled } = useUiHostConfig();
-  // A template on a base other than Ubuntu 24.04, or an old image, has no desktop.
-  const hasDesktop = useHasSessionDesktop() === true;
   const devTools = useMemo(
-    () =>
-      localizedDevTools.filter(
-        (tool) => (tool.view !== 'terminal' || terminalEnabled) && (tool.view !== 'desktop' || hasDesktop),
-      ),
-    [localizedDevTools, terminalEnabled, hasDesktop],
+    () => localizedDevTools.filter((tool) => tool.view !== 'terminal' || terminalEnabled),
+    [localizedDevTools, terminalEnabled],
   );
   const router = useUiRouter();
   const pathname = useUiPathname();
@@ -174,13 +181,11 @@ export function SessionSiteHeader({
   const desktopShell = useDesktopShell();
   const sidebarHidden = desktopShell !== null && sidebarState === 'collapsed';
 
-  const [exportOpen, setExportOpen] = useState(false);
   const [compactOpen, setCompactOpen] = useState(false);
   // E1: a runtime without on-demand compaction (pi) offers no Compact item.
   const canCompact = useRuntimeSupports('session.compact');
   // A runtime with the context record starts a fresh context: nothing is summarized.
   const contextRecord = useRuntimeSupports('session.context_record');
-  const tReset = useTranslations('contextReset');
   const [shareOpen, setShareOpen] = useState(false);
   const { ShareSessionModal } = useUiComponents();
   // The name edits in place: the name button swaps for a field. The menu's
@@ -201,6 +206,8 @@ export function SessionSiteHeader({
   const projectId = sessionIds.projectId ?? projectRoute?.[1];
   const projectSessionId = sessionIds.sessionId ?? projectRoute?.[2];
   const isProjectSession = !!projectId && !!projectSessionId;
+  // plain menu labels, and a Usage item, since the ring is opt-in there.
+  const tSimple = useTranslations('sessionSimple');
 
   // The header needs ONE session — the one in the URL. It used to fetch the
   // project's whole session list and find that row in it, which broke the
@@ -249,6 +256,18 @@ export function SessionSiteHeader({
       : null;
   const canManageSharing = !!projectSession && projectSession.can_manage_sharing !== false;
   const canManageLifecycle = !!projectSession && projectSession.can_manage_lifecycle !== false;
+  // Agent settings opens over the session, for a viewer who may change the agent it runs
+  // (`canOpenAgentEditorDialog`). A sub-session runs a subagent, which has no such dialog.
+  const agentPages = useFeatureFlag(projectId ?? '', 'kortix_v2_ux').enabled === true;
+  const bots = useBots(agentPages && isProjectSession && !parent ? (projectId ?? null) : null, { archived: true });
+  const agentName = projectSession?.agent_name?.trim();
+  const sessionBot = agentName
+    ? bots.data?.find((bot) => bot.access.configure && (isMyKortixAgentName(agentName) ? isMyKortixBot(bot) : bot.bot_id === agentName))
+    : undefined;
+  const [agentRow, setAgentRow] = useState<AgentEditorRow | null>(null);
+  const agentDialogMounted = useMountAfterOpen(agentRow !== null);
+  // Share opens the access dialog; on a phone it is a row of the session menu.
+  const shareInMenu = Boolean(isProjectSession && projectSession && ShareSessionModal);
   // The Share button's accessible name. A member who cannot change access
   // opens the same dialog read-only, so the name says what they get there.
   const shareLabel = canManageSharing
@@ -296,7 +315,7 @@ export function SessionSiteHeader({
       type="button"
       variant="ghost"
       onClick={startRename}
-      className="text-foreground h-7 min-w-0 shrink justify-start rounded-md px-2.5 py-1 transition-[color,background-color] duration-(--duration-normal) ease-out"
+      className="text-foreground min-w-0 shrink justify-start px-2.5 transition-[color,background-color] duration-(--duration-normal) ease-out"
     >
       <span className="min-w-0 truncate">{headerTitle}</span>
     </Button>
@@ -361,7 +380,6 @@ export function SessionSiteHeader({
   // P5.6: show or hide the messages outside the agent's context (a failed attempt), per
   // session. Listed only while the transcript on screen holds one: otherwise it changes nothing.
   const historyKey = projectSessionId || sessionId;
-  const tHistory = useTranslations('sessionUi.history');
   const outOfContextPresent = useSessionHistoryViewStore((s) => !!s.outOfContext[historyKey]);
   const outOfContextHidden = useSessionHistoryViewStore((s) => s.hidden.includes(historyKey));
   const setOutOfContextHidden = useSessionHistoryViewStore((s) => s.setHidden);
@@ -402,6 +420,16 @@ export function SessionSiteHeader({
             </>
           )}
 
+          {sessionBot ? (
+            <>
+              <DropdownMenuItem className="cursor-pointer" onSelect={() => setAgentRow('general')}>
+                <SlidersHorizontalIcon />
+                {tSimple('agentSettings')}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
+
           {/* Restart, Reload, Stop and Delete belong to the session owner or
               a project manager: the server answers anyone else 403. */}
           {canManageLifecycle && (
@@ -420,7 +448,7 @@ export function SessionSiteHeader({
                 onClick={() => reloadConfig.reload()}
               >
                 {reloadConfig.isPending ? <Loading /> : <ArrowsClockwiseIcon />}
-                {tI18nHardcoded.raw('i18nComplete.textb4b21a20cc58')}
+                {tSimple('reloadAgentSettings')}
               </DropdownMenuItem>
               {canStop && (
                 <DropdownMenuItem
@@ -517,22 +545,22 @@ export function SessionSiteHeader({
         </>
       )}
 
+      {onShowUsage && (
+        <DropdownMenuItem className="cursor-pointer" onClick={onShowUsage}>
+          <GaugeIcon />
+          {tSimple('usage')}
+        </DropdownMenuItem>
+      )}
+
       {outOfContextPresent && (
         <DropdownMenuCheckboxItem
           className="cursor-pointer"
           checked={!outOfContextHidden}
           onCheckedChange={(checked) => setOutOfContextHidden(historyKey, !checked)}
         >
-          {tHistory('showOutOfContext')}
+          {tSimple('showEarlierMessages')}
         </DropdownMenuCheckboxItem>
       )}
-      <DropdownMenuItem
-        className="cursor-pointer"
-        onClick={() => setExportOpen(true)}
-      >
-        <FileDown />
-        {tI18nHardcoded.raw('i18nComplete.text5d974f9e80c3')}
-      </DropdownMenuItem>
 
       {canCompact && (
         <DropdownMenuItem
@@ -540,7 +568,9 @@ export function SessionSiteHeader({
           onClick={() => setCompactOpen(true)}
         >
           <Layers />
-          {contextRecord ? tReset('dialogAction') : tI18nHardcoded.raw('i18nComplete.textca838377bb5a')}
+          {contextRecord
+            ? tSimple('startFresh')
+            : tI18nHardcoded.raw('i18nComplete.textca838377bb5a')}
         </DropdownMenuItem>
       )}
 
@@ -580,7 +610,8 @@ export function SessionSiteHeader({
             // The shared bar: same height and bottom rule as the detail
             // panel's bar, so the two rules meet as one line (`panel-chrome.ts`).
             SESSION_BAR_CLASS,
-            'justify-between px-3.5 pr-4',
+            // A phone keeps 8px sides: at 354px every pixel goes to the title.
+            'justify-between px-2 md:px-3.5 md:pr-4',
             // A phone's notch inset adds to the bar instead of squeezing the
             // 28px controls against its rule. Phones have no pane beside the
             // chat, so a taller bar there breaks no line.
@@ -617,7 +648,7 @@ export function SessionSiteHeader({
                   type="button"
                   variant="ghost"
                   onClick={parent.onOpen}
-                  className="text-foreground h-7 shrink-0 gap-1.5 rounded-md px-2 py-1 transition-[color,background-color] duration-(--duration-normal) ease-out"
+                  className="text-foreground shrink-0 gap-1.5 px-2 transition-[color,background-color] duration-(--duration-normal) ease-out"
                 >
                   <Home className="size-3.5 shrink-0" />
                   {tI18nHardcoded.raw('i18nComplete.text3a78695388b3')}
@@ -668,7 +699,6 @@ export function SessionSiteHeader({
                 <Hint
                   side="bottom"
                   sideOffset={4}
-                  delayDuration={300}
                   label={tI18nHardcoded.raw(
                     'autoFeaturesCoWorkerProjectSidebarModalRenameSessionModalJsx265e123d',
                   )}
@@ -688,11 +718,11 @@ export function SessionSiteHeader({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon"
                     aria-label={tI18nHardcoded.raw(
                       'componentsProjectsProjectSessionList.line312JsxAttrAriaLabelSessionActions',
                     )}
-                    className="text-foreground data-[state=open]:bg-card shrink-0 rounded-md transition-[color,background-color,transform] duration-(--duration-normal) ease-out active:scale-[0.96]"
+                    className="text-foreground data-[state=open]:bg-card shrink-0 transition-[color,background-color,transform] duration-(--duration-normal) ease-out active:scale-[0.96]"
                   >
                     <CaretDownIcon className="size-3.5" />
                   </Button>
@@ -706,6 +736,18 @@ export function SessionSiteHeader({
                     e.preventDefault();
                   }}
                 >
+                  {/* A phone's row has no room for Share beside the title and
+                      the tools: it is the first row of this menu there. The
+                      dev tools keep their own button at the row's right end. */}
+                  {isMobileViewport && shareInMenu && (
+                    <>
+                      <DropdownMenuItem className="cursor-pointer" onSelect={() => setShareOpen(true)}>
+                        <Share />
+                        {shareLabel}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  )}
                   {sessionActionItems}
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -716,7 +758,7 @@ export function SessionSiteHeader({
 
           <div
             className={cn(
-              'pointer-events-auto flex items-center gap-1.5',
+              'pointer-events-auto flex items-center gap-1 md:gap-1.5',
               sidebarHidden && 'h-[var(--kx-titlebar-control-size)]',
             )}
           >
@@ -751,14 +793,13 @@ export function SessionSiteHeader({
             <Hint
               side="bottom"
               sideOffset={4}
-              delayDuration={300}
               label={
                 <span className="flex items-center gap-1.5">
                   {rightPaneLabel}
                   {!isMobileViewport && (
                     <KbdGroup>
-                      <Kbd className="font-mono">{modKey}</Kbd>
-                      <Kbd className="font-mono">I</Kbd>
+                      <Kbd>{modKey}</Kbd>
+                      <Kbd>I</Kbd>
                     </KbdGroup>
                   )}
                 </span>
@@ -790,7 +831,7 @@ export function SessionSiteHeader({
 
             <div className="hidden items-center gap-1.5 lg:flex">
               {devTools.map(({ view, label, Icon }) => (
-                <Hint key={view} side="bottom" sideOffset={4} delayDuration={300} label={label}>
+                <Hint key={view} side="bottom" sideOffset={4} label={label}>
                   <Button
                     variant="ghost"
                     size="icon"
@@ -804,11 +845,11 @@ export function SessionSiteHeader({
               ))}
             </div>
 
+            {devTools.length > 0 && (
             <DropdownMenu>
               <Hint
                 side="bottom"
                 sideOffset={4}
-                delayDuration={300}
                 label={tI18nHardcoded.raw('i18nComplete.text96f0c06bbcb7')}
               >
                 <DropdownMenuTrigger asChild>
@@ -823,7 +864,7 @@ export function SessionSiteHeader({
                 </DropdownMenuTrigger>
               </Hint>
 
-              <DropdownMenuContent align="end" className="w-44">
+              <DropdownMenuContent align="end" className="min-w-40">
                 {devTools.map(({ view, label, Icon }) => (
                   <DropdownMenuItem
                     key={view}
@@ -836,41 +877,29 @@ export function SessionSiteHeader({
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
+            )}
 
             {/* The one Share entry point (it left the session menu). Shown to
                 everyone in the session: the owner changes access here,
                 everyone else reads who has it. The embed snippet lives in the
-                session menu (KRTX-4639), not in the access dialog. `xs` is h-7,
-                the row's 28px control size. Below
-                `md` (the same 768px as `isMobileViewport`) the label hides,
-                the button goes square like its size-7 siblings, and only then
-                the Hint names it. */}
+                session menu (KRTX-4639), not in the access dialog. `sm` is h-8,
+                the row's 29px control size. Below `md` (the same 768px as
+                `isMobileViewport`) it is the first row of the session menu. */}
             {/* Who can open the session; hover lists them. Renders for two or
                 more people. */}
-            {isProjectSession && projectSession && (
+            {isProjectSession && projectSession && !isMobileViewport && (
               <SessionParticipantStack participants={sessionParticipants} />
             )}
-            {isProjectSession && projectSession && ShareSessionModal && (
-              <Hint
-                side="bottom"
-                sideOffset={4}
-                delayDuration={300}
-                label={shareLabel}
-                open={isMobileViewport ? undefined : false}
+            {shareInMenu && !isMobileViewport && (
+              <Button
+                variant="secondary"
+                aria-label={shareLabel}
+                onClick={() => setShareOpen(true)}
+                className="cursor-pointer rounded-lg active:scale-[0.96]"
               >
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  aria-label={shareLabel}
-                  onClick={() => setShareOpen(true)}
-                  className="cursor-pointer rounded-md active:scale-[0.96] max-md:w-7 max-md:has-[>svg]:px-0"
-                >
-                  <Share />
-                  <span className="hidden md:inline">
-                    {tI18nHardcoded.raw('i18nComplete.text29887a5ff984')}
-                  </span>
-                </Button>
-              </Hint>
+                <Share />
+                {tI18nHardcoded.raw('i18nComplete.text29887a5ff984')}
+              </Button>
             )}
 
           </div>
@@ -881,13 +910,18 @@ export function SessionSiteHeader({
         {isProjectSession && <PreviousRepositoryNotice />}
       </div>
 
-      <ExportTranscriptModal
-        sessionId={sessionId}
-        kortixSessionScope={isProjectSession ? `${projectId}/${projectSessionId}` : undefined}
-        open={exportOpen}
-        onOpenChange={setExportOpen}
-      />
-      <CompactModal sessionId={sessionId} open={compactOpen} onOpenChange={setCompactOpen} />
+      {projectId && sessionBot && agentDialogMounted ? (
+        <Suspense fallback={null}>
+          <AgentEditorDialog
+            projectId={projectId}
+            bot={sessionBot}
+            row={agentRow}
+            onRowChange={setAgentRow}
+            onOpenChange={(open) => setAgentRow(open ? (agentRow ?? 'general') : null)}
+          />
+        </Suspense>
+      ) : null}
+      <CompactModal sessionId={sessionId} open={compactOpen} onOpenChange={setCompactOpen} simple />
 
       {isProjectSession && (
         <>
@@ -925,4 +959,4 @@ export function SessionSiteHeader({
       )}
     </>
   );
-}
+});

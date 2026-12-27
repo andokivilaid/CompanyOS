@@ -13,7 +13,7 @@ export const siteMetadata = {
   name: 'Kortix CompanyOS',
   title: 'Kortix CompanyOS – the open-source operating system for your company',
   description:
-    'Open-source CompanyOS: your agents, skills, memory, and connectors in one repo you own. Any model. Self-host or cloud.',
+    'Open-source CompanyOS: connect data, orchestrate agents and share skills, memory and connectors as a team. Any model (BYOK). Managed cloud or self-hosted.',
   url: CANONICAL_ORIGIN,
   keywords:
     'Kortix, Kortix CompanyOS, CompanyOS, open-source CompanyOS, company operating system, what is a CompanyOS, open-source alternative to Claude Cowork, ChatGPT Work alternative, company as a git repo, agents skills and memory as files, shared AI agents, scoped access, self-hosted AI agents, connect 3000 tools, agent orchestration, AI-native company, AI operations',

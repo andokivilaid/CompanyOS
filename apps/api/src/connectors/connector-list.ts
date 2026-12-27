@@ -6,6 +6,8 @@ export interface AdminConnectorCandidate {
   name: string;
   provider: string;
   platform: string | null;
+  /** App connector only: the workspace App that serves it. */
+  app?: string | null;
   iconUrl: string | null;
   status: string;
   authorizationStrategy: 'project' | 'user';
@@ -65,6 +67,7 @@ export function buildAdminConnectorViews(
     name: candidate.name,
     provider: candidate.provider,
     platform: candidate.platform,
+    ...(candidate.app ? { app: candidate.app } : {}),
     iconUrl: candidate.iconUrl,
     status: candidate.status,
     lastError: safeConnectorLastError(candidate.lastError),

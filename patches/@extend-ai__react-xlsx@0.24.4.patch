@@ -1,0 +1,264 @@
+diff --git a/dist/chunk-6TAWBCPV.cjs b/dist/chunk-6TAWBCPV.cjs
+index cbf08d8fc6358bae17a73d5261146cbe2537b5c7..a376851adb030ca75f57bd5415c3d4021b0141d9 100644
+--- a/dist/chunk-6TAWBCPV.cjs
++++ b/dist/chunk-6TAWBCPV.cjs
+@@ -11940,12 +11940,37 @@ function contrastRatio(foreground, background) {
+   const darker = Math.min(foregroundLuminance, backgroundLuminance);
+   return (lighter + 0.05) / (darker + 0.05);
+ }
++function darkSheetFill(color) {
++  // A dark sheet shows a light fill as a dark tint of the same hue (white as the sheet itself), as a
++  // spreadsheet's dark cells do: banded rows and highlights keep their meaning without glowing.
++  const rgb = parseHexColor(color);
++  if (!rgb) {
++    return color;
++  }
++  const [red, green, blue] = rgb.map((channel) => channel / 255);
++  const max = Math.max(red, green, blue);
++  const min = Math.min(red, green, blue);
++  const lightness = (max + min) / 2;
++  if (lightness <= 0.4) {
++    return color;
++  }
++  const delta = max - min;
++  const saturation = delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1));
++  let hue = 0;
++  if (delta !== 0) {
++    hue = (max === red ? ((green - blue) / delta + 6) % 6 : max === green ? (blue - red) / delta + 2 : (red - green) / delta + 4) / 6;
++  }
++  const dark = hslToRgb(hue, saturation * 0.6, 0.06 + (1 - lightness) * 0.5667);
++  return `#${dark.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
++}
+ function resolveReadableTextColor(requestedColor, backgroundColor, palette) {
+   if (!paletteIsDark(palette)) {
+     return _nullishCoalesce(requestedColor, () => ( "#000000"));
+   }
+   if (!requestedColor) {
+-    return palette.text;
++    // Automatic text on a light fill reads in black, as it does in a light sheet.
++    const autoContrast = contrastRatio(palette.text, backgroundColor);
++    return autoContrast !== null && autoContrast < 4.5 ? "#000000" : palette.text;
+   }
+   const requestedContrast = contrastRatio(requestedColor, backgroundColor);
+   const paletteContrast = contrastRatio(palette.text, backgroundColor);
+@@ -12062,7 +12087,8 @@ function buildCellStyle(style, palette, themePalette, options2) {
+     boxShadow: gridlineShadow,
+     color: resolveReadableTextColor(null, baseSurface, palette),
+     fontFamily: _nullishCoalesce(buildSpreadsheetFontFamily({ scheme: "minor" }, themePalette), () => ( '"Segoe UI", Tahoma, Arial, sans-serif')),
+-    fontSize: "12px",
++    // A cell with no font size of its own uses the workbook default, 11pt, as its styled neighbours do.
++    fontSize: "11pt",
+     lineHeight: String(resolveSpreadsheetLineHeight(11)),
+     overflow: "hidden",
+     padding: DEFAULT_CELL_PADDING,
+@@ -12081,9 +12107,9 @@ function buildCellStyle(style, palette, themePalette, options2) {
+     const fillStyle = _chunkGP5SOQQHcjs.resolveWorkbookFillStyle.call(void 0, fill, themePalette);
+     if (fillStyle.backgroundColor || fillStyle.backgroundImage) {
+       hasExplicitFill = true;
+-      resolvedFillColor = fillStyle.backgroundColor;
+-      if (fillStyle.backgroundColor) {
+-        css.backgroundColor = fillStyle.backgroundColor;
++      resolvedFillColor = fillStyle.backgroundColor && paletteIsDark(palette) ? darkSheetFill(fillStyle.backgroundColor) : fillStyle.backgroundColor;
++      if (resolvedFillColor) {
++        css.backgroundColor = resolvedFillColor;
+       }
+       if (fillStyle.backgroundImage) {
+         css.backgroundImage = fillStyle.backgroundImage;
+diff --git a/dist/chunk-TVUCGYTJ.js b/dist/chunk-TVUCGYTJ.js
+index ddfb0aabab790e1bd4aec7f40a7b25252dc4198d..cf4c41f780f51b2b70fcf1a50e475ed7037d30a1 100644
+--- a/dist/chunk-TVUCGYTJ.js
++++ b/dist/chunk-TVUCGYTJ.js
+@@ -11937,12 +11937,37 @@ function contrastRatio(foreground, background) {
+   const darker = Math.min(foregroundLuminance, backgroundLuminance);
+   return (lighter + 0.05) / (darker + 0.05);
+ }
++function darkSheetFill(color) {
++  // A dark sheet shows a light fill as a dark tint of the same hue (white as the sheet itself), as a
++  // spreadsheet's dark cells do: banded rows and highlights keep their meaning without glowing.
++  const rgb = parseHexColor(color);
++  if (!rgb) {
++    return color;
++  }
++  const [red, green, blue] = rgb.map((channel) => channel / 255);
++  const max = Math.max(red, green, blue);
++  const min = Math.min(red, green, blue);
++  const lightness = (max + min) / 2;
++  if (lightness <= 0.4) {
++    return color;
++  }
++  const delta = max - min;
++  const saturation = delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1));
++  let hue = 0;
++  if (delta !== 0) {
++    hue = (max === red ? ((green - blue) / delta + 6) % 6 : max === green ? (blue - red) / delta + 2 : (red - green) / delta + 4) / 6;
++  }
++  const dark = hslToRgb(hue, saturation * 0.6, 0.06 + (1 - lightness) * 0.5667);
++  return `#${dark.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
++}
+ function resolveReadableTextColor(requestedColor, backgroundColor, palette) {
+   if (!paletteIsDark(palette)) {
+     return requestedColor ?? "#000000";
+   }
+   if (!requestedColor) {
+-    return palette.text;
++    // Automatic text on a light fill reads in black, as it does in a light sheet.
++    const autoContrast = contrastRatio(palette.text, backgroundColor);
++    return autoContrast !== null && autoContrast < 4.5 ? "#000000" : palette.text;
+   }
+   const requestedContrast = contrastRatio(requestedColor, backgroundColor);
+   const paletteContrast = contrastRatio(palette.text, backgroundColor);
+@@ -12059,7 +12084,8 @@ function buildCellStyle(style, palette, themePalette, options2) {
+     boxShadow: gridlineShadow,
+     color: resolveReadableTextColor(null, baseSurface, palette),
+     fontFamily: buildSpreadsheetFontFamily({ scheme: "minor" }, themePalette) ?? '"Segoe UI", Tahoma, Arial, sans-serif',
+-    fontSize: "12px",
++    // A cell with no font size of its own uses the workbook default, 11pt, as its styled neighbours do.
++    fontSize: "11pt",
+     lineHeight: String(resolveSpreadsheetLineHeight(11)),
+     overflow: "hidden",
+     padding: DEFAULT_CELL_PADDING,
+@@ -12078,9 +12104,9 @@ function buildCellStyle(style, palette, themePalette, options2) {
+     const fillStyle = resolveWorkbookFillStyle(fill, themePalette);
+     if (fillStyle.backgroundColor || fillStyle.backgroundImage) {
+       hasExplicitFill = true;
+-      resolvedFillColor = fillStyle.backgroundColor;
+-      if (fillStyle.backgroundColor) {
+-        css.backgroundColor = fillStyle.backgroundColor;
++      resolvedFillColor = fillStyle.backgroundColor && paletteIsDark(palette) ? darkSheetFill(fillStyle.backgroundColor) : fillStyle.backgroundColor;
++      if (resolvedFillColor) {
++        css.backgroundColor = resolvedFillColor;
+       }
+       if (fillStyle.backgroundImage) {
+         css.backgroundImage = fillStyle.backgroundImage;
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 338fe4ef28e855a41994558ee63cdda2ceb6af9d..ee7602f170f735520599ed419711796dacaaf4f4 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -8278,12 +8278,37 @@ function contrastRatio(foreground, background) {
+   const darker = Math.min(foregroundLuminance, backgroundLuminance);
+   return (lighter + 0.05) / (darker + 0.05);
+ }
++function darkSheetFill(color) {
++  // A dark sheet shows a light fill as a dark tint of the same hue (white as the sheet itself), as a
++  // spreadsheet's dark cells do: banded rows and highlights keep their meaning without glowing.
++  const rgb = parseHexColor(color);
++  if (!rgb) {
++    return color;
++  }
++  const [red, green, blue] = rgb.map((channel) => channel / 255);
++  const max = Math.max(red, green, blue);
++  const min = Math.min(red, green, blue);
++  const lightness = (max + min) / 2;
++  if (lightness <= 0.4) {
++    return color;
++  }
++  const delta = max - min;
++  const saturation = delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1));
++  let hue = 0;
++  if (delta !== 0) {
++    hue = (max === red ? ((green - blue) / delta + 6) % 6 : max === green ? (blue - red) / delta + 2 : (red - green) / delta + 4) / 6;
++  }
++  const dark = hslToRgb(hue, saturation * 0.6, 0.06 + (1 - lightness) * 0.5667);
++  return `#${dark.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
++}
+ function resolveReadableTextColor(requestedColor, backgroundColor, palette) {
+   if (!paletteIsDark(palette)) {
+     return _nullishCoalesce(requestedColor, () => ( "#000000"));
+   }
+   if (!requestedColor) {
+-    return palette.text;
++    // Automatic text on a light fill reads in black, as it does in a light sheet.
++    const autoContrast = contrastRatio(palette.text, backgroundColor);
++    return autoContrast !== null && autoContrast < 4.5 ? "#000000" : palette.text;
+   }
+   const requestedContrast = contrastRatio(requestedColor, backgroundColor);
+   const paletteContrast = contrastRatio(palette.text, backgroundColor);
+@@ -8400,7 +8425,8 @@ function buildCellStyle(style, palette, themePalette, options2) {
+     boxShadow: gridlineShadow,
+     color: resolveReadableTextColor(null, baseSurface, palette),
+     fontFamily: _nullishCoalesce(buildSpreadsheetFontFamily({ scheme: "minor" }, themePalette), () => ( '"Segoe UI", Tahoma, Arial, sans-serif')),
+-    fontSize: "12px",
++    // A cell with no font size of its own uses the workbook default, 11pt, as its styled neighbours do.
++    fontSize: "11pt",
+     lineHeight: String(resolveSpreadsheetLineHeight(11)),
+     overflow: "hidden",
+     padding: DEFAULT_CELL_PADDING,
+@@ -8419,9 +8445,9 @@ function buildCellStyle(style, palette, themePalette, options2) {
+     const fillStyle = _chunkXZJLPW64cjs.resolveWorkbookFillStyle.call(void 0, fill, themePalette);
+     if (fillStyle.backgroundColor || fillStyle.backgroundImage) {
+       hasExplicitFill = true;
+-      resolvedFillColor = fillStyle.backgroundColor;
+-      if (fillStyle.backgroundColor) {
+-        css.backgroundColor = fillStyle.backgroundColor;
++      resolvedFillColor = fillStyle.backgroundColor && paletteIsDark(palette) ? darkSheetFill(fillStyle.backgroundColor) : fillStyle.backgroundColor;
++      if (resolvedFillColor) {
++        css.backgroundColor = resolvedFillColor;
+       }
+       if (fillStyle.backgroundImage) {
+         css.backgroundImage = fillStyle.backgroundImage;
+diff --git a/dist/index.js b/dist/index.js
+index 6c2c79ded1fc3374e099c1bdd133bc49fd5ce300..c4625c0c464dd490c5d5b6a2c89487bdba73a644 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -8275,12 +8275,37 @@ function contrastRatio(foreground, background) {
+   const darker = Math.min(foregroundLuminance, backgroundLuminance);
+   return (lighter + 0.05) / (darker + 0.05);
+ }
++function darkSheetFill(color) {
++  // A dark sheet shows a light fill as a dark tint of the same hue (white as the sheet itself), as a
++  // spreadsheet's dark cells do: banded rows and highlights keep their meaning without glowing.
++  const rgb = parseHexColor(color);
++  if (!rgb) {
++    return color;
++  }
++  const [red, green, blue] = rgb.map((channel) => channel / 255);
++  const max = Math.max(red, green, blue);
++  const min = Math.min(red, green, blue);
++  const lightness = (max + min) / 2;
++  if (lightness <= 0.4) {
++    return color;
++  }
++  const delta = max - min;
++  const saturation = delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1));
++  let hue = 0;
++  if (delta !== 0) {
++    hue = (max === red ? ((green - blue) / delta + 6) % 6 : max === green ? (blue - red) / delta + 2 : (red - green) / delta + 4) / 6;
++  }
++  const dark = hslToRgb(hue, saturation * 0.6, 0.06 + (1 - lightness) * 0.5667);
++  return `#${dark.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
++}
+ function resolveReadableTextColor(requestedColor, backgroundColor, palette) {
+   if (!paletteIsDark(palette)) {
+     return requestedColor ?? "#000000";
+   }
+   if (!requestedColor) {
+-    return palette.text;
++    // Automatic text on a light fill reads in black, as it does in a light sheet.
++    const autoContrast = contrastRatio(palette.text, backgroundColor);
++    return autoContrast !== null && autoContrast < 4.5 ? "#000000" : palette.text;
+   }
+   const requestedContrast = contrastRatio(requestedColor, backgroundColor);
+   const paletteContrast = contrastRatio(palette.text, backgroundColor);
+@@ -8397,7 +8422,8 @@ function buildCellStyle(style, palette, themePalette, options2) {
+     boxShadow: gridlineShadow,
+     color: resolveReadableTextColor(null, baseSurface, palette),
+     fontFamily: buildSpreadsheetFontFamily({ scheme: "minor" }, themePalette) ?? '"Segoe UI", Tahoma, Arial, sans-serif',
+-    fontSize: "12px",
++    // A cell with no font size of its own uses the workbook default, 11pt, as its styled neighbours do.
++    fontSize: "11pt",
+     lineHeight: String(resolveSpreadsheetLineHeight(11)),
+     overflow: "hidden",
+     padding: DEFAULT_CELL_PADDING,
+@@ -8416,9 +8442,9 @@ function buildCellStyle(style, palette, themePalette, options2) {
+     const fillStyle = resolveWorkbookFillStyle(fill, themePalette);
+     if (fillStyle.backgroundColor || fillStyle.backgroundImage) {
+       hasExplicitFill = true;
+-      resolvedFillColor = fillStyle.backgroundColor;
+-      if (fillStyle.backgroundColor) {
+-        css.backgroundColor = fillStyle.backgroundColor;
++      resolvedFillColor = fillStyle.backgroundColor && paletteIsDark(palette) ? darkSheetFill(fillStyle.backgroundColor) : fillStyle.backgroundColor;
++      if (resolvedFillColor) {
++        css.backgroundColor = resolvedFillColor;
+       }
+       if (fillStyle.backgroundImage) {
+         css.backgroundImage = fillStyle.backgroundImage;

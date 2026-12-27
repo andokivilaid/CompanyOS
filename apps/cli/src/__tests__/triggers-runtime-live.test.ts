@@ -1,9 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ENTRY = join(resolve(import.meta.dir, '..', '..'), 'src', 'index.ts');
 const PROJECT = '11111111-1111-4111-8111-111111111111';
 const SESSION = '22222222-2222-4222-8222-222222222222';
 const ALL = `/v1/workspaces/${PROJECT}/triggers/all`;
@@ -13,6 +13,12 @@ const RUNTIME = `/v1/workspaces/${PROJECT}/triggers/runtime`;
 let tmp: string;
 let server: ReturnType<typeof Bun.serve> | null = null;
 let calls: { method: string; path: string; body: unknown }[] = [];
+/** How the fake API answers each list read; a test changes it before `runCli`. */
+let api: { olderApi: boolean; declared: number; all: number; declaredBody: Record<string, unknown> } = defaultApi();
+
+function defaultApi() {
+  return { olderApi: false, declared: 200, all: 200, declaredBody: {} };
+}
 
 const DECLARED = {
   id: 'nightly', origin: 'declared', name: 'Nightly digest', prompt: 'Digest', agent: 'default', state: 'active',
@@ -40,12 +46,17 @@ function startServer(): string {
     fetch: async (req) => {
       const url = new URL(req.url);
       const body = req.method === 'GET' || req.method === 'DELETE' ? null : await req.json().catch(() => null);
-      calls.push({ method: req.method, path: url.pathname, body });
+      // Only the CLI's API calls: a port forwarder on the machine may probe a new listening port at `/`.
+      if (url.pathname.startsWith('/v1/')) calls.push({ method: req.method, path: url.pathname + url.search, body });
       if (url.pathname === ALL && req.method === 'GET') {
+        if (api.all !== 200) return Response.json({ error: 'synthetic failure' }, { status: api.all });
+        // `origin=runtime` (this API): the runtime rows only. An older API ignores the query.
+        if (url.searchParams.get('origin') === 'runtime' && !api.olderApi) return Response.json({ triggers: [WOKEN] });
         return Response.json({ triggers: [DECLARED, WOKEN], triggers_paused: false, account_automations_paused: false, errors: [] });
       }
       if (url.pathname === DECLARED_LIST && req.method === 'GET') {
-        return Response.json({ triggers: [DECLARED_ROW], triggers_paused: false, account_automations_paused: false, errors: [] });
+        if (api.declared !== 200) return Response.json({ error: 'synthetic failure' }, { status: api.declared });
+        return Response.json({ triggers: [DECLARED_ROW], triggers_paused: false, account_automations_paused: false, errors: [], ...api.declaredBody });
       }
       if (url.pathname === RUNTIME && req.method === 'POST') return Response.json(WOKEN, { status: 201 });
       if (url.pathname === `${RUNTIME}/${WOKEN.id}` && req.method === 'PATCH') return Response.json({ ...WOKEN, state: 'paused' });
@@ -73,7 +84,7 @@ async function runCli(args: string[], extraEnv: Record<string, string | undefine
     BASH_ENV: undefined,
     ...extraEnv,
   };
-  const proc = Bun.spawn({ cmd: [process.execPath, CLI_ENTRY, ...args], cwd: tmp, env, stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn({ cmd: [...cliCommand, ...args], cwd: tmp, env, stdout: 'pipe', stderr: 'pipe' });
   const timeout = setTimeout(() => proc.kill(), 15_000);
   const [code, stdout, stderr] = await Promise.all([
     proc.exited,
@@ -87,6 +98,7 @@ describe('kortix triggers: runtime triggers', () => {
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), 'kortix-runtime-triggers-'));
     calls = [];
+    api = defaultApi();
   });
   afterEach(() => {
     server?.stop(true);
@@ -97,7 +109,8 @@ describe('kortix triggers: runtime triggers', () => {
   test('ls lists kortix.yaml triggers, then the runtime ones with source and target', async () => {
     const r = await runCli(['triggers', 'ls']);
     expect(r.code).toBe(0);
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${DECLARED_LIST}`, `GET ${ALL}`]);
+    // The second read asks for the runtime rows only: kortix.yaml is read once, by GET /triggers.
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${DECLARED_LIST}`, `GET ${ALL}?origin=runtime`]);
     expect(r.stdout).toContain('nightly');
     expect(r.stdout).toContain('Created at runtime');
     expect(r.stdout).toContain('trigger.0123456789ab');
@@ -115,13 +128,76 @@ describe('kortix triggers: runtime triggers', () => {
     expect(out.runtime.map((t: { id: string }) => t.id)).toEqual([WOKEN.id]);
   }, 60_000);
 
-  test('add --on cr-merged wakes this session by default', async () => {
+  test('ls against an older API that ignores origin=runtime prints the same bytes: declared rows are dropped', async () => {
+    for (const args of [['triggers', 'ls'], ['triggers', 'ls', '--json']]) {
+      api = defaultApi();
+      const current = await runCli(args);
+      server?.stop(true);
+      api = { ...defaultApi(), olderApi: true };
+      const older = await runCli(args);
+      server?.stop(true);
+      expect(current.code).toBe(0);
+      expect(older).toEqual(current);
+    }
+  }, 60_000);
+
+  test('ls keeps the pause flags and manifest errors of GET /triggers next to the runtime rows', async () => {
+    api.declaredBody = { triggers_paused: true, account_automations_paused: true, errors: [{ slug: '(manifest)', path: 'kortix.yaml', error: 'synthetic parse error' }] };
+    const text = await runCli(['triggers', 'ls']);
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain('All triggers are PAUSED for this account');
+    expect(text.stdout).toContain('Triggers are PAUSED server-side for this workspace');
+    expect(text.stdout).toContain('kortix.yaml: synthetic parse error');
+    expect(text.stdout).toContain('trigger.0123456789ab');
+    server?.stop(true);
+    const json = JSON.parse((await runCli(['triggers', 'ls', '--json'])).stdout);
+    expect(json).toMatchObject({ triggers_paused: true, account_automations_paused: true, errors: [{ error: 'synthetic parse error' }] });
+    expect(json.runtime.map((t: { id: string }) => t.id)).toEqual([WOKEN.id]);
+  }, 60_000);
+
+  test('a failed runtime read (404 or 500) still prints the kortix.yaml list and exits 0', async () => {
+    for (const status of [404, 500]) {
+      api = { ...defaultApi(), all: status };
+      const text = await runCli(['triggers', 'ls']);
+      server?.stop(true);
+      expect(text.code).toBe(0);
+      expect(text.stdout).toContain('nightly');
+      expect(text.stdout).not.toContain('Created at runtime');
+      const json = await runCli(['triggers', 'ls', '--json']);
+      server?.stop(true);
+      expect(json.code).toBe(0);
+      expect(Object.keys(JSON.parse(json.stdout))).not.toContain('runtime');
+    }
+  }, 60_000);
+
+  test('a failed kortix.yaml read fails ls and sends no runtime request', async () => {
+    api.declared = 500;
+    const r = await runCli(['triggers', 'ls']);
+    expect(r.code).not.toBe(0);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${DECLARED_LIST}`]);
+  }, 60_000);
+
+  test('ls --type or --connector lists kortix.yaml only: no runtime request', async () => {
+    for (const filter of [['--type', 'cron'], ['--connector', 'github']]) {
+      calls = [];
+      const r = await runCli(['triggers', 'ls', ...filter]);
+      server?.stop(true);
+      expect(r.code).toBe(0);
+      expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${DECLARED_LIST}`]);
+    }
+  }, 60_000);
+
+  test('add --on cr-merged wakes this session by default: an Event source on change_request.merged, narrowed to the request', async () => {
     const r = await runCli(['triggers', 'add', 'CR merged: check the deploy', '--on', 'cr-merged', '--cr', 'cr-1', '--json']);
     expect(r.code).toBe(0);
     expect(calls).toEqual([{
       method: 'POST', path: RUNTIME,
-      body: { prompt: 'CR merged: check the deploy', source: { type: 'change_request', cr_id: 'cr-1' }, target: { session_id: SESSION } },
+      body: { prompt: 'CR merged: check the deploy', source: { type: 'log', event: 'change_request.merged', filter: { 'event.data.cr_id': 'cr-1' } }, target: { session_id: SESSION } },
     }]);
+    // A request's number is the event's subject (`cr:<n>`); a base branch is a filter on its data.
+    calls = [];
+    expect((await runCli(['triggers', 'add', 'Merged', '--on', 'cr-merged', '--cr', '#42', '--base', 'main', '--json'])).code).toBe(0);
+    expect((calls[0]!.body as { source: unknown }).source).toEqual({ type: 'log', event: 'change_request.merged', subject: 'cr:42', filter: { 'event.data.base_ref': 'main' } });
     expect(JSON.parse(r.stdout).id).toBe(WOKEN.id);
   }, 60_000);
 
@@ -170,7 +246,7 @@ describe('kortix triggers: runtime triggers', () => {
   test('help describes source + target and the runtime verbs', async () => {
     const r = await runCli(['triggers', '--help']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('A loop is a trigger that wakes the session that created it.');
+    expect(r.stdout).toContain('A runtime trigger can wake an existing session without editing kortix.yaml.');
     expect(r.stdout).toContain('--on cr-merged');
   }, 60_000);
 });

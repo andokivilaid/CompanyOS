@@ -39,11 +39,11 @@ export function DebugThemeToggle() {
   return (
     <div
       data-testid="debug-theme-toggle"
-      className="bg-popover fixed bottom-4 left-4 flex items-center gap-2 rounded-md border py-1 pr-1 pl-3 shadow-md"
+      className="bg-popover fixed bottom-4 left-4 flex items-center gap-2 rounded-lg border py-1 pr-1 pl-3 shadow-md"
       style={{ zIndex: TOGGLE_Z }}
     >
       <span className="text-muted-foreground text-xs">
-        Theme · <kbd className="bg-muted text-foreground rounded-sm px-1 font-mono text-xs">D</kbd>
+        Theme · <kbd className="bg-muted text-foreground rounded-md px-1 font-mono text-xs">D</kbd>
       </span>
       <ThemeToggle variant="compact" />
     </div>

@@ -122,7 +122,7 @@ describe('readInboxTranscriptState: the log level follows the cause', () => {
 
 describe('readInboxTranscriptState: a persistent failure warns once, not per retry attempt', () => {
   /** The 2026-11-10 outage shape: a provider 401 answer surfaced through the SDK. */
-  const daytonaAuthFailure = () => Object.assign(new Error('Invalid credentials'), { name: 'DaytonaError' });
+  const providerAuthFailure = () => Object.assign(new Error('Invalid credentials'), { name: 'ProviderAuthError' });
   const otherRow = { commandId: 'cmd-2', sessionId: 'sess-inbox-throttle-2', actorUserId: null } as never;
 
   let resetThrottle: (intervalMs?: number) => void;
@@ -139,36 +139,36 @@ describe('readInboxTranscriptState: a persistent failure warns once, not per ret
   });
 
   test('the first unexpected failure warns', async () => {
-    const state = await readWithFetchThrowing(daytonaAuthFailure);
+    const state = await readWithFetchThrowing(providerAuthFailure);
     expect(state.read).toBe(false);
     expect(warnLines).toHaveLength(1);
   });
 
   test('a repeat of the same failure inside the interval stays quiet, still failing open', async () => {
-    await readWithFetchThrowing(daytonaAuthFailure);
-    const state = await readWithFetchThrowing(daytonaAuthFailure);
-    await readWithFetchThrowing(daytonaAuthFailure);
+    await readWithFetchThrowing(providerAuthFailure);
+    const state = await readWithFetchThrowing(providerAuthFailure);
+    await readWithFetchThrowing(providerAuthFailure);
     expect(state.read).toBe(false);
     expect(warnLines).toHaveLength(1);
   });
 
   test('a different error for the same session warns immediately', async () => {
-    await readWithFetchThrowing(daytonaAuthFailure);
+    await readWithFetchThrowing(providerAuthFailure);
     await readWithFetchThrowing(() => new Error('connect ECONNREFUSED 127.0.0.1:5432'));
     expect(warnLines).toHaveLength(2);
   });
 
   test('a different session warns independently', async () => {
-    await readWithFetchThrowing(daytonaAuthFailure);
-    await readWithFetchThrowing(daytonaAuthFailure, otherRow);
+    await readWithFetchThrowing(providerAuthFailure);
+    await readWithFetchThrowing(providerAuthFailure, otherRow);
     expect(warnLines).toHaveLength(2);
   });
 
   test('the same error after the interval warns again', async () => {
     resetThrottle(10);
-    await readWithFetchThrowing(daytonaAuthFailure);
+    await readWithFetchThrowing(providerAuthFailure);
     await new Promise((resolve) => setTimeout(resolve, 15));
-    await readWithFetchThrowing(daytonaAuthFailure);
+    await readWithFetchThrowing(providerAuthFailure);
     expect(warnLines).toHaveLength(2);
   });
 });

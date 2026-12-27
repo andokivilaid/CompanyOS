@@ -136,7 +136,6 @@ export function EvalDatasetsPage({ projectId }: { projectId: string }) {
           title={t('loadError')}
           action={
             <Button
-              size="sm"
               variant="outline"
               onClick={() => void Promise.all([suites.refetch(), datasets.refetch()])}
             >
@@ -147,15 +146,15 @@ export function EvalDatasetsPage({ projectId }: { projectId: string }) {
       ) : loading ? (
         <div className="flex flex-col gap-2" aria-busy>
           {[0, 1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="h-12 w-full rounded-md" />
+            <Skeleton key={i} className="h-12 w-full rounded-lg" />
           ))}
         </div>
       ) : (
         <div className="flex flex-col gap-3">
           <Tabs value={filter} onValueChange={(value) => setFilter(value as Filter)}>
-            <TabsList variant="segmented" className="w-fit" aria-label={t('datasetFilter')}>
+            <TabsList type="secondary" size="sm" className="w-fit justify-start" aria-label={t('datasetFilter')}>
               {FILTERS.map((value) => (
-                <TabsTrigger key={value} value={value} data-testid={`evals-datasets-filter-${value}`}>
+                <TabsTrigger key={value} value={value} className="text-xs" data-testid={`evals-datasets-filter-${value}`}>
                   {t(`origin.${value}`)}
                   <span className="text-muted-foreground ml-1 tabular-nums">{counts(value)}</span>
                 </TabsTrigger>
@@ -176,7 +175,7 @@ export function EvalDatasetsPage({ projectId }: { projectId: string }) {
               title={needle ? t('noDatasetMatch') : t('noDatasets')}
               action={
                 needle ? (
-                  <Button size="sm" variant="outline" onClick={() => setSearch('')}>
+                  <Button variant="outline" onClick={() => setSearch('')}>
                     {t('clearSearch')}
                   </Button>
                 ) : undefined

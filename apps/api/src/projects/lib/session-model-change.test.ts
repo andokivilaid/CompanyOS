@@ -27,19 +27,27 @@ describe('validateModelChangeShape', () => {
 });
 
 describe('canChangeSessionModel', () => {
-  test('running and provisioning sessions may change', () => {
-    // provisioning has no live agent yet, but the ROW is what its cold boot
-    // reads — writing it early is correct, not premature.
-    for (const status of ['running', 'provisioning', 'queued', 'branching']) {
-      expect(canChangeSessionModel(status)).toBeNull();
-    }
+  test('a session that is not deleted may change: its status never decides', () => {
+    // Stopped, completed and parked-failed sessions resume on their next prompt,
+    // which boots from the stored model. The guard reads no status at all.
+    expect(canChangeSessionModel({ metadata: { model: 'kortix/synthetic-a' } })).toBeNull();
+    expect(canChangeSessionModel({ metadata: null })).toBeNull();
   });
 
-  test('terminal sessions are refused — nothing would consume the value', () => {
-    for (const status of ['failed', 'completed', 'stopped']) {
-      expect(canChangeSessionModel(status)?.code).toBe('SESSION_NOT_RUNNING');
-    }
+  test('a deleted session is refused with a restore hint', () => {
+    // deleteSession() stamps metadata.deletedAt and leaves the row 'stopped'.
+    expect(canChangeSessionModel({ metadata: { deletedAt: '2026-11-30T00:00:00.000Z' } })).toEqual({
+      code: 'SESSION_DELETED',
+      message: 'session is deleted — restore it to change its model',
+    });
   });
+});
+
+test('stopped sessions can repeatedly save a model without waking the computer', () => {
+  for (const model of ['kortix/synthetic-a', 'kortix/synthetic-b', 'kortix/synthetic-a']) {
+    expect(modelChangeNeedsLivePush({ current: null, next: model, status: 'stopped' })).toBe(false);
+    expect(modelChangeResult({ model, needsPush: false }).push_failed).toBeUndefined();
+  }
 });
 
 describe('modelChangeNeedsLivePush', () => {

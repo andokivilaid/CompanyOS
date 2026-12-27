@@ -8,19 +8,19 @@ import { WebhookError } from '../../errors';
 import { applyStripeSync, isClosedBillingAccount } from './account-write-owner';
 import { getCreditAccount } from '../repositories/credit-accounts';
 import { cancelFreeSubscriptionForUpgrade } from './subscriptions';
-import { calculateNextCreditGrant } from './credit-grant-schedule';
 import { getCustomerByStripeId } from '../repositories/customers';
 import { updatePurchaseStatus, getPurchaseByPaymentIntent } from '../repositories/transactions';
-import { billingPeriodForSubscription, canonicalTier, monthlyCreditsForSubscription, planForSubscription, planMonthlyUsd } from './tiers';
-import { grantTopUpBonus } from './top-up-bonus';
+import { allowanceForSubscription, billingPeriodForSubscription, monthlyUsdForSubscription, planForSubscription } from './tiers';
 import { grantForPaidProrationInvoice } from './proration-grants';
+import { grantPaidPeriod } from './period-grant';
 import { wallet } from '../wallet';
 import { isPayingSubscriptionStatus } from './billing-state';
 import { bindIntegrationPrincipal } from '../../shared/audit-scope';
 import { isUuid } from '../../shared/validate';
 import { handleChargeRefunded, handleDisputeClosed, handleDisputeCreated } from './refund-clawback';
-import { planKeyFromMetadata, activateSubscriptionForAccount, allowanceForSubscription } from './stripe-checkout-webhooks';
+import { planKeyFromMetadata, activateSubscriptionForAccount, grantSignupTrial, isSignupTrial } from './stripe-checkout-webhooks';
 import { captureAccountProductEvent } from '../../iam/account-analytics';
+import { capturePlanEnded } from './plan-ended-event';
 
 export async function handleCheckoutCompleted(session: Stripe.Checkout.Session) {
   const accountId = session.metadata?.account_id;
@@ -85,7 +85,6 @@ async function handleCreditPurchase(session: Stripe.Checkout.Session, accountId:
     expiring: false,
     key: { event: session.id },
   });
-  await grantTopUpBonus(accountId, amountTotal, `${session.id}:bonus`);
 
   await markCreditPurchase(session, 'completed');
 
@@ -139,7 +138,9 @@ async function handleSubscriptionCheckout(
     return;
   }
 
-  if (session.payment_status !== 'paid') {
+  // A signup trial's checkout pays nothing (`no_payment_required`): it
+  // activates on the trial itself, and the trial's end bills the plan.
+  if (session.payment_status !== 'paid' && !isSignupTrial(subscription)) {
     await applyStripeSync(
       accountId,
       {
@@ -302,7 +303,12 @@ async function handleSubscriptionChange(snapshot: Stripe.Subscription) {
   await withAccountLock(accountId, () => syncSubscriptionState(accountId, subscription));
 }
 
-async function syncSubscriptionState(accountId: string, subscription: Stripe.Subscription) {
+/**
+ * Write the account's plan from the subscription as Stripe holds it. The
+ * webhook and the client re-sync (`syncSubscription`, on the portal return)
+ * both land here, so either one moves the plan.
+ */
+export async function syncSubscriptionState(accountId: string, subscription: Stripe.Subscription) {
   const account = await getCreditAccount(accountId);
   if (isClosedBillingAccount(account)) {
     logger.info(`[Webhook] syncSubscriptionState: skipping closed account ${accountId} (sub=${subscription.id})`);
@@ -367,7 +373,7 @@ async function syncSubscriptionState(accountId: string, subscription: Stripe.Sub
   // A comped $0 subscription leaves the stored amount alone.
   // A scheduled cut is the exception: Stripe already bills the lower amount,
   // but this period keeps the amount in effect until the renewal applies it.
-  const subscriptionUsd = monthlyCreditsForSubscription(subscription);
+  const subscriptionUsd = monthlyUsdForSubscription(subscription);
   const cutPending = account?.scheduledMonthlyUsd != null && Number(account.scheduledMonthlyUsd) === subscriptionUsd;
   if (resolvedTier === 'credits' && subscriptionUsd > 0 && !cutPending) {
     updates.planMonthlyUsd = String(subscriptionUsd);
@@ -376,6 +382,13 @@ async function syncSubscriptionState(accountId: string, subscription: Stripe.Sub
   }
   if (resolvedTier && subIsPaying) {
     updates.tier = resolvedTier;
+  }
+  // The portal's downgrade switches the item to the $0 Free price: the paid
+  // amount and a scheduled cut end with the paid plan.
+  if (resolvedTier === 'free' && subIsPaying) {
+    updates.planMonthlyUsd = null;
+    updates.scheduledMonthlyUsd = null;
+    updates.scheduledTierChangeDate = null;
   }
 
   if (subscription.cancel_at_period_end) {
@@ -409,7 +422,9 @@ async function syncSubscriptionState(accountId: string, subscription: Stripe.Sub
     reason: 'customer.subscription.sync',
   });
 
-  if (shouldGrantRecoveryCredits && resolvedTier) {
+  if (shouldGrantRecoveryCredits && resolvedTier && isSignupTrial(subscription)) {
+    await grantSignupTrial(accountId, subscription.id);
+  } else if (shouldGrantRecoveryCredits && resolvedTier) {
     const recoveryCredits = allowanceForSubscription(resolvedTier, subscription, account);
     if (recoveryCredits > 0) {
       await wallet.reset({
@@ -444,19 +459,7 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription) {
     const restored = await tryRestoreOtherActiveSubscription(accountId, subscription, account);
     if (restored) return;
     await revertToFree(accountId, subscription.id, account);
-    // A free plan's $0 subscription ends on every upgrade; only a paid plan ending is churn.
-    if (account?.tier && account.tier !== 'free') {
-      captureAccountProductEvent({
-        accountId,
-        event: 'subscription_cancelled',
-        dedupeKey: subscription.id,
-        properties: {
-          store: 'stripe',
-          previous_tier: account.tier,
-          amount_usd: Number(account.planMonthlyUsd ?? 0) || null,
-        },
-      });
-    }
+    void capturePlanEnded(accountId, subscription, account);
   });
 }
 
@@ -507,7 +510,7 @@ async function tryRestoreOtherActiveSubscription(
   };
   if (resolvedTier) {
     updates.tier = resolvedTier;
-    const targetUsd = monthlyCreditsForSubscription(target);
+    const targetUsd = monthlyUsdForSubscription(target);
     if (resolvedTier !== 'credits') updates.planMonthlyUsd = null;
     else if (targetUsd > 0) updates.planMonthlyUsd = String(targetUsd);
   }
@@ -571,64 +574,83 @@ async function handleInvoicePaid(invoice: Stripe.Invoice) {
   }
 
   if (billingReason === 'subscription_update') {
-    await grantForPaidProrationInvoice(accountId, invoice);
-    return;
+    const billed = trialConversionLines(invoice, subscription) ?? await annualToMonthlyLines(invoice, subscription);
+    if (!billed) await grantForPaidProrationInvoice(accountId, invoice);
+    else await grantPaidPeriod(accountId, subscription, invoice, billed[0].period.start,
+      billed.map((line) => ({ price: line.price, quantity: line.quantity ?? 1 })));
+  } else {
+    // The period this renewal OPENS. Stripe dates a subscription_cycle invoice
+    // by the period that ended (`period_start` is that period's start, which
+    // activation already recorded), so `period_end` is the new period's start.
+    // Keying on `period_start` skipped the first renewal after activation.
+    await grantPaidPeriod(accountId, subscription, invoice, invoice.period_end);
   }
 
-  const account = await getCreditAccount(accountId);
-  if (!account || isClosedBillingAccount(account)) return;
-
-  // The period this renewal OPENS. Stripe dates a subscription_cycle invoice
-  // by the period that ended (`period_start` is that period's start, which
-  // activation already recorded), so `period_end` is the new period's start.
-  // Keying on `period_start` skipped the first renewal after activation.
-  const periodStart = invoice.period_end;
-  if (account.lastRenewalPeriodStart && account.lastRenewalPeriodStart >= periodStart) {
-    console.log(`[Webhook] Renewal already processed for period ${periodStart}`);
-    return;
+  const via = trialConversionVia(invoice, subscription);
+  if (via) {
+    captureAccountProductEvent({
+      accountId,
+      event: 'trial_converted',
+      // One per subscription: a redelivered invoice.paid keeps its uuid.
+      dedupeKey: subscription.id,
+      properties: {
+        store: 'stripe',
+        via,
+        tier: planForSubscription(subscription) ?? null,
+        amount_usd: invoice.amount_paid / 100,
+        monthly_usd: monthlyUsdForSubscription(subscription),
+        signup_trial: subscription.metadata?.signup_trial === 'true',
+      },
+    });
   }
+}
 
-  // The allowance comes from the subscription that was billed, not from the
-  // stored row: a quantity change since the last renewal takes effect here.
-  const tierName = planForSubscription(subscription) ?? canonicalTier(account.tier ?? 'free');
-  const allowance = allowanceForSubscription(tierName, subscription, account);
-  // Rollover (paid plan only): the unused part of LAST month's allowance
-  // carries one month. It is capped at last month's allowance, so a carry
-  // never compounds. Free resets to its $2.
-  // ponytail: reads the balance outside the wallet's row lock; a debit landing
-  // between the read and the reset can carry a few cents too many.
-  const expiringNow = tierName === 'credits' ? (await wallet.balance(accountId))?.expiring ?? 0 : 0;
-  const carried = Math.max(0, Math.min(expiringNow, planMonthlyUsd(account)));
-  const credits = Math.round((allowance + carried) * 100) / 100;
+/**
+ * How a paid invoice ended a trial, or null when it did not. `trial_end`: the
+ * trial ran out and Stripe billed the first period (a subscription_cycle
+ * invoice is dated by the period that ended, so its `period_end` is the
+ * trial's end). `plan_pick`: a plan pick ended the trial early (`setPlan`,
+ * `trial_end: 'now'`), and the update invoice bills a full period from that
+ * moment. Every later invoice opens a period after the trial's end.
+ */
+function trialConversionVia(
+  invoice: Pick<Stripe.Invoice, 'billing_reason' | 'period_end' | 'lines'>,
+  subscription: Pick<Stripe.Subscription, 'trial_end'>,
+): 'trial_end' | 'plan_pick' | null {
+  const trialEnd = subscription.trial_end;
+  if (!trialEnd) return null;
+  if (invoice.billing_reason === 'subscription_cycle') return invoice.period_end === trialEnd ? 'trial_end' : null;
+  if (invoice.billing_reason !== 'subscription_update') return null;
+  const opensAtTrialEnd = (invoice.lines?.data ?? []).some((line) =>
+    line.type === 'subscription' && !line.proration && line.period.start === trialEnd);
+  return opensAtTrialEnd ? 'plan_pick' : null;
+}
 
-  if (credits > 0) {
-    const description = carried > 0
-      ? `Monthly renewal: ${Math.round(allowance * 100)} credits + ${Math.round(carried * 100)} rolled over`
-      : `Monthly renewal: ${Math.round(allowance * 100)} credits`;
-    await wallet.reset({ accountId, amount: credits, description, key: { event: invoice.id } });
-  }
+/**
+ * The plan lines an update invoice bills in full because it ended a trial
+ * (`setPlan` during a trial: `trial_end: 'now'`), or null. Such a line starts
+ * when the trial ended; a $0 update inside a running trial starts before its
+ * end, and a mid-period raise bills only proration lines.
+ */
+function trialConversionLines(invoice: Stripe.Invoice, subscription: Stripe.Subscription): Stripe.InvoiceLineItem[] | null {
+  const trialEnd = subscription.trial_end;
+  if (!trialEnd) return null;
+  const lines = (invoice.lines?.data ?? []).filter((line) => line.type === 'subscription' && !line.proration && line.period.start >= trialEnd);
+  return lines.length > 0 ? lines : null;
+}
 
-  const planType = account.planType ?? 'monthly';
-  const nextCreditGrant = planType === 'yearly'
-    ? calculateNextCreditGrant(new Date()).toISOString()
-    : new Date(subscription.current_period_end * 1000).toISOString();
-
-  await applyStripeSync(
-    accountId,
-    {
-      ...(tierName === 'credits' ? { planMonthlyUsd: String(allowance) } : {}),
-      // A scheduled cut takes effect with this renewal.
-      scheduledMonthlyUsd: null,
-      scheduledTierChangeDate: null,
-      lastRenewalPeriodStart: periodStart,
-      lastProcessedInvoiceId: invoice.id,
-      lastGrantDate: new Date().toISOString(),
-      nextCreditGrant,
-    },
-    { account, mode: 'update', reason: 'invoice.paid:renewal' },
-  );
-
-  console.log(`[Webhook] Renewal processed: ${credits} credits for ${accountId}`);
+/** A full new month is funded even when unused annual time makes the invoice net negative. */
+async function annualToMonthlyLines(invoice: Stripe.Invoice, subscription: Stripe.Subscription): Promise<Stripe.InvoiceLineItem[] | null> {
+  if (invoice.status !== 'paid' || subscription.status !== 'active') return null;
+  const lines = invoice.lines?.has_more
+    ? await getStripe().invoices.listLineItems(invoice.id, { limit: 100 }).autoPagingToArray({ limit: 1000 })
+    : invoice.lines?.data ?? [];
+  const annualCredit = lines.some((line) => line.type === 'subscription' && line.proration && line.amount < 0 && line.price?.recurring?.interval === 'year');
+  if (!annualCredit) return null;
+  const monthly = lines.filter((line) => line.type === 'subscription' && !line.proration && line.amount > 0 &&
+    line.price?.recurring?.interval === 'month' && (line.price.recurring.interval_count ?? 1) === 1 &&
+    line.period.start === subscription.current_period_start && line.period.end === subscription.current_period_end);
+  return monthly.length > 0 ? monthly : null;
 }
 
 async function activateOnFirstInvoicePaid(
@@ -680,20 +702,20 @@ async function handleInvoiceFailed(invoice: Stripe.Invoice) {
 
   await repairStripeSubscriptionAccountMetadata(subscription, accountId);
 
-  await withAccountLock(accountId, async () => {
+  const isCurrentPlan = await withAccountLock(accountId, async () => {
     const account = await getCreditAccount(accountId);
-    if (!account || isClosedBillingAccount(account)) return;
+    if (!account || isClosedBillingAccount(account)) return false;
     // Only the account's current subscription speaks for its plan: a failing
     // legacy machine subscription or an old plan does not mark it past due.
     if (account.stripeSubscriptionId !== subscriptionId) {
       logger.info(`[Webhook] invoice.payment_failed: skipping subscription ${subscriptionId} for ${accountId} (current: ${account.stripeSubscriptionId ?? 'none'})`);
-      return;
+      return false;
     }
     // `subscription` was read now. A failure Stripe already recovered from
     // (a retry paid, the subscription is active again) is a stale event.
     if (isPayingSubscriptionStatus(subscription.status)) {
       logger.info(`[Webhook] invoice.payment_failed: subscription ${subscriptionId} is ${subscription.status} now, ${accountId} stays as it is`);
-      return;
+      return true;
     }
     await applyStripeSync(
       accountId,
@@ -704,7 +726,53 @@ async function handleInvoiceFailed(invoice: Stripe.Invoice) {
       { account, mode: 'update', reason: 'invoice.payment_failed' },
     );
     console.log(`[Webhook] Payment failed for ${accountId}`);
+    return true;
   });
+  if (!isCurrentPlan) return;
+
+  // The attempt failed even when a later retry already paid: it still counts.
+  const via = trialConversionVia(invoice, subscription);
+  captureAccountProductEvent({
+    accountId,
+    event: 'payment_failed',
+    // One per attempt: each Stripe retry raises attempt_count; a redelivered webhook keeps its uuid.
+    dedupeKey: `${invoice.id}:${invoice.attempt_count}`,
+    properties: {
+      store: 'stripe',
+      billing_reason: invoice.billing_reason ?? null,
+      trial_charge: via !== null,
+      via,
+      tier: planForSubscription(subscription) ?? null,
+      amount_usd: invoice.amount_due / 100,
+      monthly_usd: monthlyUsdForSubscription(subscription),
+      signup_trial: subscription.metadata?.signup_trial === 'true',
+      attempt: invoice.attempt_count,
+      will_retry: invoice.next_payment_attempt != null,
+      ...(await invoiceDecline(invoice)),
+    },
+  });
+}
+
+/**
+ * Why Stripe could not charge an invoice, from its PaymentIntent's last error.
+ * `failure_code`: Stripe's code (card_declined, expired_card,
+ * authentication_required, …). `decline_code`: the bank's reason
+ * (do_not_honor, insufficient_funds, …). Null when Stripe gives none or the
+ * read fails: the event still goes out.
+ */
+async function invoiceDecline(
+  invoice: Pick<Stripe.Invoice, 'id' | 'payment_intent'>,
+): Promise<{ failure_code: string | null; decline_code: string | null }> {
+  const ref = invoice.payment_intent;
+  if (!ref) return { failure_code: null, decline_code: null };
+  try {
+    const intent = typeof ref === 'string' ? await getStripe().paymentIntents.retrieve(ref) : ref;
+    const error = intent.last_payment_error;
+    return { failure_code: error?.code ?? null, decline_code: error?.decline_code ?? null };
+  } catch (error) {
+    logger.warn(`[Webhook] invoice.payment_failed: no decline reason for ${invoice.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return { failure_code: null, decline_code: null };
+  }
 }
 
 async function resolveCanonicalStripeAccountId(

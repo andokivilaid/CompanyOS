@@ -71,25 +71,6 @@ export function useThemeColors(): ThemeColors {
  * exposed on THEME (`lib/utils/theme.ts` is out of scope for this change),
  * so `--popover` is the closest reachable token.
  */
-export const SHEET_BG_DARK = THEME.dark.popover;
-export const SHEET_BG_LIGHT = THEME.light.popover;
+const SHEET_BG_DARK = THEME.dark.popover;
+const SHEET_BG_LIGHT = THEME.light.popover;
 export function getSheetBg(isDark: boolean): string { return isDark ? SHEET_BG_DARK : SHEET_BG_LIGHT; }
-
-// Toggle track/active backgrounds were literal white/black overlays in an
-// alpha-channel color format (white-tinted for dark mode, black-tinted for
-// light mode) at the app's original hover/press alpha steps. `--hover` /
-// `--active` in global.css are the exact tokens for this, but neither is
-// exposed on THEME (`lib/utils/theme.ts` is out of scope for this change),
-// so the closest reachable equivalent is the same alpha step applied to
-// THEME's achromatic foreground/background, which measure within ~2
-// percentage points of true white/black:
-//   dark track   old: white at 6% alpha  -> THEME.dark.foreground at 6% alpha  (L=98% vs 100%)
-//   light track  old: black at 4% alpha  -> THEME.light.foreground at 4% alpha (L=3.9% vs 0%)
-//   dark active  old: white at 14% alpha -> THEME.dark.foreground at 14% alpha (L=98% vs 100%)
-//   light active old: solid opaque white -> THEME.light.background (L=100%, exact match, opaque)
-export function getToggleTrackBg(isDark: boolean): string {
-  return isDark ? withAlpha(THEME.dark.foreground, 0.06) : withAlpha(THEME.light.foreground, 0.04);
-}
-export function getToggleActiveBg(isDark: boolean): string {
-  return isDark ? withAlpha(THEME.dark.foreground, 0.14) : THEME.light.background;
-}

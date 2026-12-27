@@ -7,6 +7,10 @@ import {
   type PreparationView,
 } from './provider-transition-view';
 
+// A historical preparation row: with Platinum the only provider, no new
+// transition is ever prepared, so the poll route lists only rows written while
+// a second provider existed (Daytona, since removed). The view must project
+// them as stored.
 function fakeRow(overrides: Partial<ProviderTransitionRow> = {}): ProviderTransitionRow {
   return {
     transitionId: 't-1',
@@ -30,22 +34,22 @@ function fakeRow(overrides: Partial<ProviderTransitionRow> = {}): ProviderTransi
 
 describe('serializeTransition (FIX-L discriminant)', () => {
   test('carries the kind:"preparation" discriminant', () => {
-    const v = serializeTransition(fakeRow(), 'daytona');
+    const v = serializeTransition(fakeRow(), 'platinum');
     expect(v.kind).toBe('preparation');
   });
 
   test('preserves the internal fields for the PATCH prepare body (unchanged wire reality)', () => {
-    const v = serializeTransition(fakeRow(), 'daytona');
+    const v = serializeTransition(fakeRow(), 'platinum');
     expect(v.snapshot_name).toBe('kortix-ppwarm-p1-secretimage');
     expect(v.external_template_id).toBe('tpl_internal_secret');
     expect(v.last_error).toContain('internal stack trace');
     expect(v.attempts).toBe(2);
-    expect(v.active_provider).toBe('daytona');
+    expect(v.active_provider).toBe('platinum');
   });
 });
 
 describe('toPublicTransitionView (FIX-L public projection)', () => {
-  const pub = toPublicTransitionView(serializeTransition(fakeRow(), 'daytona'));
+  const pub = toPublicTransitionView(serializeTransition(fakeRow(), 'platinum'));
 
   test('DROPS internal build/lease detail — no raw error string, image name, template id, or attempts', () => {
     expect('last_error' in pub).toBe(false);
@@ -73,13 +77,13 @@ describe('toPublicTransitionView (FIX-L public projection)', () => {
 
 describe('toPublicTransitionState', () => {
   test('maps latest + history through the public projection and preserves active_provider', () => {
-    const latest: PreparationView = serializeTransition(fakeRow({ transitionId: 't-new' }), 'daytona');
+    const latest: PreparationView = serializeTransition(fakeRow({ transitionId: 't-new' }), 'platinum');
     const older: PreparationView = serializeTransition(
       fakeRow({ transitionId: 't-old', status: 'failed' }),
-      'daytona',
+      'platinum',
     );
-    const state = toPublicTransitionState({ active_provider: 'daytona', latest, history: [latest, older] });
-    expect(state.active_provider).toBe('daytona');
+    const state = toPublicTransitionState({ active_provider: 'platinum', latest, history: [latest, older] });
+    expect(state.active_provider).toBe('platinum');
     expect(state.latest?.transition_id).toBe('t-new');
     expect(state.history).toHaveLength(2);
     // Every history item is the stripped public shape.

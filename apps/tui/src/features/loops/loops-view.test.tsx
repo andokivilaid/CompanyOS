@@ -164,7 +164,7 @@ describe('<LoopsView/> through the OpenTUI test renderer', () => {
     await flush();
     await act(async () => mockInput.pressKey('n'));
     await flush();
-    expect(captureCharFrame()).toContain('New loop');
+    expect(captureCharFrame()).toContain('New trigger');
     await type(mockInput, 'Check build');
     await act(async () => mockInput.pressEnter());
     await type(mockInput, 'every 30m');
@@ -213,7 +213,7 @@ describe('<LoopsView/> through the OpenTUI test renderer', () => {
   test('loading, error and empty states each say what is happening', async () => {
     const loading = await testRender(<LoopsView {...props({ rows: [], loading: true })} />, SIZE);
     await loading.flush();
-    expect(loading.captureCharFrame()).toContain('loading loops');
+    expect(loading.captureCharFrame()).toContain('loading triggers');
     loading.renderer.destroy();
 
     const failed = await testRender(
@@ -226,7 +226,7 @@ describe('<LoopsView/> through the OpenTUI test renderer', () => {
 
     const empty = await testRender(<LoopsView {...props({ rows: [] })} />, SIZE);
     await empty.flush();
-    expect(empty.captureCharFrame()).toContain('No loops in this session');
+    expect(empty.captureCharFrame()).toContain('No triggers in this session');
     empty.renderer.destroy();
   });
 });

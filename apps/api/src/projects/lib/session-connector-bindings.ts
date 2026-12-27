@@ -1,3 +1,4 @@
+import { qualifiedColumn } from '../../shared/sql-qualified-column';
 import {
   type SessionConnectorBindings,
   SessionConnectorBindingsInputSchema,
@@ -12,6 +13,7 @@ import {
   serviceAccounts,
 } from '@kortix/db';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { isChannelPlatform } from '@kortix/shared/channel-descriptors';
 import { mapWithConcurrency } from '../../shared/map-with-concurrency';
 import {
   canonicalConnectorAlias,
@@ -29,6 +31,7 @@ import {
   connectionCredentialExists,
   connectionIsEffectiveProjectDefault,
 } from '../../connectors/credentials';
+import { isRetiredProvider } from '../../connectors/retired-provider';
 import { db } from '../../shared/db';
 import { isUniqueViolation } from '../../shared/postgres-errors';
 import {
@@ -99,13 +102,14 @@ function connectorPlatform(config: Record<string, unknown>): string | null {
 }
 
 function connectorRequiresAuthorization(connector: ConnectorRequirementRow): boolean {
-  if (connector.providerType === 'pipedream' || connector.providerType === 'channel') return true;
+  if (connector.providerType === 'channel') return true;
   const auth = connector.config.auth;
   if (!auth || typeof auth !== 'object') return false;
   return (auth as Record<string, unknown>).type !== 'none';
 }
 
 export async function connectorConnectionIsConnected(input: {
+  hasCredential?: boolean;
   connector: ConnectorRequirementRow;
   connection: ConnectorConnectionRow;
   /** The two snapshot fields this check reads — `loadSessionConnectorResolutionData`
@@ -113,6 +117,8 @@ export async function connectorConnectionIsConnected(input: {
   preloaded?: Pick<SessionConnectorResolutionData, 'connectedConnectionIds' | 'channelInstalls'>;
 }): Promise<boolean> {
   const { connector, connection } = input;
+  // A leftover row of a retired provider has no working sign-in.
+  if (isRetiredProvider(connector.providerType)) return false;
   if (!connectorRequiresAuthorization(connector)) return true;
   if (connector.providerType !== 'channel' && input.preloaded) {
     return input.preloaded.connectedConnectionIds.has(connection.connectionId);
@@ -147,13 +153,22 @@ export async function connectorConnectionIsConnected(input: {
         ).catch(() => null);
         return account?.connectionId === connection.connectionId;
       }
+      if (platform === 'phone') {
+        // A phone account is connected while it is its number's active account.
+        if (typeof connection.metadata.phone_number !== 'string') return false;
+        return (
+          (await loadChannelAccountConnectionId(connector.projectId, 'phone', 'phone_number', connection.metadata.phone_number).catch(
+            () => null,
+          )) === connection.connectionId
+        );
+      }
       return false;
     })();
     input.preloaded?.channelInstalls.set(key, connected);
     return connected;
   }
   if (
-    await connectionCredentialExists({
+    input.hasCredential ?? await connectionCredentialExists({
       connectorId: connector.connectorId,
       connectionId: connection.connectionId,
     })
@@ -234,6 +249,16 @@ export async function loadEmailInstallConnectionId(
   projectId: string,
   inboxId: string,
 ): Promise<string | null> {
+  return loadChannelAccountConnectionId(projectId, 'email', 'inbox_id', inboxId);
+}
+
+/** The active account of a channel connector whose metadata `key` is `value` (an inbox, a number). */
+export async function loadChannelAccountConnectionId(
+  projectId: string,
+  alias: 'email' | 'phone',
+  key: 'inbox_id' | 'phone_number',
+  value: string,
+): Promise<string | null> {
   const rows = await db
     .select({
       connectionId: connectorConnections.connectionId,
@@ -248,15 +273,38 @@ export async function loadEmailInstallConnectionId(
     .where(
       and(
         eq(connectorConnections.projectId, projectId),
-        eq(connectors.slug, canonicalConnectorAlias('email')),
+        eq(connectors.slug, canonicalConnectorAlias(alias)),
       ),
     );
   return (
     rows.find(
       (row) =>
-        row.status === 'active' && (row.metadata as Record<string, unknown>)?.inbox_id === inboxId,
+        row.status === 'active' && (row.metadata as Record<string, unknown>)?.[key] === value,
     )?.connectionId ?? null
   );
+}
+
+/**
+ * Whether `alias` is the channel connector of the platform that creates the
+ * session (`metadata.source`, which only the server sets). A channel session
+ * exists to answer on its channel, so the agent's `connectors:` grant does not
+ * gate that connector: the call gate already allows it (connectors/principal-access.ts).
+ */
+export async function isSessionChannelConnector(projectId: string, alias: string, source: unknown): Promise<boolean> {
+  if (typeof source !== 'string' || !isChannelPlatform(source)) return false;
+  const [row] = await db
+    .select({ config: connectors.config })
+    .from(connectors)
+    .where(
+      and(
+        eq(connectors.projectId, projectId),
+        eq(connectors.slug, canonicalConnectorAlias(alias)),
+        eq(connectors.providerType, 'channel'),
+        eq(connectors.enabled, true),
+      ),
+    )
+    .limit(1);
+  return (row?.config as { platform?: unknown } | null)?.platform === source;
 }
 
 /**
@@ -270,7 +318,23 @@ export async function ensureEmailSessionBinding(input: {
   sessionId: string;
   inboxId: string;
 }): Promise<'bound' | 'stale' | 'refused'> {
-  const connectionId = await loadEmailInstallConnectionId(input.projectId, input.inboxId);
+  return ensureChannelAccountSessionBinding({ ...input, alias: 'email', key: 'inbox_id', value: input.inboxId });
+}
+
+/**
+ * Bind a session to a channel account (an inbox, a number), once. `bound`:
+ * the session uses the account. `stale`: it is bound to a revoked account of
+ * the same inbox or number (removed and added again), so it can never answer.
+ * `refused`: anything else (no account, another account, another session).
+ */
+export async function ensureChannelAccountSessionBinding(input: {
+  projectId: string;
+  sessionId: string;
+  alias: 'email' | 'phone';
+  key: 'inbox_id' | 'phone_number';
+  value: string;
+}): Promise<'bound' | 'stale' | 'refused'> {
+  const connectionId = await loadChannelAccountConnectionId(input.projectId, input.alias, input.key, input.value);
   if (!connectionId) return 'refused';
   const [connection] = await db
     .select({
@@ -296,7 +360,7 @@ export async function ensureEmailSessionBinding(input: {
       sessionId: input.sessionId,
       accountId: session.accountId,
       projectId: input.projectId,
-      connectorAlias: canonicalConnectorAlias('email'),
+      connectorAlias: canonicalConnectorAlias(input.alias),
       connectorId: connection.connectorId,
       connectionId,
       source: 'default',
@@ -305,24 +369,25 @@ export async function ensureEmailSessionBinding(input: {
   } catch (error) {
     if (!isUniqueViolation(error)) throw error;
   }
+  invalidateSessionConnectorLookup(input.sessionId, session.accountId, input.projectId);
   const [binding] = await db
     .select({ connectionId: projectSessionConnectorBindings.connectionId })
     .from(projectSessionConnectorBindings)
     .where(
       and(
         eq(projectSessionConnectorBindings.sessionId, input.sessionId),
-        eq(projectSessionConnectorBindings.connectorAlias, canonicalConnectorAlias('email')),
+        eq(projectSessionConnectorBindings.connectorAlias, canonicalConnectorAlias(input.alias)),
       ),
     )
     .limit(1);
   if (!binding) return 'refused';
   if (binding.connectionId === connectionId) return 'bound';
   const [bound] = await db
-    .select({ status: connectorConnections.status, inboxId: sql<unknown>`${connectorConnections.metadata}->>'inbox_id'` })
+    .select({ status: connectorConnections.status, value: sql<unknown>`${connectorConnections.metadata}->>${input.key}` })
     .from(connectorConnections)
     .where(eq(connectorConnections.connectionId, binding.connectionId))
     .limit(1);
-  return bound?.status === 'revoked' && bound.inboxId === input.inboxId ? 'stale' : 'refused';
+  return bound?.status === 'revoked' && bound.value === input.value ? 'stale' : 'refused';
 }
 
 export function parseSessionConnectorBindings(
@@ -550,6 +615,7 @@ export interface AgentPrincipalPersonalScope {
 }
 
 interface SessionConnectorLookup {
+  hasBindings?: boolean;
   createdBy: string | null;
   visibility: 'private' | 'project' | 'restricted';
   bindingsConfigured: boolean;
@@ -584,6 +650,10 @@ async function loadSessionConnectorLookup(
   return requestMemo(sessionConnectorLookupMemoKey(sessionId, accountId, projectId), async () => {
     const [session] = await db
       .select({
+        hasBindings: sql<boolean>`exists (select 1 from ${projectSessionConnectorBindings}
+          where ${projectSessionConnectorBindings.sessionId} = ${sessionId}
+          and ${projectSessionConnectorBindings.accountId} = ${accountId}
+          and ${projectSessionConnectorBindings.projectId} = ${projectId})`,
         createdBy: projectSessions.createdBy,
         visibility: projectSessions.visibility,
         bindingsConfigured: projectSessions.connectorBindingsConfigured,
@@ -917,7 +987,7 @@ export async function resolveSessionConnectorConnectionOutcome(input: {
 
     const bound = input.preloaded
       ? input.preloaded.bindings.find((row) => row.alias === alias)
-      : (await loadSessionConnectorBoundRows({ ...input, sessionId: input.sessionId, alias }))[0];
+      : session.hasBindings === false ? undefined : (await loadSessionConnectorBoundRows({ ...input, sessionId: input.sessionId, alias }))[0];
     if (bound) {
       const connector: ConnectorRequirementRow = {
         connectorId: bound.connectorId,
@@ -1160,6 +1230,9 @@ export async function listEntitledConnectorConnections(input: {
     ? input.preloaded.connections.filter((row) => row.connectorId === connector.connectorId && row.status === 'active')
     : await db
     .select({
+      hasCredential: sql<boolean>`exists (select 1 from ${connectionCredentials}
+        where ${connectionCredentials.connectorId} = ${connector.connectorId}
+        and ${connectionCredentials.connectionId} = ${qualifiedColumn(connectorConnections.connectionId)})`,
       connectionId: connectorConnections.connectionId,
       label: connectorConnections.label,
       isDefault: connectorConnections.isDefault,
@@ -1217,7 +1290,8 @@ export async function listEntitledConnectorConnections(input: {
       continue;
     }
     if (connectionNeedsPrivateSession(connection.ownerType, audience) && visibility !== 'private') continue;
-    const connected = await connectorConnectionIsConnected({ connector, connection, preloaded: input.preloaded });
+    const connected = await connectorConnectionIsConnected({ connector, connection, preloaded: input.preloaded,
+      hasCredential: 'hasCredential' in row && typeof row.hasCredential === 'boolean' ? row.hasCredential : undefined });
     if (!connected && !input.includeNotConnected) continue;
     entitled.push({
       connectionId: row.connectionId,
@@ -1281,14 +1355,16 @@ export async function listEntitledConnectorConnectionsBatch(input: {
   if (eligible.length === 0) return result;
 
   const actingUserId = input.actingUserId ?? '';
-  let actingPrincipalIsServiceAccount = input.actingPrincipalIsServiceAccount ?? false;
   const visibility: 'private' | 'project' | 'restricted' = input.visibility ?? 'private';
 
-  if (
-    !input.agentPrincipal &&
-    input.actingPrincipalIsServiceAccount === undefined &&
-    actingUserId.length > 0
-  ) {
+  const readServiceAccount = async (): Promise<boolean> => {
+    if (
+      input.agentPrincipal ||
+      input.actingPrincipalIsServiceAccount !== undefined ||
+      actingUserId.length === 0
+    ) {
+      return input.actingPrincipalIsServiceAccount ?? false;
+    }
     const [serviceAccount] = await db
       .select({ id: serviceAccounts.serviceAccountId })
       .from(serviceAccounts)
@@ -1299,14 +1375,28 @@ export async function listEntitledConnectorConnectionsBatch(input: {
         ),
       )
       .limit(1);
-    actingPrincipalIsServiceAccount = serviceAccount !== undefined;
-  }
+    return serviceAccount !== undefined;
+  };
+  const readPrincipal = async () => {
+    const actingPrincipalIsServiceAccount = await readServiceAccount();
+    const audienceOf = await loadConnectionAudience({
+      projectId: input.projectId,
+      accountId: input.accountId,
+      userId: audiencePersonId({
+        actingUserId,
+        actingPrincipalIsServiceAccount,
+        agentPrincipal: input.agentPrincipal,
+      }),
+      agentId: input.agentPrincipal?.agentId ?? null,
+    });
+    return { actingPrincipalIsServiceAccount, audienceOf };
+  };
 
   const connectorIds = eligible.map((c) => c.connectorId);
   // No status filter: a revoked project row still decides which row is the
   // connector's effective default (the legacy-credential inheritance in
   // `deriveConnectorConnectionIdSets`); the loop below skips non-active rows.
-  const rows = await db
+  const readConnections = db
     .select({
       connectorId: connectorConnections.connectorId,
       connectionId: connectorConnections.connectionId,
@@ -1333,7 +1423,10 @@ export async function listEntitledConnectorConnectionsBatch(input: {
   // n=64-73 db queries for one admin list on prod (KRTX-4750). Derive the
   // same `connectedConnectionIds` set the session snapshot uses, once, from
   // two bounded queries.
-  const [credentialRows, secretRows] = await Promise.all([
+  // Only the audience waits for another read here: whether the caller is a service account.
+  const [{ actingPrincipalIsServiceAccount, audienceOf }, rows, credentialRows, secretRows] = await Promise.all([
+    readPrincipal(),
+    readConnections,
     db
       .select({
         connectorId: connectionCredentials.connectorId,
@@ -1382,17 +1475,6 @@ export async function listEntitledConnectorConnectionsBatch(input: {
     if (list) list.push(row);
     else rowsByConnector.set(row.connectorId, [row]);
   }
-
-  const audienceOf = await loadConnectionAudience({
-    projectId: input.projectId,
-    accountId: input.accountId,
-    userId: audiencePersonId({
-      actingUserId,
-      actingPrincipalIsServiceAccount,
-      agentPrincipal: input.agentPrincipal,
-    }),
-    agentId: input.agentPrincipal?.agentId ?? null,
-  });
 
   for (const connector of eligible) {
     const alias = canonicalConnectorAlias(connector.slug);

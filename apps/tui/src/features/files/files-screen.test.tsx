@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import type { TreeNode } from './file-tree.ts';
 import type { ReadResult } from './file-viewer.tsx';
+import { initKortix } from '../../kortix.ts';
 import { type FileLoaders, FilesScreen, FilesView, type SessionState } from './files-screen.tsx';
 
 // React 19 needs this before `act`; without it a key press is asserted against
@@ -308,64 +309,41 @@ function withQueryClient(element: React.ReactNode) {
   return <QueryClientProvider client={client}>{element}</QueryClientProvider>;
 }
 
-describe('<FilesScreen/> readiness gate', () => {
-  test('a session that is not ready renders its phase instead of spinning', async () => {
-    const { captureCharFrame, flush, renderer } = await testRender(
-      withQueryClient(
-        <FilesScreen
-          projectId="p1"
-          sessionId="s1"
-          focused
-          width={SIZE.width}
-          height={SIZE.height}
-          onBack={() => {}}
-          session={sessionStub({ reason: 'runtime_waking', activelyStarting: true })}
-        />,
-      ),
-      SIZE,
-    );
-    await settle(flush);
-    const frame = captureCharFrame();
-    expect(frame).toContain('runtime provisioning · runtime_waking');
-    expect(frame).toContain('Open the session to start it');
-    expect(frame).toContain('Esc back');
-    renderer.destroy();
-  });
-
-  test('a failed runtime says so and Esc still leaves', async () => {
+test('a session with a failed runtime can still preview its persisted file', async () => {
+  const apiCalls: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    apiCalls.push(url.pathname);
+    if (url.pathname.endsWith('/workspace-volume/files')) return Response.json({ entries: ROOT_NODES.slice(0, 1) });
+    if (url.pathname.endsWith('/workspace-volume/files/content')) return new Response('fresh synthetic bytes');
+    if (url.pathname.endsWith('/drives')) return Response.json({ drives: [] });
+    return Response.json({ error: 'Unexpected request' }, { status: 500 });
+  }, { preconnect: originalFetch.preconnect });
+  initKortix({ name: 'synthetic', backendUrl: 'https://test.local/v1', token: 'test', accountId: 'a1', userEmail: '', source: 'config' });
+  try {
     let backs = 0;
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(
       withQueryClient(
-        <FilesScreen
-          projectId="p1"
-          sessionId="s1"
-          focused
-          width={SIZE.width}
-          height={SIZE.height}
-          onBack={() => {
-            backs += 1;
-          }}
-          session={sessionStub({
-            phase: 'error',
-            stage: 'failed',
-            // `SessionStartError` carries a `terminal` flag on top of Error; the
-            // gate only reads `.message`.
-            startError: Object.assign(new Error('no capacity'), {
-              terminal: true,
-            }) as SessionState['startError'],
-          })}
-        />,
+        <FilesScreen projectId="p1" sessionId="s1" focused width={SIZE.width} height={SIZE.height}
+          onBack={() => { backs += 1; }} session={sessionStub({ phase: 'error', stage: 'failed' })} />,
       ),
       SIZE,
     );
-    await settle(flush);
-    expect(captureCharFrame()).toContain('runtime failed · no capacity');
-    await act(async () => {
-      mockInput.pressEscape();
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
-    await flush();
-    expect(backs).toBe(1);
-    renderer.destroy();
-  });
+    try {
+      await settle(flush);
+      expect(captureCharFrame()).toContain('README.md');
+      await pressEnter(mockInput, flush);
+      await settle(flush);
+      expect(captureCharFrame()).toContain('fresh synthetic bytes');
+      expect(apiCalls.some((path) => path.startsWith('/v1/p/') || path.endsWith('/start'))).toBe(false);
+      await act(async () => {
+        mockInput.pressEscape();
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+      await flush();
+      expect(backs).toBe(1);
+    } finally { renderer.destroy(); }
+  } finally { globalThis.fetch = originalFetch; }
 });

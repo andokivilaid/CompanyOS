@@ -73,7 +73,10 @@ mock.module('../oauth/access-token', () => ({
   },
 }));
 
+// Spread the real module: session-repository-access imports isServiceAccountActive.
+const realServiceAccounts = await import('../repositories/service-accounts');
 mock.module('../repositories/service-accounts', () => ({
+  ...realServiceAccounts,
   validateServiceAccountToken: async () => ({ isValid: false, error: 'Invalid service account' }),
 }));
 

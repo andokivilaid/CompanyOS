@@ -39,7 +39,6 @@ export function WhenSchedule({
           <div className="flex items-center gap-2">
             <Input
               id="trigger-every"
-              size="xs"
               value={draft.every}
               onChange={(e) => patch({ every: e.target.value })}
               placeholder={EVERY_EXAMPLE}
@@ -48,7 +47,7 @@ export function WhenSchedule({
               aria-invalid={error ? true : undefined}
               aria-describedby={error ? EVERY_ERROR_ID : undefined}
             />
-            <Button variant="ghost" size="sm" onClick={() => patch({ every: null })}>
+            <Button variant="ghost" onClick={() => patch({ every: null })}>
               {t('useCalendar')}
             </Button>
           </div>

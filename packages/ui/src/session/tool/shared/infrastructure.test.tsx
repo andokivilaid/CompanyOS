@@ -23,7 +23,7 @@ import { ToolResultCard } from './result-card';
 // that layout gave each one its own page header: N titles, N padded bodies,
 // everything open, nothing skimmable.
 //
-// The contract now: the panel surface renders ONE `bg-popover rounded-md
+// The contract now: the panel surface renders ONE `bg-popover rounded-lg
 // border` disclosure row per call —
 //   • trigger row: `flex items-center gap-2.5 px-3 py-2.5 min-h-11`, leading
 //     `size-4` icon (replaced by the outcome glyph when the call failed), title
@@ -54,7 +54,7 @@ describe('BasicTool panel surface — the disclosure row', () => {
     );
 
     // The design-system panel row, not a pane-wide sticky header.
-    expect(html).toContain('bg-popover border-border overflow-hidden rounded-md border');
+    expect(html).toContain('bg-popover border-border overflow-hidden rounded-lg border');
     expect(html).not.toContain('sticky');
     expect(html).not.toContain('pt-4');
     expect(html).not.toContain('pb-3');
@@ -268,7 +268,7 @@ describe('the panel row title has shrink priority (gate finding 1)', () => {
 // `ToolCodeCard` indented 22px and capped at 384px — so a `read` and a `memory`
 // row in one turn drew their cards on two different left edges. The law now:
 //
-//   • frame  — `bg-popover border-border rounded-md border`;
+//   • frame  — `bg-popover border-border rounded-lg border`;
 //   • seam + indent — `mt-1.5` and the shared `--tool-indent` variable (22px),
 //              gated TOGETHER on the inline surface. On the panel the card is
 //              the disclosure body, which already brings `px-3 py-3`; a seam
@@ -341,8 +341,8 @@ describe('the bordered tool cards share one rhythm', () => {
 // ─── Phase 6 gate, finding 5 — one payload, one frame ───────────────────────
 //
 // An opened panel row drew THREE frames around one payload: the row card's
-// `bg-popover rounded-md border`, the disclosure body's `border-t px-3 py-3`,
-// and then the payload card's own `bg-popover rounded-md border` with its own
+// `bg-popover rounded-lg border`, the disclosure body's `border-t px-3 py-3`,
+// and then the payload card's own `bg-popover rounded-lg border` with its own
 // `p-3` inside that. Three edges and 24px of gutter on a 420px pane to say one
 // thing.
 //
@@ -371,7 +371,7 @@ describe('a payload card de-nests on the panel and is unchanged inline (gate fin
     // rendered here — so ANY `bg-popover … border` is a payload drawing a
     // frame the row already drew.
     expect(html).not.toContain('bg-popover');
-    expect(html).not.toContain('rounded-md border');
+    expect(html).not.toContain('rounded-lg border');
     // The card's own 12px gutter is gone; the body's `px-3 py-3` is the inset.
     expect(html).not.toContain('overflow-auto p-3');
     // The copy-button reserve survives the merge — it is not padding, it is
@@ -382,7 +382,7 @@ describe('a payload card de-nests on the panel and is unchanged inline (gate fin
   test('inline: frame and inset both intact — the de-nest is panel-only', () => {
     const html = renderToStaticMarkup(cards);
 
-    expect(html).toContain('border-border bg-popover rounded-md border');
+    expect(html).toContain('border-border bg-popover rounded-lg border');
     expect(html).toContain('max-h-96 overflow-auto p-3 pr-11');
     expect(html).toContain(INDENT);
     expect(html).toContain('mt-1.5');
@@ -398,7 +398,7 @@ describe('a payload card de-nests on the panel and is unchanged inline (gate fin
     );
 
     expect(html).toContain('border-destructive/40 bg-destructive/10');
-    expect(html).toContain('rounded-md border');
+    expect(html).toContain('rounded-lg border');
   });
 });
 

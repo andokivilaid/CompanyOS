@@ -73,7 +73,7 @@ function ThoughtStepBody({ texts, running }: { texts: ReadonlyArray<string>; run
         rootClassName={cn('h-auto', THOUGHT_MAX_H)}
         className={THOUGHT_MAX_H}
       >
-        <p className="text-muted-foreground text-sm leading-[1.5] text-pretty">{text}</p>
+        <p className="text-muted-foreground text-sm text-pretty">{text}</p>
       </FadedScrollArea>
     </div>
   );
@@ -173,28 +173,27 @@ function ThoughtChainStepImpl({
    */
   autoOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(autoOpen && running);
-  const userToggled = useRef(false);
+  // Only the reader opens or closes the step (KRTX-5238).
+  const [open, setOpen] = useState(false);
   const liveElapsed = useLiveElapsedMs(running);
-  const elapsed = formatDuration(running ? liveElapsed : (durationMs ?? 0));
-  const label = elapsed
-    ? running
+  // A native reasoning block carries no end time, so a thought the live stream timed reads with
+  // no duration once the turn is read back. The row keeps the time it showed: "Thought for 4s"
+  // stays, never turns back into "Thinking" (KRTX-5238).
+  const [shownMs, setShownMs] = useState(durationMs);
+  if (durationMs !== undefined && durationMs !== shownMs) setShownMs(durationMs);
+  const elapsed = formatDuration(running ? liveElapsed : (durationMs ?? shownMs ?? 0));
+  const label = running
+    ? elapsed
       ? `Thinking for ${elapsed}`
-      : `Thought for ${elapsed}`
-    : 'Thinking';
-
-  useEffect(() => {
-    if (userToggled.current) return;
-    setOpen(autoOpen && running);
-  }, [running, autoOpen]);
+      : 'Thinking'
+    : elapsed
+      ? `Thought for ${elapsed}`
+      : 'Thought';
 
   return (
     <ChainOfThoughtStep
       open={open}
-      onOpenChange={(next) => {
-        userToggled.current = true;
-        setOpen(next);
-      }}
+      onOpenChange={setOpen}
     >
       {/* Trigger + content must be ONE child, not two siblings.
 			    `React.Children.toArray` flattens arrays but not fragments, and
@@ -209,14 +208,15 @@ function ThoughtChainStepImpl({
           icon={!bare && <CircleDashedIcon className="text-muted-foreground size-4 flex-none" />}
           label={
             running ? (
-              <TextShimmer className="leading-[1.5] font-medium tabular-nums">{label}</TextShimmer>
+              <TextShimmer className="font-medium tabular-nums">{label}</TextShimmer>
             ) : (
               <span className="font-medium tabular-nums">{label}</span>
             )
           }
         />
         <DisclosureContent>
-          <div className="mt-3 pl-7">
+          {/* `mt-1.5`: the seam every opened tool card uses under its row. */}
+          <div className="mt-1.5 pl-7">
             <ThoughtStepBody texts={texts} running={running} />
           </div>
         </DisclosureContent>

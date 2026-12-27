@@ -76,7 +76,7 @@ describe('older-history anchor hold', () => {
     // trailing edge, a frame or more after `loadOlder()` resolved. Whichever
     // layout pass the page lands in, the hold corrects it before paint.
     const t = transcript({ turnTop: 120, scrollTop: 40 });
-    const release = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
+    const { release } = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
     layout(); // the frame right after the pull resolved: nothing rendered yet
     expect(t.container.scrollTop).toBe(40);
 
@@ -89,7 +89,7 @@ describe('older-history anchor hold', () => {
 
   test('the loading row rising and falling above the turn moves nothing', () => {
     const t = transcript({ turnTop: 120, scrollTop: 40 });
-    const release = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
+    const { release } = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
 
     t.insertAbove(31); // "Loading older messages" mounts above every turn
     layout();
@@ -107,7 +107,7 @@ describe('older-history anchor hold', () => {
 
   test("the reader's own scrolling during the hold is left alone", () => {
     const t = transcript({ turnTop: 50, scrollTop: 600 });
-    const release = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
+    const { release } = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
 
     t.readerScrolls(-500); // the reader keeps scrolling up while the page is in flight
     layout(); // a streamed token below the turn grew the content: no correction
@@ -119,9 +119,28 @@ describe('older-history anchor hold', () => {
     release();
   });
 
+  test('a prepend corrects before observers and fractional heights do not accumulate drift', () => {
+    const t = transcript({ turnTop: 40, scrollTop: 150 });
+    let scroll = t.container.scrollTop;
+    Object.defineProperty(t.container, 'scrollTop', {
+      get: () => scroll,
+      set: (value: number) => { scroll = Math.round(value); },
+    });
+    const hold = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
+    t.insertAbove(12643.21875);
+    hold.apply();
+    expect(Math.abs(t.seenAt() - 40)).toBeLessThanOrEqual(0.5);
+    for (let i = 0; i < 10; i++) {
+      t.insertAbove(0.4);
+      layout();
+      expect(Math.abs(t.seenAt() - 40)).toBeLessThanOrEqual(0.5);
+    }
+    hold.release();
+  });
+
   test('release stops the hold: a later change is not corrected, and the observer is gone', () => {
     const t = transcript({ turnTop: 120, scrollTop: 40 });
-    const release = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
+    const { release } = holdTurnScrollAnchor(t.container, t.content, captureTurnScrollAnchor(t.container));
     expect(observers[0].observed).toEqual([t.content]);
 
     release();
@@ -134,7 +153,7 @@ describe('older-history anchor hold', () => {
 
   test('an anchor that left the DOM is never written', () => {
     const t = transcript({ turnTop: 120, scrollTop: 40, connected: false });
-    const release = holdTurnScrollAnchor(t.container, t.content, { element: t.turn, contentTop: 160 });
+    const { release } = holdTurnScrollAnchor(t.container, t.content, { element: t.turn, contentTop: 160 });
     t.insertAbove(300);
     layout();
     release();
@@ -143,7 +162,7 @@ describe('older-history anchor hold', () => {
 
   test('no anchor (an empty transcript) observes nothing', () => {
     const t = transcript({ turnTop: 120, scrollTop: 40 });
-    const release = holdTurnScrollAnchor(t.container, t.content, null);
+    const { release } = holdTurnScrollAnchor(t.container, t.content, null);
     expect(observers).toHaveLength(0);
     release();
     expect(t.container.scrollTop).toBe(40);

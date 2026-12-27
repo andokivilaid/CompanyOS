@@ -1,10 +1,9 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const ORIGINAL_ENV = { ...process.env };
 const PROJECT = 'proj_cr';
 const CR_ID = '11111111-2222-4333-8444-555555555555';
@@ -132,10 +131,12 @@ function startServer(): string {
         url.pathname === `${base}/change-requests/${CR_ID}/request-changes` &&
         req.method === 'POST'
       ) {
-        if (!(body as { feedback?: string })?.feedback) {
+        const feedback = (body as { feedback?: string })?.feedback;
+        if (!feedback) {
           return Response.json({ error: 'feedback is required' }, { status: 400 });
         }
-        return Response.json({ change_request: changeRequest(), delivering: true });
+        // The server queues the note only for a session the caller may prompt.
+        return Response.json({ change_request: changeRequest(), delivering: feedback !== 'Saved only' });
       }
       if (url.pathname === `${base}/version-diff`) {
         if (url.searchParams.get('from') === 'empty') {
@@ -171,7 +172,7 @@ function startServer(): string {
   return `http://127.0.0.1:${server.port}`;
 }
 
-async function runCli(args: string[], configFile?: string) {
+async function runCli(args: string[], configFile?: string, extraEnv: Record<string, string> = {}) {
   const env: Record<string, string | undefined> = {
     ...process.env,
     KORTIX_NO_UPDATE_CHECK: '1',
@@ -193,8 +194,9 @@ async function runCli(args: string[], configFile?: string) {
   ]) {
     delete env[key];
   }
+  Object.assign(env, extraEnv);
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdout: 'pipe',
@@ -246,6 +248,17 @@ describe('kortix cr — review parity', () => {
     expect(JSON.parse(r.stdout).url).toBe(`http://127.0.0.1:3000/workspaces/${PROJECT}/review?id=cr%3A${CR_ID}`);
   });
 
+  test('in the session that opened it, the agent gets the ask and a link to that session', async () => {
+    const config = writeConfig(startServer());
+    const own = `http://127.0.0.1:3000/workspaces/${PROJECT}/sessions/sess_1?cr=${CR_ID}`;
+    const args = ['cr', 'open', '--head', 'feature', '--title', 'Synthetic change', '--workspace', PROJECT];
+    const opened = await runCli(args, config, { KORTIX_SESSION_ID: 'sess_1' });
+    expect(opened.code).toBe(0);
+    expect(opened.stdout).toContain(`Ask the user to approve it, with this link: ${own}`);
+    const show = await runCli(['cr', 'show', CR_ID, '--workspace', PROJECT, '--json'], config, { KORTIX_SESSION_ID: 'sess_2' });
+    expect(JSON.parse(show.stdout).url).toBe(`http://127.0.0.1:3000/workspaces/${PROJECT}/review?id=cr%3A${CR_ID}`);
+  });
+
   test('show and open use the server-provided workspace URL on a nonstandard self-host', async () => {
     dashboardUrl = `https://review.example.test:8443/prefix/workspaces/${PROJECT}/`;
     const config = writeConfig(startServer());
@@ -256,6 +269,97 @@ describe('kortix cr — review parity', () => {
     const opened = await runCli(['cr', 'open', '--head', 'feature', '--title', 'Synthetic change', '--workspace', PROJECT], config);
     expect(opened.code).toBe(0);
     expect(opened.stdout).toContain(expected);
+  });
+
+  test('--help documents the outcome flags of open', async () => {
+    const r = await runCli(['cr', '--help']);
+    expect(r.code).toBe(0);
+    for (const fragment of ['--summary "<text>"', '--changed "<line>"', '--checked "<line>"', '--preview-url <url>', '--option "<label>"', '--recommend <n>']) {
+      expect(r.stdout).toContain(fragment);
+    }
+  });
+
+  test('open sends the outcome flags as one outcome object', async () => {
+    const config = writeConfig(startServer());
+    const r = await runCli(
+      [
+        'cr', 'open', '--head', 'feature', '--title', 'Synthetic change', '--workspace', PROJECT,
+        '--summary', 'Adds the yearly price',
+        '--changed', 'Pricing table', '--changed', 'Footer link',
+        '--checked', 'Opened the page at 375 px',
+        '--preview-url', 'https://preview.example.test/pricing',
+      ],
+      config,
+    );
+    expect(r.code).toBe(0);
+    const post = calls.find((c) => c.method === 'POST');
+    expect(post?.body).toEqual({
+      head_ref: 'feature',
+      title: 'Synthetic change',
+      outcome: {
+        summary: 'Adds the yearly price',
+        changed: ['Pricing table', 'Footer link'],
+        checked: ['Opened the page at 375 px'],
+        preview_url: 'https://preview.example.test/pricing',
+      },
+    });
+  });
+
+  test('open without outcome flags sends no outcome', async () => {
+    const config = writeConfig(startServer());
+    const r = await runCli(['cr', 'open', '--head', 'feature', '--title', 'Synthetic change', '--workspace', PROJECT], config);
+    expect(r.code).toBe(0);
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ head_ref: 'feature', title: 'Synthetic change' });
+  });
+
+  test('open rejects an outcome over the limits before any request', async () => {
+    const config = writeConfig(startServer());
+    const cases: Array<[string[], string]> = [
+      [['--summary', 'a'.repeat(201)], '--summary has 201 characters'],
+      [Array.from({ length: 9 }, (_, i) => ['--changed', `line ${i}`]).flat(), '--changed was given 9 times'],
+      [['--checked', 'b'.repeat(161)], 'a --checked line has 161 characters'],
+      [['--preview-url', 'ftp://files.example.test/a'], '--preview-url must be an http or https URL'],
+      [['--preview-url', `https://files.example.test/${'a'.repeat(2048)}`], '--preview-url is longer than 2048 characters'],
+    ];
+    for (const [flags, message] of cases) {
+      const r = await runCli(['cr', 'open', '--head', 'feature', '--title', 'Synthetic change', '--workspace', PROJECT, ...flags], config);
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain(message);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test('open sends --option choices with the --recommend one marked', async () => {
+    const config = writeConfig(startServer());
+    const r = await runCli(
+      [
+        'cr', 'open', '--head', 'feature', '--title', 'Synthetic change', '--workspace', PROJECT,
+        '--option', 'Merge it', '--option', 'Use Basic and Pro', '--recommend', '1',
+      ],
+      config,
+    );
+    expect(r.code).toBe(0);
+    expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+      head_ref: 'feature',
+      title: 'Synthetic change',
+      outcome: { options: [{ label: 'Merge it', recommended: true }, { label: 'Use Basic and Pro' }] },
+    });
+  });
+
+  test('open rejects bad choices before any request', async () => {
+    const config = writeConfig(startServer());
+    const cases: Array<[string[], string]> = [
+      [['--option', 'a', '--option', 'b', '--option', 'c', '--option', 'd'], '--option was given 4 times'],
+      [['--option', 'x'.repeat(61)], 'an --option has 61 characters'],
+      [['--option', 'a', '--recommend', '2'], '--recommend must be a number from 1 to 1'],
+      [['--recommend', '1'], '--recommend needs at least one --option'],
+    ];
+    for (const [flags, message] of cases) {
+      const r = await runCli(['cr', 'open', '--head', 'feature', '--title', 'Synthetic change', '--workspace', PROJECT, ...flags], config);
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain(message);
+    }
+    expect(calls).toEqual([]);
   });
 
   // KRTX-3371: the requests a merge carried are merged too, and the CLI says which.
@@ -310,6 +414,19 @@ describe('kortix cr — review parity', () => {
     });
     expect(r.stdout).toContain('Delivering to the agent');
     expect(r.stdout).toContain('CR #4');
+  });
+
+  test('request-changes the server did not queue for a session: saved, and says it was not sent', async () => {
+    const config = writeConfig(startServer());
+    const r = await runCli(
+      ['cr', 'request-changes', CR_ID, '--message', 'Saved only', '--project', PROJECT],
+      config,
+    );
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('Saved on');
+    expect(r.stdout).toContain('CR #4');
+    expect(r.stdout).toContain('not sent: no originating session you may prompt');
+    expect(r.stdout).not.toContain('Delivering to the agent');
   });
 
   test('request-changes without --message exits 2 and never calls the API', async () => {

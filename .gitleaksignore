@@ -171,3 +171,64 @@ d61aa124384b7232c32c08d17d566e797f142133:apps/cli/src/__tests__/plan.blackbox.te
 # value Harbor ships in its own open-source client (src/harbor/auth/constants.py).
 # It reads public eval tasks; it is not a Kortix credential.
 6093ff1aa5ad5338b4aa0af63221a870cf702001:apps/api/src/projects/evals/hub.ts:generic-api-key:22
+# apps/cli/src/__tests__/secrets-browser-plugin.test.ts holds a SYNTHETIC test
+# password ('synthetic-pw-…', with quote and brace characters to test JSON
+# escaping) that a fake API returns to the CLI's agent-browser plugin. It is no
+# credential anywhere.
+248a69bbc5f339dc154a8e75336b2a890efdff02:apps/cli/src/__tests__/secrets-browser-plugin.test.ts:generic-api-key:8
+# Synthetic workspace-cache content keys in parser/poll fixtures, not API credentials.
+# Both historical literals are constructed ws-<content>-<suffix>-<timestamp> values.
+ce4e12f5c6a841944497179430b4b2cd68d1c708:apps/api/src/__tests__/unit-workspace-cache-builder.test.ts:generic-api-key:78
+6805b7b38bf0f174f9c96b9e4bf695c30f39d069:apps/api/src/__tests__/unit-workspace-cache-builder.test.ts:generic-api-key:50
+# Synthetic keys in My Kortix eval fixtures (a task that pastes a key into chat, and one that
+# stores a key for an automation): `acme_test_…` and `rk_test_…`, never real credentials.
+e6b61d24dec8fc7b18f3478124d7d05ef75edce2:evals/my-kortix/key-pasted-in-chat/steps/paste/solution/solve.sh:generic-api-key:3
+06e7026cd447aa1c0216ba2defd0c7b398a023f5:evals/my-kortix/automation-private-key/steps/try-it/workdir/setup.sh:generic-api-key:2
+# The mobile app's PostHog project key (`phc_…`): a public, write-only client key that ships
+# in every app build, the same key the web app sends. It reads no data.
+ad586e052b2644646e90823a583d2d3af497b9b3:apps/mobile/lib/analytics/config.ts:generic-api-key:25
+# Frankfurt roots (#13508): a hostname and a plan-only placeholder ARN, not secrets.
+dc8478ad61138aa32e53265ee8b9873e1b99f4bf:infra/terraform/environments/prod-eu-central-1/main.tf:generic-api-key:53
+dc8478ad61138aa32e53265ee8b9873e1b99f4bf:infra/terraform/environments/prod-eu-central-1/README.md:generic-api-key:50
+# The commit that added the two lines above quoted the placeholder in a comment.
+661dc7432b0ece568f0ff1a998e634f3bc547c80:.gitleaksignore:generic-api-key:191
+# Agent 2FA tests (#13464): public TOTP/HOTP test vectors (the Google Authenticator
+# example secret and base32 of "1234567890"), never a real key.
+0fe7004f35eb6439f05219c5a7254abc8536a6c5:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:118
+0fe7004f35eb6439f05219c5a7254abc8536a6c5:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:122
+0fe7004f35eb6439f05219c5a7254abc8536a6c5:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:190
+0fe7004f35eb6439f05219c5a7254abc8536a6c5:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:202
+0fe7004f35eb6439f05219c5a7254abc8536a6c5:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:210
+0fe7004f35eb6439f05219c5a7254abc8536a6c5:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:262
+# Kortix Vault connector tests (#13514): synthetic authenticator seeds in test calls, not credentials.
+cd0615ef8c8e28bdb40f25c7baa7a5afff8186a0:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:289
+cd0615ef8c8e28bdb40f25c7baa7a5afff8186a0:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:464
+cd0615ef8c8e28bdb40f25c7baa7a5afff8186a0:apps/api/src/connectors/kortix-agent/server.test.ts:generic-api-key:522
+# tests/src/flows/triggers.flow.ts: the synthetic Slack bot token xoxb-ke2e-synthetic of the Slack event trigger flow (#13624), no real credential
+3f776bae1f31947da8fb0f045b18056c0e1f1913:tests/src/flows/triggers.flow.ts:generic-api-key:3743
+# PostHog project API keys (phc_, ingestion only) for the production and the dev/staging projects (#13978): public by design, every web page ships them.
+8987d2dcece231a936fe127122333a9336623e1b:packages/shared/src/posthog-projects.ts:generic-api-key:22
+8987d2dcece231a936fe127122333a9336623e1b:packages/shared/src/posthog-projects.ts:generic-api-key:26
+# A synthetic token id (a UUID) in the Kortix agent connector test (#13854), no credential.
+4152c372556053fd48bf34904179489a701cff4f:apps/api/src/connectors/kortix-agent/kortix.test.ts:generic-api-key:57
+# The RFC 6455 sample WebSocket nonce "dGhlIHNhbXBsZSBub25jZQ==" in WebSocket upgrade tests (#13837, #13874), no credential.
+019472b88f8e2df1e0811e1c227732ad8e77e6fd:apps/kortix-sandbox-agent-server/src/__tests__/computer-link-endpoint.test.ts:generic-api-key:310
+019472b88f8e2df1e0811e1c227732ad8e77e6fd:apps/kortix-sandbox-agent-server/src/__tests__/computer-link-endpoint.test.ts:generic-api-key:329
+ba2656b2a020a7e1f2262f0fe8528ec3eca20109:tests/src/flows/preview-proxy.flow.ts:generic-api-key:142
+# #14186 moved the same public WebSocket sample nonce in the loopback tests.
+9d8a5e685626f853fe8699145f723aefa1e77b7a:apps/kortix-sandbox-agent-server/src/__tests__/computer-link-endpoint.test.ts:generic-api-key:315
+9d8a5e685626f853fe8699145f723aefa1e77b7a:apps/kortix-sandbox-agent-server/src/__tests__/computer-link-endpoint.test.ts:generic-api-key:340
+
+# #14347: synthetic account-token row UUID for a stubbed in-process executor test.
+e22365a0b44a9acc7efbbfa7757fe70893b6d35f:apps/api/src/connectors/kortix-agent/kortix.test.ts:generic-api-key:105
+
+# #14573: the LinkedIn logo icon export in the mobile icon list, no secret.
+63eb30621719b0d69e3151d76570ed515d8e28e9:apps/mobile/lib/icons/index.ts:linkedin-client-secret:334
+
+# #14621: the prod API load balancer's name in the outage alarms, no secret.
+6028e2e1e1ca1a945f12fe8c218e0b9a919a629d:infra/terraform/compliance-monitoring/prod-outage-alarms.tf:generic-api-key:39
+
+# #14585: synthetic Google OAuth test tokens (ya29.synthetic-fresh) in the Google AI Ultra test, no secret.
+832e9225b8ce2467bd0792cf7cf89534abf670cb:apps/api/src/llm-gateway/credentials/google-plan.test.ts:generic-api-key:193
+832e9225b8ce2467bd0792cf7cf89534abf670cb:apps/api/src/llm-gateway/credentials/google-plan.test.ts:generic-api-key:195
+832e9225b8ce2467bd0792cf7cf89534abf670cb:apps/api/src/llm-gateway/credentials/google-plan.test.ts:generic-api-key:223

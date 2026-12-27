@@ -48,6 +48,8 @@ import {
   Text as RNText,
   LogBox,
   Platform,
+  useWindowDimensions,
+  type StyleProp,
   type TextProps,
 } from 'react-native';
 import Animated, { Easing, Keyframe } from 'react-native-reanimated';
@@ -60,7 +62,7 @@ import { genuiVersionOf, separateGenuiClosers } from '@kortix/sdk/genui/fence';
 import { CodeBlock, fenceCode, fenceLanguage } from '@/components/markdown/code-block';
 import { InlineCode } from '@/components/markdown/inline-code';
 import { BlockMath, InlineMath } from '@/components/markdown/math';
-import { MermaidBlock } from '@/components/markdown/mermaid/MermaidBlock';
+import { OpenFenceContext, StreamingBlockContext } from '@/components/markdown/markdown-streaming-context';
 import { mathPlugin } from '@/lib/markdown/math-plugin';
 import { markdownPalette, type MarkdownPalette } from '@/components/markdown/markdown-theme';
 import { isMarkdownSeparatorBlock, splitMarkdown } from '@/lib/markdown/split-blocks';
@@ -84,7 +86,29 @@ import {
   type AstNode,
 } from '@/components/markdown/markdown-table';
 import { IOSSelectableMarkdown } from '@/components/markdown/ios-selection-fallback';
-import { GenuiMessageBlock } from '@/components/genui/genui-message-block';
+
+// Heavy optional block renderers: lazy-required only when a chat actually
+// contains a `genui`/`openui` or `mermaid` fence, so normal chats never
+// eagerly evaluate 19 GenUI components + WebView at startup.
+let cachedGenuiMessageBlock: typeof import('@/components/genui/genui-message-block').GenuiMessageBlock | null = null;
+function getGenuiMessageBlock() {
+  if (!cachedGenuiMessageBlock) {
+    cachedGenuiMessageBlock = (
+      require('@/components/genui/genui-message-block') as typeof import('@/components/genui/genui-message-block')
+    ).GenuiMessageBlock;
+  }
+  return cachedGenuiMessageBlock;
+}
+
+let cachedMermaidBlock: typeof import('@/components/markdown/mermaid/MermaidBlock').MermaidBlock | null = null;
+function getMermaidBlock() {
+  if (!cachedMermaidBlock) {
+    cachedMermaidBlock = (
+      require('@/components/markdown/mermaid/MermaidBlock') as typeof import('@/components/markdown/mermaid/MermaidBlock')
+    ).MermaidBlock;
+  }
+  return cachedMermaidBlock;
+}
 
 
 // Suppress known warning from react-native-markdown-display library
@@ -123,6 +147,8 @@ interface SelectableMarkdownTextProps {
    * Sandbox images load either way.
    */
   remoteImages?: MarkdownRemoteImages;
+  /** Whether openui fences can render interactive message UI. */
+  allowGenui?: boolean;
   /**
    * The colour behind the text, when it is not the page background (a sheet,
    * a card). Tables fill with it, and their edge fades start from it.
@@ -143,13 +169,6 @@ function handleLibraryLinkPress(url: string): boolean {
   openExternalLink(url);
   return false;
 }
-
-
-/**
- * The fence at the end of the current block has no closing marker yet. Code
- * blocks read it to hold highlighting and follow the newest line.
- */
-const OpenFenceContext = createContext(false);
 
 
 /**
@@ -212,6 +231,7 @@ function FencedCode({ node, isDark }: { node: AstNode; isDark: boolean }) {
   // The raw first word of the info string: `fenceLanguage` may normalize `openui-lang` away.
   const genuiVersion = routeGenui ? genuiVersionOf((node.sourceInfo ?? '').trim().split(/\s+/)[0] ?? '') : null;
   if (genuiVersion !== null) {
+    const GenuiMessageBlock = getGenuiMessageBlock();
     return (
       <GenuiMessageBlock
         code={fenceCode(node.content)}
@@ -224,6 +244,7 @@ function FencedCode({ node, isDark }: { node: AstNode; isDark: boolean }) {
   const code = fenceCode(node.content);
   const language = fenceLanguage(node.sourceInfo);
   if (isMermaidCode(language, code)) {
+    const MermaidBlock = getMermaidBlock();
     return <MermaidBlock chart={code} language={language} isDark={isDark} isStreaming={isStreaming} />;
   }
   if (isMathFenceLanguage(language)) {
@@ -256,6 +277,22 @@ const listRule =
       )}
     </View>
   );
+
+function ListMarker({ count, start, color, style, text }: {
+  count: number | null;
+  start: number;
+  color: string;
+  style: StyleProp<TextStyle>;
+  text: string;
+}) {
+  const { fontScale } = useWindowDimensions();
+  const width = count !== null ? orderedListGutter(count, start, fontScale) : web(6);
+  return (
+    <RNText accessible={false} numberOfLines={1} style={[style, { width, color }]}>
+      {text}
+    </RNText>
+  );
+}
 
 const createMarkdownRules = (isDark: boolean) => {
   const palette = markdownPalette(isDark);
@@ -334,19 +371,15 @@ const createMarkdownRules = (isDark: boolean) => {
       const list = parent[0];
       const rawStart = Number(list?.attributes?.start);
       const start = Number.isFinite(rawStart) ? rawStart : 1;
-      const gutter = ordered ? orderedListGutter(list?.children.length ?? 1, start) : web(6);
       return (
         <View key={node.key} style={{ flexDirection: 'row' }}>
-          <RNText
-            accessible={false}
-            style={[
-              styles.list_item_marker,
-              { width: gutter, color: ordered ? palette.orderedMarker : palette.bulletMarker },
-              ordered ? styles.ordered_list_marker : null,
-            ]}
-          >
-            {ordered ? `${start + node.index}${node.markup ?? '.'}` : '•'}
-          </RNText>
+          <ListMarker
+            count={ordered ? list.children.length : null}
+            start={start}
+            color={ordered ? palette.orderedMarker : palette.bulletMarker}
+            style={ordered ? [styles.list_item_marker, styles.ordered_list_marker] : styles.list_item_marker}
+            text={ordered ? `${start + node.index}${node.markup ?? '.'}` : '•'}
+          />
           <View style={{ flex: 1, minWidth: 0 }}>{stack(node.children, children, 'list')}</View>
         </View>
       );
@@ -415,13 +448,11 @@ const heading = (palette: MarkdownPalette, size: { fontSize: number; lineHeight:
 const createMarkdownStyles = (isDark: boolean) => {
   const palette = markdownPalette(isDark);
   return StyleSheet.create({
-    // `.kortix-markdown text-[15px]` + paragraph `text-foreground/95 leading-relaxed font-medium`.
     body: {
       color: palette.text,
-      fontSize: TYPE.body.fontSize,
-      lineHeight: TYPE.body.lineHeight,
-      fontFamily: FONT_FAMILY.medium,
-      fontWeight: '500',
+      ...TYPE.body,
+      fontFamily: FONT_FAMILY.regular,
+      fontWeight: '400',
     },
     text: {},
     textgroup: {},
@@ -456,10 +487,9 @@ const createMarkdownStyles = (isDark: boolean) => {
     // `tracking-wide` = 0.025em.
     heading6: { ...heading(palette, TYPE.base), letterSpacing: 0.4 },
     list_item_marker: {
-      fontSize: TYPE.body.fontSize,
-      lineHeight: TYPE.body.lineHeight,
-      fontFamily: FONT_FAMILY.medium,
-      fontWeight: '500',
+      ...TYPE.body,
+      fontFamily: FONT_FAMILY.regular,
+      fontWeight: '400',
       textAlign: 'right',
       paddingRight: 4,
     },
@@ -547,6 +577,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   text,
   isDark,
   openFence,
+  streaming,
   marginTop,
   animate,
 }: {
@@ -554,29 +585,37 @@ const MarkdownBlock = memo(function MarkdownBlock({
   isDark: boolean;
   /** This block ends in a fence that is still streaming. */
   openFence: boolean;
+  /** This block is the tail block of an actively streaming message. */
+  streaming: boolean;
   marginTop: number;
   animate: boolean;
 }) {
   const content = isMarkdownSeparatorBlock(text) ? (
     <MarkdownRule palette={markdownPalette(isDark)} />
   ) : (
-    <OpenFenceContext.Provider value={openFence}>
-      <MarkdownRenderer
-        style={isDark ? DARK_MARKDOWN_STYLES : LIGHT_MARKDOWN_STYLES}
-        rules={isDark ? DARK_MARKDOWN_RULES : LIGHT_MARKDOWN_RULES}
-        mergeStyle={true}
-        markdownit={MARKDOWN_IT}
-        onLinkPress={handleLibraryLinkPress}
-        topLevelMaxExceededItem={TOP_LEVEL_MAX_EXCEEDED_ITEM}
-        allowedImageHandlers={ALLOWED_IMAGE_HANDLERS}
-        defaultImageHandler={DEFAULT_IMAGE_HANDLER}
-      >
-        {text}
-      </MarkdownRenderer>
-    </OpenFenceContext.Provider>
+    <StreamingBlockContext.Provider value={streaming}>
+      <OpenFenceContext.Provider value={openFence}>
+        <MarkdownRenderer
+          style={isDark ? DARK_MARKDOWN_STYLES : LIGHT_MARKDOWN_STYLES}
+          rules={isDark ? DARK_MARKDOWN_RULES : LIGHT_MARKDOWN_RULES}
+          mergeStyle={true}
+          markdownit={MARKDOWN_IT}
+          onLinkPress={handleLibraryLinkPress}
+          topLevelMaxExceededItem={TOP_LEVEL_MAX_EXCEEDED_ITEM}
+          allowedImageHandlers={ALLOWED_IMAGE_HANDLERS}
+          defaultImageHandler={DEFAULT_IMAGE_HANDLER}
+        >
+          {text}
+        </MarkdownRenderer>
+      </OpenFenceContext.Provider>
+    </StreamingBlockContext.Provider>
   );
+  const containerStyle = marginTop ? { marginTop } : undefined;
+  if (!animate) {
+    return <View style={containerStyle}>{content}</View>;
+  }
   return (
-    <Animated.View entering={animate ? BLOCK_ENTERING : undefined} style={marginTop ? { marginTop } : undefined}>
+    <Animated.View entering={BLOCK_ENTERING} style={containerStyle}>
       {content}
     </Animated.View>
   );
@@ -632,6 +671,7 @@ function MarkdownBlocks({ text, isDark, isStreaming }: { text: string; isDark: b
             text={item.text}
             isDark={isDark}
             openFence={fenceGrowing && index === blocks.length - 1}
+            streaming={Boolean(isStreaming) && index === blocks.length - 1}
             marginTop={marginTop}
             animate={index >= (firstCount.current ?? 0)}
           />
@@ -649,7 +689,7 @@ function MarkdownBlocks({ text, isDark, isStreaming }: { text: string; isDark: b
  * the `UITextView` native view, a double tap opens a selection sheet instead.
  */
 export const SelectableMarkdownText: React.FC<SelectableMarkdownTextProps> = memo(
-  function SelectableMarkdownText({ children, isDark: isDarkProp, isStreaming, remoteImages = 'placeholder', surface }: SelectableMarkdownTextProps) {
+  function SelectableMarkdownText({ children, isDark: isDarkProp, isStreaming, remoteImages = 'placeholder', allowGenui = true, surface }: SelectableMarkdownTextProps) {
     const { colorScheme } = useColorScheme();
     const isDark = isDarkProp ?? colorScheme === 'dark';
     // A generative-UI fallback sits inside its message: the message's double tap covers it.
@@ -662,13 +702,15 @@ export const SelectableMarkdownText: React.FC<SelectableMarkdownTextProps> = mem
     return (
       <MarkdownImagesContext.Provider value={remoteImages}>
         <MarkdownSurfaceContext.Provider value={surface}>
-          {Platform.OS === 'ios' && !IOS_TEXT_VIEW && isOutermost ? (
-            <IOSSelectableMarkdown text={text} isDark={isDark}>
+          <GenuiRoutingContext.Provider value={isOutermost && allowGenui}>
+            {Platform.OS === 'ios' && !IOS_TEXT_VIEW && isOutermost ? (
+              <IOSSelectableMarkdown text={text} isDark={isDark}>
+                <MarkdownBlocks text={text} isDark={isDark} isStreaming={isStreaming} />
+              </IOSSelectableMarkdown>
+            ) : (
               <MarkdownBlocks text={text} isDark={isDark} isStreaming={isStreaming} />
-            </IOSSelectableMarkdown>
-          ) : (
-            <MarkdownBlocks text={text} isDark={isDark} isStreaming={isStreaming} />
-          )}
+            )}
+          </GenuiRoutingContext.Provider>
         </MarkdownSurfaceContext.Provider>
       </MarkdownImagesContext.Provider>
     );

@@ -108,7 +108,7 @@ export function ProjectIconPicker({
             title={removeLabel}
             onClick={onRemove}
             className={cn(
-              'text-muted-foreground hover:text-foreground hover:bg-foreground/6 absolute top-1/2 right-2 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md',
+              'text-muted-foreground hover:text-foreground hover:bg-foreground/6 absolute top-1/2 right-2 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg',
               'transition-[color,background-color,scale] duration-fast active:scale-[0.94]',
               'focus-visible:ring-ring focus-visible:ring-2 focus-visible:outline-none',
             )}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useReducedMotion } from 'motion/react';
+import { useReducedMotion } from '@kortix/ui/internal/hooks/use-reduced-motion';
 import { useEffect, useState } from 'react';
 
 /**
@@ -10,7 +10,7 @@ import { useEffect, useState } from 'react';
  * landed, so the scene shows its final state and nothing moves.
  */
 export function useBeats(play: boolean, times: readonly number[]) {
-  const reduced = Boolean(useReducedMotion());
+  const reduced = useReducedMotion();
   const [landed, setLanded] = useState(0);
   useEffect(() => {
     if (!play || reduced) return;

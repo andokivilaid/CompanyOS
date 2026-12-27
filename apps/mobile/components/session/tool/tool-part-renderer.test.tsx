@@ -95,6 +95,12 @@ mock.module('./generic-tool', () => ({
   GenericExpandedContent: () => <text>LEGACY-GENERIC-BODY</text>,
 }));
 mock.module('./tools/register', () => ({}));
+/** The paused-scheduling notice: a marker naming the project and the rows it was mounted for. */
+mock.module('./tools/scheduling-pause-row', () => ({
+  SchedulingPauseRow: ({ projectId, triggers }: { projectId: string; triggers: { id: string }[] }) => (
+    <text>{`PAUSE-NOTICE:${projectId}:${triggers.map((trigger) => trigger.id).join(',')}`}</text>
+  ),
+}));
 
 // The legacy bodies `ToolPartRenderer` still imports. Markers, so a dispatch
 // regression that reaches the legacy switch shows up as a rendered marker.
@@ -397,5 +403,61 @@ describe('a codemode script\'s nested image_gen call on v2 (a pi nested_part blo
   test('a block that is not a tool call (no state) renders nothing and never throws', async () => {
     await renderCall(nestedImage as unknown as ToolCallBlock);
     expect(tree!.toJSON()).toBeNull();
+  });
+});
+
+describe('ToolPartRenderer paused-scheduling notice', () => {
+  const PAUSED = {
+    paused: true,
+    account_paused: true,
+    project_paused: false,
+    exempt: false,
+    can_resume_account: true,
+    can_resume_project: false,
+    can_exempt: true,
+  };
+  const followUp = (scheduling: unknown) =>
+    JSON.stringify({
+      ok: true,
+      tool: 'kortix_schedules',
+      action: 'follow_up',
+      card: { title: 'Follow-up set: in 3h', status: 'needs_you' },
+      data: { id: 'reminder.0123456789ab', scheduling, trigger_ref: { kind: 'reminder', id: 'reminder.0123456789ab' } },
+    });
+  const part = (output: string) => ({
+    type: 'tool',
+    id: 'part-s',
+    callID: 'call-s',
+    tool: 'kortix_schedules',
+    state: { status: 'completed', input: { action: 'follow_up' }, output },
+  });
+
+  async function renderInProject(output: string) {
+    const { ConnectorHandoffContext } = await import('./shared/connector-handoff-context');
+    const Renderer = ToolPartRenderer as unknown as React.ComponentType<Record<string, unknown>>;
+    await act(async () => {
+      tree = create(
+        <ConnectorHandoffContext.Provider value={{ projectId: 'proj-1', requestConnect: () => {} }}>
+          <Renderer call={blockOf(part(output))} />
+        </ConnectorHandoffContext.Provider>,
+      );
+    });
+  }
+
+  test('a schedule the tool stored paused gets the notice under its card', async () => {
+    await renderInProject(followUp(PAUSED));
+    expect(texts()).toEqual(['Follow-up set: in 3h', 'PAUSE-NOTICE:proj-1:reminder.0123456789ab']);
+  });
+
+  test('a schedule that fires, or one already exempt, gets no notice', async () => {
+    await renderInProject(followUp({ ...PAUSED, paused: false, account_paused: false }));
+    expect(texts().some((t) => t.startsWith('PAUSE-NOTICE'))).toBe(false);
+    await renderInProject(followUp({ ...PAUSED, paused: false, exempt: true }));
+    expect(texts().some((t) => t.startsWith('PAUSE-NOTICE'))).toBe(false);
+  });
+
+  test('outside a project (no handoff context) the notice renders nothing', async () => {
+    await renderPart(part(followUp(PAUSED)));
+    expect(texts().some((t) => t.startsWith('PAUSE-NOTICE'))).toBe(false);
   });
 });

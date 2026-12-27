@@ -11,13 +11,11 @@ same web codebase unchanged — see "Parity" below.
 ## Why an Electron port?
 
 Tauri's macOS WKWebView routes **every** navigation, including cross-origin
-`<iframe>` loads, through the Rust `on_navigation` hook. That broke the
-Pipedream **Connect** overlay (an iframe to
-`pipedream.com/_static/connect.html`): it got punted to the system browser and
-failed with **"Must be inside iframe."** Electron's `will-navigate` fires for
-the **top frame only**, so embedded iframes "just work" — no allow-list needed.
-(The Tauri shell is also fixed, by allow-listing `pipedream.com` for iframe
-loads.)
+`<iframe>` loads, through the Rust `on_navigation` hook. A third-party connect
+overlay (an iframe on the provider's origin) got punted to the system browser
+and failed with **"Must be inside iframe."** Electron's `will-navigate` fires
+for the **top frame only**, so embedded iframes load in-app with no
+allow-list.
 
 Electron also gives us native `-webkit-app-region` window dragging (Tauri needs
 a JS mousedown→`startDragging` shim), a real branded splash window for the
@@ -53,7 +51,8 @@ Reset). A **production build** hides the developer presets and shows one
 window as first launch, so a self-hoster still sets a custom URL. The choice is
 remembered across launches (stored in `userData/frontend_url`).
 `KORTIX_DESKTOP_USER_DATA=<dir>` runs against an isolated profile instead of
-the real one.
+the real one. Such a run never registers itself for `kortix://` links, so they keep
+opening the installed app.
 
 Launch and **Go ▸ Home** load the instance's site root (`homeUrl()` in
 `src/instance-store.js`), not the saved `/workspaces` URL. The web middleware
@@ -79,6 +78,13 @@ blank, error, or external page it is disabled.
 
 A dev build shows **Frontend URL** (the preset switcher) in place of Change
 Kortix Instance….
+
+**File ▸ Close Tab** (⌘/Ctrl+W) closes tabs in browser order. The right
+neighbour takes focus, or the left one at the end of the strip; a tab opened
+from a link, or an unused New Tab, first returns to its related tabs, as in
+Chrome, until you switch to an unrelated tab. The last tab closes the window,
+unless the unsaved-work prompt is answered Stay. A focused popup closes itself,
+not a tab behind it.
 
 Title bar:
 
@@ -479,8 +485,8 @@ except tests and READMEs, the dependency closure both resolve in
 A lockfile change elsewhere in the monorepo does not change it. Replayed over
 v0.14.0–v0.14.12, 6 of the 12 releases would have shipped no desktop update.
 
-Secrets baked at build time (the Sentry DSN, the signing certificates) are
-outside the fingerprint. After rotating one, force a build:
+Secrets used at build time (the signing certificates) are outside the
+fingerprint. After rotating one, force a build:
 `gh workflow run deploy-prod.yml --ref prod -f rebuild_desktop=true`. Print the
 fingerprint and its parts locally with
 `bun apps/desktop-electron/scripts/release-fingerprint.mjs --explain`.
@@ -522,7 +528,7 @@ runs **unchanged** on either shell:
 | Detection | `KortixDesktop` UA token | same token appended to UA |
 | Native bridge | `window.__TAURI__` (global Tauri) | `window.__TAURI__` shim in `preload.js` |
 | External `_blank` links | JS shim → `open_external` IPC | `setWindowOpenHandler` → `shell.openExternal` |
-| OAuth/connect popups (Pipedream) | ✗ blocked (`window.open`→null) | ✓ real child window (works) |
+| OAuth/connect popups (Composio, MCP sign-in) | ✗ blocked (`window.open`→null) | ✓ real child window (works) |
 | App login | system browser + `kortix://` | system browser + `kortix://` |
 | Zoom (`set_zoom`) | Rust command | `webContents.setZoomFactor` |
 | Unseen-turn badge (`set_badge_count`) | ✗ none | Dock count / taskbar overlay (`attention-badge.js`) |
@@ -543,11 +549,11 @@ runs **unchanged** on either shell:
   browser**, returns via `kortix://auth/callback`. Same model as Tauri; Google
   rejects embedded webviews and a real browser is the trustworthy place to sign
   in. The nav gate routes any `/auth/v1/*` navigation out to the browser.
-- **Pipedream Connect / connector popups** → open **in-app** as a child window.
-  Pipedream opens the provider via `window.open` and waits for a `postMessage`
-  back into its iframe — that handshake only works with a real popup that has a
-  `window.opener`. **This is the bug Tauri can't fix** ("Connect account popup
-  blocked"): Tauri forces `window.open` to return `null`. Electron's
+- **Connector sign-in popups** → open **in-app** as a child window. The
+  connector sign-in opens the provider via `window.open` and waits for the
+  popup to report back — that handshake only works with a real popup that has
+  a `window.opener`. **This is the bug Tauri can't fix** (the popup is
+  blocked): Tauri forces `window.open` to return `null`. Electron's
   `setWindowOpenHandler` returns a genuine child window, so it works.
 
 ### Known caveat

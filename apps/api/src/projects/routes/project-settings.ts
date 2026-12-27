@@ -1,9 +1,18 @@
 /** Project settings: onboarding, deletion, feature flags, and the sandbox provider override. */
+import { DataBoundaryError, accountDataBoundary, dataBoundaryRefusal } from '../../accounts/data-boundary';
+import { isWorkspaceRegionId, type WorkspaceRegionId } from '../../platform/services/sandbox-region';
+import { recordAuditEvent } from '../../shared/audit';
+import { config } from '../../config';
+import { INVALID_WORKSPACE_REGION_CODE, WorkspaceRegionError, readWorkspaceRegion, setWorkspaceRegion } from '../workspace-region';
+import { EU_BOUNDARY_SANDBOX_PROVIDER } from '../lib/provider-precedence';
 import { releaseProjectEventSubscriptions } from '../trigger-events/subscriptions';
 import { releaseProjectChannels } from '../../channels/install-store';
 import { ACCOUNT_ACTIONS, PROJECT_ACTIONS, assertAuthorized, authorize } from '../../iam';
 import { actorFor, actorOf } from '../../iam/actor';
-import { assertAgentScope, isProjectSessionPrincipal } from '../../iam/agent-scope';
+import { assertMayBringAgentsInto, assertMayLeaveAgentWithoutRole } from '../../iam/assignments';
+import { approvedOperationPerson } from '../../iam/approved-operation-person';
+import { PERSON_APPROVED_OPERATION } from '../../iam/kortix-rules';
+import { isProjectSessionPrincipal } from '../../iam/agent-scope';
 import { isUuid } from '../../shared/validate';
 import { auth, errors, json, lenientBody } from '../../openapi';
 import { db } from '../../shared/db';
@@ -33,15 +42,20 @@ import {
 } from '../lib/effort-default';
 import {
   featureFlagDef,
+  featureFlagWriteKey,
   isFeatureFlagKey,
   isOperatorOnlyFeatureFlag,
   resolveFeatureFlag,
 } from '../../feature-flags/registry';
 import { FEATURE_OPERATOR_ONLY_CODE } from '../../feature-flags/gate';
 import type { AppEnv } from '../../types';
-import { writeProjectFeatureFlag } from '../../feature-flags/write';
-import { isPlatformAdmin } from '../../shared/platform-roles';
+import { FeatureFlagRequiresError, writeProjectFeatureFlag } from '../../feature-flags/write';
+import { configSwitchHttpAnswer } from '../config-switch/errors';
+import { ONE_TREE_ROUTE_LIMITS } from '../one-tree/errors';
+import { adminMfaRequiredError, platformAdminStanding } from '../../middleware/require-admin';
 import { deleteManagedProjectRepo, purgeProjectConnectors } from '../lib/project-deletion';
+import { assertGitHostingSourceDeletable } from '../../shared/git-hosting-dependency';
+import { HTTPException } from 'hono/http-exception';
 import { accountRolesForUser } from '../../iam/read-models';
 import { newWorkspaceCallerDenial } from '../new-workspace';
 import { newWorkspaceCallerOf } from '../lib/new-workspace-caller';
@@ -61,7 +75,17 @@ import {
 } from '../provider-transition/provider-transition-service';
 import { capturePersonEvent } from './product-events';
 import { workspaceIdParam } from '../../shared/route-params';
-import { accountsView, metadataMerge, metadataMergeSubtree, projectsView, updateProjectRowsReturning } from '../../workspaces/rows';
+import {
+  accountsView,
+  metadataMerge,
+  metadataMergeSubtree,
+  projectsView,
+  stampProjectOnboardingOnce,
+  updateProjectRowsReturning,
+} from '../../workspaces/rows';
+import { analyticsSource } from '../../middleware/analytics-source';
+import { installKortixPayments, installKortixVault } from '../../connectors/kortix-agent/provision';
+import { installKortixBrowser } from '../../connectors/kortix-agent/browser/accounts';
 
 /** The body of a restore: the workspace's ids, name, lifecycle and deletion date. */
 function workspaceLifecycleBody(record: WorkspaceRecord) {
@@ -134,7 +158,7 @@ function pickOnboardingProfile(input: unknown): Record<string, string> | null {
 // feature-flag override. Auth-first (matches the other project routes), then
 // validate the body — so the body schema stays permissive (AnyObject) and the
 // handler returns the precise 400/403/404.
-const patchFeatureFlagHandler = async (c: any) => {
+const patchFeatureFlagHandler = async (c: Context<AppEnv>) => {
   const projectId = workspaceIdParam(c);
   // Strict body: malformed JSON is a client error, not an empty object —
   // readJsonObject() would swallow the parse failure and mis-report "unknown flag".
@@ -147,17 +171,33 @@ const patchFeatureFlagHandler = async (c: any) => {
   if (!isPlainObject(body)) {
     return c.json({ error: 'Request body must be a JSON object' }, 400);
   }
-  // `project_channels` merged into `chat` (2026-11): released TUI, mobile and
-  // CLI builds still toggle Channels by the old key, so it writes `chat`.
-  const feature = body.feature === 'project_channels' ? 'chat' : body.feature;
+  // `project_channels` merged into `chat`, and `chat` is withdrawn into `channels`
+  // (2026-11): released TUI, mobile and CLI builds still toggle Channels by the
+  // old keys, so both write `channels`. `kortix_bot` is withdrawn into
+  // `kortix_v2_ux` (2026-12-15): released mobile builds toggle Agents by it, so it
+  // writes `kortix_v2_ux` (registry.ts featureFlagWriteKey).
+  const feature =
+    body.feature === 'project_channels' ? 'channels' : isFeatureFlagKey(body.feature) ? featureFlagWriteKey(body.feature) : body.feature;
   const enabled = body.enabled;
   // Floor 'read' (membership); project.settings.write is the gate below.
   const loaded = await loadProjectForUser(c, projectId, 'read');
   if (!loaded) return c.json({ error: 'Not found' }, 404);
   await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE);
-  // Per-agent gate: toggling feature flags is project config. A scoped agent
-  // token must hold project.settings.write (no-op for humans/PATs).
-  assertAgentScope(c, PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE);
+  // `us_region` ("US sandboxes") is the workspace region: its toggle goes
+  // through the region rules (projects/workspace-region.ts), so it is refused
+  // once the workspace has a session or Files (409) and under the EU data
+  // boundary (403), and it is audited. true writes `us`, false `eu`, null
+  // (reset) clears the choice so the workspace follows the deployment default.
+  if (feature === 'us_region') {
+    if (enabled !== null && typeof enabled !== 'boolean') return c.json({ error: 'enabled must be a boolean or null' }, 400);
+    if (loaded.row.status === 'archived') return c.json({ error: 'Not found' }, 404);
+    const wantsUs = enabled ?? config.KORTIX_PLATINUM_US_REGION_DEFAULT;
+    const refused = await changeWorkspaceRegion(loaded, wantsUs ? 'us' : 'eu', { clear: enabled === null });
+    if (refused) return c.json(refused.body, refused.status);
+    const [row] = await db.select().from(projectsView).where(eq(projectsView.projectId, projectId)).limit(1);
+    if (!row) return c.json({ error: 'Not found' }, 404);
+    return c.json(serializeProject(row, { projectRole: loaded.projectRole, effectiveRole: loaded.effectiveRole }), 200);
+  }
   if (!isFeatureFlagKey(feature)) {
     return c.json({ error: `Unknown feature flag '${feature}'` }, 400);
   }
@@ -167,14 +207,17 @@ const patchFeatureFlagHandler = async (c: any) => {
   // Archived projects are read-only: reject BEFORE the write. The old order
   // (update, then 404 on archived) committed the metadata mutation anyway.
   if (loaded.row.status === 'archived') return c.json({ error: 'Not found' }, 404);
-  // An internal-only flag (`catalogHidden`; none today) changes what
+  // An internal-only flag (`catalogHidden`: `config_volume`,
+  // `change_request_automerge` and `change_request_lifecycle` today) changes what
   // the platform records, so Kortix decides it: only a platform operator
   // writes it, never a project admin and never an agent session. An operator
   // acting in a customer project through impersonation passes (`userId`
-  // stays the operator's).
-  if (isOperatorOnlyFeatureFlag(feature)) {
-    const operator = !isProjectSessionPrincipal(c) && (await isPlatformAdmin(c.get('userId')));
-    if (!operator) {
+  // stays the operator's). A platform admin whose session did not pass TOTP
+  // gets the coded step-up 403 (CASA ASVS 3.3.1).
+  if (isOperatorOnlyFeatureFlag(feature, enabled)) {
+    const standing = isProjectSessionPrincipal(c) ? 'none' : await platformAdminStanding(c);
+    if (standing === 'mfa_required') throw adminMfaRequiredError();
+    if (standing !== 'verified') {
       return c.json(
         {
           error: `${featureFlagDef(feature)?.name ?? feature} is managed by Kortix. Contact Kortix to change it.`,
@@ -185,27 +228,104 @@ const patchFeatureFlagHandler = async (c: any) => {
       );
     }
   }
-  const row = await writeProjectFeatureFlag(projectId, feature, enabled);
+  let row: Awaited<ReturnType<typeof writeProjectFeatureFlag>>;
+  try {
+    // An operator-only flag reached here only past the operator check above.
+    row = await writeProjectFeatureFlag(projectId, feature, enabled, { operatorChecked: true, oneTree: { limits: ONE_TREE_ROUTE_LIMITS } });
+  } catch (err) {
+    // A flag that builds on another is refused while that one is off (registry `requires`).
+    if (err instanceof FeatureFlagRequiresError) return c.json({ error: err.message, code: err.code, feature: err.feature, requires: err.requires }, 409);
+    // What a switch of `config_volume` or `path_access` refuses is the answer, and the flag stays as it was.
+    const answer = configSwitchHttpAnswer(err, projectId);
+    if (!answer) throw err;
+    return c.json(answer.body, answer.status);
+  }
   if (!row) return c.json({ error: 'Not found' }, 404);
+  // Kortix Vault needs no install step: turning its flag on adds it for every agent.
+  if (feature === 'agent_vault' && enabled === true) await installKortixVault(projectId, loaded.row.accountId);
+  if (feature === 'agent_payments' && enabled === true) await installKortixPayments(projectId, loaded.row.accountId);
+  if (feature === 'platinum_browser' && enabled === true) await installKortixBrowser(projectId, loaded.row.accountId);
   capturePersonEvent(c, loaded, projectId, 'feature_flag_toggled', {
     key: String(feature),
     enabled: enabled === null ? 'default' : enabled,
   });
-  return c.json(serializeProject(row, { projectRole: loaded.projectRole, effectiveRole: loaded.effectiveRole }));
+  return c.json(serializeProject(row, { projectRole: loaded.projectRole, effectiveRole: loaded.effectiveRole }), 200);
 };
+
+
+type LoadedProject = NonNullable<Awaited<ReturnType<typeof loadProjectForUser>>>;
+
+/**
+ * Sets the workspace region for the caller, or returns the refusal: 403 for
+ * the EU data boundary, 400 for a region not offered, 409 once the workspace
+ * holds data. The caller checked project.settings.write, which decides for a
+ * person and an agent session alike. Audited as `project.region.update` when
+ * it changed.
+ */
+interface RegionRefusal {
+  status: 400 | 403 | 409;
+  body: { error: string; code: string };
+}
+
+async function changeWorkspaceRegion(
+  loaded: LoadedProject,
+  region: WorkspaceRegionId,
+  options: { clear?: boolean } = {},
+): Promise<RegionRefusal | null> {
+  try {
+    const result = await setWorkspaceRegion(loaded.row, region, options);
+    if (result.changed) {
+      await recordAuditEvent({
+        accountId: loaded.row.accountId,
+        actorUserId: loaded.userId,
+        action: 'project.region.update',
+        resourceType: 'project',
+        resourceId: loaded.row.projectId,
+        before: { region: result.before },
+        after: { region },
+      });
+    }
+    return null;
+  } catch (err) {
+    if (err instanceof DataBoundaryError) return { status: err.status, body: { ...err.body } };
+    if (err instanceof WorkspaceRegionError) return { status: err.status, body: { error: err.message, code: err.code } };
+    throw err;
+  }
+}
+
+const WorkspaceRegionIdSchema = z.enum(['eu', 'us']).openapi({ description: '`eu` = Europe (the Platinum home region), `us` = United States.' });
+const WorkspaceRegionViewSchema = z
+  .object({
+    region: WorkspaceRegionIdSchema.openapi({ description: "Where the workspace's Files and new sessions run." }),
+    regions: z
+      .array(z.object({ id: WorkspaceRegionIdSchema, name: z.string() }))
+      .openapi({ description: 'The regions this deployment offers, home first. One entry: there is nothing to choose.' }),
+    can_change: z.boolean().openapi({ description: 'True when a PATCH to another offered region would succeed.' }),
+    locked_by: z
+      .enum(['data_boundary', 'in_use'])
+      .nullable()
+      .openapi({ description: '`data_boundary`: the account keeps its data in the EU. `in_use`: the workspace already has Files or sessions; support moves it. Null when the region can change or only one region is offered.' }),
+  })
+  .openapi('WorkspaceRegion');
 
 export function registerProjectSettingsRoutes(): void {
   projectsApp.openapi(
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/onboarding',
+      operationId: 'onboarding.update',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['projects'],
       summary: 'Update project onboarding state',
       ...auth,
         request: {
           params: z.object({ workspaceId: z.string() }),
           body: { content: { 'application/json': { schema: lenientBody({
-              completed: z.boolean().optional().openapi({ description: 'true marks onboarding complete; false clears it.' }),
+              completed: z.boolean().optional().openapi({
+                description:
+                  'true marks onboarding complete, once: the response carries `onboarding_completed_now`, true only for the request that stamped it. false clears it.',
+              }),
               profile: z.record(z.string(), z.any()).optional().openapi({ description: 'Onboarding answers to merge.' }),
             }) } } },
         },
@@ -214,7 +334,7 @@ export function registerProjectSettingsRoutes(): void {
           ...errors(404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const body = await readJsonObject(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
@@ -234,13 +354,25 @@ export function registerProjectSettingsRoutes(): void {
       // two concurrent writers into DIFFERENT sub-keys lose each other's update
       // one level down.
       metadataExpr = metadataMergeSubtree('onboarding', profile);
+    } else if (body.completed === true) {
+      // The first completion wins (KRTX-5732): only an unstamped project is
+      // stamped, in one statement. The request that stamped it is told
+      // `onboarding_completed_now: true` and starts the onboarding chat; two
+      // tabs finishing together get one true and one false.
+      const stamped = await stampProjectOnboardingOnce(projectId);
+      const row = stamped ?? (await loadProjectForUser(c, projectId, 'read'))?.row;
+      if (!row || row.status === 'archived') return c.json({ error: 'Not found' }, 404);
+      return c.json(
+        {
+          ...serializeProject(row, { projectRole: loaded.projectRole, effectiveRole: loaded.effectiveRole }),
+          onboarding_completed_now: stamped !== null,
+        },
+        200,
+      );
     } else if ('completed' in body) {
-      // FIX-J: SQL-side atomic merge of ONLY `onboarding_completed_at` (set /
-      // delete) so this write can't revert a routing pin written concurrently.
-      metadataExpr =
-        body.completed === true
-          ? metadataMerge({ onboarding_completed_at: new Date().toISOString() })
-          : metadataMerge({}, ['onboarding_completed_at']);
+      // FIX-J: SQL-side atomic delete of ONLY `onboarding_completed_at`, so
+      // this write can't revert a routing pin written concurrently.
+      metadataExpr = metadataMerge({}, ['onboarding_completed_at']);
     } else {
       // Nothing survived the allowlist and no completion flag was sent. Return
       // the project unchanged rather than issue a no-op UPDATE that would still
@@ -259,7 +391,7 @@ export function registerProjectSettingsRoutes(): void {
     return c.json(serializeProject(row, {
       projectRole: loaded.projectRole,
       effectiveRole: loaded.effectiveRole,
-    }));
+    }), 200);
   },
   );
 
@@ -279,6 +411,9 @@ export function registerProjectSettingsRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}',
+      operationId: PERSON_APPROVED_OPERATION.CLOSE_WORKSPACE,
+      'x-kortix-action': ACCOUNT_ACTIONS.ACCOUNT_DELETE,
+      'x-kortix-exposure': 'agent',
       tags: ['projects'],
       summary: 'Delete a workspace',
       description:
@@ -290,43 +425,59 @@ export function registerProjectSettingsRoutes(): void {
       responses: {
           200: json(
             z.object({
-              ok: z.literal(true),
-              deleted: z.literal(true).openapi({ description: 'Always true.' }),
-              archived: z.literal(true).openapi({ description: 'Deprecated: the same as `deleted`. Kept for older clients.' }),
+              ok: z.boolean(),
+              deleted: z.boolean().openapi({ description: 'Always true.' }),
+              archived: z.boolean().openapi({ description: 'Deprecated: the same as `deleted`. Kept for older clients.' }),
               repo_deleted: z.boolean().openapi({ description: 'The Kortix-managed repository was deleted now. False for a workspace close: the sweep deletes it at `deletion_scheduled_for`.' }),
               deletion_scheduled_for: z.string().nullable().openapi({ description: 'When the workspace is erased; it can be restored until then. Null for a legacy project deleted at once.' }),
             }),
             'Deleted',
           ),
-          ...errors(404, 500, 502),
+          ...errors(403, 404, 409, 500, 502),
       },
     }),
-    async (c: any) => {
+    async (c) => {
     const projectId = workspaceIdParam(c);
     const loaded = await loadProjectForUser(c, projectId, 'read');
     if (!loaded) return c.json({ error: 'Not found' }, 404);
-    // project.delete is the gate; the load above only proves membership.
-    await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_DELETE);
+    const session = isProjectSessionPrincipal(c);
+    // Only the reversible workspace-close path supports agent approval. The
+    // split-pending branch below may delete a managed repository immediately.
+    if (session && loaded.row.splitPending) return c.json({ error: 'Close a legacy shared-account workspace yourself.' }, 409);
+    if (!session) await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_DELETE);
 
     if (!loaded.row.splitPending) {
-      // Deleting a workspace closes its account: billing, members, keys. That is
-      // the owner's alone (account.delete), like Slack; an admin or a manager
-      // holds project.delete but not this.
-      await assertAuthorized(await actorOf(c, loaded.row.accountId), ACCOUNT_ACTIONS.ACCOUNT_DELETE);
-      const closed = await closeWorkspace({ workspaceId: asWorkspaceId(projectId), actorUserId: loaded.userId });
+      const actor = await actorOf(c, loaded.row.accountId);
+      // A manager can approve the card, but only a person holding both
+      // permissions can close the workspace. Recheck under the close lock.
+      if (!session) await assertAuthorized(actor, ACCOUNT_ACTIONS.ACCOUNT_DELETE);
+      const closed = await closeWorkspace({ workspaceId: asWorkspaceId(projectId), actorUserId: loaded.userId },
+        session ? async (workspace) => {
+          if (workspace.accountId !== actor.accountId) throw new HTTPException(403, { message: 'The workspace changed accounts.' });
+          const { person } = await approvedOperationPerson(actor, projectId, PERSON_APPROVED_OPERATION.CLOSE_WORKSPACE);
+          await assertAuthorized(person, PROJECT_ACTIONS.PROJECT_DELETE, { type: 'project', id: projectId });
+          await assertAuthorized(person, ACCOUNT_ACTIONS.ACCOUNT_DELETE);
+          return person.userId;
+        } : undefined,
+      );
       return c.json({
         ok: true,
         deleted: true,
         archived: true,
         repo_deleted: false,
         deletion_scheduled_for: closed.mode === 'closed' ? closed.deletionScheduledFor.toISOString() : null,
-      });
+      }, 200);
     }
 
-    // A legacy project of a split_pending account: the pre-K2 delete. Release
-    // prompt attachments first. After the repository deletion below, a failed
-    // release would leave an active project without its repository; after the
-    // archive, the project answers 404, so a release could never be retried.
+    // A legacy project of a split_pending account: the pre-K2 delete. The
+    // connector purge below deletes this project's Git sign-ins, so refuse
+    // (409) before any step when another workspace's repository uses one.
+    await assertGitHostingSourceDeletable({ projectId });
+
+    // Release prompt attachments first. After the repository deletion below,
+    // a failed release would leave an active project without its repository;
+    // after the archive, the project answers 404, so a release could never be
+    // retried.
     const { releasePromptAttachmentsForProject } = await import('../prompt-attachments');
     await releasePromptAttachmentsForProject(projectId);
 
@@ -349,6 +500,9 @@ export function registerProjectSettingsRoutes(): void {
       await purgeProjectConnectors(projectId);
       await releaseProjectChannels(projectId);
     } catch (error) {
+      // The purge's own dependency check (409): a repository started using a
+      // Git sign-in after the check at the top. Nothing was purged.
+      if (error instanceof HTTPException) throw error;
       logger.error('[projects] failed to purge the project connectors', { projectId, error: String(error) });
       return c.json({ error: 'Failed to purge project connectors' }, 500);
     }
@@ -358,7 +512,7 @@ export function registerProjectSettingsRoutes(): void {
     await closeWorkspace({ workspaceId: asWorkspaceId(projectId), actorUserId: loaded.userId });
     await releaseProjectEventSubscriptions(projectId);
     // `archived` stays for clients that read it; `deleted` says what happened (KRTX-3384).
-    return c.json({ ok: true, deleted: true, archived: true, repo_deleted: repoDeleted, deletion_scheduled_for: null });
+    return c.json({ ok: true, deleted: true, archived: true, repo_deleted: repoDeleted, deletion_scheduled_for: null }, 200);
   },
   );
 
@@ -367,6 +521,9 @@ export function registerProjectSettingsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/restore',
+      operationId: 'workspaces.restore',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['projects'],
       summary: 'Restore a deleted workspace',
       description:
@@ -403,6 +560,9 @@ export function registerProjectSettingsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/setup',
+      operationId: 'workspaces.setup',
+      'x-kortix-action': 'none',
+      'x-kortix-exposure': 'human',
       tags: ['projects'],
       summary: 'Set up a workspace',
       description:
@@ -440,6 +600,7 @@ export function registerProjectSettingsRoutes(): void {
           body: { name: record.name, ...rest },
           scope: { userId, accountId: target.accountId, accountRole: role },
           projectId: target.projectId,
+          source: analyticsSource(c),
         },
         () => {},
       );
@@ -470,8 +631,15 @@ export function registerProjectSettingsRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/transfer',
+      operationId: 'workspaces.transfer',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_DELETE,
+      'x-kortix-exposure': 'agent',
       tags: ['projects'],
       summary: 'Transfer the project to another account',
+      description:
+        'The project moves with its project-scoped system role rows. Custom-role, group and pending rows of the source account are dropped. ' +
+        'An agent left with no role by that reaches every action an agent may hold: the transfer then needs a caller who holds every one, else 403 grant_exceeds_own_access names the agent. Give it a system role first. ' +
+        'The workspace becomes the target account\'s one workspace, and its agents act on that account: the caller must also hold, in the target account, every account action an agent may hold (of the built-in roles, owner), else 403 grant_exceeds_own_access.',
       ...auth,
       request: {
         params: z.object({ workspaceId: z.string() }),
@@ -522,25 +690,46 @@ export function registerProjectSettingsRoutes(): void {
       const verdict = targetActor
         ? await authorize(targetActor, ACCOUNT_ACTIONS.PROJECT_CREATE)
         : { allowed: false as const, reason: 'not_a_member' as const };
-      if (!verdict.allowed) {
+      if (!verdict.allowed || !targetActor) {
         return c.json(
           { error: 'You do not have permission to create projects in the target account' },
           403,
         );
       }
+      // Gate 3 — the workspace becomes the target's one workspace, and its
+      // agents act on the account that holds it: the caller holds there every
+      // account action an agent may hold (iam/assignments.ts
+      // `assertMayBringAgentsInto`), else 403 grant_exceeds_own_access.
+      await assertMayBringAgentsInto(targetActor);
       // The target must be able to take one more project, exactly as a fresh
       // create there: 409 `workspace_has_project` when it already holds its one
       // active project (Workspaces 1:1), else 403 at the plan's project cap.
       const denial = await projectCreationDenial(targetAccountId);
       if (denial) return c.json(denial.body as never, denial.status as 403);
+      // The move carries this project's Git sign-ins into the target account.
+      // Refuse (409), as delete and disconnect do, when another workspace's
+      // repository signs in through one: it would hand that credential to the
+      // new owner and break that repository's access.
+      await assertGitHostingSourceDeletable({ projectId });
 
+      // A plain transfer drops the project's custom-role rows: an agent left with no role reaches every agent action,
+      // so that needs a caller who holds every one (iam/assignments.ts `assertMayLeaveAgentWithoutRole`).
+      const sourceActor = await actorFor(c, loaded.row.accountId);
+      if (!sourceActor) return c.json({ error: 'Not found' }, 404);
       try {
-        const result = await transferProjectOwnership({
-          projectId,
-          fromAccountId: loaded.row.accountId,
-          toAccountId: targetAccountId,
-        });
-        return c.json({ ok: true, project_id: result.projectId, account_id: result.accountId });
+        const result = await transferProjectOwnership(
+          {
+            projectId,
+            fromAccountId: loaded.row.accountId,
+            toAccountId: targetAccountId,
+          },
+          {
+            mayEndAgentRoles: async (agents) => {
+              for (const agent of agents) await assertMayLeaveAgentWithoutRole(sourceActor, projectId, agent.agentName);
+            },
+          },
+        );
+        return c.json({ ok: true, project_id: result.projectId, account_id: result.accountId }, 200);
       } catch (error) {
         // A create in the target won the race past the check above.
         if (isWorkspaceOnePerAccountConflict(error)) {
@@ -569,6 +758,9 @@ export function registerProjectSettingsRoutes(): void {
       createRoute({
         method: 'patch',
         path,
+        operationId: path === '/{workspaceId}/features' ? 'features.set' : 'experimental.set',
+        'x-kortix-action': PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE,
+        'x-kortix-exposure': 'agent',
         tags: ['projects'],
         summary:
           path === '/{workspaceId}/features'
@@ -581,7 +773,11 @@ export function registerProjectSettingsRoutes(): void {
         },
         responses: {
           200: json(AnyObject, 'Updated project (with feature-flag state)'),
-          ...errors(400, 401, 403, 404),
+          // 409: `us_region` writes the workspace region, which is fixed once the workspace has Files or sessions.
+          // 409 `files_reserved_name_taken`: `path_access` to on while Files holds a top-level `Agents`, `Skills` or `Config` (any case).
+          // 409, 413, 422, 500, 503: `path_access` to on first moves every agent into its own file; its refusal (`agent_split_*`, a save refusal).
+          // Those and 502: `config_volume` (operators only) to on first copies the repository, to off first sends git every change; its refusal (projects/config-switch/errors.ts).
+          ...errors(400, 401, 403, 404, 409, 413, 422, 500, 502, 503),
         },
       }),
       patchFeatureFlagHandler,
@@ -600,6 +796,9 @@ export function registerProjectSettingsRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/sandbox-provider',
+      operationId: 'sandbox_provider.update',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['projects'],
       summary: 'Set or clear the per-project sandbox provider override',
       ...auth,
@@ -615,7 +814,7 @@ export function registerProjectSettingsRoutes(): void {
         ...errors(400, 401, 403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const body = await readJsonObject(c);
       const raw = body.provider ?? body.sandbox_provider;
@@ -624,12 +823,17 @@ export function registerProjectSettingsRoutes(): void {
       if (!loaded) return c.json({ error: 'Not found' }, 404);
       // project.settings.write decides, for a person and an agent session alike.
       await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE);
+      // EU data boundary: only Platinum runs in the EU. Clearing the pin stays allowed.
+      const target = typeof raw === 'string' ? raw.trim().toLowerCase() : null;
+      if (target && target !== EU_BOUNDARY_SANDBOX_PROVIDER && (await accountDataBoundary(loaded.row.accountId))) {
+        return c.json(dataBoundaryRefusal('sandbox_provider'), 403);
+      }
 
       // Route the change through the durable prepare→verify→activate workflow.
       // Switching to a safe target (null clear, the platform-default provider, or
       // the already-active provider) is applied immediately and returns the
       // updated project (back-compat). Switching to a DIFFERENT enabled provider
-      // (the Daytona→Platinum case) does NOT flip the active provider now — it
+      // does NOT flip the active provider now — it
       // records a durable transition, keeps the source active for new sessions,
       // and returns a PREPARATION object the UI polls until the target image is
       // built + verified, then activated.
@@ -646,11 +850,11 @@ export function registerProjectSettingsRoutes(): void {
               projectRole: loaded.projectRole,
               effectiveRole: loaded.effectiveRole,
             }),
-          });
+          }, 200);
         }
         // The prepare branch's view is `serializeTransition(...)`, which already
         // carries `kind:'preparation'`.
-        return c.json(result.view);
+        return c.json(result.view, 200);
       } catch (err) {
         if (err instanceof ProviderTransitionError) {
           return c.json({ error: err.message }, err.code === 'bad_provider' ? 400 : 404);
@@ -661,7 +865,7 @@ export function registerProjectSettingsRoutes(): void {
   );
 
   // GET /:projectId/sandbox-provider/transition — poll the durable provider-migration
-  // transition for this project. The PATCH prepare branch (Daytona→Platinum) returns
+  // transition for this project. The PATCH prepare branch returns
   // a `kind:'preparation'` body but does NOT flip the active provider; the client
   // polls this endpoint until the transition reaches a terminal status. Project-scoped
   // (loadProjectForUser rejects cross-project/non-member with a 404, same scoping as
@@ -673,6 +877,9 @@ export function registerProjectSettingsRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/sandbox-provider/transition',
+      operationId: 'sandbox_provider.transition.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['projects'],
       summary: 'Poll the per-project sandbox-provider migration transition',
       ...auth,
@@ -684,11 +891,11 @@ export function registerProjectSettingsRoutes(): void {
         ...errors(401, 403, 404),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       const projectId = workspaceIdParam(c);
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
-      return c.json(await readPublicProjectTransitionState(projectId));
+      return c.json(await readPublicProjectTransitionState(projectId), 200);
     },
   );
 
@@ -704,6 +911,9 @@ export function registerProjectSettingsRoutes(): void {
     createRoute({
       method: 'put',
       path: '/{workspaceId}/default-reasoning-effort',
+      operationId: 'settings.default_reasoning_effort.set',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE,
+      'x-kortix-exposure': 'agent',
       tags: ['projects'],
       summary: 'Set or clear the project default reasoning effort',
       ...auth,
@@ -757,7 +967,70 @@ export function registerProjectSettingsRoutes(): void {
       return c.json(serializeProject(row, {
         projectRole: loaded.projectRole,
         effectiveRole: loaded.effectiveRole,
-      }));
+      }), 200);
+    },
+  );
+  // GET|PATCH /:projectId/region — the workspace region (the `us_region`
+  // feature flag "US sandboxes" writes the same choice): where the workspace's Files and its sessions'
+  // sandboxes run. projects/workspace-region.ts holds the rules. Read: any
+  // member. Write: project.settings.write.
+  projectsApp.openapi(
+    createRoute({
+      method: 'get',
+      path: '/{workspaceId}/region',
+      operationId: 'settings.region.get',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
+      tags: ['projects'],
+      summary: 'Read the workspace region',
+      ...auth,
+      request: { params: z.object({ workspaceId: z.string() }) },
+      responses: {
+        200: json(WorkspaceRegionViewSchema, 'The workspace region and the regions offered'),
+        ...errors(401, 403, 404),
+      },
+    }),
+    async (c) => {
+      const projectId = workspaceIdParam(c);
+      const loaded = await loadProjectForUser(c, projectId, 'read');
+      if (!loaded) return c.json({ error: 'Not found' }, 404);
+      return c.json(await readWorkspaceRegion(loaded.row), 200);
+    },
+  );
+
+  projectsApp.openapi(
+    createRoute({
+      method: 'patch',
+      path: '/{workspaceId}/region',
+      operationId: 'settings.region.set',
+      'x-kortix-action': 'project.settings.write',
+      'x-kortix-exposure': 'agent',
+      tags: ['projects'],
+      summary: 'Set the workspace region',
+      ...auth,
+      request: {
+        params: z.object({ workspaceId: z.string() }),
+        body: { content: { 'application/json': { schema: AnyObject } } },
+      },
+      responses: {
+        200: json(WorkspaceRegionViewSchema, 'The workspace region after the change'),
+        ...errors(400, 401, 403, 404, 409),
+      },
+    }),
+    async (c) => {
+      const projectId = workspaceIdParam(c);
+      const body = await readJsonObject(c);
+      const loaded = await loadProjectForUser(c, projectId, 'read');
+      if (!loaded) return c.json({ error: 'Not found' }, 404);
+      await assertProjectCapability(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_SETTINGS_WRITE);
+      if (loaded.row.status === 'archived') return c.json({ error: 'Not found' }, 404);
+      if (!isWorkspaceRegionId(body.region)) {
+        return c.json({ error: "region must be 'eu' or 'us'", code: INVALID_WORKSPACE_REGION_CODE }, 400);
+      }
+      const refused = await changeWorkspaceRegion(loaded, body.region);
+      if (refused) return c.json(refused.body, refused.status);
+      const [row] = await db.select().from(projectsView).where(eq(projectsView.projectId, projectId)).limit(1);
+      return c.json(await readWorkspaceRegion(row ?? loaded.row), 200);
     },
   );
 }

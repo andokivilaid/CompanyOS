@@ -4,12 +4,10 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { readFileSync } from 'node:fs';
 
 /**
- * Characterization test for the composer-card status pills above the chat
+ * Characterization test for the composer-card status pill above the chat
  * input (Jay, 2026-09-23): the card chrome is the composer card, exactly
- * (`components/kortix/composer.tsx`), and every pill draws the same wrapper,
- * card row, dot + label line and `secondary` `sm` action pills. The
- * assertions here pass before and after the shared `ComposerStatusPill`
- * extraction, so the refactor cannot drift the chrome.
+ * (`components/kortix/composer.tsx`): wrapper, card row, dot + label line and
+ * `secondary` `sm` action pills.
  */
 
 // Bun shares one module registry across the whole `bun test` process (see
@@ -56,8 +54,6 @@ let reachability: { reachable: boolean; downSince: number | null; checked: boole
   checked: true,
   connection: 'failed',
 };
-let online = true;
-let taps = 0;
 
 mock.module('react-native', () => reactNative);
 // The pills import the real `@/lib/utils/theme`, whose graph goes through
@@ -101,7 +97,6 @@ mock.module('expo-router/react-navigation', () => ({
 mock.module('@/lib/icons', () => ({
   ArrowsLeftRightIcon: Pass,
   WarningCircleIcon: Pass,
-  ArrowClockwiseIcon: Pass,
 }));
 mock.module('@/components/ui/button', () => ({ Button: Pass }));
 mock.module('@/components/ui/text', () => ({ Text: Pass }));
@@ -112,19 +107,15 @@ mock.module('@/hooks/useSandboxReachability', () => ({
   useSandboxReachability: () => reachability,
   useElapsedSince: () => '53s',
 }));
-mock.module('@/lib/network/use-online-status', () => ({ useOnlineStatus: () => online }));
-mock.module('@/lib/haptics', () => ({ haptics: { tap: () => taps++ } }));
 mock.module('@/lib/utils/tone', () => ({ useTone: () => 'light' }));
 
 let SandboxHealthPill: typeof import('./SandboxHealthPill').SandboxHealthPill;
-let LiveUpdatesPausedPill: typeof import('./LiveUpdatesPausedPill').LiveUpdatesPausedPill;
 let ComposerStatusPill: typeof import('./ComposerStatusPill').ComposerStatusPill;
 let ComposerStatusAction: typeof import('./ComposerStatusPill').ComposerStatusAction;
 
 beforeAll(async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   SandboxHealthPill = (await import('./SandboxHealthPill')).SandboxHealthPill;
-  LiveUpdatesPausedPill = (await import('./LiveUpdatesPausedPill')).LiveUpdatesPausedPill;
   ComposerStatusPill = (await import('./ComposerStatusPill')).ComposerStatusPill;
   ComposerStatusAction = (await import('./ComposerStatusPill')).ComposerStatusAction;
 });
@@ -133,8 +124,6 @@ let tree: ReactTestRenderer | undefined;
 beforeEach(() => {
   loopCounts.started = 0;
   loopCounts.stopped = 0;
-  taps = 0;
-  online = true;
   wording = null;
   reachability = { reachable: false, downSince: 1, checked: true, connection: 'failed' };
 });
@@ -220,58 +209,19 @@ describe('SandboxHealthPill chrome', () => {
     });
   }
 
-  test('a reachable computer hides the pill and mounts its slot instead', async () => {
+  test('a reachable computer draws nothing', async () => {
     wording = { label: "Can't reach computer", tone: 'danger' };
     reachability = { reachable: true, downSince: null, checked: true, connection: 'connected' };
-    const Parked = () => null;
-    const root = await render(<SandboxHealthPill whenReachable={<Parked />} />);
+    const root = await render(<SandboxHealthPill />);
 
-    expect(byClassName(root, WRAPPER)).toHaveLength(0);
-    expect(byClassName(root, CARD)).toHaveLength(0);
-    expect(root.root.findAll((node) => node.type === Parked)).toHaveLength(1);
-  });
-});
-
-describe('LiveUpdatesPausedPill chrome', () => {
-  test('a paused stream draws the same composer card with the Reconnect action', async () => {
-    wording = { label: "Can't reach computer", tone: 'danger' };
-    let reconnects = 0;
-    const root = await render(<LiveUpdatesPausedPill onReconnect={() => reconnects++} />);
-
-    const wrapper = byClassName(root, WRAPPER);
-    expect(wrapper).toHaveLength(1);
-    expect(wrapper[0].props.accessibilityLiveRegion).toBe('polite');
-    expect(byClassName(root, CARD)).toHaveLength(1);
-    expect(byClassName(root, LABEL_ROW)).toHaveLength(1);
-
-    // A still orange dot — one dot, no ping container.
-    const dots = instances(root, (node) => node.props.style?.width === 8 && node.props.style?.borderRadius === 4);
-    expect(dots).toHaveLength(1);
-    expect(dots[0].props.style.backgroundColor).toBe(ACCENT_ORANGE);
-    expect(loopCounts.started).toBe(0);
-
-    const label = instances(root, (node) => node.props.variant === 'muted' && node.props.numberOfLines === 1);
-    expect(label).toHaveLength(1);
-    expect(label[0].children[0]).toBe('Live updates paused');
-
-    const pills = actionPills(root);
-    expect(pills).toHaveLength(1);
-    expect(pills[0].props.accessibilityLabel).toBe('Reconnect live updates');
-    expect((pills[0].children[0] as ReactTestInstance).props.size).toBe(14);
-    expect((pills[0].children[1] as ReactTestInstance).children[0]).toBe('Reconnect');
-
-    await act(async () => pills[0].props.onPress());
-    expect(taps).toBe(1);
-    expect(reconnects).toBe(1);
+    expect(root.toJSON()).toBeNull();
   });
 });
 
 describe('ComposerStatusPill chrome', () => {
   // The shared card, asserted once. The pill renders the wrapper, the card
-  // row, the dot + label line and the composer's secondary sm action pill —
-  // the chrome both pills above consume.
+  // row, the dot + label line and the composer's secondary sm action pill.
   test('renders the composer card once: wrapper, card row, dot, label, elapsed, action', async () => {
-    const Do = () => null;
     const ping = { scale: { __interp: 'scale' } as never, opacity: { __interp: 'opacity' } as never };
     const root = await render(
       <ComposerStatusPill
@@ -279,21 +229,11 @@ describe('ComposerStatusPill chrome', () => {
         ping={ping}
         label="Test status"
         elapsed="9s"
-        accessibilityLiveRegion="polite"
-        actions={
-          <ComposerStatusAction
-            icon={Pass as any}
-            label="Do"
-            accessibilityLabel="Do the thing"
-            onPress={() => {}}
-          />
-        }
+        actions={<ComposerStatusAction icon={Pass as any} label="Do" onPress={() => {}} />}
       />,
     );
 
-    const wrapper = byClassName(root, WRAPPER);
-    expect(wrapper).toHaveLength(1);
-    expect(wrapper[0].props.accessibilityLiveRegion).toBe('polite');
+    expect(byClassName(root, WRAPPER)).toHaveLength(1);
     expect(byClassName(root, CARD)).toHaveLength(1);
     expect(byClassName(root, LABEL_ROW)).toHaveLength(1);
 
@@ -311,7 +251,6 @@ describe('ComposerStatusPill chrome', () => {
 
     const pills = actionPills(root);
     expect(pills).toHaveLength(1);
-    expect(pills[0].props.accessibilityLabel).toBe('Do the thing');
     expect((pills[0].children[0] as ReactTestInstance).props.size).toBe(14);
     expect((pills[0].children[1] as ReactTestInstance).children[0]).toBe('Do');
   });

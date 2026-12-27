@@ -32,7 +32,7 @@ export function AgentCallButton({ projectId, agentName }: { projectId: string; a
   if (!enabled) return null;
   const call = async () => {
     // The same gate as Start session: no session the account cannot run.
-    if (platformConfig().billingEnabled && !billingLoading && !canRun) return void openUpgradeDialog({ reason: 'subscription_required', accountId });
+    if (platformConfig().billingEnabled && !billingLoading && !canRun) return void openUpgradeDialog({ reason: 'subscription_required', accountId, trigger: 'voice_call' });
     const sessionId = randomUUID();
     markSessionFresh(sessionId);
     useVoiceCallStore.getState().place({ projectId, sessionId, agent: agentName });
@@ -46,8 +46,8 @@ export function AgentCallButton({ projectId, agentName }: { projectId: string; a
     }
   };
   return (
-    <Hint side="bottom" sideOffset={4} delayDuration={300} label={t('start')}>
-      <Button variant="secondary" size="sm" aria-label={t('start')} disabled={inCall} onClick={() => void call()}>
+    <Hint side="bottom" sideOffset={4} label={t('start')}>
+      <Button variant="secondary" aria-label={t('start')} disabled={inCall} onClick={() => void call()}>
         <PhoneIcon weight="fill" className="size-3.5 shrink-0" />
         <span className="hidden sm:inline">{t('call')}</span>
       </Button>

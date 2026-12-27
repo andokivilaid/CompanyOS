@@ -3,7 +3,7 @@
 // eslint-disable-next-line no-restricted-imports -- light fence helpers for the main markdown chunk
 import { genuiVersionFromClassName, genuiVersionOf, separateGenuiClosers, splitGenui } from '@kortix/sdk/genui/fence';
 
-export { genuiVersionFromClassName, separateGenuiClosers };
+export { genuiVersionFromClassName, separateGenuiClosers, splitGenui };
 
 /** The generative UI fence still open at the end of a reply (`openGenuiFence`). */
 export interface OpenGenuiFence {

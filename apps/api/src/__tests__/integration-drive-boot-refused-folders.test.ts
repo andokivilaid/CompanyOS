@@ -23,6 +23,10 @@ import { insertIntoView } from './helpers/compat-views';
 /** What storage answers an attach at a mount path; absent = it mounts. */
 const refuse = new Map<string, Error>();
 const attached: string[] = [];
+/** What Platinum lists for a box: mount path → mount state. A box not here lists nothing. */
+const listed = new Map<string, Map<string, string>>();
+/** The provider calls that change a box, in order. */
+const changes: string[] = [];
 
 mock.module('../drives/volumes', () => ({
   ...realVolumes,
@@ -30,14 +34,20 @@ mock.module('../drives/volumes', () => ({
   openDriveVolume: async (name: string) => ({ name, id: 'vol', head_commit_id: null }),
   getDriveVolume: async (name: string) => ({ name, id: 'vol', head_commit_id: 'c0' }),
   sandboxMountLimit: async () => 8,
-  sandboxMountPaths: async () => [],
-  sandboxVolumeMounts: async () => [],
-  attachSandboxVolume: async (_box: string, mountPath: string) => {
+  sandboxMountPaths: async (box: string) => [...(listed.get(box)?.keys() ?? [])],
+  sandboxVolumeMounts: async (box: string) =>
+    [...(listed.get(box) ?? new Map<string, string>())].map(([mountPath, state]) => ({ mountPath, volume: 'kd-test', readOnly: false, subdir: '/', state })),
+  attachSandboxVolume: async (box: string, mountPath: string) => {
+    changes.push(`attach ${mountPath}`);
     const err = refuse.get(mountPath);
     if (err) throw err;
     attached.push(mountPath);
+    listed.get(box)?.set(mountPath, 'mounted');
   },
-  detachSandboxVolume: async () => {},
+  detachSandboxVolume: async (box: string, mountPath: string) => {
+    changes.push(`detach ${mountPath}`);
+    listed.get(box)?.delete(mountPath);
+  },
   unmountInGuest: async () => {},
   execInSandbox: async () => {},
 }));
@@ -56,14 +66,19 @@ const AGENT = crypto.randomUUID();
 const DERIVING = crypto.randomUUID(); // its folder image did not build at boot
 const TOO_BIG = crypto.randomUUID(); // its folder is larger than a mount allows
 const MIXED = crypto.randomUUID(); // two folders refused at boot, one still refused later
+const HOST_HELD = crypto.randomUUID(); // its host serves no Files: Platinum holds the folder pending with no reason
+const RECORDED_HELD = crypto.randomUUID(); // booted before that was caught: the record names the folder Platinum holds pending
 let driveId = '';
 
 const storageRefused = () =>
   new realVolumes.DriveStorageError(503, 'deriving the sub_path image failed: volimg: scratch image over budget', 'unavailable');
+// Dev 2026-12-17: the attach a host that serves no Files answers.
+const hostServesNoFiles = () =>
+  new realVolumes.DriveStorageError(503, 'Drive storage is unavailable, try again shortly', 'sharedfs_unavailable');
 const tooLarge = () =>
   new realVolumes.DriveStorageError(413, 'This folder is too large to mount in a session', 'sub_path_too_large');
 
-async function bootedWithout(sessionId: string, folder: string) {
+async function bootedWithout(sessionId: string, folder: string, recorded: Array<Record<string, unknown>> = []) {
   await db.insert(projectSessions).values({
     sessionId,
     accountId: ACCOUNT,
@@ -84,10 +99,12 @@ async function bootedWithout(sessionId: string, folder: string) {
     externalId: `box-${sessionId.slice(0, 8)}`,
     status: 'active',
     config: {},
-    metadata: {
-      driveMounts: [],
-      driveMountsSkipped: [{ driveId, name: folder, reason: 'unavailable', detail: 'deriving the sub_path image failed' }],
-    },
+    metadata: recorded.length
+      ? { driveMounts: recorded }
+      : {
+          driveMounts: [],
+          driveMountsSkipped: [{ driveId, name: folder, reason: 'unavailable', detail: 'deriving the sub_path image failed' }],
+        },
   });
 }
 
@@ -134,6 +151,11 @@ beforeAll(async () => {
   await bootedWithout(DERIVING, '/Video');
   await bootedWithout(TOO_BIG, '/Video');
   await bootedWithout(MIXED, '/Video');
+  await bootedWithout(HOST_HELD, '/Video');
+  await bootedWithout(RECORDED_HELD, '/Video', [
+    { driveId, kind: 'project', mountPath: '/drives/video', readOnly: false, subdir: '/Video', role: 'drive', live: true },
+    { driveId, kind: 'project', mountPath: '/drives/audio', readOnly: false, subdir: '/Audio', role: 'drive', live: true },
+  ]);
 });
 
 afterAll(async () => {
@@ -187,5 +209,44 @@ describe('a folder storage refused when the box was created', () => {
     const still = await readSkippedSessionDrives(MIXED);
     expect(still.skipped).toEqual([expect.objectContaining({ name: '/Video', reason: 'unavailable' })]);
     refuse.clear();
+  });
+});
+
+// Dev 2026-12-17: Platinum placed a box on a host that serves no Files. The
+// create answered its folder `pending` with no code, and Platinum never tried
+// it again; a second attach at that path answers the same pending mount (202).
+// The session recorded the folder as mounted, and nothing in the box was there.
+describe('a folder Platinum lists but never put in the box (pending, no reason)', () => {
+  const box = (sessionId: string) => `box-${sessionId.slice(0, 8)}`;
+
+  test('the drive worker takes the stuck mount out before it attaches; while the host refuses, the folder is retried and never recorded', async () => {
+    listed.set(box(HOST_HELD), new Map([['/workspace', 'mounted'], ['/drives/video', 'pending']]));
+    changes.length = 0;
+    refuse.set('/drives/video', hostServesNoFiles());
+    await queueDriveAttach(HOST_HELD, '1 folder(s) refused at boot');
+    await workerPass(HOST_HELD);
+    expect(changes.filter((c) => c.endsWith('/drives/video'))).toEqual(['detach /drives/video', 'attach /drives/video']);
+    expect(await mountedFolders(HOST_HELD)).toEqual(['/Audio']);
+    expect(await revocation(HOST_HELD)).not.toBeNull();
+    const still = await readSkippedSessionDrives(HOST_HELD);
+    expect(still.skipped).toEqual([expect.objectContaining({ name: '/Video', reason: 'unavailable' })]);
+    expect(still.message).toContain('not mounted yet');
+
+    refuse.clear();
+    await workerPass(HOST_HELD);
+    expect(listed.get(box(HOST_HELD))?.get('/drives/video')).toBe('mounted');
+    expect(await mountedFolders(HOST_HELD)).toContain('/Video');
+    expect(await revocation(HOST_HELD)).toBeNull();
+  });
+
+  test('a record that names a folder Platinum holds pending: the next pass attaches it again, and leaves the mounted one alone', async () => {
+    listed.set(box(RECORDED_HELD), new Map([['/workspace', 'mounted'], ['/drives/video', 'pending'], ['/drives/audio', 'mounted']]));
+    changes.length = 0;
+    await queueDriveAttach(RECORDED_HELD, 'a folder Platinum holds pending');
+    await workerPass(RECORDED_HELD);
+    expect(changes).toEqual(['detach /drives/video', 'attach /drives/video']);
+    expect(listed.get(box(RECORDED_HELD))?.get('/drives/video')).toBe('mounted');
+    expect(await mountedFolders(RECORDED_HELD)).toEqual(expect.arrayContaining(['/Video', '/Audio']));
+    expect(await revocation(RECORDED_HELD)).toBeNull();
   });
 });

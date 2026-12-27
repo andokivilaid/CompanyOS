@@ -228,3 +228,72 @@ describe('ComposerToolbar model + thinking effort', () => {
     expect(html).toContain('Medium');
   });
 });
+
+/**
+ * A dictation take replaces the whole row. While a turn runs, Stop stays
+ * reachable, but a typed draft must not bring Send back beside it.
+ */
+describe('recording bar', () => {
+  function renderRecording(isBusy: boolean, submitLabel?: string, canStop = true, lockForQuestion = false): string {
+    return renderToStaticMarkup(
+      <IntlTestProvider locale="en" onError={noop}>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <TooltipProvider>
+            <ComposerToolbar
+              models={[]}
+              selectedModel={null}
+              modelRequired={false}
+              variants={[]}
+              selectedVariant={null}
+              projectId={undefined}
+              toolbarSlot={<button type="button" aria-label="host-gear" />}
+              recordingBar={<div data-testid="recording-bar" />}
+              submitLabel={submitLabel}
+              isSending={false}
+              isBusy={isBusy}
+              canStop={canStop}
+              onStop={noop}
+              stopDisabled={false}
+              escCount={0}
+              lockForQuestion={lockForQuestion}
+              questionButtonLabel="Answer"
+              questionCanAct={false}
+              hasText
+              canSubmit
+              submitDisabled={false}
+              disabled={false}
+              modelUnavailable={false}
+              onSubmit={noop}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </IntlTestProvider>,
+    );
+  }
+
+  test('hides the host slot and Send while recording', () => {
+    const html = renderRecording(false);
+    expect(html).toContain('data-testid="recording-bar"');
+    expect(html).not.toContain('host-gear');
+    expect(html).not.toContain('aria-label="Send message"');
+  });
+
+  test('keeps Stop, and only Stop, while a turn runs with a draft', () => {
+    const html = renderRecording(true);
+    expect(html).toContain('aria-label="Stop');
+    expect(html).not.toContain('aria-label="Send message"');
+  });
+
+  test('keeps Stop while editing a queued message', () => {
+    const html = renderRecording(true, 'Save edit');
+    expect(html).toContain('aria-label="Stop');
+    expect(html).not.toContain('Save edit');
+  });
+
+  test('shows no extra control when this viewer may not stop, or a question locks the composer', () => {
+    for (const html of [renderRecording(true, undefined, false), renderRecording(true, undefined, true, true)]) {
+      expect(html).toContain('data-testid="recording-bar"');
+      expect(html).not.toContain('<button');
+    }
+  });
+});

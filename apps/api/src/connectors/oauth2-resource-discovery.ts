@@ -1,11 +1,13 @@
 /**
  * Authorization discovery for a protected resource — the MCP authorization
- * chain (MCP spec 2025-06-18 §Authorization):
+ * chain (MCP spec 2025-06-18 §Authorization, 2025-11-25 for CIMD):
  *
  *   probe the resource → `WWW-Authenticate: Bearer resource_metadata="…"`
  *   → RFC 9728 protected resource metadata → `authorization_servers[0]`
  *   → RFC 8414 / OIDC authorization-server metadata → endpoints,
- *     `registration_endpoint` (RFC 7591), supported auth methods, PKCE.
+ *     `registration_endpoint` (RFC 7591) or
+ *     `client_id_metadata_document_supported` (CIMD), supported auth
+ *     methods, PKCE.
  *
  * Every step is best-effort with a documented fallback, so a partially
  * compliant server still yields whatever can be filled in and a list of
@@ -13,7 +15,11 @@
  * credentials; it interprets metadata only.
  */
 import type { OAuth2ApplicationInput } from '@kortix/api-contract';
+import { config } from '../config';
 import { kortixClientApplication } from './mcp-apps';
+import { nativeOAuth2ClientUrls } from './oauth2-callback-url';
+import { clientMetadataDocumentEndpoints, clientMetadataDocumentIsFetchable } from './oauth2-client-metadata';
+import { issuerSharesResourceSite } from './oauth2-issuer-site';
 import {
   type AuthorizationServerMetadata,
   type OAuth2LifecycleRuntime,
@@ -22,6 +28,7 @@ import {
   httpsMetadataUrl,
   providerFetch,
 } from './oauth2-lifecycle';
+import { closedRegistrationMessage, closedRegistrationVendor } from './oauth2-closed-registration';
 
 export type ProtectedResourceProvider = 'mcp' | 'http' | 'graphql';
 
@@ -43,6 +50,12 @@ export interface ProtectedResourceOAuth2Discovery {
   /** Kortix signs in with its own OAuth client (a catalogue app with no
    *  dynamic registration); register without `registration_endpoint`. */
   kortix_client?: boolean;
+  /** Kortix signs in with its Client ID Metadata Document URL as the
+   *  client_id: the server reads CIMD and publishes no registration
+   *  endpoint (tldraw). Register without `registration_endpoint`. */
+  client_id_metadata_document?: boolean;
+  /** Set when the server registers only clients its vendor approved: why. */
+  registration_refused?: string;
   token_endpoint_auth_methods_supported?: string[];
   code_challenge_methods_supported?: string[];
   /** Scopes to request: `WWW-Authenticate scope`, else PRM, else AS-wide. */
@@ -192,8 +205,43 @@ async function resolveAuthorizationServer(
   return null;
 }
 
+/** The URL this deployment serves its Client ID Metadata Document at: from
+ *  the public API origin, the same one the callback is registered with. */
+function deploymentClientMetadataUrl(): string {
+  return nativeOAuth2ClientUrls('http://localhost:8008/', config.KORTIX_OAUTH_CALLBACK_ORIGIN || config.KORTIX_URL)
+    .clientMetadataUrl;
+}
+
+/**
+ * Kortix can sign in with its Client ID Metadata Document URL as the
+ * client_id, with no registration: the server reads CIMD, publishes no
+ * registration endpoint, is the issuer discovery named, sits on the MCP
+ * server's own site, and owns its
+ * endpoints; and a server can fetch the document (a public https API). The
+ * same checks `clientMetadataDocumentApplication` makes when Kortix registers.
+ */
+function signsInWithClientMetadataDocument(
+  authorizationServer: AuthorizationServerMetadata,
+  issuer: string | undefined,
+  clientMetadataUrl: string,
+  resourceUrl: string,
+): boolean {
+  return (
+    !authorizationServer.registration_endpoint &&
+    issuerSharesResourceSite(issuer, resourceUrl) &&
+    clientMetadataDocumentIsFetchable(clientMetadataUrl) &&
+    authorizationServer.issuer === issuer &&
+    clientMetadataDocumentEndpoints(authorizationServer) !== null
+  );
+}
+
 export async function discoverProtectedResourceOAuth2(
-  input: { resourceUrl: string; provider: ProtectedResourceProvider },
+  input: {
+    resourceUrl: string;
+    provider: ProtectedResourceProvider;
+    /** Kortix's Client ID Metadata Document URL. Defaults to this deployment's. */
+    clientMetadataUrl?: string;
+  },
   runtime: OAuth2LifecycleRuntime = {},
 ): Promise<ProtectedResourceOAuth2Discovery> {
   const kortix = kortixClientApplication(input.resourceUrl);
@@ -278,7 +326,19 @@ export async function discoverProtectedResourceOAuth2(
   for (const key of Object.keys(metadata) as (keyof OAuth2ApplicationInput)[]) {
     if (metadata[key] === undefined) delete metadata[key];
   }
-  if (!authorizationServer.registration_endpoint) {
+  // A server that registers only clients its vendor approved is not
+  // one-click: its endpoint would refuse Kortix (oauth2-closed-registration.ts).
+  const closedVendor = closedRegistrationVendor(authorizationServer.registration_endpoint);
+  const registrationEndpoint = closedVendor ? undefined : authorizationServer.registration_endpoint;
+  // No registration endpoint, but the server reads Client ID Metadata
+  // Documents (MCP spec 2025-11-25): Kortix's document URL is its client_id.
+  const clientMetadataDocument = signsInWithClientMetadataDocument(
+    authorizationServer,
+    issuer,
+    input.clientMetadataUrl ?? deploymentClientMetadataUrl(),
+    input.resourceUrl,
+  );
+  if (!authorizationServer.registration_endpoint && !clientMetadataDocument) {
     warnings.push(
       'The authorization server does not advertise dynamic client registration (RFC 7591); a pre-registered client_id is required.',
     );
@@ -292,9 +352,9 @@ export async function discoverProtectedResourceOAuth2(
     ...(prm ? { protected_resource_metadata_url: prm.url } : {}),
     ...(issuer ? { authorization_server: issuer } : {}),
     metadata,
-    ...(authorizationServer.registration_endpoint
-      ? { registration_endpoint: authorizationServer.registration_endpoint }
-      : {}),
+    ...(registrationEndpoint ? { registration_endpoint: registrationEndpoint } : {}),
+    ...(clientMetadataDocument ? { client_id_metadata_document: true } : {}),
+    ...(closedVendor ? { registration_refused: closedRegistrationMessage(closedVendor) } : {}),
     ...(authorizationServer.token_endpoint_auth_methods_supported
       ? {
           token_endpoint_auth_methods_supported:
@@ -338,7 +398,8 @@ function kortixClientDiscovery(
 
 /**
  * Whether Kortix can sign in to a server with nothing but the user's consent:
- * it publishes OAuth endpoints and lets Kortix register itself (RFC 7591).
+ * it publishes OAuth endpoints and lets Kortix register itself (RFC 7591),
+ * or takes Kortix's own client or its Client ID Metadata Document.
  * The same test as the web's `autoConnectPlan` 'register' plan.
  */
 export function mcpSignInCheck(discovery: ProtectedResourceOAuth2Discovery): {
@@ -351,6 +412,8 @@ export function mcpSignInCheck(discovery: ProtectedResourceOAuth2Discovery): {
     one_click:
       discovery.requires_authorization &&
       endpoints &&
-      (!!discovery.registration_endpoint || discovery.kortix_client === true),
+      (!!discovery.registration_endpoint ||
+        discovery.kortix_client === true ||
+        discovery.client_id_metadata_document === true),
   };
 }

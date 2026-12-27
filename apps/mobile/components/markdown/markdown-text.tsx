@@ -4,8 +4,9 @@
  * so the table and selection-fallback renderers import them without a cycle
  * through the main module).
  */
-import { Platform, Text as RNText, UIManager, type TextProps } from 'react-native';
+import { Platform, Text as RNText, UIManager, type StyleProp, type TextProps, type TextStyle } from 'react-native';
 import { UITextView } from 'react-native-uitextview';
+import type { CodeLine } from '@/lib/highlight/shiki';
 
 /**
  * The running iOS binary has `react-native-uitextview`'s native view. An OTA
@@ -24,3 +25,25 @@ export function MarkdownText(props: TextProps) {
   return IOS_TEXT_VIEW ? <UITextView uiTextView {...props} /> : <RNText {...props} />;
 }
 
+/**
+ * Highlighted code as one selectable text: the code block, its full-screen
+ * sheet and the tool code card. On iOS a long press selects a range and the
+ * handles extend it across lines; React Native's iOS `Text` copies only the
+ * whole block (KRTX-5816). The children stay flat: a `UITextView` takes its
+ * text only from its direct strings and spans, never from a fragment's strings.
+ */
+export function CodeText({ lines, style }: { lines: CodeLine[]; style: StyleProp<TextStyle> }) {
+  return (
+    <MarkdownText selectable style={style}>
+      {lines.flatMap((line, lineIndex) => [
+        lineIndex > 0 ? '\n' : null,
+        ...line.map((token, tokenIndex) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: Tokens have no IDs and carry no state; positions preserve repeated text and streaming updates.
+          <MarkdownText key={`${lineIndex}:${tokenIndex}`} style={{ color: token.color }}>
+            {token.content}
+          </MarkdownText>
+        )),
+      ])}
+    </MarkdownText>
+  );
+}

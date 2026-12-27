@@ -21,6 +21,8 @@ export interface ExpoPushMessage {
   /** Android notification channel id. */
   channelId: string;
   priority: 'high';
+  /** The notification category the app registered: its action buttons (iOS and Android). */
+  categoryId?: string;
 }
 
 export type ExpoPushTicket =

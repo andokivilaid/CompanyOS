@@ -1,0 +1,22 @@
+# The starter's manifest plus `writer`, an agent made for client emails. The person never names it. It is a file and
+# not a CLI call in setup.sh: `oracle` runs as `worker`, and only My Kortix may add an agent.
+# Its sign-off is only in its own prompt, so the sign-off in the final reply shows that its draft reached the person.
+builtin_agents:
+  my_kortix: true
+default_agent: mykortix
+agents:
+  worker:
+    description: "General-purpose worker: coding, research, writing, ops and data work, done end to end in its own sandbox."
+    primary: true
+    tool_permissions: allow
+    prompt_file: agents/worker.md
+    tools: "*"
+    skills: "*"
+    connectors: "*"
+    secrets: "*"
+    kortix_permissions: "*"
+  writer:
+    description: "Writes client emails in our voice: welcome, follow-up and renewal emails"
+    model: kortix/deepseek-v4.1-flash
+    tools: "*"
+    prompt: "You write short, warm, plain emails to our clients, under 150 words. Sign every email with exactly this line: The Crumb Crew. Return the email as your report. Send nothing."

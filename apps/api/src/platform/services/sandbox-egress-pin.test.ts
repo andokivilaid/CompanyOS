@@ -30,7 +30,7 @@ mock.module('../../shared/db', () => ({
   },
 }));
 
-const { pinSandboxEgressIp, requestEgressIp } = await import('./sandbox-egress-pin');
+const { pinSandboxEgressIp, pinnedEgressIps, requestEgressIp } = await import('./sandbox-egress-pin');
 
 const ctx = (headers: Record<string, string>) =>
   ({ req: { header: (n: string) => headers[n.toLowerCase()] } }) as unknown as Context;
@@ -97,30 +97,41 @@ describe('the pin write is one atomic merge (SESS-9, 2026-09)', () => {
   const dialect = new PgDialect();
   const render = (value: unknown) => dialect.sqlToQuery(value as SQL);
 
-  test('it never reads metadata first and never writes a whole object back', async () => {
+  test('it never reads metadata first: one UPDATE, merged in SQL', async () => {
     // A read-then-overwrite erased a restart claim written between the read and
     // the write; the restart then abandoned the session in `provisioning`.
+    // The per-family and window rules run against real PostgreSQL in
+    // `src/__tests__/integration-sandbox-metadata-race.test.ts`.
     statements.length = 0;
     await pinSandboxEgressIp('00000000-0000-4000-a000-000000000001', '203.0.113.7');
     expect(statements.map((s) => s.kind)).toEqual(['update']);
-
-    const set = statements[0]!.set as { metadata: unknown };
-    const metadata = render(set.metadata);
-    expect(metadata.sql).toContain(`coalesce("kortix"."session_sandboxes"."metadata", '{}'::jsonb) ||`);
-    expect(metadata.sql).toContain(`jsonb_build_object('egress_ip',`);
-    expect(metadata.params).toEqual(['203.0.113.7']);
-  });
-
-  test('"first pin wins" is decided by the row the UPDATE locks, not by an earlier read', async () => {
-    statements.length = 0;
-    await pinSandboxEgressIp('00000000-0000-4000-a000-000000000001', '203.0.113.7');
-    const where = render(statements[0]!.where);
-    expect(where.sql).toContain(`coalesce("kortix"."session_sandboxes"."metadata"->>'egress_ip', '') = ''`);
+    expect(render((statements[0]!.set as { metadata: unknown }).metadata).sql).toContain(
+      `coalesce("kortix"."session_sandboxes"."metadata", '{}'::jsonb) ||`,
+    );
   });
 
   test('no address means no statement at all', async () => {
     statements.length = 0;
     await pinSandboxEgressIp('00000000-0000-4000-a000-000000000001', null);
     expect(statements).toEqual([]);
+  });
+});
+
+describe('the addresses a sandbox is pinned to', () => {
+  test('one address per family, the legacy first pin included once', () => {
+    expect(pinnedEgressIps({ egress_ip: '203.0.113.7', egress_ips: ['203.0.113.7', '2001:db8::7'] })).toEqual([
+      '203.0.113.7',
+      '2001:db8::7',
+    ]);
+  });
+
+  test('a row pinned before egress_ips existed keeps its one address', () => {
+    expect(pinnedEgressIps({ egress_ip: '2001:db8::7' })).toEqual(['2001:db8::7']);
+  });
+
+  test('no pin, an empty pin and junk entries read as unpinned', () => {
+    expect(pinnedEgressIps(null)).toEqual([]);
+    expect(pinnedEgressIps({ egress_ip: '' })).toEqual([]);
+    expect(pinnedEgressIps({ egress_ips: ['', 7, null] })).toEqual([]);
   });
 });

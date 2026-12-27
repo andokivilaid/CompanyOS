@@ -12,7 +12,7 @@
  *   - Stop answers 409 for any row that is not `active`.
  *
  * The box then runs with no Kortix deadline until the provider's own idle timer
- * stops it (up to 12 hours on Daytona and Platinum).
+ * stops it (up to 12 hours on Platinum).
  *
  * This lane picks up a `provisioning` row once its restart or recovery lease has
  * expired, or once it has not changed for `STUCK_WITHOUT_LEASE_MS` when it holds
@@ -146,7 +146,7 @@ export async function convergeStuckProvisioningRuntimes(now = new Date()): Promi
   for (const { row, sessionMetadata } of rows) {
     const externalId = row.externalId;
     if (!externalId) continue;
-    if (!(config.ALLOWED_SANDBOX_PROVIDERS as readonly string[]).includes(row.provider)) continue;
+    if (!config.runsProvider(row.provider)) continue;
     const metadata = (row.metadata ?? {}) as Record<string, unknown>;
     const ownerLapsed = provisioningOwnerLapsed(metadata, row.updatedAt, now);
     if (!ownerLapsed) continue;

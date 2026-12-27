@@ -74,10 +74,74 @@ interface StartSandboxPortProxyOpts {
 
 interface ProxyWsData {
   upstreamUrl: string;
+  /** Sent as `Authorization: Bearer` on the upstream upgrade, never in its URL. */
+  bearer: string;
   upstream?: WebSocket;
   ready?: boolean;
   queue?: Array<string | Buffer | ArrayBuffer | Uint8Array>;
 }
+
+/** Each WebSocket a relay accepts, piped both ways to its upstream (`ws.data.upstreamUrl`). */
+const PIPE_WEBSOCKET: Bun.WebSocketHandler<ProxyWsData> = {
+  open(ws) {
+    ws.data.queue = [];
+    ws.data.ready = false;
+    let upstream: WebSocket;
+    try {
+      upstream = openKortixWebSocket(ws.data.upstreamUrl, { bearer: ws.data.bearer });
+    } catch {
+      try {
+        ws.close(1011, 'upstream connect failed');
+      } catch {}
+      return;
+    }
+    upstream.binaryType = 'arraybuffer';
+    ws.data.upstream = upstream;
+
+    upstream.onopen = () => {
+      ws.data.ready = true;
+      const queued = ws.data.queue ?? [];
+      ws.data.queue = [];
+      for (const message of queued) {
+        try {
+          upstream.send(message as never);
+        } catch {}
+      }
+    };
+    upstream.onmessage = (event: MessageEvent) => {
+      try {
+        ws.send(event.data as never);
+      } catch {}
+    };
+    upstream.onclose = (event: CloseEvent) => {
+      try {
+        ws.close(sanitizeCloseCode(event.code), (event.reason || '').slice(0, 120));
+      } catch {}
+    };
+    upstream.onerror = () => {
+      try {
+        ws.close(1011, 'upstream error');
+      } catch {}
+    };
+  },
+  message(ws, message) {
+    const upstream = ws.data.upstream;
+    if (ws.data.ready && upstream?.readyState === WebSocket.OPEN) {
+      try {
+        upstream.send(message as never);
+      } catch {}
+    } else {
+      const queue = ws.data.queue ?? [];
+      ws.data.queue = queue;
+      queue.push(message);
+    }
+  },
+  close(ws) {
+    try {
+      ws.data.upstream?.close();
+    } catch {}
+  },
+};
 
 /**
  * Expose one SDK-resolved sandbox port (any `/p/{externalId}/{port}` proxy
@@ -101,9 +165,10 @@ export function startSandboxPortProxy(opts: StartSandboxPortProxyOpts): RunningS
       const incoming = new URL(req.url);
       if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
         const upstream = new URL(`${baseWs}${incoming.pathname}${incoming.search}`);
-        upstream.searchParams.set('token', (await opts.getToken?.()) || opts.token);
+        // A local client's own query must not carry a credential upstream either.
+        upstream.searchParams.delete('token');
         const upgraded = bunServer.upgrade(req, {
-          data: { upstreamUrl: upstream.toString() },
+          data: { upstreamUrl: upstream.toString(), bearer: (await opts.getToken?.()) || opts.token },
         });
         return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
       }
@@ -111,72 +176,58 @@ export function startSandboxPortProxy(opts: StartSandboxPortProxyOpts): RunningS
       const upstream = `${baseHttp}${incoming.pathname}${incoming.search}`;
       return forwardProxiedHttp(req, upstream, (await opts.getToken?.()) || opts.token);
     },
-    websocket: {
-      open(ws) {
-        ws.data.queue = [];
-        ws.data.ready = false;
-        let upstream: WebSocket;
-        try {
-          upstream = openKortixWebSocket(ws.data.upstreamUrl);
-        } catch {
-          try {
-            ws.close(1011, 'upstream connect failed');
-          } catch {}
-          return;
-        }
-        upstream.binaryType = 'arraybuffer';
-        ws.data.upstream = upstream;
-
-        upstream.onopen = () => {
-          ws.data.ready = true;
-          const queued = ws.data.queue ?? [];
-          ws.data.queue = [];
-          for (const message of queued) {
-            try {
-              upstream.send(message as never);
-            } catch {}
-          }
-        };
-        upstream.onmessage = (event: MessageEvent) => {
-          try {
-            ws.send(event.data as never);
-          } catch {}
-        };
-        upstream.onclose = (event: CloseEvent) => {
-          try {
-            ws.close(sanitizeCloseCode(event.code), (event.reason || '').slice(0, 120));
-          } catch {}
-        };
-        upstream.onerror = () => {
-          try {
-            ws.close(1011, 'upstream error');
-          } catch {}
-        };
-      },
-      message(ws, message) {
-        const upstream = ws.data.upstream;
-        if (ws.data.ready && upstream?.readyState === WebSocket.OPEN) {
-          try {
-            upstream.send(message as never);
-          } catch {}
-        } else {
-          const queue = ws.data.queue ?? [];
-          ws.data.queue = queue;
-          queue.push(message);
-        }
-      },
-      close(ws) {
-        try {
-          ws.data.upstream?.close();
-        } catch {}
-      },
-    },
+    websocket: PIPE_WEBSOCKET,
   });
 
   return {
     url: `http://127.0.0.1:${server.port}`,
     close: () => server.stop(true),
   };
+}
+
+export interface RunningCdpRelay {
+  /** The loopback URL agent-browser connects to; it reaches nothing from outside this machine. */
+  url: string;
+  /** The connections open now. */
+  connections(): number;
+  close(): void;
+}
+
+/**
+ * The session browser's connection, relayed on this machine's loopback: agent-browser connects to
+ * `ws://127.0.0.1:<port>/devtools/browser/<id>`, and each connection is piped to the browser's own
+ * URL, which carries its access token. That URL stays in this process: `agent-browser get cdp-url`
+ * and agent-browser's session files show the loopback URL only.
+ */
+export function startCdpRelay(upstreamUrl: string): RunningCdpRelay {
+  const path = `/devtools/browser/${crypto.randomUUID()}`;
+  let open = 0;
+  const server = Bun.serve<ProxyWsData>({
+    hostname: '127.0.0.1',
+    port: 0,
+    idleTimeout: 0,
+    fetch: (req, bunServer) => {
+      if (new URL(req.url).pathname !== path || req.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+        return new Response('not found', { status: 404 });
+      }
+      // No Kortix bearer: the browser's URL carries its own access, and a Kortix token must never reach it.
+      return bunServer.upgrade(req, { data: { upstreamUrl, bearer: '' } }) ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+    },
+    websocket: {
+      ...PIPE_WEBSOCKET,
+      // A page screenshot or a large DOM answer is one CDP message.
+      maxPayloadLength: 256 * 2 ** 20,
+      open(ws) {
+        open += 1;
+        PIPE_WEBSOCKET.open?.(ws);
+      },
+      close(ws, code, reason) {
+        open = Math.max(0, open - 1);
+        PIPE_WEBSOCKET.close?.(ws, code, reason);
+      },
+    },
+  });
+  return { url: `ws://127.0.0.1:${server.port}${path}`, connections: () => open, close: () => server.stop(true) };
 }
 
 async function forwardProxiedHttp(

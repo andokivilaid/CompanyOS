@@ -1,60 +1,36 @@
 'use client';
 
-// AccessDialog `share` mode — who may use ONE shared connector account.
-//
-// Same modal, same `PrincipalPicker` as every other mode; no role and no
-// agents. The body is who can use the account now (each grant, with a remove
-// toggle) and the picker to add people, groups, or everyone in the project.
-// Nothing is written until Save.
+// AccessDialog `share` mode: who may use ONE connector account. The shared
+// audience control and nothing else: no role, and no expiry on purpose, because
+// a shared account whose last grant expires silently widens to everyone.
 //
 // Save CREATES before it REVOKES. A shared account with no grant is usable by
 // everyone in the project, so revoking group A before granting group B would
 // open the account to the whole project for the gap between the two writes.
-//
-// There is no expiry field here on purpose: when the last narrowing grant
-// expires, the account silently widens to everyone.
 
-import { AgentMark } from '../../internal/components/agent-mark';
-import { Button } from '../../primitives/button';
-import { EntityAvatar } from '../../primitives/entity-avatar';
-import { Field, FieldLabel } from '../../primitives/field';
-import { Alert as BannerAlert, AlertDescription as BannerAlertDescription, AlertMedia as BannerAlertMedia } from '../../primitives/alert';
-import Loading from '../../primitives/loading';
+import { useTranslations } from '../../i18n';
 import {
-  Modal,
-  ModalBody,
-  ModalContent,
-  ModalDescription,
-  ModalFooter,
-  ModalHeader,
-  ModalTitle,
-} from '../../primitives/modal';
-import { errorToast, successToast } from '../../primitives/toast';
-import { UserAvatar } from '../../primitives/user-avatar';
-import { useTranslations as useI18nTranslations } from '../../i18n';
-import { cn } from '../../internal/lib/utils';
-import {
-  connectionSharedWithEveryoneAfter as sharedWithEveryoneAfter,
   grantConnectionAccess,
-  planConnectionShare as planShare,
-  planPrivateConnectionShare as planPrivateShare,
+  planConnectionShare,
+  planPrivateConnectionShare,
   revokeAssignment,
   shareConnection,
   type ConnectionShare,
-  type ConnectionSharePlan as SharePlan,
+  type ConnectionSharePlan,
+  type ConnectionSharePrincipal,
 } from '@kortix/sdk';
 import { invalidatePermissionProbes, qk } from '@kortix/sdk/react';
-import { LockIcon, RobotIcon, UsersIcon, UsersThreeIcon, XIcon } from '@phosphor-icons/react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
+import { errorToast, successToast } from '../../primitives/toast';
 import type { AccessDialogResult } from './access-dialog';
-import {
-  EMPTY_PRINCIPAL_SELECTION,
-  PrincipalPicker,
-  type PrincipalSelection,
-} from './principal-picker';
+import { AccessModal } from './access-dialog-parts';
+import { AudienceFields, type AudienceValue } from './audience-fields';
+import { EMPTY_PRINCIPAL_SELECTION, principalSelectionCount } from './principal-picker';
 import { applyShareSelection, shareSelectionView } from './share-selection';
+
+export { grantConnectionAccess };
 
 /** The object a `share` dialog narrows. Connections are the one kind today. */
 export interface ShareableObject {
@@ -69,8 +45,53 @@ export interface ShareableObject {
   privateOwner?: { userId: string; label: string };
 }
 
-/** What Save writes. The rules live in `@kortix/sdk`. */
-export { grantConnectionAccess, planPrivateShare, planShare, sharedWithEveryoneAfter, type SharePlan };
+const NONE_REMOVED: ReadonlySet<string> = new Set();
+
+/** What the dialog opens on: the account's audience now. */
+export function connectionAudience(
+  object: Pick<ShareableObject, 'privateOwner'>,
+  current: readonly ConnectionShare[],
+): AudienceValue {
+  if (object.privateOwner) {
+    return { audience: 'private', picked: { memberIds: [object.privateOwner.userId], groupIds: [] } };
+  }
+  const { memberIds, groupIds, agentIds, everyone } = shareSelectionView(current, NONE_REMOVED, EMPTY_PRINCIPAL_SELECTION);
+  return {
+    // A shared account with no grant is open to everyone.
+    audience: everyone || current.length === 0 ? 'project' : 'members',
+    picked: { memberIds, groupIds, agentIds },
+  };
+}
+
+/**
+ * What Save writes for a choice, or null when there is nothing to save: the
+ * audience is as it was, or "Specific" names nobody (on a shared account that
+ * would open it to everyone).
+ */
+export function connectionAudiencePlan(
+  object: Pick<ShareableObject, 'privateOwner'>,
+  current: readonly ConnectionShare[],
+  { audience, picked }: AudienceValue,
+  projectId: string,
+): { shareWith: ConnectionSharePrincipal[] } | ConnectionSharePlan | null {
+  const selection = { ...EMPTY_PRINCIPAL_SELECTION, ...picked, everyone: audience === 'project' };
+  const owner = object.privateOwner?.userId;
+  if (owner) {
+    if (audience === 'private') return null;
+    const others = { ...selection, memberIds: picked.memberIds.filter((id) => id !== owner) };
+    const shareWith = planPrivateConnectionShare(others, picked.memberIds.includes(owner), owner);
+    return shareWith && { shareWith };
+  }
+  if (audience === 'project') {
+    // The people and groups it is shared with keep their grants.
+    if (connectionAudience(object, current).audience === 'project') return null;
+    return planConnectionShare(current, new Set(), { ...EMPTY_PRINCIPAL_SELECTION, everyone: true }, projectId);
+  }
+  if (principalSelectionCount(selection) === 0) return null;
+  const next = applyShareSelection(current, NONE_REMOVED, selection);
+  const plan = planConnectionShare(current, next.removed, next.picked, projectId);
+  return plan.add.length + plan.revoke.length > 0 ? plan : null;
+}
 
 export function ShareAccessBody({
   open,
@@ -91,34 +112,26 @@ export function ShareAccessBody({
   current: readonly ConnectionShare[];
   onDone?: (result: AccessDialogResult) => void;
 }) {
-  const t = useI18nTranslations('accessSharing');
-  const tI18nComplete = useI18nTranslations('hardcodedUi.i18nComplete');
+  const t = useTranslations('accessSharing');
   const queryClient = useQueryClient();
-
-  const [picked, setPicked] = useState<PrincipalSelection>(EMPTY_PRINCIPAL_SELECTION);
-  const [removed, setRemoved] = useState<ReadonlySet<string>>(() => new Set());
-  // A private account: the owner stays on it unless they remove themselves.
-  const [keepOwner, setKeepOwner] = useState(true);
-  const privateOwner = object.privateOwner;
-  // Re-seed on every closed → open transition, the same pattern as the grant
-  // body: no draft from a previous opening survives a reopen.
+  // Null until the person changes something: the dialog follows the server until then.
+  const [edited, setEdited] = useState<AudienceValue | null>(null);
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (open) {
-      setPicked(EMPTY_PRINCIPAL_SELECTION);
-      setRemoved(new Set());
-      setKeepOwner(true);
-    }
+    if (open) setEdited(null);
   }
+  const { privateOwner } = object;
+  const value = edited ?? connectionAudience(object, current);
+  const plan = connectionAudiencePlan(object, current, value, projectId);
 
-  const plan = planShare(current, removed, picked, projectId);
-  const privatePlan = privateOwner ? planPrivateShare(picked, keepOwner, privateOwner.userId) : null;
-  const dirty = privateOwner ? privatePlan !== null : plan.add.length + plan.revoke.length > 0;
-  const everyoneAfter = privateOwner
-    ? picked.everyone === true
-    : sharedWithEveryoneAfter(current, removed, picked);
-  const everyoneLabel = t('everyone', { project: projectName });
+  const principalLabels = useMemo(
+    () => ({
+      ...Object.fromEntries(current.map((grant) => [grant.principal_id, grant.label])),
+      ...(privateOwner ? { [privateOwner.userId]: privateOwner.label } : {}),
+    }),
+    [current, privateOwner],
+  );
 
   function invalidate() {
     void invalidatePermissionProbes(queryClient, { accountId });
@@ -128,10 +141,11 @@ export function ShareAccessBody({
 
   const save = useMutation({
     mutationFn: async () => {
-      if (privateOwner) {
+      if (!plan) return;
+      if ('shareWith' in plan) {
         // Grants and the switch to shared in one server call, so the account
         // is never open to the whole project in between.
-        if (privatePlan) await shareConnection(projectId, object.id, privatePlan);
+        await shareConnection(projectId, object.id, plan.shareWith);
         return;
       }
       await grantConnectionAccess(accountId, projectId, object.id, plan.add);
@@ -150,236 +164,31 @@ export function ShareAccessBody({
     },
   });
 
-  const toggleRemoved = (grantId: string) =>
-    setRemoved((prev) => {
-      const next = new Set(prev);
-      if (next.has(grantId)) next.delete(grantId);
-      else next.add(grantId);
-      return next;
-    });
-
-  // A shared account: the picker shows who has access as checked, and
-  // unchecking one is the same as its Remove button (`share-selection.ts`).
-  const pickerValue = privateOwner ? picked : shareSelectionView(current, removed, picked);
-  const onPickerChange = (next: PrincipalSelection) => {
-    if (privateOwner) return setPicked(next);
-    const split = applyShareSelection(current, removed, next);
-    setPicked(split.picked);
-    setRemoved(split.removed);
-  };
-
   return (
-    <Modal
+    <AccessModal
       open={open}
-      onOpenChange={(next) => {
-        if (save.isPending) return;
-        onOpenChange(next);
-      }}
+      onOpenChange={onOpenChange}
+      title={t('whoCanUseName', { name: object.label })}
+      onSave={() => save.mutate()}
+      canSave={plan !== null}
+      saving={save.isPending}
     >
-      <ModalContent className="sm:max-w-md">
-        <ModalHeader>
-          <ModalTitle>{t('shareTitle', { label: object.label })}</ModalTitle>
-          <ModalDescription>
-            {privateOwner ? t('sharePrivateDescription') : t('shareDescription')}
-          </ModalDescription>
-        </ModalHeader>
-
-        <ModalBody className="max-h-[60vh] space-y-4 overflow-y-auto">
-          <Field className="gap-1.5">
-            <FieldLabel>{t('whoCanUse')}</FieldLabel>
-            <ul className="space-y-2" data-testid="share-audience">
-              {privateOwner ? (
-                <AudienceRow
-                  avatar={<UserAvatar email={privateOwner.label} hint={privateOwner.label} size="sm" />}
-                  label={privateOwner.label}
-                  meta={keepOwner ? t('ownerMeta') : t('removedMeta')}
-                  removed={!keepOwner}
-                  action={
-                    keepOwner ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="size-8 shrink-0"
-                        aria-label={t('remove', { name: privateOwner.label })}
-                        disabled={save.isPending}
-                        onClick={() => setKeepOwner(false)}
-                      >
-                        <XIcon className="size-3.5" />
-                      </Button>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={save.isPending}
-                        onClick={() => setKeepOwner(true)}
-                      >
-                        {t('keep')}
-                      </Button>
-                    )
-                  }
-                />
-              ) : current.length === 0 ? (
-                <AudienceRow
-                  avatar={<EntityAvatar icon={UsersThreeIcon} label={everyoneLabel} hint={everyoneLabel} size="sm" />}
-                  label={everyoneLabel}
-                  meta={t('everyoneDefaultMeta')}
-                />
-              ) : (
-                current.map((grant) => {
-                  const isRemoved = removed.has(grant.grant_id);
-                  const label =
-                    grant.principal_type === 'project' ? everyoneLabel : grant.label;
-                  return (
-                    <AudienceRow
-                      key={grant.grant_id}
-                      avatar={
-                        grant.principal_type === 'member' ? (
-                          <UserAvatar email={grant.label} hint={grant.label} size="sm" />
-                        ) : grant.principal_type === 'agent' ? (
-                          <AgentMark slug={grant.label} />
-                        ) : (
-                          <EntityAvatar
-                            icon={grant.principal_type === 'group' ? UsersIcon : UsersThreeIcon}
-                            label={label}
-                            hint={label}
-                            size="sm"
-                          />
-                        )
-                      }
-                      label={label}
-                      meta={
-                        isRemoved
-                          ? t('removedMeta')
-                          : grant.principal_type === 'group'
-                            ? t('groupMeta')
-                            : grant.principal_type === 'member'
-                              ? t('memberMeta')
-                              : grant.principal_type === 'agent'
-                                ? t('agentMeta')
-                                : t('everyoneMeta')
-                      }
-                      removed={isRemoved}
-                      action={
-                        isRemoved ? (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={save.isPending}
-                            onClick={() => toggleRemoved(grant.grant_id)}
-                          >
-                            {t('keep')}
-                          </Button>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-8 shrink-0"
-                            aria-label={t('remove', { name: label })}
-                            disabled={save.isPending}
-                            onClick={() => toggleRemoved(grant.grant_id)}
-                          >
-                            <XIcon className="size-3.5" />
-                          </Button>
-                        )
-                      }
-                    />
-                  );
-                })
-              )}
-            </ul>
-          </Field>
-
-          <Field className="gap-1.5">
-            <FieldLabel>{t('add')}</FieldLabel>
-            <PrincipalPicker
-              scope={{ kind: 'project', projectId }}
-              selection="multi"
-              // A private account becomes shared through `shareConnection`,
-              // which takes people and groups; an agent joins once it is shared.
-              kinds={privateOwner ? ['member', 'group'] : ['member', 'group', 'agent']}
-              everyone={{ label: everyoneLabel }}
-              excludeUserIds={privateOwner ? [privateOwner.userId] : undefined}
-              value={pickerValue}
-              onChange={onPickerChange}
-              disabled={save.isPending}
-              autoFocus={false}
-              emptyLabel={tI18nComplete.raw('textd2600c68a9ff')}
-              allExcludedLabel={tI18nComplete.raw('textf68d7561db3d')}
-            />
-            {(picked.agentIds?.length ?? 0) > 0 ? (
-              <p className="text-muted-foreground text-xs">{t('agentShareHint')}</p>
-            ) : null}
-          </Field>
-
-          <BannerAlert variant="default" ><BannerAlertMedia>{everyoneAfter ? <UsersThreeIcon /> : <LockIcon />}</BannerAlertMedia><BannerAlertDescription>
-            <span data-testid="share-result">
-              {everyoneAfter
-                ? t('resultEveryone', { project: projectName })
-                : privateOwner && !privatePlan
-                  ? t('onlyYouDescription')
-                  : t('resultNarrowed')}
-            </span>
-          </BannerAlertDescription></BannerAlert>
-        </ModalBody>
-
-        <ModalFooter className="sm:justify-between">
-          <Button
-            type="button"
-            variant="outline-ghost"
-            size="sm"
-            disabled={save.isPending}
-            onClick={() => onOpenChange(false)}
-          >
-            {tI18nComplete.raw('text19766ed6ccb2')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            className="gap-1.5"
-            disabled={!dirty || save.isPending}
-            onClick={() => save.mutate()}
-          >
-            {save.isPending ? <Loading className="size-3.5 shrink-0" /> : null}
-            {t('save')}
-          </Button>
-        </ModalFooter>
-      </ModalContent>
-    </Modal>
-  );
-}
-
-function AudienceRow({
-  avatar,
-  label,
-  meta,
-  removed = false,
-  action,
-}: {
-  avatar: React.ReactNode;
-  label: string;
-  meta: string;
-  removed?: boolean;
-  action?: React.ReactNode;
-}) {
-  return (
-    <li className="bg-popover flex items-center gap-2.5 rounded-md border px-3 py-2">
-      {avatar}
-      <span className="min-w-0 flex-1">
-        <span
-          className={cn(
-            'block truncate text-sm font-medium',
-            removed ? 'text-muted-foreground' : 'text-foreground',
-          )}
-        >
-          {label}
-        </span>
-        <span className="text-muted-foreground block truncate text-xs">{meta}</span>
-      </span>
-      {action}
-    </li>
+      <AudienceFields
+        projectId={projectId}
+        labelHidden
+        // A shared account has no owner to fall back to, so "Only you" is offered on a private one only.
+        audiences={privateOwner ? ['private', 'project', 'members'] : ['project', 'members']}
+        // `shareConnection` takes people and groups; an agent joins once the account is shared.
+        kinds={privateOwner ? ['member', 'group'] : ['member', 'group', 'agent']}
+        everyoneLabel={t('everyone', { project: projectName })}
+        principalLabels={principalLabels}
+        disabled={save.isPending}
+        value={value}
+        onChange={setEdited}
+      />
+      {privateOwner && value.audience !== 'private' ? (
+        <p className="text-muted-foreground text-xs">{t('becomesShared')}</p>
+      ) : null}
+    </AccessModal>
   );
 }

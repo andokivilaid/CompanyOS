@@ -138,7 +138,7 @@ export async function uploadAttachmentFiles(
       const path = await realpath(item.path);
       if (!allowedRoots.some((root) => isWithinRoot(path, root))) {
         throw new Error(
-          `attachment_files[${index}].path must be inside /workspace/{${DEFAULT_ATTACHMENT_ROOTS.join(',')}}; copy the file there first, e.g. cp "${item.path}" ${resolve(workspaceRoot, 'artifacts')}/`,
+          `attachment_files[${index}].path must be inside /workspace/{${DEFAULT_ATTACHMENT_ROOTS.join(',')}}; copy the file there first, e.g. mkdir -p ${resolve(workspaceRoot, 'artifacts')} && cp "${item.path}" ${resolve(workspaceRoot, 'artifacts')}/`,
         );
       }
       const [details, pathDetails] = await Promise.all([file.stat(), stat(path)]);

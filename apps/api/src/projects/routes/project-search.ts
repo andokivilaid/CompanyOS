@@ -11,6 +11,7 @@ import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { normalizeDrivePath } from '../../drives/access';
 import { usableDriveAgents } from '../../drives/agent-drives';
+import { agentGrantWithoutSession } from '../../drives/caller-grants';
 import { decodeCursor, parseLimit, parseSearchQuery, SEARCH_LIMITS } from '../../drives/search-index/query';
 import { personSearchReader, searchDriveIndex, sessionSearchReader } from '../../drives/search-index/search';
 import { findProjectDrive } from '../../drives/service';
@@ -56,6 +57,9 @@ export function registerProjectSearchRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/search',
+      operationId: 'workspaces.search',
+      'x-kortix-action': 'project.read',
+      'x-kortix-exposure': 'agent',
       tags: ['projects'],
       summary: "Search the project's Files",
       description:
@@ -91,10 +95,12 @@ export function registerProjectSearchRoutes(): void {
       const drive = await findProjectDrive(projectId);
       if (!drive) return c.json({ hits: [], next_cursor: null }, 200);
       const sessionId = callerKortixSessionId(c);
+      // A token that acts for an agent grant with no session searches nothing, as it reaches no Files.
+      if (await agentGrantWithoutSession((await actorFor(c, loaded.row.accountId)) ?? null, sessionId)) return c.json({ hits: [], next_cursor: null }, 200);
       const reader = sessionId
         ? await sessionSearchReader({ accountId: loaded.row.accountId, projectId, sessionId })
-        : await personSearchReader(drive, loaded.userId, mayOn(c, projectId), async () =>
-            usableDriveAgents((await actorFor(c, loaded.row.accountId)) ?? null, projectId),
+        : await personSearchReader(drive, loaded.userId, mayOn(c, projectId), async (opts) =>
+            usableDriveAgents((await actorFor(c, loaded.row.accountId)) ?? null, projectId, opts),
           );
       const result = await searchDriveIndex({ driveId: drive.driveId, query, under, limit, offset, reader });
       return c.json({ hits: result.hits, next_cursor: result.nextCursor }, 200);

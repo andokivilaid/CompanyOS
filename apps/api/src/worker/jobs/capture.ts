@@ -8,7 +8,7 @@
  */
 import { config } from '../../config';
 import { logger } from '../../lib/logger';
-import { ensureCaptureBucket } from '../../capture/store';
+import { ensureCaptureBucket, usesPlatinumCapture } from '../../capture/store';
 import { captureMaintenance, pollAllDevices, receiveEvents } from '../../capture/workers';
 import { runWorkerTick } from '../../shared/audit-scope';
 import { leaderTimer } from '../../shared/leader-timer';
@@ -37,7 +37,9 @@ export function startCaptureWorkers(): void {
   loops.push(loop('capture-index-reader', () => config.KORTIX_CAPTURE_INDEX_POLL_SECONDS * 1000, () => runWorkerTick('capture-index-reader', pollAllDevices)));
   loops.push(loop('capture-maintenance', () => 5 * 60_000, () => runWorkerTick('capture-maintenance', captureMaintenance)));
   // Long polling waits up to 20 s inside the call; the loop re-arms at once.
-  if ((config.KORTIX_CAPTURE_SQS_QUEUE_URL ?? '').trim()) {
+  // The deploy workflow still supplies the old AWS queue. Leave it intact
+  // for rollback. Platinum devices publish their index after every manifest.
+  if (!usesPlatinumCapture() && (config.KORTIX_CAPTURE_SQS_QUEUE_URL ?? '').trim()) {
     loops.push(loop('capture-events-reader', () => 0, () => runWorkerTick('capture-events-reader', receiveEvents)));
   }
   for (const l of loops) l.start();

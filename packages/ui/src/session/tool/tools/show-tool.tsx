@@ -25,8 +25,6 @@ import {
 } from '../shared/infrastructure';
 import { ToolRegistry } from '../shared/registry';
 import {
-  buildHtmlStaticUrl,
-  isShowHtmlFile,
   ServicePreviewViewport,
   ShowCarousel,
   ShowCarouselItem,
@@ -111,20 +109,16 @@ export function ShowTool({ call, sessionId }: ToolProps) {
 
   const [contentStatus, setContentStatus] = useState<ShowLoadStatus>('loading');
 
-  const activeType = isCarousel ? currentItem?.type || '' : type;
   const activeUrl = isCarousel ? currentItem?.url || '' : url;
   const activePath = isCarousel ? currentItem?.path || '' : path;
   const activeTitle = isCarousel ? currentItem?.title || '' : title;
 
-  // Resolving the preview target parses `activeUrl` as a URL twice
-  // (`parseLocalhostUrl`, then `isAppRouteUrl`) and scans `activePath` with the
-  // extension regex. None of it depends on render state, so uncached it ran on
-  // every frame of every `show` row still mounted in the transcript.
-  const resolvedPreviewUrl = useMemo(() => {
-    const hasLocalhostUrl = !!parseLocalhostUrl(activeUrl) && !isAppRouteUrl(activeUrl);
-    if (hasLocalhostUrl) return activeUrl;
-    return isShowHtmlFile(activeType, activePath) ? buildHtmlStaticUrl(activePath) : '';
-  }, [activeUrl, activePath, activeType]);
+  // Static files, including HTML, go through ShowContentRenderer. Only an
+  // actual service URL asks the sandbox preview resolver to open a port.
+  const resolvedPreviewUrl = useMemo(
+    () => !!parseLocalhostUrl(activeUrl) && !isAppRouteUrl(activeUrl) ? activeUrl : '',
+    [activeUrl],
+  );
   const isWebsitePreview = !!resolvedPreviewUrl;
 
   /**
@@ -143,7 +137,7 @@ export function ShowTool({ call, sessionId }: ToolProps) {
   const contentActions =
     !isCarousel && !isWebsitePreview && !activePath && content && activate && navigationEnabled ? (
       <Hint label={tHardcodedUi.raw('i18nComplete.textbb59775ca8ea')} side="top">
-        <Button type="button" onClick={activate} size="xs" className="active:scale-[0.96]">
+        <Button type="button" onClick={activate} className="active:scale-[0.96]">
           {tHardcodedUi.raw('i18nComplete.text324b134f57c7')}
         </Button>
       </Hint>
@@ -332,7 +326,7 @@ export function ShowTool({ call, sessionId }: ToolProps) {
                 />
               </div>
               {description && !title && !fileUnavailable && (
-                <div className="border-border/15 shrink-0 border-t px-5 py-3">
+                <div className="border-border shrink-0 border-t px-5 py-3">
                   <p className="text-muted-foreground text-xs">{description}</p>
                 </div>
               )}
@@ -352,7 +346,7 @@ export function ShowTool({ call, sessionId }: ToolProps) {
   return (
     <div
       data-component="tool-trigger"
-      className="bg-secondary flex w-full flex-col overflow-hidden rounded-lg border-[0.5px]"
+      className="bg-secondary flex w-full flex-col overflow-hidden rounded-xl border-[0.5px]"
     >
       <div className="flex items-center justify-between gap-2 px-2 py-1.5">
         {inlineTabs ? (

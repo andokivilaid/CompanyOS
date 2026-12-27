@@ -1,32 +1,43 @@
 'use server';
 
-import { AUTH_TIMEOUT_MESSAGE, AUTH_UPSTREAM_TIMEOUT_MS } from '@/lib/auth/submit-auth';
+import { AUTH_TIMEOUT_MESSAGE, AUTH_UNEXPECTED_MESSAGE, AUTH_UPSTREAM_TIMEOUT_MS } from '@/lib/auth/submit-auth';
 import { settleWithin } from '@/lib/deadline';
-import { buildMobileSessionHandoffUrl } from '@/lib/auth/mobile-handoff';
+import { createMobileHandoffUrl } from '@/lib/auth/mobile-handoff-server';
 import {
   resolveNewAccountReturnUrl,
   sanitizeAuthReturnUrl,
   shouldDemoteReturnUrl,
 } from '@/lib/auth/return-url';
 import { clearAuthBounceCookie } from '@/lib/auth/sign-out-actions';
+import {
+  EMAIL_LINK_COOKIE,
+  EMAIL_LINK_COOKIE_MAX_AGE_SECONDS,
+  emailLinkRecipientHash,
+} from '@/lib/auth/email-link';
 import { resolveEmailLinkOrigin } from '@/lib/auth/email-link-origin';
+import { isDesktopShell } from '@/lib/workspace-redirects';
 import {
   AUTH_EMAIL_COOLDOWN_SECONDS,
   type EmailFlowMode,
   SIGNUPS_CLOSED_MESSAGE,
   SSO_REQUIRED_MESSAGE,
   authRateLimitCopy,
+  authWeakPasswordCopy,
   resolveEmailFlowMode,
 } from '@/lib/auth/unified-auth-flow';
 import { AUTH_BOUNCE_COOKIE, parseAuthBounceOwner } from '@kortix/ui/internal/lib/onboarding/landing-destination';
 import { getServerPublicEnv } from '@/lib/public-env-server';
+import * as Sentry from '@sentry/nextjs';
 import { AuthApiError } from '@supabase/supabase-js';
 import { createClient } from '@/lib/supabase/server';
+import { toPublicSession } from '@/lib/auth/server-session';
+import { decodeSignupSource, SIGNUP_SOURCE_KEY } from '@kortix/shared/signup-source';
 import { checkAccessEmail, submitAccessRequest } from '@kortix/sdk';
 import { getTranslations } from '@/i18n/get-translations';
 import type { UiTranslator } from '@/i18n/translator';
 import { KORTIX_SUPABASE_AUTH_COOKIE } from '@/lib/supabase/constants';
 import { cookies, headers } from 'next/headers';
+import { createHash, randomBytes } from 'node:crypto';
 
 /**
  * Who the middleware bounced to `/auth` on this browser, or `''` when the
@@ -53,20 +64,26 @@ function timeoutAuthError(): AuthApiError {
 }
 
 /**
- * A GoTrue failure as the action result. Rate limits become human copy — a
- * raw Supabase string is infrastructure text a visitor cannot act on — and the
- * raw code stays in the server log only. Anything else keeps GoTrue's
- * message, the pre-existing behavior.
+ * A GoTrue failure as the action result. Rate limits and a refused new
+ * password become human copy — a raw Supabase string is infrastructure text a
+ * visitor cannot act on — and the raw code stays in the server log only.
+ * Anything else keeps GoTrue's message, the pre-existing behavior.
  */
 function authFailure(
-  error: { code?: string | null; message?: string | null },
+  error: { code?: string | null; message?: string | null; reasons?: readonly string[] | null },
   fallback: string,
   tI18nComplete: UiTranslator,
 ) {
-  const human = authRateLimitCopy(error, tI18nComplete);
-  if (human) console.warn('[auth] rate limited', error.code);
-  return { message: human || error.message || fallback };
+  const rateLimited = authRateLimitCopy(error, tI18nComplete);
+  if (rateLimited) console.warn('[auth] rate limited', error.code);
+  return { message: rateLimited || authWeakPasswordCopy(error, tI18nComplete) || error.message || fallback };
 }
+
+/**
+ * The shortest new password hosted Supabase accepts (`password_min_length`).
+ * Sign-in keeps the old 6: accounts created before 2026-12-05 may have one.
+ */
+const NEW_PASSWORD_MIN_LENGTH = 8;
 
 function normalizeTrustedOrigin(value?: string | null): string | null {
   if (!value) return null;
@@ -106,7 +123,53 @@ function mobileCallbackState(formData: FormData): string | null {
   return typeof state === 'string' && state.length > 0 ? state : null;
 }
 
-function emailRedirectUrl({
+/**
+ * What a user created by this request starts with: the referral code and where
+ * they came from. GoTrue ignores it for an address that already has an account.
+ */
+function newUserMetadata(formData: FormData): Record<string, unknown> | undefined {
+  const referralCode = formData.get('referralCode');
+  const source = decodeSignupSource(formData.get(SIGNUP_SOURCE_KEY));
+  const metadata = {
+    ...(typeof referralCode === 'string' && referralCode ? { referral_code: referralCode.trim().toUpperCase() } : {}),
+    ...(source ? { [SIGNUP_SOURCE_KEY]: source } : {}),
+  };
+  return Object.keys(metadata).length > 0 ? metadata : undefined;
+}
+
+/**
+ * Bind a mobile signup confirmation link to the browser that asked for it:
+ * the cookie is the secret and the emailed URL carries only its hash, so a
+ * mail scanner that reads the link cannot spend it (KRTX-6025 stays on the
+ * web callback; no token goes to `kortix://`).
+ */
+async function mobileSignupBinding(): Promise<string> {
+  const binder = randomBytes(32).toString('base64url');
+  const digest = createHash('sha256').update(binder).digest('hex');
+  const store = await cookies();
+  store.set(`${KORTIX_SUPABASE_AUTH_COOKIE}-mobile-signup`, binder, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    maxAge: EMAIL_LINK_COOKIE_MAX_AGE_SECONDS,
+  });
+  return digest;
+}
+
+/**
+ * Where an emailed sign-in or sign-up link returns. Auth emails carry the
+ * link only (no code to type), so the link must finish the sign-in on the
+ * side that asked for it:
+ *  - the web: `/auth/callback` on this web app;
+ *  - the desktop app (its user agent): `/auth/callback?desktop=true`. The
+ *    email opens in the system browser, whose `/auth/email-link` page offers
+ *    to hand the token to the app through `kortix://auth/callback`;
+ *  - the mobile app's web hand-off (`mobileState`): `/auth/mobile/callback`
+ *    with the app's state, which exchanges the link on the server and hands
+ *    back a one-time PKCE-bound code — never a session token (KRTX-6025).
+ */
+async function emailRedirectUrl({
   origin,
   returnUrl,
   acceptedTerms = false,
@@ -116,20 +179,21 @@ function emailRedirectUrl({
   returnUrl: string;
   acceptedTerms?: boolean;
   mobileState?: string | null;
-}): string {
-  // This route intentionally is not an app universal-link path: the browser
-  // owns the PKCE verifier and must exchange the code before bouncing the
-  // resulting session to the installed app.
-  const url = new URL(
-    mobileState ? '/auth/mobile/callback' : '/auth/callback',
-    trustedWebOrigin(origin),
-  );
-  url.searchParams.set('returnUrl', returnUrl);
-  if (acceptedTerms) url.searchParams.set('terms_accepted', 'true');
+}): Promise<string> {
+  const base = trustedWebOrigin(origin);
   if (mobileState) {
+    const url = new URL('/auth/mobile/callback', base);
     url.searchParams.set('mobile_callback', '1');
     url.searchParams.set('state', mobileState);
+    url.searchParams.set('returnUrl', returnUrl);
+    if (acceptedTerms) url.searchParams.set('terms_accepted', 'true');
+    url.searchParams.set('browser_binding', await mobileSignupBinding());
+    return url.toString();
   }
+  const url = new URL('/auth/callback', base);
+  url.searchParams.set('returnUrl', returnUrl);
+  if (acceptedTerms) url.searchParams.set('terms_accepted', 'true');
+  if (isDesktopShell((await headers()).get('user-agent'))) url.searchParams.set('desktop', 'true');
   return url.toString();
 }
 
@@ -188,9 +252,32 @@ async function sentAuthEmailCooldown(email: string): Promise<number | null> {
   return left > 0 ? left : null;
 }
 
+/**
+ * Mark this browser as the one that asked for `email`'s auth email: its link
+ * then continues without a click here, and shows a button everywhere else (a
+ * mail scanner, another device). lib/auth/email-link.ts has the rule. An
+ * unwritable cookie store only costs that click.
+ */
+async function rememberEmailLinkRecipient(email: string): Promise<void> {
+  try {
+    (await cookies()).set({
+      name: EMAIL_LINK_COOKIE,
+      value: emailLinkRecipientHash(email),
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      path: '/',
+      maxAge: EMAIL_LINK_COOKIE_MAX_AGE_SECONDS,
+    });
+  } catch {
+    console.warn('[auth] could not write the email link cookie');
+  }
+}
+
 /** Remember a send this visitor just made. An unwritable cookie store only
  * loses the skip: the cooldown stays enforced on the API's email routes. */
 async function markAuthEmailSent(email: string): Promise<void> {
+  await rememberEmailLinkRecipient(email);
   try {
     (await cookies()).set({
       name: AUTH_EMAIL_SENT_COOKIE,
@@ -230,7 +317,6 @@ export async function sendEmailCode(prevState: any, formData: FormData) {
   const requestedReturnUrl = sanitizeAuthReturnUrl(formData.get('returnUrl') as string | undefined);
   const origin = formData.get('origin') as string;
   const acceptedTerms = formData.get('acceptedTerms') === 'true';
-  const referralCode = formData.get('referralCode') as string | undefined;
   const mobileState = mobileCallbackState(formData);
 
   if (!email || !email.includes('@')) {
@@ -274,7 +360,7 @@ export async function sendEmailCode(prevState: any, formData: FormData) {
     : requestedReturnUrl;
 
   // An auth email went to this address in this browser's window: its link
-  // and code still work, so answer the link step with the time left instead
+  // still works, so answer the link step with the time left instead
   // of mailing the address again. No GoTrue call means no new PKCE verifier,
   // so the one this browser already holds still matches the mailed link.
   const emailRetryAfterSeconds = await sentAuthEmailCooldown(normalizedEmail);
@@ -291,13 +377,15 @@ export async function sendEmailCode(prevState: any, formData: FormData) {
     };
   }
 
-  const supabase = await createClient();
-  const emailRedirectTo = emailRedirectUrl({
-    origin,
-    returnUrl,
-    acceptedTerms,
-    mobileState,
-  });
+  const [supabase, emailRedirectTo] = await Promise.all([
+    createClient(),
+    emailRedirectUrl({
+      origin,
+      returnUrl,
+      acceptedTerms,
+      mobileState,
+    }),
+  ]);
 
   // Resolve presentation before the irreversible send; it must not turn a
   // delivered email into a failed submit.
@@ -308,11 +396,7 @@ export async function sendEmailCode(prevState: any, formData: FormData) {
       options: {
         emailRedirectTo,
         shouldCreateUser: !closedSignups,
-        data: referralCode
-          ? {
-              referral_code: referralCode.trim().toUpperCase(),
-            }
-          : undefined,
+        data: newUserMetadata(formData),
       },
     }),
     AUTH_UPSTREAM_TIMEOUT_MS,
@@ -320,6 +404,17 @@ export async function sendEmailCode(prevState: any, formData: FormData) {
   );
 
   if (error) {
+    // KRTX-3753: a 5xx (or our own upstream `timeout`) is the mail path failing
+    // (an SMTP quota refusal reads "Error sending confirmation email"), never a
+    // bad address. Report the class, never the address, so the outage reaches
+    // Better Stack on every path, the closed-signup neutral body included.
+    const mailPathFailed = (error.status ?? 0) >= 500;
+    if (mailPathFailed) {
+      Sentry.captureMessage('[auth] email send failed', {
+        level: 'error',
+        tags: { auth_error_code: error.code ?? 'unknown', auth_error_status: error.status },
+      });
+    }
     // A closed-signup send answers neutrally unless the refusal is a shared
     // rate limit — ANY 429, not just the code `authRateLimitCopy` recognizes
     // (GoTrue maps every 429 it returns to `over_request_rate_limit`):
@@ -329,7 +424,7 @@ export async function sendEmailCode(prevState: any, formData: FormData) {
     if (!closedSignups || error.status === 429 || limitCopy) {
       return {
         ...authFailure(error, 'Could not send the link', tI18nComplete),
-        status: limitCopy || error.status === 429 ? 429 : error.status === 503 ? 503 : 400,
+        status: limitCopy || error.status === 429 ? 429 : mailPathFailed ? 503 : 400,
       };
     }
   }
@@ -349,12 +444,16 @@ export async function sendEmailCode(prevState: any, formData: FormData) {
   // under the fixed unchunked `-code-verifier` cookie; the page writes it
   // back byte-identical.
   let codeVerifier: string | null = null;
-  try {
-    codeVerifier =
-      (await cookies()).get(`${KORTIX_SUPABASE_AUTH_COOKIE}-code-verifier`)?.value ?? null;
-  } catch {
-    // The cookie is a fallback for PKCE, not evidence of email delivery.
-    console.warn('[auth] could not read email code verifier after successful send');
+  // A mobile hand-off send completes through /auth/mobile/callback's token-hash
+  // verify, so it needs no browser PKCE verifier seeded here.
+  if (!mobileState) {
+    try {
+      codeVerifier =
+        (await cookies()).get(`${KORTIX_SUPABASE_AUTH_COOKIE}-code-verifier`)?.value ?? null;
+    } catch {
+      // The cookie is a fallback for PKCE, not evidence of email delivery.
+      console.warn('[auth] could not read email code verifier after successful send');
+    }
   }
 
   return {
@@ -430,6 +529,7 @@ export async function forgotPassword(_prevState: unknown, formData: FormData) {
     };
   }
 
+  await rememberEmailLinkRecipient(email);
   return {
     success: true,
     message: tI18nComplete.raw('text150bfa8e7f53'),
@@ -441,7 +541,7 @@ export async function resetPassword(prevState: any, formData: FormData) {
   const password = formData.get('password') as string;
   const confirmPassword = formData.get('confirmPassword') as string;
 
-  if (!password || password.length < 6) {
+  if (!password || password.length < NEW_PASSWORD_MIN_LENGTH) {
     return { message: tI18nComplete.raw('text2005290ddda9') };
   }
 
@@ -536,17 +636,28 @@ export async function signInWithPassword(prevState: any, formData: FormData) {
   redirectUrl.searchParams.set('auth_event', authEvent);
   redirectUrl.searchParams.set('auth_method', 'email');
 
+  const requestHeaders = await headers();
+  const forwardedFor = requestHeaders.get('x-forwarded-for') || requestHeaders.get('x-real-ip');
+  const mobileHandoffUrl = mobileState && data.session
+    ? await createMobileHandoffUrl({
+        origin: trustedWebOrigin(origin),
+        state: mobileState,
+        accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token,
+        forwardedFor,
+      })
+    : null;
+  if (mobileState && data.session && !mobileHandoffUrl) {
+    return { success: false, message: AUTH_UNEXPECTED_MESSAGE };
+  }
+
+  // The session cookie is HttpOnly and set on this response; the browser gets
+  // only the public part (never the refresh token).
   return {
     success: true,
     redirectTo: `${redirectUrl.pathname}${redirectUrl.search}`,
-    accessToken: data.session?.access_token || null,
-    refreshToken: data.session?.refresh_token || null,
-    mobileHandoffUrl: buildMobileSessionHandoffUrl({
-      origin: trustedWebOrigin(origin),
-      state: mobileState,
-      accessToken: data.session?.access_token,
-      refreshToken: data.session?.refresh_token,
-    }),
+    session: data.session ? toPublicSession(data.session, data.user) : null,
+    mobileHandoffUrl,
   };
 }
 
@@ -578,7 +689,7 @@ export async function signUpWithPassword(prevState: any, formData: FormData) {
   if (!email || !email.includes('@')) {
     return { message: tI18nComplete.raw('textb00f7e3ae5e8') };
   }
-  if (!password || password.length < 6) {
+  if (!password || password.length < NEW_PASSWORD_MIN_LENGTH) {
     return { message: tI18nComplete.raw('text2005290ddda9') };
   }
   if (password !== confirmPassword) {
@@ -599,28 +710,30 @@ export async function signUpWithPassword(prevState: any, formData: FormData) {
     return { code: 'sso_required', message: SSO_REQUIRED_MESSAGE };
   }
 
-  const supabase = await createClient();
-  const emailRedirectTo = emailRedirectUrl({
-    origin,
-    // The confirmation link outlives the "new user" heuristic downstream, so
-    // the signup rule has to be applied before it is minted, not after.
-    returnUrl: newAccountReturnUrl,
-    mobileState,
-  });
-
   // GoTrue mails the confirmation again on every signUp for an unconfirmed
   // address. When this browser's window is already cooling, the address was
   // just submitted once, so skip signUp: the sign-in below still lets a
   // confirmed account in, and an unconfirmed one gets "already sent" instead
   // of one more email per click.
-  const emailRetryAfterSeconds = await sentAuthEmailCooldown(email);
+  const [supabase, emailRedirectTo, signUpClient, emailRetryAfterSeconds] = await Promise.all([
+    createClient(),
+    emailRedirectUrl({
+      origin,
+      // The confirmation link outlives the "new user" heuristic downstream, so
+      // the signup rule has to be applied before it is minted, not after.
+      returnUrl: newAccountReturnUrl,
+      mobileState,
+    }),
+    createClient(),
+    sentAuthEmailCooldown(email),
+  ]);
   const { error: signUpError } = emailRetryAfterSeconds
     ? { error: null }
     : await settleWithin(
-        supabase.auth.signUp({
+        signUpClient.auth.signUp({
           email,
           password,
-          options: { emailRedirectTo },
+          options: { emailRedirectTo, data: newUserMetadata(formData) },
         }),
         AUTH_UPSTREAM_TIMEOUT_MS,
         () => ({ data: { user: null, session: null }, error: timeoutAuthError() }),
@@ -628,7 +741,10 @@ export async function signUpWithPassword(prevState: any, formData: FormData) {
 
   const alreadyExists =
     !!emailRetryAfterSeconds ||
+    // GoTrue answers a refused password with 422 too (`weak_password`): that
+    // is a new account with a bad password, never an existing account.
     (signUpError &&
+      signUpError.code !== 'weak_password' &&
       (signUpError.message?.toLowerCase().includes('already registered') ||
         signUpError.message?.toLowerCase().includes('already exists') ||
         signUpError.status === 422));
@@ -699,16 +815,27 @@ export async function signUpWithPassword(prevState: any, formData: FormData) {
     : requestedReturnUrl;
   await clearAuthBounceCookie();
 
+  const requestHeaders = await headers();
+  const forwardedFor = requestHeaders.get('x-forwarded-for') || requestHeaders.get('x-real-ip');
+  const mobileHandoffUrl = mobileState && signInData.session
+    ? await createMobileHandoffUrl({
+        origin: trustedWebOrigin(origin),
+        state: mobileState,
+        accessToken: signInData.session.access_token,
+        refreshToken: signInData.session.refresh_token,
+        forwardedFor,
+      })
+    : null;
+  if (mobileState && signInData.session && !mobileHandoffUrl) {
+    return { success: false, message: AUTH_UNEXPECTED_MESSAGE };
+  }
+
+  // The session cookie is HttpOnly and set on this response; the browser gets
+  // only the public part (never the refresh token).
   return {
     success: true,
     redirectTo,
-    accessToken: signInData.session?.access_token || null,
-    refreshToken: signInData.session?.refresh_token || null,
-    mobileHandoffUrl: buildMobileSessionHandoffUrl({
-      origin: trustedWebOrigin(origin),
-      state: mobileState,
-      accessToken: signInData.session?.access_token,
-      refreshToken: signInData.session?.refresh_token,
-    }),
+    session: signInData.session ? toPublicSession(signInData.session, signInData.user) : null,
+    mobileHandoffUrl,
   };
 }

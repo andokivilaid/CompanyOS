@@ -1,6 +1,6 @@
 'use client';
 
-import { useSettingsPageTitle } from '../../primitives/settings-section-header';
+import { useSettingsPageTabs, useSettingsPageTitle } from '../../primitives/settings-section-header';
 import { useOptionalSidebar } from '../../primitives/sidebar';
 import { SidebarToggle } from './sidebar-toggle';
 
@@ -9,7 +9,7 @@ import { SidebarToggle } from './sidebar-toggle';
  * Files, Calendar, a goal, an artifact): 44px tall (`h-12`), 11px gutters
  * (`px-3`), the sidebar toggle, the title as the page's `<h1>` on the toggle's
  * line, and the actions 8px apart (`gap-2`) at the trailing edge. Actions are
- * `size="sm"` buttons or `size="icon-base"` icon buttons (both 29px), the
+ * `size="sm"` buttons or `size="icon"` icon buttons (both 26px), the
  * primary one in the default variant. A page that draws its own row (the
  * artifact viewer) uses `PROJECT_PAGE_HEADER_CLASS`, never its own numbers.
  *
@@ -39,13 +39,21 @@ export function ProjectPageHeader({
   // h1 reads the settings rail word, so no second heading sits above it, and
   // the settings title bar owns the one sidebar opener.
   const settingsTitle = useSettingsPageTitle();
+  // A settings page that merges sections (Repository · Git · Versions) draws its tabs after the title.
+  const settingsTabs = useSettingsPageTabs();
   return (
     <div className={PROJECT_PAGE_HEADER_CLASS} data-sidebar-collapsed={sidebar?.state === 'collapsed' || undefined}>
-      {settingsTitle === null ? <SidebarToggle /> : null}
+      {settingsTitle === null ? <SidebarToggle className="ml-0.5" /> : null}
       <div className="kx-titlebar-tabs flex h-full min-w-0 flex-1 items-center gap-1.5">
         {breadcrumb}
-        <h1 className="text-foreground truncate text-sm font-medium">{settingsTitle ?? title}</h1>
+        <h1
+          title={settingsTitle ?? title}
+          className="text-foreground truncate text-sm font-medium"
+        >
+          {settingsTitle ?? title}
+        </h1>
         {titleAccessory}
+        {settingsTabs ? <div className="ml-2 min-w-0">{settingsTabs}</div> : null}
       </div>
       {children ? <div className="flex shrink-0 items-center gap-2">{children}</div> : null}
     </div>

@@ -136,6 +136,27 @@ describe('MarkdownImage compact mode', () => {
   });
 });
 
+describe('MarkdownImage inline height', () => {
+  const uri = 'https://example.com/aspect-cache.png';
+  /** Lays the inline image out at 300pt wide; returns its frame's height. */
+  const frameHeight = (root: ReactTestInstance) => {
+    const outer = all(root, 'view').find((n) => n.props.onLayout)!;
+    act(() => outer.props.onLayout({ nativeEvent: { layout: { width: 300 } } }));
+    return all(root, 'view').find((n) => n.props.style?.overflow === 'hidden')!.props.style.height;
+  };
+
+  test('an image loaded once remounts at its own height, before it loads again', () => {
+    const first = render(<MarkdownImage src={uri} alt="" isDark={false} />, 'load');
+    expect(frameHeight(first)).toBe(200);
+    act(() => (all(first, 'image')[0]!.props.onLoad as (e: unknown) => void)({ source: { width: 600, height: 300 } }));
+    expect(frameHeight(first)).toBe(150);
+    act(() => tree?.unmount());
+
+    const again = render(<MarkdownImage src={uri} alt="" isDark={false} />, 'load');
+    expect(frameHeight(again)).toBe(150);
+  });
+});
+
 describe('MarkdownImageGallery', () => {
   const two = () => [
     { src: 'https://example.com/a.png', alt: '' },

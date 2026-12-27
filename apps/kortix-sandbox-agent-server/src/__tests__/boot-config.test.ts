@@ -32,12 +32,15 @@ import {
   extractConfigArchive,
   materializeRelease,
   pruneBootConfigs,
+  purgeToView,
+  QUARANTINE_REASON_AFTER_VIEW_CUT,
   quarantineRelease,
   readBootConfigPointer,
   readQuarantine,
   readReleaseManifest,
   releaseDir,
   verifyRelease,
+  verifyReleaseDetail,
   writeReleaseManifest,
   type ReleaseManifest,
 } from '@/services/config-provider/boot-config'
@@ -170,6 +173,36 @@ describe('extractConfigArchive refuses an archive that does not match its descri
 })
 
 describe('verifyRelease', () => {
+  test('checks empty and multi-chunk files and reports the first failing manifest entry', async () => {
+    // Use the real store verification against Git objects. The fixture's archive helper caps stdout below this file size.
+    const dir = join(root, 'verify-large')
+    const large = Buffer.alloc(1024 * 1024 + 17, 0x61)
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'a-large'), large)
+    writeFileSync(join(dir, 'b-empty'), '')
+    const input: Parameters<typeof verifyReleaseDetail>[0] = {
+      dir,
+      managedSkillsDir: overlay,
+      files: [
+        ['a-large', '100644', git(repo, 'hash-object', join(dir, 'a-large'))],
+        ['b-empty', '100644', git(repo, 'hash-object', join(dir, 'b-empty'))],
+      ],
+    }
+    expect(await verifyReleaseDetail(input)).toEqual({ ok: true })
+    large[large.length - 1] = 0x62
+    writeFileSync(join(dir, 'a-large'), large)
+    rmSync(join(dir, 'b-empty'))
+    expect(await verifyReleaseDetail(input)).toEqual({ ok: false, problem: 'a-large does not match its blob ID' })
+    large[large.length - 1] = 0x61
+    writeFileSync(join(dir, 'a-large'), large)
+    expect(await verifyReleaseDetail(input)).toEqual({
+      ok: false,
+      problem: expect.stringContaining('b-empty'),
+    })
+    mkdirSync(join(dir, 'b-empty'))
+    expect(await verifyReleaseDetail(input)).toEqual({ ok: false, problem: 'b-empty has the wrong type' })
+  })
+
   test('a tampered, a deleted, or an ADDED project file fails verification', async () => {
     const built = release('v1')
     const { dir } = await materialize(built)
@@ -355,5 +388,200 @@ describe('JSON store publication characterization', () => {
     const file = join(root, 'not-directory')
     writeFileSync(file, 'occupied')
     await expect(writeReleaseManifest(file, manifest)).rejects.toMatchObject({ code: 'EEXIST' })
+  })
+})
+
+/**
+ * A change of session view (A5.2): every kept release loses the files the new
+ * release does not list, and still verifies against its rewritten manifest.
+ * Paths the view still shows keep working through their old absolute paths.
+ */
+describe('purgeToView: a change of session view cuts every kept release', () => {
+  const VIEW_A = 'a'.repeat(64)
+  const VIEW_B = 'b'.repeat(64)
+  const HIDDEN = 'skills/secret'
+
+  /** Every file, symlink and folder under the store, relative to it. */
+  function storeEntries(): string[] {
+    const found: string[] = []
+    const walk = (rel: string) => {
+      for (const entry of readdirSync(join(store, rel), { withFileTypes: true })) {
+        const path = rel ? `${rel}/${entry.name}` : entry.name
+        found.push(path)
+        if (entry.isDirectory()) walk(path)
+      }
+    }
+    walk('')
+    return found
+  }
+
+  /** Three versions on disk; the first two hold the hidden folder, and the third deletes nothing. */
+  async function threeReleases(): Promise<BuiltRelease[]> {
+    write(repo, 'scripts/bounded-job', '#!/bin/sh\nprintf "bootstrap:%s\\n" "$1"\n')
+    chmodSync(join(repo, 'scripts/bounded-job'), 0o755)
+    write(repo, `${HIDDEN}/SKILL.md`, 'SECRET\n')
+    write(repo, `${HIDDEN}/notes/deep.md`, 'DEEPER SECRET\n')
+    const built: BuiltRelease[] = []
+    for (const version of ['v1', 'v2', 'v3']) {
+      write(repo, `${REL}/agents/kortix.md`, `PROMPT ${version}\n`)
+      built.push(release(version))
+      await materialize(built.at(-1)!)
+    }
+    return built
+  }
+
+  /** The release a narrower view gets: the hidden folder is not in it. */
+  function narrowed(governance: string | null = null): BuiltRelease {
+    git(repo, 'rm', '-rq', HIDDEN)
+    return release('view B', governance)
+  }
+
+  /** Cut the store to view `key` with `next`'s file list and governance, as the daemon does. */
+  const cutTo = (key: string | null | undefined, next: BuiltRelease, running?: string) =>
+    purgeToView({
+      root: store,
+      view: typeof key === 'string' ? { key } : key,
+      files: next.descriptor.files!,
+      governanceEtag: next.descriptor.compiled_governance_etag,
+      running,
+    })
+
+  test('a hidden file leaves every kept release; every listed file and manifest still verify', async () => {
+    const kept = await threeReleases()
+    const next = narrowed()
+
+    const result = await cutTo(VIEW_B, next)
+
+    expect(result).toEqual({ cut: 3, removed: 0, files: 6, governance: 0 })
+    expect(storeEntries().filter((path) => path.includes('secret'))).toEqual([])
+    for (const built of kept) {
+      const id = built.descriptor.release_id!
+      const manifest = await readReleaseManifest(store, id)
+      expect(manifest).not.toBeNull()
+      expect(manifest!.view_key).toBe(VIEW_B)
+      expect(manifest!.files).toEqual(built.descriptor.files!.filter(([path]) => !path.startsWith(`${HIDDEN}/`)))
+      expect(readFileSync(`${releaseDir(store, id)}.json`, 'utf8')).not.toContain('secret')
+      const dir = releaseDir(store, id)
+      expect(await verifyRelease({ dir, files: manifest!.files, configDir: manifest!.config_dir, managedSkillsDir: overlay })).toBe(true)
+      // What stays is sealed exactly as before.
+      expect(statSync(dir).mode & 0o777).toBe(0o555)
+      expect(statSync(join(dir, REL, 'skills')).mode & 0o777).toBe(0o555)
+      expect(statSync(join(dir, 'app.ts')).mode & 0o777).toBe(0o444)
+      expect(() => writeFileSync(join(dir, 'new.md'), 'x')).toThrow()
+      // `skills/` held only the hidden folder: no empty folder names it.
+      expect(existsSync(join(dir, 'skills'))).toBe(false)
+    }
+  })
+
+  test('a path that stays visible works through its old absolute path and a symlink after three releases and a reboot', async () => {
+    const [first, , third] = await threeReleases()
+    const firstDir = releaseDir(store, first!.descriptor.release_id!)
+    const helper = join(firstDir, 'scripts/bounded-job')
+    const scriptsLink = join(root, 'scripts-link')
+    symlinkSync(join(firstDir, 'scripts'), scriptsLink)
+    await activateBootConfig(store, {
+      release_id: third!.descriptor.release_id!,
+      source_commit: third!.descriptor.source_commit!,
+      config_dir: REL,
+      dir: releaseDir(store, third!.descriptor.release_id!),
+      proven: true,
+    })
+    const next = narrowed()
+    await cutTo(VIEW_B, next)
+
+    // The reboot reads only the disk: the pointer, its manifest, and the same view again.
+    const pointer = await readBootConfigPointer(store)
+    const manifest = await readReleaseManifest(store, pointer!.release_id)
+    expect(await verifyRelease({ dir: pointer!.dir, files: manifest!.files, configDir: REL, managedSkillsDir: overlay })).toBe(true)
+    expect(await cutTo(VIEW_B, next)).toEqual({ cut: 0, removed: 0, files: 0, governance: 0 })
+    for (const loop of ['triage-startup', 'infra-startup']) {
+      for (const path of [helper, join(scriptsLink, 'bounded-job')]) {
+        const run = spawnSync(path, [loop], { encoding: 'utf8' })
+        expect(run.status).toBe(0)
+        expect(run.stdout).toBe(`bootstrap:${loop}\n`)
+      }
+    }
+    expect(existsSync(join(firstDir, HIDDEN))).toBe(false)
+  })
+
+  test('within one view nothing changes: a file a newer version deletes stays in the older release', async () => {
+    write(repo, 'notes/old.md', 'OLD\n')
+    const older = release('older')
+    await materializeRelease({ root: store, manifest: { ...manifestOf(older), view_key: VIEW_A }, archive: older.archive, managedSkillsDir: overlay })
+    const before = readFileSync(`${releaseDir(store, older.descriptor.release_id!)}.json`, 'utf8')
+    git(repo, 'rm', '-q', 'notes/old.md')
+    const newer = release('newer')
+
+    expect(await cutTo(VIEW_A, newer)).toEqual({ cut: 0, removed: 0, files: 0, governance: 0 })
+    expect(readFileSync(join(releaseDir(store, older.descriptor.release_id!), 'notes/old.md'), 'utf8')).toBe('OLD\n')
+    expect(readFileSync(`${releaseDir(store, older.descriptor.release_id!)}.json`, 'utf8')).toBe(before)
+  })
+
+  test('no view field: nothing is purged, and the manifests stay byte for byte', async () => {
+    const kept = await threeReleases()
+    const next = narrowed()
+    const before = storeEntries().map((path) => [path, path.endsWith('.json') ? readFileSync(join(store, path), 'utf8') : ''])
+
+    for (const view of [undefined, null]) {
+      expect(await cutTo(view, next)).toEqual({ cut: 0, removed: 0, files: 0, governance: 0 })
+    }
+    expect(storeEntries().map((path) => [path, path.endsWith('.json') ? readFileSync(join(store, path), 'utf8') : ''])).toEqual(before)
+    for (const built of kept) {
+      expect(existsSync(join(releaseDir(store, built.descriptor.release_id!), HIDDEN, 'notes/deep.md'))).toBe(true)
+      expect(await readReleaseManifest(store, built.descriptor.release_id!)).toEqual(manifestOf(built))
+    }
+  })
+
+  test('a release without a manifest loses its hidden files; a release that keeps no listed file is removed whole, never the running one', async () => {
+    const [first, second, third] = await threeReleases()
+    rmSync(`${releaseDir(store, second!.descriptor.release_id!)}.json`)
+    const next = narrowed()
+
+    await cutTo(VIEW_B, next)
+    const orphan = releaseDir(store, second!.descriptor.release_id!)
+    expect(existsSync(join(orphan, HIDDEN))).toBe(false)
+    expect(existsSync(join(orphan, 'app.ts'))).toBe(true)
+    expect(existsSync(`${orphan}.json`)).toBe(false)
+
+    // A view that shows none of these files: every kept release goes but the one the runtime runs.
+    const elsewhere: BuiltRelease = { ...next, descriptor: { ...next.descriptor, files: [['elsewhere/only.md', '100644', 'e'.repeat(40)]] } }
+    const running = third!.descriptor.release_id!
+    expect(await cutTo(VIEW_A, elsewhere, running)).toMatchObject({ cut: 1, removed: 2 })
+    expect(existsSync(releaseDir(store, first!.descriptor.release_id!))).toBe(false)
+    expect(existsSync(`${releaseDir(store, first!.descriptor.release_id!)}.json`)).toBe(false)
+    expect(existsSync(orphan)).toBe(false)
+    expect(readdirSync(releaseDir(store, running))).toEqual([])
+    expect(existsSync(`${releaseDir(store, running)}.json`)).toBe(false)
+  })
+
+  test('a compiled governance other than the new release\'s leaves every kept manifest; no kept byte holds the hidden agent', async () => {
+    const SECRET = 'AGENT-B-SECRET-PROMPT'
+    const both = JSON.stringify({ agent: { a: { prompt: 'agent a prompt' }, b: { prompt: SECRET } } })
+    const aOnly = JSON.stringify({ agent: { a: { prompt: 'agent a prompt' } } })
+    write(repo, 'agents/b.md', `${SECRET}\n`)
+    const built: BuiltRelease[] = []
+    for (const [version, governance] of [['v1', both], ['v2', both], ['v3', aOnly]] as const) {
+      write(repo, `${REL}/agents/kortix.md`, `PROMPT ${version}\n`)
+      built.push(release(version, governance))
+      await materialize(built.at(-1)!)
+    }
+    await quarantineRelease(store, 'd'.repeat(64), `tools not loaded: agents/b.md said ${SECRET}`)
+    git(repo, 'rm', '-q', 'agents/b.md')
+    const next = release('view without b', aOnly)
+
+    expect(await cutTo(VIEW_B, next)).toEqual({ cut: 3, removed: 0, files: 3, governance: 2 })
+
+    const grep = spawnSync('grep', ['-r', '-l', SECRET, store], { encoding: 'utf8' })
+    expect(grep.stdout).toBe('')
+    expect(grep.status).toBe(1)
+    for (const [index, release] of built.entries()) {
+      const manifest = (await readReleaseManifest(store, release.descriptor.release_id!))!
+      const sameGovernance = index === 2
+      expect(manifest.compiled_governance).toBe(sameGovernance ? aOnly : null)
+      expect(manifest.compiled_governance_etag).toBe(sameGovernance ? next.descriptor.compiled_governance_etag : null)
+      expect(manifest.governance_removed).toBe(sameGovernance ? undefined : true)
+      expect(await verifyRelease({ dir: releaseDir(store, manifest.release_id), files: manifest.files, configDir: REL, managedSkillsDir: overlay })).toBe(true)
+    }
+    expect(await readQuarantine(store)).toEqual({ ['d'.repeat(64)]: { reason: QUARANTINE_REASON_AFTER_VIEW_CUT, at: expect.any(String) } })
   })
 })

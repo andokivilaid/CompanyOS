@@ -1,5 +1,6 @@
 import {
   createModelFallbackPolicyEngine,
+  MAX_FALLBACK_MODELS,
   type AuthedPrincipal,
   type ModelFallbackPolicy,
   type ModelGenerationDefaults,
@@ -14,6 +15,8 @@ export interface ResolvedProjectRoutingPolicy {
   defaultFallback: ProjectRoutingFallback | null;
   rules: ProjectRoutingRule[];
   modelGenerationConfig?: ProjectModelGenerationConfig;
+  /** Agents with their own chain, by name. Every other agent inherits the project's chain and rules. */
+  agentFallbacks?: Record<string, ProjectRoutingFallback>;
 }
 
 export interface GatewayRouteResolverOptions {
@@ -25,6 +28,8 @@ export interface GatewayRouteResolverOptions {
   policies: readonly ModelFallbackPolicy[] | (() => readonly ModelFallbackPolicy[]);
   supportsImage: (model: string) => boolean;
   getProjectPolicy?: (projectId: string) => Promise<ResolvedProjectRoutingPolicy | null>;
+  /** The agent the principal's session runs, or null. Called only when the project has an agent chain. */
+  agentNameFor?: (principal: AuthedPrincipal) => Promise<string | null>;
   /**
    * The principal's account/project/agent default, for a principal that did
    * not carry one (gateway admission leaves it unresolved). Called only when
@@ -118,12 +123,48 @@ export function createGatewayRouteResolver(
       generationDefaultsFor(model, projectPolicy?.modelGenerationConfig, catalogModelFor);
     const generationDefaults = generationDefaultsForModel(primaryModel);
 
+    // Capability is catalog metadata, not proof the connected account can serve
+    // a model. Keep the configured vision target available after an account
+    // refusal, without sending the attachment to text-only fallback models.
+    const fallbackModelsFor = (models: readonly string[]): string[] => {
+      if (!input.requires.imageInput) return [...models];
+      const visionTarget = projectPolicy?.visionModel || valueOf(options.visionModel);
+      const eligible = [...new Set(models)]
+        .filter((model) => model !== primaryModel && options.supportsImage(model));
+      if (!visionTarget || visionTarget === primaryModel || !options.supportsImage(visionTarget)) return eligible;
+      // Reserve the last dispatch slot for the configured target when the
+      // policy already fills the model-attempt budget.
+      const targetIndex = eligible.indexOf(visionTarget);
+      if (targetIndex >= 0 && targetIndex < MAX_FALLBACK_MODELS) return eligible;
+      return [...eligible.filter((model) => model !== visionTarget).slice(0, MAX_FALLBACK_MODELS - 1), visionTarget];
+    };
+
+    // The agent's own chain is the most specific choice: it replaces the
+    // project's rules and chain, never the primary model picked above. Each
+    // fallback still passes the project's model access when it is resolved.
+    // `project:` marks a chain the project chose (llm-gateway pipeline/routing.ts).
+    const agentFallbacks = projectPolicy?.agentFallbacks ?? {};
+    const agentName = options.agentNameFor && Object.keys(agentFallbacks).length > 0
+      ? await options.agentNameFor(principal)
+      : null;
+    const chain = agentName && Object.hasOwn(agentFallbacks, agentName) ? agentFallbacks[agentName] : undefined;
+    if (chain) {
+      return {
+        policyId: `project:agent:${agentName}`,
+        primaryModel,
+        fallbackModels: chain.models.length ? fallbackModelsFor(chain.models) : [],
+        fallbackOn: chain.fallbackOn,
+        generationDefaults,
+        generationDefaultsForModel,
+      };
+    }
+
     const exactRule = projectPolicy?.rules.find((rule) => rule.model === primaryModel);
     if (exactRule) {
       return {
         policyId: `project:exact:${primaryModel}`,
         primaryModel,
-        fallbackModels: exactRule.fallbackModels,
+        fallbackModels: exactRule.fallbackModels.length ? fallbackModelsFor(exactRule.fallbackModels) : [],
         fallbackOn: exactRule.fallbackOn,
         generationDefaults,
         generationDefaultsForModel,
@@ -139,7 +180,7 @@ export function createGatewayRouteResolver(
       return {
         policyId: 'project:default',
         primaryModel,
-        fallbackModels: projectPolicy.defaultFallback.models,
+        fallbackModels: projectPolicy.defaultFallback.models.length ? fallbackModelsFor(projectPolicy.defaultFallback.models) : [],
         fallbackOn: projectPolicy.defaultFallback.fallbackOn,
         generationDefaults,
         generationDefaultsForModel,
@@ -151,7 +192,7 @@ export function createGatewayRouteResolver(
       return {
         policyId: 'direct',
         primaryModel,
-        fallbackModels: [],
+        fallbackModels: fallbackModelsFor([]),
         fallbackOn: 'transient',
         generationDefaults,
         generationDefaultsForModel,
@@ -161,7 +202,7 @@ export function createGatewayRouteResolver(
     return {
       policyId: policy.policyId,
       primaryModel,
-      fallbackModels: policy.fallbackModels,
+      fallbackModels: fallbackModelsFor(policy.fallbackModels),
       fallbackOn: policy.fallbackOn,
       generationDefaults,
       generationDefaultsForModel,

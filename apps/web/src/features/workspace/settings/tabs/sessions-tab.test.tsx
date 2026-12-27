@@ -50,9 +50,12 @@ const SERBIAN_COPY: NonNullable<ComponentProps<typeof SessionsTabView>['copy']> 
     automation_recovered: { label: 'Обавештење о опоравку', description: 'Окидач ради.' },
     capture_device_down: { label: 'Рачунар је стао', description: 'Рачунар не снима.' },
     capture_device_recovered: { label: 'Рачунар поново снима', description: 'Рачунар снима.' },
-    mention: { label: 'Помињања', description: 'Неко вас помиње или вам додељује ставку.' },
-    // The retired `message` kind (Rooms) is still a key of the SDK type; no row renders it.
+    channel_failed: { label: 'Канал не ради', description: 'Канал не покреће сесије.' },
+    channel_recovered: { label: 'Канал поново ради', description: 'Канал покреће сесије.' },
+    review_waiting: { label: 'Промене чекају преглед', description: 'Промене чекају ваш преглед.' },
+    // The retired `message` (Rooms) and `mention` (the calendar) kinds are still keys of the SDK type; no row renders them.
     message: { label: 'Порука', description: 'Неко вам пише у разговору.' },
+    mention: { label: 'Помињања', description: 'Неко вас помиње.' },
   },
   push: 'Push',
   email: 'Имејл',
@@ -127,8 +130,8 @@ describe('SessionsTabView', () => {
     ]);
   });
 
-  test('a separator sits between each pair of sections', () => {
-    expect([...html().matchAll(/data-slot="separator"/g)]).toHaveLength(2);
+  test('sections are separated by space, not rules', () => {
+    expect([...html().matchAll(/data-slot="separator"/g)]).toHaveLength(0);
   });
 
   test('until browser notifications are on, behavior and the test button stay hidden', () => {
@@ -146,8 +149,8 @@ describe('SessionsTabView', () => {
     for (const retired of ['Task completions', 'Errors', 'Questions', 'Permission requests']) {
       expect(out).not.toContain(`>${retired}<`);
     }
-    // Enable, the two behaviour switches, and the record's 10 Push and 9 Email switches.
-    expect(switchCount(out)).toBe(1 + 2 + 10 + 9);
+    // Enable, the two behaviour switches, and the record's 12 Push and 11 Email switches.
+    expect(switchCount(out)).toBe(1 + 2 + 12 + 11);
   });
 
   test('an unsupported browser says so instead of rendering dead toggles', () => {
@@ -172,21 +175,17 @@ describe('SessionsTabView', () => {
     expect(html({ notificationPermission: 'denied' })).toContain('Blocked by browser');
   });
 
-  test('the record description says the Inbox lists everything and email is opt-in', () => {
-    const out = html();
-    expect(out).toContain('The Inbox lists every notification, whatever these choices are.');
-    expect(out).toContain('Email is off for most kinds until you turn it on.');
-    expect(out).not.toContain('Notification Center');
-  });
-
   test('notification types: one Push switch per kind, and Email for every kind but permission', () => {
     const out = html();
-    expect(switchCount(out)).toBe(1 + 10 + 9);
+    expect(switchCount(out)).toBe(1 + 12 + 11);
     expect(out).toContain('>Push<');
     expect(out).toContain('>Email<');
     expect(switchState(out, 'Turn finished: Push')).toBe('true');
     expect(switchState(out, 'Turn finished: Email')).toBe('false');
     expect(switchState(out, 'Failure alert: Email')).toBe('true');
+    expect(switchState(out, 'Channel failing: Email')).toBe('true');
+    expect(switchState(out, 'Channel working again: Push')).toBe('true');
+    expect(switchState(out, 'Channel working again: Email')).toBe('false');
     expect(switchState(out, 'Permission request: Push')).toBe('true');
     expect(switchState(out, 'Permission request: Email')).toBeNull();
   });
@@ -207,7 +206,7 @@ describe('SessionsTabView', () => {
     const out = html({ emailAvailable: false });
     expect(out).not.toContain('>Email<');
     expect(out).not.toContain(': Email"');
-    expect(switchCount(out)).toBe(1 + 10);
+    expect(switchCount(out)).toBe(1 + 12);
   });
 
   test('while the record loads the rows show, without switches', () => {

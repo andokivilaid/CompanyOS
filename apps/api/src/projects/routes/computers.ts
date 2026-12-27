@@ -26,6 +26,9 @@ export function registerComputersRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/computers',
+      operationId: 'computers.create',
+      'x-kortix-action': PROJECT_ACTIONS.PROJECT_CONNECTOR_CONNECTIONS_MANAGE,
+      'x-kortix-exposure': 'human',
       tags: ['connectors'],
       summary: 'Add a paired computer to this project',
       description:
@@ -58,7 +61,7 @@ export function registerComputersRoutes(): void {
         ...errors(400, 403, 404, 409),
       },
     }),
-    async (c: any) => {
+    async (c) => {
       // Refuses session and agent tokens: attaching a machine is its owner's act.
       requireUserCredential(c);
       const projectId = workspaceIdParam(c);

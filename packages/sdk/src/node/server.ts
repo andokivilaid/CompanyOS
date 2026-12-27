@@ -71,5 +71,6 @@ export {
   APP_VIEWER_TOKEN_HEADER,
   APP_VIEWER_SECRET_ENV,
   type KortixAppViewer,
+  type KortixAppApproval,
   type ReadAppViewerOptions,
 } from './app-viewer';

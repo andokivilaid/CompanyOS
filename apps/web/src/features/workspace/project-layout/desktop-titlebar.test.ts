@@ -45,10 +45,6 @@ const chrome = require_(join(repoRoot, 'apps/desktop-electron/src/window-chrome.
 
 const css = readFileSync(join(repoRoot, 'apps/web/src/app/globals.css'), 'utf8');
 
-test('the overlay sidebar titlebar puts its utilities right on macOS', () => {
-  expect(css).toMatch(/html\[data-desktop-platform='macos'\] \.kx-overlay-sidebar-titlebar\s*\{[^}]*justify-content:\s*flex-end/);
-});
-
 test('desktop chrome never resizes or drags generic product tab lists', () => {
   const desktopRules = css
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -314,7 +310,8 @@ describe('nothing re-hard-codes the band', () => {
 
   test('the collapsed shell opener paints above page titlebar drag regions', () => {
     const layout = shell.slice(shell.indexOf('const ProjectSheelLayout ='));
-    expect(layout.indexOf('{desktopShell && !isExpanded && (')).toBeGreaterThan(
+    // `!rail`: with the icon rail (`sidebar_rail`) the rail carries the toggle and this opener stands down.
+    expect(layout.indexOf('{desktopShell && !isExpanded && !rail && (')).toBeGreaterThan(
       layout.indexOf('{children}'),
     );
     expect(control).toContain('[-webkit-app-region:no-drag]');
@@ -331,18 +328,7 @@ describe('nothing re-hard-codes the band', () => {
     );
   });
 
-  test('controls outside a drag owner or overlay never cut holes in the band', () => {
-    // Chromium collects no-drag rects unclipped, in DOM order, ignoring
-    // z-index. A transcript control scrolled under the session header must
-    // not subtract from it. Blink maps `none` to no-drag, so only `initial`
-    // resets the shell's injected rule.
-    const reset = css.match(
-      /:where\(body:has\(\[data-kx-titlebar-owner\]\)\)\s*:is\(\s*button,\s*a,\s*input[^)]*\)\s*\{([^}]*)\}/,
-    );
-    expect(reset?.[1]).toContain('-webkit-app-region: initial');
-    expect(reset?.[1]).toContain('app-region: initial');
-    expect(reset?.[1]).not.toMatch(/app-region:\s*none/);
-
+  test('titlebar and overlay controls explicitly opt out of drag', () => {
     const scoped = css.match(
       /:is\(\s*\.kx-titlebar-row,([^)]*)\)\s*:is\(\s*button,\s*a,\s*input[^)]*\),\s*html\[data-desktop-platform='macos'\] \[class\*='app-region:no-drag'\]\s*\{\s*-webkit-app-region: no-drag;/,
     );
@@ -358,33 +344,52 @@ describe('nothing re-hard-codes the band', () => {
     }
   });
 
-  test('pages without a titlebar owner get a full-height root drag band', () => {
-    // Auth, `/workspaces`, and `/workspaces/new` have no row in the band. The 6px strip was
-    // their only drag area.
-    expect(css).toMatch(
-      /body:not\(:has\(\[data-kx-titlebar-owner\]\)\) \.kx-desktop-chrome \{\s*height: max\(6px, var\(--kx-titlebar-inset\)\);/,
-    );
-    // The scroll reset stays scoped to owner pages, so visible controls under
-    // the transparent root band keep the shell's no-drag rule.
-    expect(css).toMatch(
-      /html\[data-desktop-platform='macos'\]\s*:where\(body:has\(\[data-kx-titlebar-owner\]\)\)\s*:is\(\s*button,\s*a,/,
-    );
-  });
-
-  test('the full-height root drag band never takes a DOM click from Back', () => {
-    // The strip is fixed at z-index 9999 and Back at z-50. A click in Back's
-    // no-drag rect reaches the page, and the page hit test picks the topmost
-    // box. The grown strip and its child must be transparent to that test, or
-    // Back is dead on auth, `/workspaces`, `/workspaces/new`, and onboarding.
-    const grown = css.match(
-      /html\[data-desktop-platform='macos'\]\s+body:not\(:has\(\[data-kx-titlebar-owner\]\)\)\s+\.kx-desktop-chrome,\s*html\[data-desktop-platform='macos'\]\s+body:not\(:has\(\[data-kx-titlebar-owner\]\)\)\s+\.kx-desktop-chrome\s+>\s+\* \{([^}]*)\}/,
-    );
-    expect(grown?.[1]).toContain('pointer-events: none');
-    // Back stays below the strip in z-order; only pointer-events makes it
-    // reachable. Raising Back instead would leave every other control in the
-    // band covered.
+  test('Back wins over layered utilities and the drag band follows ownership', async () => {
+    const { chromium } = await import('playwright');
     expect(control).toContain('z-50');
-  });
+    const browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_PATH ?? Bun.which('chromium') ?? undefined,
+    });
+    try {
+      const page = await browser.newPage();
+      // A late layer with an ID beats even a more specific layered Back rule.
+      // The shell injects no-drag on controls; only owned pages should reset it.
+      await page.setContent(`
+        <style>button { -webkit-app-region: no-drag }</style>
+        <style>${css}</style>
+        <style>
+          @layer testUtilities { #back { display: grid } }
+          #back { position: fixed; top: 8px; left: 100px; z-index: 50 }
+        </style>
+        <div class="kx-desktop-chrome"><div class="kx-desktop-drag"></div></div>
+        <button id="back" class="kx-desktop-back">Back</button>
+        <main><button id="content">Transcript</button></main>
+      `);
+      const back = page.locator('#back');
+      const band = page.locator('.kx-desktop-chrome');
+      expect(await back.evaluate(el => getComputedStyle(el).display)).toBe('none');
+      for (const mode of ['macos', 'overlay']) {
+        await page.evaluate((mode) => {
+          const root = document.documentElement;
+          root.dataset.desktop = 'true';
+          root.dataset.desktopPlatform = mode === 'macos' ? 'macos' : 'windows';
+          root.dataset.desktopTitlebar = mode === 'overlay' ? 'overlay' : 'hidden';
+          root.style.setProperty('--kx-titlebar-inset', '43px');
+        }, mode);
+        for (const owned of [false, true, false]) {
+          await page.locator('main').evaluate((el, on) => el.toggleAttribute('data-kx-titlebar-owner', on), owned);
+          expect(await back.evaluate(el => getComputedStyle(el).display)).toBe(owned ? 'none' : 'flex');
+          expect((await band.boundingBox())?.height).toBe(owned ? 6 : 43);
+          expect(await page.locator('#content').evaluate(el =>
+            getComputedStyle(el).getPropertyValue('-webkit-app-region'),
+          )).toBe(owned ? 'none' : 'no-drag');
+          if (!owned) await back.click({ trial: true, timeout: 1000 });
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  }, 20_000);
 
   // The row class carries BOTH indents, and they have different triggers. The
   // left one is gated on `data-sidebar-collapsed` (an expanded sidebar covers
@@ -466,11 +471,6 @@ describe('top-reaching standalone surfaces clear native macOS controls', () => {
     expect(sources.presentation).toContain('kx-titlebar-row');
   });
 
-  test('the overlay sidebar clears the native lights', () => {
-    expect(css).toMatch(/html\[data-desktop-platform='macos'\] \.kx-overlay-sidebar-titlebar\s*\{[^}]*padding-left:\s*var\(--kx-titlebar-control-left\)/);
-    expect(css).toMatch(/html\[data-desktop-platform='macos'\]\[data-desktop-fullscreen='true'\] \.kx-overlay-sidebar-titlebar\s*\{[^}]*padding-left:\s*0/);
-  });
-
   test('project-only top inset does not push the account sidebar below its breadcrumb', () => {
     const projectSidebar = readFileSync(join(repoRoot, 'packages/ui/src/workspace/sidebar/project-sidebar.tsx'), 'utf8');
     expect(projectSidebar).toContain('kx-project-sidebar-header');
@@ -523,9 +523,9 @@ describe('page-level sidebar openers are all the one SidebarToggle', () => {
     ),
     // The route that had NO opener on any of its headerless surfaces, which is
     // why the component exists. See HeaderlessSessionSurface.
-    'sessions/[sessionId]/page.tsx': join(
+    'sessions/(detail)/[sessionId]/project-session-view.tsx': join(
       repoRoot,
-      'apps/web/src/app/[locale]/(app)/workspaces/[id]/sessions/[sessionId]/page.tsx',
+      'apps/web/src/app/[locale]/(app)/workspaces/[id]/sessions/(detail)/[sessionId]/project-session-view.tsx',
     ),
   };
 

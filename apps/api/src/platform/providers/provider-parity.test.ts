@@ -17,10 +17,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 
-process.env.ALLOWED_SANDBOX_PROVIDERS = 'platinum,daytona,e2b';
-process.env.DAYTONA_API_KEY = 'daytona_test_key';
-process.env.DAYTONA_SERVER_URL = 'https://app.daytona.io/api';
-process.env.DAYTONA_TARGET = 'us';
+process.env.ALLOWED_SANDBOX_PROVIDERS = 'platinum,e2b';
 process.env.PLATINUM_API_KEY = 'pt_test_key';
 process.env.PLATINUM_API_URL = 'https://api.platinum.test';
 process.env.E2B_API_KEY = 'e2b_test_key';
@@ -37,11 +34,13 @@ const { SANDBOX_TEMPLATE_PROVIDERS } = await import('../../snapshots/provider-co
 
 describe('sandbox provider parity across shared subsystems', () => {
   test('config.KNOWN_PROVIDERS is the single canonical provider list every other list must match', () => {
-    expect(KNOWN_PROVIDERS).toEqual(['platinum', 'daytona', 'e2b']);
+    expect(KNOWN_PROVIDERS).toEqual(['platinum', 'e2b']);
     expect(new Set(SANDBOX_TEMPLATE_PROVIDERS)).toEqual(new Set(KNOWN_PROVIDERS));
+    // A removed provider has no runtime to construct.
+    expect(() => getProvider('daytona' as never)).toThrow();
   });
 
-  for (const name of ['platinum', 'daytona', 'e2b'] as const) {
+  for (const name of KNOWN_PROVIDERS) {
     test(`${name}: runtime registry constructs a provider implementing the full contract`, () => {
       const provider = getProvider(name);
       expect(provider.name).toBe(name);
@@ -90,8 +89,8 @@ describe('sandbox provider parity across shared subsystems', () => {
 
       const provider = getProvider(name);
       // No provider registers credentials anywhere. The value is substituted by
-      // the broker route per request and never leaves the API, on platinum
-      // and daytona alike. A provider that grows a `syncNetworkBoundary` again
+      // the broker route per request and never leaves the API, on every
+      // provider. A provider that grows a `syncNetworkBoundary` again
       // reintroduces the split this test exists to prevent.
       expect('syncNetworkBoundary' in provider).toBe(false);
     });
@@ -104,7 +103,7 @@ describe('sandbox provider parity across shared subsystems', () => {
     // Walks the prototype chain: these are classes, so the methods live on the
     // prototype and `Object.keys` on the instance would report [] for anything
     // and prove nothing.
-    const surface = (name: 'platinum' | 'daytona', needle: string) => {
+    const surface = (name: (typeof KNOWN_PROVIDERS)[number], needle: string) => {
       const keys = new Set<string>();
       for (
         let o: object | null = getProvider(name) as unknown as object;
@@ -117,7 +116,7 @@ describe('sandbox provider parity across shared subsystems', () => {
     };
 
     // Positive control: the walk really does see prototype methods.
-    for (const name of ['platinum', 'daytona'] as const) {
+    for (const name of KNOWN_PROVIDERS) {
       expect(surface(name, 'resolveingress')).toEqual(['resolveIngress']);
       expect(surface(name, 'networkboundary')).toEqual([]);
     }

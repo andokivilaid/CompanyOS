@@ -24,7 +24,7 @@ const DESKTOP_SHOTS = {
 export function DesktopCardImage() {
   return (
     <div style={{ backgroundImage: PROMO_GRADIENT }} className={cn(SLOT, 'relative')}>
-      <div className="border-border absolute top-8 right-0 bottom-0 left-8 overflow-hidden rounded-tl-md border-t border-l">
+      <div className="border-border absolute top-8 right-0 bottom-0 left-8 overflow-hidden rounded-tl-lg border-t border-l">
         <Image
           src={DESKTOP_SHOTS.light}
           alt=""
@@ -82,7 +82,7 @@ export function MobileCardImage() {
           key={src}
           className={cn(
             'border-border bg-background relative aspect-[640/1385] h-full w-auto',
-            'overflow-hidden rounded-md border',
+            'overflow-hidden rounded-lg border',
             // The middle phone lifts, the outer two drop. Enough to read as a
             // deliberate arrangement, not enough to look scattered.
             i === 1 ? '-translate-y-2' : 'translate-y-2',

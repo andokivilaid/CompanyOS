@@ -266,7 +266,7 @@ export function CreateChannelDialog({
           <ModalFooter className="sm:justify-between">
             <Button
               type="button"
-              variant="outline-ghost"
+              variant="outline"
               onClick={close}
               disabled={pending}
             >

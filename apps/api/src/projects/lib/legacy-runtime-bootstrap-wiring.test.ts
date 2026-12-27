@@ -289,13 +289,13 @@ describe('guaranteeCurrentRuntimeOnOpen — the session-open guarantee', () => {
     expect(scheduled).toBe(1);
   });
 
-  test('a box already staged on this build (Daytona): proceed — it converges at its next start', async () => {
+  test('a box with a staged record on this build: proceed', async () => {
     let scheduled = 0;
     const metadata = {
       legacyRuntimeBootstrap: { state: 'staged', attempts: 1, manifestBuild: 1790538288, lastAttemptAt: '2026-09-26T23:00:00.000Z' },
     };
     const outcome = await guaranteeCurrentRuntimeOnOpen(
-      { ...row('sb-staged'), provider: 'daytona', metadata },
+      { ...row('sb-staged'), provider: 'platinum', metadata },
       fakeDeps({ health: REAL_STALE_HEALTH, turn: false }),
       () => {
         scheduled += 1;

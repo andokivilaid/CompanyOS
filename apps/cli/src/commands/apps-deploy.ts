@@ -18,9 +18,12 @@ import * as tar from 'tar';
 
 import { kortixFromAuth, withKortixScope } from '../api/sdk.ts';
 import { resolveProjectContext, takeFlagBool, takeFlagValue } from '../command-helpers.ts';
+import { throwIfHeld } from '../held-change.ts';
 import { loadLocalManifest } from '../manifest.ts';
 import { C, status } from '../style.ts';
+import { checkTreeContains, oneTreeOn, treeSource, warnUnsaved } from './apps-tree.ts';
 import { fromWorkspaceAlias } from '../command-argv.ts';
+import { terminalSafe } from '../token-denial.ts';
 
 // The `kortix apps` shared plumbing — context resolution and small parse
 // helpers every apps subcommand uses — plus the `deploy` pipeline. The
@@ -135,9 +138,26 @@ export async function context(options: ContextOptions): Promise<{
     projectId: resolved.projectId,
     auth: resolved.auth,
     project,
-    apps: kortix.project(resolved.projectId).apps,
+    apps: heldAware(kortix.project(resolved.projectId).apps),
     secrets: kortix.project(resolved.projectId).secrets,
   };
+}
+
+/**
+ * The App writes the API holds for a person when an agent session makes them
+ * (202 `held: true`, held-change.ts). The SDK returns that answer as the App,
+ * so create, update and remove throw `HeldChangeError` instead: no App command
+ * prints a success line for a change that nothing saved.
+ */
+function heldAware(apps: AppsHandle): AppsHandle {
+  const checked =
+    <A extends unknown[], R>(write: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      const result = await write(...args);
+      throwIfHeld(result);
+      return result;
+    };
+  return { ...apps, create: checked(apps.create), update: checked(apps.update), remove: checked(apps.remove) };
 }
 
 export async function scoped<T>(
@@ -195,9 +215,8 @@ interface DeployFlags {
 export function deployFlags(rest: string[]): DeployFlags {
   dropRetiredBudgetFlag(rest);
   const provider = takeFlagValue(rest, ['--provider']) as AppHostingProvider | undefined;
-  // `daytona` stays accepted, unlisted, for Apps that still run there.
-  if (provider && !['platinum', 'daytona', 'e2b'].includes(provider)) {
-    throw new Error('--provider must be platinum, daytona, or e2b');
+  if (provider && !['platinum', 'e2b'].includes(provider)) {
+    throw new Error('--provider must be platinum or e2b');
   }
   const accessMode = fromWorkspaceAlias(takeFlagValue(rest, ['--access'])) as AppAccessMode | undefined;
   if (
@@ -396,6 +415,8 @@ export async function archiveAppDirectory(
     '**/.kortix/**',
     '.env*',
     '**/.env*',
+    // The marker `kortix apps stage` writes in its folder (apps-source-command.ts STAGE_MARKER).
+    '.kortix-stage',
     ...(includeNodeModules ? [] : ['node_modules', 'node_modules/**', '**/node_modules/**']),
   ]);
   await tar.c(
@@ -570,11 +591,64 @@ export async function waitForDeployment(
   return current;
 }
 
+/** The workspace's project folder (apps-source.ts), as the provenance of a deploy needs it. */
+export interface DeployDrive {
+  /** `drive:<path>`: the deployed bytes came from the project folder. */
+  ref?: string;
+  /** The project folder is live: the flag config_volume is on and the import made it. */
+  live: boolean;
+  /** The commit the import copied into the project folder. */
+  importSha: string | null;
+  /** The workspace the deploy is for. */
+  project: KortixProject;
+  /** A folder in the workspace checkout, where git answers ancestry. */
+  checkout: string;
+}
+
+const liveDeployment = async (apps: AppsHandle, app: App) =>
+  app.active_deployment_id ? (await apps.deployments.list(app.app_id)).find((row) => row.deployment_id === app.active_deployment_id) : undefined;
+
+/**
+ * A Drive deploy over a live deployment of a git commit: the project folder
+ * holds the import commit and the edits made there since. A live commit that
+ * the import commit does not contain can hold changes the Drive lacks:
+ * refused. When git cannot answer (a commit unknown after a fetch, or no
+ * import commit), a warning that names the live version, and the deploy goes
+ * on, as the git path does for a live commit it cannot find.
+ */
+function checkImportContains(live: AppDeployment, drive: DeployDrive): void {
+  const git = (...args: string[]) => spawnSync('git', ['-C', drive.checkout, ...args], { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const ancestry = () => (drive.importSha ? git('merge-base', '--is-ancestor', live.source_commit!, drive.importSha).status : null);
+  let answer = ancestry();
+  if (answer !== null && answer !== 0 && answer !== 1) {
+    git('fetch', '--all', '--quiet');
+    answer = ancestry();
+  }
+  if (answer === 1) {
+    // A live deployment's source is what its deployer sent: printed without control characters.
+    throw new Error(terminalSafe(`Live v${live.version} was deployed from git commit ${live.source_commit}, which the project folder's import commit ${drive.importSha} does not contain: the Drive source can lack its changes. Bring them into ${drive.ref!.slice('drive:'.length)}, or pass --force`));
+  }
+  if (answer !== 0) process.stderr.write(`${terminalSafe(`Warning: could not check that live v${live.version} (git commit ${live.source_commit}) is in the project folder's import commit (${drive.importSha ?? 'unknown'}); deploying ${drive.ref!.slice('drive:'.length)} over it.`)}\n`);
+}
+
 /** Git ancestry is checked before staging: a refusal must upload nothing. */
-export async function deployProvenance(apps: AppsHandle, app: App, path: string | undefined, force: boolean) {
+export async function deployProvenance(apps: AppsHandle, app: App, path: string | undefined, force: boolean, drive: DeployDrive) {
+  // The App's source is a folder of Files (apps-source.ts): no work tree. Record where it came from.
+  if (drive.ref) {
+    const live = force ? undefined : await liveDeployment(apps, app);
+    if (live?.source_commit) checkImportContains(live, drive);
+    return { source_ref: drive.ref, source_force: force };
+  }
   if (!path) return force ? { source_force: true } : {};
   // An archive can be built elsewhere: its parent checkout is not provenance.
   if (!(await stat(path)).isDirectory()) return force ? { source_force: true } : {};
+  const tree = await treeSource(drive.project, path);
+  if (tree) {
+    const live = force ? undefined : await liveDeployment(apps, app);
+    if (live) checkTreeContains(live, tree);
+    await warnUnsaved(tree);
+    return { source_ref: tree.ref, source_force: force };
+  }
   const cwd = path;
   const git = (...args: string[]) => spawnSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'],
@@ -587,17 +661,26 @@ export async function deployProvenance(apps: AppsHandle, app: App, path: string 
     process.stderr.write('Warning: dirty work tree; source_commit records HEAD, not uncommitted changes.\n');
   }
   if (!force && app.active_deployment_id) {
-    const live = (await apps.deployments.list(app.app_id))
-      .find((row) => row.deployment_id === app.active_deployment_id);
+    const live = await liveDeployment(apps, app);
+    if (live?.source_ref && oneTreeOn(drive.project) && /^(tree|drive):/.test(live.source_ref)) {
+      throw new Error(terminalSafe(`Live v${live.version} was deployed from the ${live.source_ref.startsWith('tree:') ? "workspace's files" : 'project folder'} (${live.source_ref}); a git checkout copy can be older. Deploy it from a session of this workspace, or pass --force`));
+    }
+    // A deploy of a checkout copy would replace the newer Drive source that is live.
+    if (live?.source_ref?.startsWith('drive:')) {
+      throw new Error(terminalSafe(drive.live
+        ? `Live v${live.version} was deployed from the project folder (${live.source_ref}); a git checkout copy can be older. Deploy the Drive source from a session of this workspace (\`kortix apps stage ${app.slug}\` prints the folder to build in), or pass --force`
+        : `Live v${live.version} was deployed from the project folder (${live.source_ref}), and the project folder is off in this workspace now (its flag config_volume is off). To deploy this git checkout over it, pass --force`));
+    }
     if (live?.source_commit) {
       const known = () => git('cat-file', '-e', `${live.source_commit}^{commit}`).status === 0;
       if (!known()) git('fetch', '--all', '--quiet');
+      // The live deployment's commit and session are what its deployer sent: printed without control characters.
       if (!known()) {
-        process.stderr.write(`Warning: live commit ${live.source_commit} is unknown locally after fetch; skipping ancestry check.\n`);
+        process.stderr.write(`${terminalSafe(`Warning: live commit ${live.source_commit} is unknown locally after fetch; skipping ancestry check.`)}\n`);
       } else {
         const ancestry = git('merge-base', '--is-ancestor', live.source_commit, commit);
         if (ancestry.status !== 0) {
-          throw new Error(`Live v${live.version} (${live.source_commit}), deployed by session ${live.source_session_id ?? 'unknown'}, is not contained in HEAD ${commit}; merge it first, or pass --force`);
+          throw new Error(terminalSafe(`Live v${live.version} (${live.source_commit}), deployed by session ${live.source_session_id ?? 'unknown'}, is not contained in HEAD ${commit}; merge it first, or pass --force`));
         }
       }
     }

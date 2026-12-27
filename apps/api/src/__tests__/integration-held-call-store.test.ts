@@ -71,7 +71,7 @@ const asOwner = async (): Promise<ApprovalCaller> => ({
   callerCredentialKind: 'jwt',
   callerSessionId: null,
 });
-const FULL_VIEW = { where: () => undefined, allows: async () => true };
+const FULL_VIEW = { where: () => undefined, allows: async () => true, refsWhere: () => undefined, refsVisible: async () => true };
 const authed = (path: string) => app.request(path, { headers: { Authorization: `Bearer ${HUMAN_SESSION}` } });
 
 async function gate(args: Record<string, unknown>, gateDeps: GatewayDeps = deps, actingTokenId: string | null = tokenId): Promise<string> {

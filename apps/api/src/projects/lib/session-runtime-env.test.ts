@@ -277,6 +277,16 @@ describe('buildSessionRuntimeEnv — KORTIX_WORKSPACE_SETUP', () => {
     const body = decode(buildSessionRuntimeEnv({ ...BASE_INPUT, workspaceSetup: spec, repositoryAccess: false }));
     expect(body.repos).toEqual([]);
     expect(body.setup).toEqual(spec.setup);
-    expect(body.repos_skipped).toContain('project.gitops.read');
+    expect(body.repos_skipped).toBe('the agent has no project.gitops.read, or the person who started the session cannot read the files');
+  });
+
+  test('view mode withheld the clones (M1): the box is told git is admin-only and where files are read and changed', () => {
+    const body = decode(buildSessionRuntimeEnv({ ...BASE_INPUT, workspaceSetup: spec, repositoryAccess: false, repositoryAccessByView: true }));
+    expect(body.repos).toEqual([]);
+    expect(body.setup).toEqual(spec.setup);
+    expect(body.repos_skipped).toContain('git is admin-only');
+    expect(body.repos_skipped).toContain('`kortix config pull`');
+    expect(body.repos_skipped).toContain('Files');
+    expect(body.repos_skipped).not.toContain('project.gitops.read');
   });
 });

@@ -1,6 +1,8 @@
 'use client';
 
-import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
+import type { RequestAccessInput } from '@kortix/sdk';
+import type { SessionWorkspaceVolume } from '../../internal/files/session-workspace-volume';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 
 /**
  * Minimal file-content shape the renderer needs. Mirrors each feature's
@@ -53,6 +55,16 @@ export interface BinaryBlobResult {
 }
 
 /**
+ * A read the caller may not make because they see the file by name only
+ * ("Can list", decision AD82: 403 `list_only`), and the access request the
+ * refusal names, sent in workspace `workspaceId`.
+ */
+export interface ListedRefusal {
+  workspaceId: string;
+  request: RequestAccessInput;
+}
+
+/**
  * Data-access contract for the shared <FileContentRenderer>.
  *
  * Each surface provides its own implementation — the live workspace (`packages/ui/src/files/runtime`)
@@ -63,6 +75,14 @@ export interface BinaryBlobResult {
  * unconditionally at the top level on every render, so adapter implementations
  * must obey the rules of hooks (no conditional calls inside them).
  */
+/**
+ * What `FileSource.save` resolves when the write saved nothing because it went
+ * to a person as a suggestion, and the source already said so. The viewer
+ * shows no "Saved" state and puts the file's own content back in the editor:
+ * the change lives in the suggestion, and a second save would send it again.
+ */
+export const FILE_SAVE_SUGGESTED = 'suggested';
+
 export interface FileSource {
   /**
    * Stable identity of this source's hook implementation, unique per
@@ -89,7 +109,24 @@ export interface FileSource {
    * changed since it was read (a conditional write) rather than clobber it.
    */
   editablePreview?: boolean;
+  /**
+   * Resolves {@link FILE_SAVE_SUGGESTED} when the write saved nothing and went
+   * to a person as a suggestion, which the source announced itself. May
+   * resolve `{ revision }`: the version it wrote, the condition of the next
+   * save of the same draft.
+   */
   save?: (filePath: string, file: File, revision?: string) => Promise<unknown>;
+  /**
+   * The version the bytes of `blob` are (a Blob this source's `useBinaryBlob`
+   * read), or undefined when the source does not know: the `revision` a
+   * binary editor's save names, bound to the bytes its draft was made from.
+   */
+  versionOf?: (blob: Blob) => string | undefined;
+  /**
+   * A save of this file becomes a suggestion a person reviews (the caller may
+   * only read it): the viewer names the save action "Suggest".
+   */
+  suggests?: boolean;
   /**
    * Every byte the viewer shows comes from this source, which owns the
    * authorization. Previewers that otherwise read a sandbox path themselves
@@ -98,6 +135,18 @@ export interface FileSource {
    * them, such as the project's Files.
    */
   bytesOnly?: boolean;
+  /**
+   * Whose Workspace Volume these bytes come from, so an HTML page's relative
+   * assets are read from it too: `'open'` the open session's (its computer
+   * does not run), or an explicit session's.
+   */
+  volumeOwner?: SessionWorkspaceVolume | 'open';
+  /**
+   * The `fileOwnerScope` of the session these files belong to, when it is not
+   * the active one: the viewer reads that session's captions, never the
+   * active session's caption at the same path.
+   */
+  captionScope?: string;
   /**
    * Clickable path breadcrumbs shown in the header (when `showHeader`). These
    * are store-coupled per surface (each feature navigates its own file store),
@@ -118,6 +167,28 @@ export interface FileSource {
    * with other paths (a git ref, a Drive, a share) omits it.
    */
   useSharedImage?: (filePath: string | null, sha256?: string | null) => SharedImageResult;
+  /**
+   * A video or audio file of the live sandbox, played by the browser as a
+   * stream instead of read whole as a Blob. A source without a computer omits
+   * it, and the viewer reads the Blob.
+   */
+  useMediaStream?: (filePath: string | null) => MediaStreamResult;
+  /**
+   * The "Can list" refusal of the read of `filePath` ({@link ListedRefusal}),
+   * or null. The preview then shows Request access in place of the file, and
+   * no Download or History. A source whose files never show by name only
+   * omits it.
+   */
+  useListedRefusal?: (filePath: string | null) => ListedRefusal | null;
+}
+
+export interface MediaStreamResult {
+  /** The browser plays the file from the computer; nothing reads it as a Blob. */
+  active: boolean;
+  /** The address to play; null while it is authorized. */
+  url: string | null;
+  /** The media element's `onError`: the stream failed, so read the file as a Blob. */
+  onError: () => void;
 }
 
 export interface SharedImageResult {
@@ -151,4 +222,32 @@ export function useFileSource(): FileSource {
     throw new Error('useFileSource: a <FileSourceProvider> must wrap <FileContentRenderer>');
   }
   return ctx;
+}
+
+/**
+ * `current`, except while the viewer it feeds holds unsaved edits: then the
+ * source the draft was opened from. A source that swaps meanwhile (a computer
+ * that starts or stops: the Workspace Volume or the box) would remount the
+ * viewer, or reload its bytes and change where Save writes, and drop the
+ * edits. Pass the returned `onUnsavedChange` to the viewer.
+ */
+export function useHeldFileSource(
+  current: FileSource,
+  onUnsavedChange?: (unsaved: boolean) => void,
+): { source: FileSource; onUnsavedChange: (unsaved: boolean) => void } {
+  // Set only when the viewer reports, never while rendering: a source built anew on each render must not loop.
+  const [held, setHeld] = useState<FileSource | null>(null);
+  const source = held ?? current;
+  const shown = useRef(source);
+  useLayoutEffect(() => {
+    shown.current = source;
+  });
+  const report = useCallback(
+    (value: boolean) => {
+      setHeld(value ? (prev) => prev ?? shown.current : null);
+      onUnsavedChange?.(value);
+    },
+    [onUnsavedChange],
+  );
+  return { source, onUnsavedChange: report };
 }

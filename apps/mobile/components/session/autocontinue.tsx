@@ -112,19 +112,19 @@ const AUTOCONTINUE_ALGORITHMS: AutoContinueAlgorithm[] = [
 
 const DEFAULT_AUTOCONTINUE_MODE: AutoContinueMode = 'autowork';
 
-export function useAutoContinue(commands: Command[], onCommand?: (command: Command, args?: string) => void) {
+export function useAutoContinue(commands: Command[], onCommand?: (command: Command, args?: string) => boolean | void) {
   const [mode, setMode] = useState<AutoContinueMode | null>(null);
   const algorithms = useMemo(() => AUTOCONTINUE_ALGORITHMS.filter((alg) =>
     Array.isArray(commands) && commands.some((c) => c.name === alg.commandName)), [commands]);
   const current = useMemo(() => algorithms.find((alg) => alg.id === mode) || null, [algorithms, mode]);
   useEffect(() => { if (mode && !current) setMode(null); }, [mode, current]);
-  const dispatch = (text: string) => {
+  /** `kept`: the host did not take the command. */
+  const dispatch = (text: string): boolean | 'kept' => {
     if (!mode || !onCommand) return false;
     const alg = AUTOCONTINUE_ALGORITHMS.find((a) => a.id === mode);
     const command = alg && commands.find((c) => c.name === alg.commandName);
     if (!command) return false;
-    onCommand(command, text || undefined);
-    return true;
+    return onCommand(command, text || undefined) === false ? 'kept' : true;
   };
   return { mode, setMode, algorithms, current, dispatch };
 }
@@ -139,7 +139,7 @@ function InfinityOffIcon({ color, size }: { color: string; size: number }) {
         viewBox="0 0 24 24"
         style={{ position: 'absolute', left: 0, top: 0 }}
       >
-        <Line x1={22} y1={2} x2={2} y2={22} stroke={color} strokeWidth={2} strokeLinecap="round" />
+        <Line x1={22} y1={2} x2={2} y2={22} stroke={color} strokeWidth={1.5} strokeLinecap="round" />
       </Svg>
     </View>
   );

@@ -1,10 +1,7 @@
 # Server web Apps
 
-A server App (a Dockerfile or an OCI image) runs in its own machine. It has a
-run mode (always on or on demand). Use one only
-when the App needs its own server process, native packages, or custom
-runtime behavior. Data and server logic for a UI belong in a Convex backend App
-(convex.md), not here.
+Use a Dockerfile/OCI server App only for a custom process, native packages or runtime behavior.
+UI data and server logic belong in a Convex backend (convex.md). Choose always-on or on-demand.
 
 | Source | Deploy |
 | --- | --- |
@@ -17,7 +14,7 @@ runtime behavior. Data and server logic for a UI belong in a Convex backend App
 Choose the run mode on the first deploy (Lifecycle, below):
 
 ```bash
-kortix apps deploy apps/api --slug api --type dockerfile --on-demand \
+kortix apps deploy "$(kortix apps stage api)" --slug api --type dockerfile --on-demand \
   --command '["node","server.js"]' --port 3000 --readiness-path /health
 
 kortix apps deploy --image nginx:1.27-alpine --slug nginx \
@@ -27,6 +24,10 @@ kortix apps deploy --image nginx:1.27-alpine --slug nginx \
 `dockerfile` and `oci_image` require `--command`, and `--port` unless the App
 is worker-only (`processes`, no service). Each HTTP service (the primary port
 and every named service, below) supports HTTP streaming, SSE, and WebSockets.
+
+A person-facing server App serves its own `/favicon.svg` and links it in
+its HTML `<head>` (web-static.md, "Icon", for the file), so its browser tab
+shows it. Kortix shows a server App with a generic glyph.
 
 ## Lifecycle
 
@@ -55,14 +56,8 @@ pay (event `app_stopped_unfunded`). The run mode decides what bills:
 - **On demand:** billed only while the App is awake.
 - **Always on:** the machine bills 24/7, with or without traffic.
 
-The CLI prints a line such as `Runs 24/7 on 1 vCPU / 2 GB`; tell the user the
-run mode, never a price. To use less compute, use `--on-demand` or a smaller
-machine (`kortix apps set <slug> --memory-gb 1`, applied at the next deploy).
-
-```bash
-kortix apps deploy apps/api --slug api --type dockerfile --on-demand \
-  --command '["node","server.js"]' --port 3000
-```
+Report the CLI's run mode (for example `Runs 24/7 on 1 vCPU / 2 GB`), never a price.
+Reduce compute with `--on-demand` or `kortix apps set <slug> --memory-gb 1` (next deploy).
 
 Change the mode later without a redeploy:
 `kortix apps set <slug> --on-demand|--always-on`. Keep-alive applies the change within 5 minutes. `kortix apps set` writes
@@ -109,7 +104,9 @@ chose. Then:
    without running `start`. Poll for up to 120 seconds until the final
    response is `200`. A machine response can return `202` with
    `Retry-After: 3` while the provider resumes. A browser navigation receives
-   the same `202` with branded HTML and a three-second refresh. The body must
+   the same `202` with branded HTML and a three-second refresh. A browser
+   sub-resource or `fetch()` (it sends `Sec-Fetch-Dest`) receives `503` with
+   `Retry-After: 3`, never a 2xx. The body must
    never expose `app_stopped`, `App not found`, `temporarily unavailable`, or
    `App is temporarily unavailable`.
 3. Re-read `kortix apps show <slug> --json`. Confirm the active deployment
@@ -125,7 +122,14 @@ chose. Then:
 kortix apps logs <slug> <deployment-id> --limit 200
 ```
 
-A server App's logs come from its runtime (`app`, `appd`, `caddy`). The
+A server App's logs come from its runtime (`app`, `appd`, `caddy`). A
+machine that fails readiness is described before it is removed: a
+`machine_diagnostics` line (is kortix-appd running, its uid and gid, the app's
+last fatal line, which ports listen, whether each volume is mounted) and up to
+80 `machine` lines of the app's own output. The same summary ends the
+deployment `error`. Machines run the command as root (uid 0); the Dockerfile
+`USER` is not applied. A program that refuses root (PostgreSQL, for example)
+drops privileges in the command: `su-exec app <program>` or `gosu`. The
 stable App URL displays branded queued, validating, building, provisioning,
 checking, starting, failed, and cancelled pages while no active
 version can serve traffic. Machine clients receive typed JSON and

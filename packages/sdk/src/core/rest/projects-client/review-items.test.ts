@@ -98,6 +98,163 @@ describe('mapApiReviewItem', () => {
     });
   });
 
+  test('carries the server risk rating of a change request', () => {
+    const detail = changeDetailOf(
+      mapApiReviewItem({
+        ...row,
+        review_item_id: 'cr:43',
+        kind: 'change',
+        risk: 'medium',
+        detail: {
+          cr_id: '43',
+          risk_reasons: [{ code: 'runs_code', count: 3, paths: ['src/a.ts'] }],
+          ready: false,
+          blocked: { code: 'conflict', count: 2 },
+          files_changed: 4,
+          lines_changed: 79,
+          file_kinds: ['pdf', 'code', 'bogus'],
+        },
+      }),
+    );
+    // Known kinds only: a value the server may add later is dropped, not guessed.
+    expect(detail.fileKinds).toEqual(['pdf', 'code']);
+    expect(detail.riskReasons).toEqual([{ code: 'runs_code', count: 3, paths: ['src/a.ts'] }]);
+    expect(detail.ready).toBe(false);
+    expect(detail.blocked).toEqual({ code: 'conflict', count: 2 });
+    expect(detail.filesChanged).toBe(4);
+    expect(detail.linesChanged).toBe(79);
+  });
+
+  test('carries the outcome the agent reported and prefers what_changed', () => {
+    const detail = changeDetailOf(
+      mapApiReviewItem({
+        ...row,
+        review_item_id: 'cr:45',
+        kind: 'change',
+        detail: {
+          cr_id: '45',
+          description: 'Old free-form text',
+          outcome_summary: 'Pricing page offers yearly billing',
+          what_changed: ['Adds a yearly toggle', 'Shows the saving'],
+          checked: ['Page builds'],
+          preview_url: 'https://preview.example.test/pricing',
+        },
+      }),
+    );
+    expect(detail.outcomeSummary).toBe('Pricing page offers yearly billing');
+    expect(detail.whatChanged).toEqual(['Adds a yearly toggle', 'Shows the saving']);
+    expect(detail.checked).toEqual(['Page builds']);
+    expect(detail.previewUrl).toBe('https://preview.example.test/pricing');
+  });
+
+  test('carries the revert of a merged change', () => {
+    const detail = changeDetailOf(
+      mapApiReviewItem({
+        ...row,
+        review_item_id: 'cr:46',
+        kind: 'change',
+        status: 'done',
+        detail: {
+          cr_id: '46',
+          merge_mode: 'auto',
+          auto_merge: { agent: 'Verifier', status: 'merged' },
+          reverted_at: '2026-12-01T10:00:00.000Z',
+        },
+      }),
+    );
+    expect(detail.mergeMode).toBe('auto');
+    expect(detail.autoMergeAgent).toBe('Verifier');
+    expect(detail.revertedAt).toBe('2026-12-01T10:00:00.000Z');
+  });
+
+  test('carries review v2 facts: choices, risk override, replies, dismissal', () => {
+    const detail = changeDetailOf(
+      mapApiReviewItem({
+        ...row,
+        review_item_id: 'cr:48',
+        kind: 'change',
+        risk: 'high',
+        detail: {
+          cr_id: '48',
+          options: [{ label: 'Merge it', recommended: true }, { label: 'Shorter title', recommended: false }, { bad: 1 }],
+          risk_override: { level: 'high', by: 'user-2', by_name: 'Sam', at: '2026-12-02T10:00:00.000Z', note: 'payroll' },
+          computed_risk: 'low',
+          replies: [{ at: '2026-12-02T09:00:00.000Z', by: 'user-2', mode: 'changes' }],
+          dismissal: { reason: 'duplicate', note: null, by: 'user-2', at: '2026-12-02T11:00:00.000Z' },
+        },
+      }),
+    );
+    expect(detail.options).toEqual([
+      { label: 'Merge it', recommended: true },
+      { label: 'Shorter title', recommended: false },
+    ]);
+    expect(detail.riskOverride).toEqual({ level: 'high', byName: 'Sam', at: '2026-12-02T10:00:00.000Z', note: 'payroll', computedRisk: 'low' });
+    expect(detail.replies).toEqual([{ at: '2026-12-02T09:00:00.000Z', mode: 'changes' }]);
+    expect(detail.dismissal).toEqual({ reason: 'duplicate', at: '2026-12-02T11:00:00.000Z' });
+  });
+
+  test('a requested change carries its pinned notes; an old one has none', () => {
+    const detail = changeDetailOf(
+      mapApiReviewItem({
+        ...row,
+        review_item_id: 'cr:50',
+        kind: 'change',
+        detail: {
+          cr_id: '50',
+          requested_changes: [
+            { text: 'Old ask', by: 'user-2', at: '2026-12-01T09:00:00.000Z' },
+            {
+              text: 'Fix the dates',
+              by: 'user-2',
+              at: '2026-12-02T09:00:00.000Z',
+              anchors: [
+                { path: 'onboarding-tasks.xlsx', sheet: 'Onboarding Tasks', cell: 'E5', note: 'Wrong date' },
+                { path: 'onboarding-plan.docx', page: 2, note: 'Shorter' },
+                { path: '', note: 'no path' },
+                { path: 'a.md', page: 'x', note: 'bad page' },
+                'junk',
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    expect(detail.requestedChanges).toEqual([
+      { text: 'Old ask', by: 'user-2', at: '2026-12-01T09:00:00.000Z' },
+      {
+        text: 'Fix the dates',
+        by: 'user-2',
+        at: '2026-12-02T09:00:00.000Z',
+        anchors: [
+          { path: 'onboarding-tasks.xlsx', sheet: 'Onboarding Tasks', cell: 'E5', note: 'Wrong date' },
+          { path: 'onboarding-plan.docx', page: 2, note: 'Shorter' },
+          { path: 'a.md', note: 'bad page' },
+        ],
+      },
+    ]);
+  });
+
+  test('a change without review v2 facts leaves them undefined', () => {
+    const detail = changeDetailOf(mapApiReviewItem({ ...row, kind: 'change', detail: { cr_id: '49' } }));
+    expect(detail.options).toBeUndefined();
+    expect(detail.riskOverride).toBeUndefined();
+    expect(detail.replies).toBeUndefined();
+    expect(detail.dismissal).toBeUndefined();
+  });
+
+  test('a change without outcome or undo facts leaves them undefined', () => {
+    const detail = changeDetailOf(mapApiReviewItem({ ...row, kind: 'change', detail: { cr_id: '47' } }));
+    expect(detail.outcomeSummary).toBeUndefined();
+    expect(detail.checked).toBeUndefined();
+    expect(detail.revertedAt).toBeUndefined();
+  });
+
+  test('a change not yet rated has no risk facts', () => {
+    const detail = changeDetailOf(mapApiReviewItem({ ...row, kind: 'change', detail: { cr_id: '44' } }));
+    expect(detail.riskReasons).toBeUndefined();
+    expect(detail.ready).toBeUndefined();
+  });
+
   test('a change with an empty detail still yields safe arrays and uses the summary', () => {
     const detail = changeDetailOf(mapApiReviewItem({ ...row, kind: 'change', detail: {} }));
     expect(detail.whatChanged).toEqual(['Built from the brief']);
@@ -411,4 +568,28 @@ describe('reviewItemTarget', () => {
     expect(reviewItemTarget('cr:')).toEqual({ type: 'review_item', reviewItemId: 'cr:' });
     expect(reviewItemTarget('call:')).toEqual({ type: 'review_item', reviewItemId: 'call:' });
   });
+});
+
+test('work and its timeline come from server metadata, never the editable detail', () => {
+  const work: import('../../../index').ApiReviewWork = {
+    revision: 2,
+    next: 'Prepare the draft',
+    files: [{ path: 'cut.mp4', ref: 'a'.repeat(40) }],
+    reviewer_id: 'owner',
+    can_act: true,
+    can_takeover: false,
+    events: [{
+      id: 'note', revision: 1, kind: 'changes', actor_id: 'owner',
+      at: row.created_at, feedback: 'Hold the headline', anchor: { path: 'cut.mp4', ms: 8000 },
+      delivery: 'sent',
+    }, {
+      id: 'route', revision: 2, kind: 'escalate', actor_id: 'system',
+      at: row.created_at, previous_reviewer_id: 'reviewer',
+    }],
+  };
+  const detail = { work: { ...work, revision: 9 } };
+  const mapped = mapApiReviewItem({ ...row, metadata: { work }, detail });
+  if (mapped.kind !== 'output') throw Error('Expected an output');
+  expect(mapped.detail.work).toEqual(work);
+  expect(mapApiReviewItem({ ...row, detail }).detail).not.toHaveProperty('work');
 });

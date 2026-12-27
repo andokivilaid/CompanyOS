@@ -55,6 +55,9 @@ export interface RoleAssignment {
   role_is_system: boolean;
   scope_type: AssignmentScopeType;
   scope_id: string | null;
+  /** The workspace-wide or object-specific scope. Absent from older servers. */
+  scope?: 'workspace' | 'object';
+  workspace_id?: string | null;
   object_type: AssignmentObjectType | null;
   object_id: string | null;
   /** ISO-8601. `null` = permanent. Uniform across every assignment — built-in

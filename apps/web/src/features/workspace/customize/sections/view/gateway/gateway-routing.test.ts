@@ -7,6 +7,7 @@ import {
   hasAdvancedRoutingConfig,
   moveFallback,
   validateRoutingDraft,
+  withoutPrimary,
 } from '@kortix/ui/customize/sections/view/gateway/gateway-routing';
 
 describe('gateway routing editor helpers', () => {
@@ -39,6 +40,21 @@ describe('gateway routing editor helpers', () => {
         rules: [{ model: '', fallbackModels: [], fallbackOn: 'transient' }],
       }),
     ).toContain('primary model');
+  });
+
+  test('a saved chain never falls back to its own first model', () => {
+    const next = withoutPrimary(
+      {
+        defaultModel: null,
+        visionModel: null,
+        defaultFallback: { models: ['model-a', 'model-b'], fallbackOn: 'any-error' },
+        rules: [{ model: 'model-b', fallbackModels: ['model-b', 'model-a'], fallbackOn: 'transient' }],
+      },
+      'model-a',
+    );
+    expect(next.defaultFallback?.models).toEqual(['model-b']);
+    expect(next.rules[0]?.fallbackModels).toEqual(['model-a']);
+    expect(withoutPrimary({ ...next, defaultFallback: null }, 'model-a').defaultFallback).toBeNull();
   });
 
   test('accepts inherited policy and bounded ordered rules', () => {

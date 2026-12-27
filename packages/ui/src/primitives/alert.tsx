@@ -7,7 +7,7 @@ import { cn } from '../lib/utils';
 // The genui Callout, exactly (features/genui/components/inline.tsx, Paper Callout 14): the tone is the
 // /15 fill and the solid 16px glyph; title and body stay ink. Tone type on a tone fill read ~2:1
 // (Marko, 2026-09-03), so text never takes the hue.
-const alertVariants = cva('flex w-full gap-2.5 rounded-lg px-3.5 py-2.5', {
+const alertVariants = cva('flex w-full gap-2.5 rounded-xl px-3.5 py-2.5', {
   variants: {
     variant: {
       default: 'bg-kortix-blue/15',

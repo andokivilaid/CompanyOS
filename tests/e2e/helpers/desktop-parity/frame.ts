@@ -8,6 +8,7 @@ import {
   resize,
   desktopDatabaseUrl,
   test,
+  WORKSPACE_SWITCHER,
 } from "./fixture";
 
 export function defineFrameParity(desktop: boolean): void {
@@ -108,7 +109,7 @@ export function defineFrameParity(desktop: boolean): void {
         // The reported soft lock: the switcher opens /new, and /new has no
         // navigation of its own — only an account menu.
         await page
-          .getByRole("button", { name: "Switch workspace", exact: true })
+          .getByRole("button", { name: WORKSPACE_SWITCHER })
           .click();
         await page
           .getByRole("menuitem", { name: "Switch workspace", exact: true })
@@ -191,10 +192,7 @@ export function defineFrameParity(desktop: boolean): void {
               await resize(other, null, 1440, 900);
               await other.goto(projectUrl);
               await expect(
-                other.getByRole("button", {
-                  name: "Switch workspace",
-                  exact: true,
-                }),
+                other.getByRole("button", { name: WORKSPACE_SWITCHER }),
               ).toBeVisible({ timeout: 60_000 });
               await other.goto(`${baseURL}/workspaces/new`);
               await expect(

@@ -86,8 +86,11 @@ test('a pick made in this composer still wins over the session model', () => {
     resolveServerDefault,
     projectSession: pinned('kortix/model-b', 'explicit'),
   });
+  expect(local().model.pickUnsent).toBe(false);
   act(() => local().model.set(kortix('model-c'), { recent: true }));
   expect(local().model.sendKey).toEqual(kortix('model-c'));
+  // The prompt carrying this pick saves it to the session (KRTX-5987).
+  expect(local().model.pickUnsent).toBe(true);
 });
 
 test("a session's model never becomes another session's pick", () => {

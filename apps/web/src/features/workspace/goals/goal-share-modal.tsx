@@ -7,13 +7,13 @@ import { errorToast, successToast } from '@kortix/ui/toast';
 import { useFolderAccess } from '@kortix/ui/files';
 import { cn } from '@kortix/ui';
 import { goalHref } from '@kortix/ui/workspace';
-import type { ProjectGoal } from '@kortix/sdk';
+import type { FolderGrant, ProjectGoal } from '@kortix/sdk';
 import { LinkIcon, ShieldCheckIcon } from '@phosphor-icons/react';
 import { useMemo, useState, type ReactNode } from 'react';
 
 import { FolderAccessDialog, GrantAvatar } from '@/features/drives/folder-access-dialog';
 import { AdminOpens } from '@/features/drives/folder-access-panel';
-import { folderAudience } from '@/features/drives/folder-audience';
+import { derivedFrom, folderAudience, grantKey, inProjectFolder, isDerivedGrant } from '@/features/drives/folder-audience';
 import { useAuth } from '@/features/providers/auth-provider';
 import { useTranslations } from '@/i18n/use-translations';
 
@@ -53,22 +53,40 @@ export function GoalShareModal({
     }
   };
 
+  // Access Kortix derives (grantId null): why it exists, with no control.
+  const derivedRow = (g: FolderGrant) => (
+    <ShareRow
+      key={grantKey(g)}
+      avatar={<GrantAvatar type={g.principalType} label={g.label} />}
+      label={g.principalId === user?.id ? td('you') : g.label}
+      meta={td(derivedFrom(g) === 'repository' ? 'followsRepository' : 'givenByKortix')}
+      role={td(`level.${g.level}`)}
+    />
+  );
+
   let body: ReactNode;
   if (access.isError) {
     body = <p className="text-muted-foreground text-sm">{t('shareLoadError')}</p>;
   } else if (access.isLoading || !access.data) {
     body = (
       <div className="flex flex-col gap-2" aria-busy>
-        <Skeleton className="h-9 w-full rounded-md" />
-        <Skeleton className="h-9 w-full rounded-md" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
       </div>
     );
   } else if (!access.data.grantable) {
-    body = <p className="text-muted-foreground text-sm text-pretty">{td('notGrantable')}</p>;
+    // /Project follows repository access; any other such folder holds the tree together.
+    const derived = access.data.grants.filter(isDerivedGrant);
+    body = (
+      <>
+        <p className="text-muted-foreground text-sm text-pretty">{td(inProjectFolder(goal.folder) ? 'projectFolderNotGrantable' : 'notGrantable')}</p>
+        {derived.length > 0 ? <ul className="-mx-2 flex flex-col">{derived.map(derivedRow)}</ul> : null}
+      </>
+    );
   } else {
     const everyone = audience.everyoneGrant ?? audience.inheritedEveryone;
     // Admins say something only on a person's own folder, or where nobody else is named.
-    const showAdmins = !!audience.owner || (!everyone && audience.named.length === 0);
+    const showAdmins = !!audience.owner || (!everyone && audience.mode === 'restricted');
     body = (
       <>
       <ul className="-mx-2 flex flex-col" data-testid="goal-share-audience">
@@ -86,6 +104,7 @@ export function GoalShareModal({
             role={td(`level.${everyone.level}`)}
           />
         ) : null}
+        {audience.derived.map(derivedRow)}
         {audience.named.map((n) => (
           <ShareRow
             key={`${n.type}:${n.id}`}
@@ -98,7 +117,7 @@ export function GoalShareModal({
           .filter((g) => g.principalType !== 'project' && g !== audience.owner)
           .map((g) => (
             <ShareRow
-              key={g.grantId}
+              key={grantKey(g)}
               muted
               avatar={<GrantAvatar type={g.principalType} label={g.label} />}
               label={g.principalType === 'agent' ? td('agentLabel', { name: g.label }) : g.label}
@@ -127,7 +146,7 @@ export function GoalShareModal({
   return (
     <>
       <Modal open={open} onOpenChange={onOpenChange}>
-        <ModalContent className="sm:max-w-md" data-testid="goal-share">
+        <ModalContent className="lg:max-w-md" data-testid="goal-share">
           <ModalHeader>
             <ModalTitle>{t('shareTitle')}</ModalTitle>
             <ModalDescription className="line-clamp-2 text-pretty">{goal.record.title}</ModalDescription>
@@ -138,7 +157,7 @@ export function GoalShareModal({
           </ModalBody>
           <ModalFooter className="flex-row justify-between sm:justify-between">
             {/* The link names the goal by its id: it opens for everyone the API lets read the goal. */}
-            <Button type="button" variant="ghost" size="sm" className="gap-1.5" onClick={() => void copyLink()} data-testid="goal-share-copy">
+            <Button type="button" variant="ghost" className="gap-1.5" onClick={() => void copyLink()} data-testid="goal-share-copy">
               <LinkIcon className="size-3.5 shrink-0" aria-hidden />
               {t('copyLink')}
             </Button>
@@ -146,7 +165,6 @@ export function GoalShareModal({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
                 onClick={() => {
                   onOpenChange(false);
                   setManaging(true);
@@ -167,7 +185,7 @@ export function GoalShareModal({
 /** One principal: its avatar, its name (and a note under it), and its access on the right. */
 function ShareRow({ avatar, label, meta, role, muted }: { avatar: ReactNode; label: string; meta?: string; role: string; muted?: boolean }) {
   return (
-    <li className="flex min-h-10 items-center gap-2.5 rounded-md px-2 py-1.5">
+    <li className="flex min-h-10 items-center gap-2.5 rounded-lg px-2 py-1.5">
       {avatar}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn('truncate text-sm', muted ? 'text-muted-foreground' : 'text-foreground')}>{label}</span>

@@ -2,6 +2,7 @@ import { mayReadTriggerSession, triggerReaderPrincipal, triggerReaderSpaceKinds 
 import type { TriggerReaderPrincipal } from '../trigger-reader-policy';
 import {
   agentSessionStanding,
+  isHumanCaller,
   isSessionTargetVisibleToCaller,
   isProjectSessionVisibleTo,
   isTriggerRunSession,
@@ -15,7 +16,11 @@ import {
 // Straight from the engine, not the barrel (see project-access.ts): the barrel
 // is replaced wholesale by `mock.module` in several route tests.
 import { authorize } from '../../iam/authorize';
-import { isAgentPrincipalActor, type Actor } from '../../iam/actor';
+import { actorForUser, credentialAgentGrant, isAgentPrincipalActor, type Actor } from '../../iam/actor';
+import { PROJECT_ACTIONS } from '../../iam/actions';
+import { toWorkspaceAction } from '@kortix/shared/workspace-actions';
+import { agentListAllows as agentMayPerform } from '../../iam/kortix-rules';
+import { accountMembersAmong } from '../../iam/membership-read';
 import { hasAccountSessionOversight } from '../../iam/session-oversight';
 import { sessionSharedThroughGroup } from '../../shared/session-group-access';
 import { resolveFeatureFlag } from '../../feature-flags/registry';
@@ -24,8 +29,10 @@ import { db } from '../../shared/db';
 import { projectSessions, serviceAccounts } from '@kortix/db';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { ttlMemo } from '../../shared/ttl-memo';
+import { foreignDmSpaceIds, myKortixPersonId } from './my-kortix-person';
 import type { ProjectRow, ProjectSessionRow } from './serializers';
 import { hiddenSpaceIds, spaceVisibleFor } from '../../shared/space-access';
+import { privateSpaceOfSession } from './session-group-viewer';
 
 async function loadProjectSessionRow(
   loaded: { row: ProjectRow },
@@ -112,6 +119,11 @@ const loadSpawnAncestors = ttlMemo({
   },
 });
 
+/** The sessions that spawned `sessionId`, nearest first (`loadSpawnAncestors`). */
+export function spawnAncestorChain(projectId: string, sessionId: string): Promise<string[]> {
+  return loadSpawnAncestors(projectId, sessionId);
+}
+
 /**
  * Is the target session an ancestor of the caller's own session? A subagent
  * reads the conversation of the sessions that started it (`kortix sessions log
@@ -120,6 +132,131 @@ const loadSpawnAncestors = ttlMemo({
 export async function isSpawnAncestor(projectId: string, boundCredentialSessionId: string | null, sessionId: string): Promise<boolean> {
   if (!boundCredentialSessionId || boundCredentialSessionId === sessionId) return false;
   return (await loadSpawnAncestors(projectId, boundCredentialSessionId)).includes(sessionId);
+}
+
+/**
+ * Is the target an earlier session of the caller's own Bot chat (Bots v1, flag
+ * `kortix_v2_ux`)? A rotated chat tells its new session to read the sessions it
+ * replaced (`kortix sessions log <id>`, agent-bots/chat-note.ts). Both rows are
+ * `agent_chat_runs` of one `chat_id`, and the target run is older. The caller
+ * is a `chat` run or a `thread` worker. The target is a `chat` run, or an
+ * earlier worker of the caller's own thread (a worker that replaced a gone
+ * one). A read only, like `isSpawnAncestor`: never a `child` run, never a later
+ * session, never another chat, never another thread's worker. In a channel
+ * (`agent_chats.kind = 'channel'`) a worker runs as the person who started it,
+ * so the target must also be requested by the person the caller's credential
+ * acts for now (`actorUserId`), and by the caller run's person. A reply rebinds
+ * the worker's turn to whoever posted it, so the run's creator alone is not the
+ * person reading: one person never reads another person's earlier worker.
+ */
+export async function isEarlierChatGeneration(
+  projectId: string,
+  boundCredentialSessionId: string | null,
+  sessionId: string,
+  actorUserId: string,
+): Promise<boolean> {
+  if (!boundCredentialSessionId || boundCredentialSessionId === sessionId) return false;
+  const result = await db.execute<{ hit: number }>(sql`
+    SELECT 1 AS hit
+      FROM kortix.agent_chat_runs target
+      JOIN kortix.agent_chat_runs caller ON caller.chat_id = target.chat_id
+      JOIN kortix.agent_chats chat ON chat.chat_id = caller.chat_id
+     WHERE caller.session_id = ${boundCredentialSessionId} AND caller.trigger IN ('chat', 'thread')
+       AND target.session_id = ${sessionId}
+       AND (target.trigger = 'chat'
+            OR (target.trigger = 'thread' AND caller.trigger = 'thread' AND target.thread_root_id = caller.thread_root_id))
+       AND (chat.kind <> 'channel'
+            OR (target.requested_by_user_id = caller.requested_by_user_id AND target.requested_by_user_id = ${actorUserId}::uuid))
+       AND target.created_at < caller.created_at
+       AND chat.project_id = ${projectId}::uuid
+     LIMIT 1
+  `);
+  const rows = (result as unknown as { rows?: unknown[] }).rows ?? [...(result as unknown as unknown[])];
+  return rows.length > 0;
+}
+
+type TokenTargetRow = {
+  sessionId: string;
+  accountId: string;
+  projectId: string;
+  createdBy: string | null;
+  visibility: string;
+  metadata: unknown;
+  origin: string | null;
+  initiatorType: string | null;
+  spaceId: string | null;
+};
+
+/**
+ * How one session looks to a session token, with no human-only power.
+ *
+ * `token`: the ordinary visibility rules judged for the bound credential:
+ * another end user's backend session refused, the token's hidden channels
+ * refused, and neither account oversight nor the trigger-run manager override
+ * (both are a person's powers, never a token's). `person`: the same rules for
+ * the person the token acts for, with the manager override and without
+ * oversight. Null when the row is gone, deleted or in another workspace.
+ */
+async function tokenTargetVerdict(input: {
+  userId: string;
+  accountId: string;
+  projectId: string;
+  sessionId: string;
+  boundCredentialSessionId: string;
+}): Promise<{ row: TokenTargetRow; token: boolean; person: boolean } | null> {
+  // Loaded here, off the hot read path: only a refused token read asks it.
+  const { loadSessionAccessRows } = await import('../../notifications/access');
+  const row = (await loadSessionAccessRows([input.sessionId])).get(input.sessionId) as TokenTargetRow | undefined;
+  if (!row || row.projectId !== input.projectId || row.accountId !== input.accountId || sessionIsTombstoned(row)) return null;
+  const [subject, grants, hidden] = await Promise.all([
+    resolveShareSubject(input.userId),
+    loadSessionGrants([input.sessionId]),
+    hiddenSpaceIds(input.projectId, input.userId, input.boundCredentialSessionId),
+  ]);
+  const visibility = row.visibility as 'private' | 'project' | 'restricted';
+  const rowGrants = grants.get(input.sessionId) ?? [];
+  const spaceVisible = spaceVisibleFor(hidden, row.spaceId);
+  const context = { metadata: row.metadata, initiatorType: row.initiatorType, spaceVisible };
+  const bound = input.boundCredentialSessionId;
+  const token = isProjectSessionVisibleTo(visibility, row.createdBy, rowGrants, subject,
+    { origin: row.origin, sessionId: input.sessionId, callerSessionId: bound, boundCredentialSessionId: bound },
+    { ...context, canManageProject: false });
+  const triggerManager = !token && isTriggerRunSession(row) && isSessionTargetVisibleToCaller({
+    origin: row.origin, sessionId: input.sessionId, callerSessionId: bound, boundCredentialSessionId: bound,
+  }) && (await authorize(actorForUser(input.userId, input.accountId), 'project.trigger.update', { type: 'project', id: input.projectId })).allowed;
+  const person = token || (triggerManager && spaceVisible && isProjectSessionVisibleTo(visibility, row.createdBy, rowGrants, subject,
+    { origin: row.origin, sessionId: input.sessionId, callerSessionId: null, boundCredentialSessionId: null },
+    { ...context, canManageProject: true }));
+  return { row, token, person };
+}
+
+/**
+ * May a session token read `sessionId` as a session it may message (`peerRead`,
+ * the proxy's file and log reads)? Three things at once: the `peer-messages`
+ * rule (the person the token acts for may prompt the session, and the agent's
+ * grant holds `project.session.start`), and the session's own visibility judged
+ * for the token itself (`tokenTargetVerdict`): never another end user's backend
+ * session, never a hidden channel, never through oversight or the trigger-run
+ * manager override.
+ */
+export async function sessionTokenMayMessage(input: {
+  userId: string;
+  accountId: string;
+  projectId: string;
+  sessionId: string;
+  agentMayPrompt: boolean;
+  boundCredentialSessionId: string | null;
+}): Promise<boolean> {
+  if (!input.agentMayPrompt || !input.boundCredentialSessionId) return false;
+  const verdict = await tokenTargetVerdict({ ...input, boundCredentialSessionId: input.boundCredentialSessionId });
+  if (!verdict?.token) return false;
+  const { mayPromptSessions } = await import('../../notifications/access');
+  return (await mayPromptSessions(input.userId, input.accountId, [input.sessionId])).has(input.sessionId);
+}
+
+/** Does the actor's agent grant hold `project.session.start`? No grant: yes, as for messages. */
+export function agentGrantMayPrompt(actor: Actor | null | undefined): boolean {
+  return agentMayPerform(actor ? credentialAgentGrant(actor) : null, PROJECT_ACTIONS.PROJECT_SESSION_START);
 }
 
 /**
@@ -240,8 +377,10 @@ async function recordOversightSessionRead(input: {
   sessionId: string;
   ownerId: string | null;
   visibility: string;
+  /** The My Kortix session that read for its person (`personRead`). */
+  viaMyKortixSessionId?: string;
 }): Promise<void> {
-  const key = `${input.userId}|${input.sessionId}`;
+  const key = `${input.userId}|${input.sessionId}|${input.viaMyKortixSessionId ?? ''}`;
   const now = Date.now();
   const last = oversightAuditedAt.get(key);
   if (last !== undefined && now - last < OVERSIGHT_AUDIT_WINDOW_MS) return;
@@ -257,8 +396,55 @@ async function recordOversightSessionRead(input: {
       via: 'account_session_oversight',
       sessionOwnerId: input.ownerId,
       sessionVisibility: input.visibility,
+      ...(input.viaMyKortixSessionId ? { myKortixSessionId: input.viaMyKortixSessionId } : {}),
     },
   });
+}
+
+/**
+ * My Kortix reads what its person opens through the trigger-run manager
+ * override or account oversight, for a session no person owns
+ * (`my-kortix-person.ts`). The caller has already checked the private-channel
+ * and backend-sibling gates. A private session another member started stays
+ * closed. Oversight reads are audited like the person's own.
+ */
+async function myKortixPersonRead(
+  loaded: VisibleSessionRequest,
+  row: ProjectSessionRow,
+  ownership: SessionNarrowingContext,
+  boundCredentialSessionId: string | null,
+  person: MyKortixPerson | undefined,
+): Promise<boolean> {
+  const resolved = person ?? (await resolveMyKortixPerson(loaded, boundCredentialSessionId));
+  const personId = resolved.personId;
+  if (!personId || personId !== loaded.userId || !boundCredentialSessionId) return false;
+  if (row.spaceId && resolved.foreignDms.has(row.spaceId)) return false;
+  if (!(await sessionOwnerIsMachine(loaded.row.accountId, row.createdBy))) return false;
+  if (isTriggerRunSession(row) && (await sessionManagerStanding(loaded, ownership, row, null))) return true;
+  if (!(await hasAccountSessionOversight(personId, loaded.row.accountId))) return false;
+  await recordOversightSessionRead({
+    accountId: loaded.row.accountId,
+    userId: personId,
+    sessionId: row.sessionId,
+    ownerId: row.createdBy ?? null,
+    visibility: row.visibility,
+    viaMyKortixSessionId: boundCredentialSessionId,
+  });
+  return true;
+}
+
+/** Who My Kortix reads for, resolved once per request (`my-kortix-person.ts`). */
+type MyKortixPerson = { personId: string | null; foreignDms: ReadonlySet<string> };
+
+async function resolveMyKortixPerson(
+  loaded: VisibleSessionRequest,
+  boundCredentialSessionId: string | null,
+): Promise<MyKortixPerson> {
+  const personId = await myKortixPersonId(loaded.actor, boundCredentialSessionId);
+  return {
+    personId,
+    foreignDms: personId ? await foreignDmSpaceIds(loaded.row.projectId, personId) : new Set(),
+  };
 }
 
 /** The `loaded` shape `loadVisibleSession` and its helpers receive. */
@@ -324,13 +510,37 @@ async function sessionManagerStanding(
 /** Per-route widening of a session read. */
 export type SessionReadOptions = {
   /**
+   * Account session oversight (`hasAccountSessionOversight`) opens the session
+   * here. Oversight reads the chat only: the session, its messages, its log and
+   * its events, plus the admin actions that expose no content (rename, stop,
+   * restart, recover, delete, restore). A turn, the box (the proxy, files,
+   * terminal, preview, runtime) and a change of who reaches the session never
+   * pass it, so it is off unless a route opts in.
+   */
+  oversight?: boolean;
+  /**
    * A session token may read the sessions up its spawn chain (`isSpawnAncestor`). Only a
    * route that reads and changes nothing passes it: every other route treats a visible session
    * as one the caller may act on (prompt it, answer its permission requests).
    */
   spawnAncestorRead?: boolean;
+  /**
+   * A session token reads the sessions it may message (`sessionTokenMayMessage`): a read
+   * and a wake, never ownership. Set on the read routes and on `/start`, which messaging
+   * does too (a message to a stopped session wakes it).
+   */
+  peerRead?: boolean;
   /** Audited content read only. Never set on mutation or writable proxy paths. */
   triggerReaderRead?: boolean;
+  /**
+   * A My Kortix token reads with its person's standing (`my-kortix-person.ts`):
+   * the trigger-run manager override and account oversight, for sessions no
+   * person owns. A read, never ownership or lifecycle. Content reads only, like
+   * `triggerReaderRead`: never on a route that changes the session.
+   */
+  personRead?: boolean;
+  /** `personRead` resolved once for a list: one token read, not one per row. */
+  myKortixPerson?: MyKortixPerson;
   readerPrincipal?: TriggerReaderPrincipal;
   readerSpaceKinds?: ReadonlyMap<string, string>;
 };
@@ -364,9 +574,11 @@ async function sessionReadAccess(
     { metadata: row.metadata, initiatorType: row.initiatorType, canManageProject, spaceVisible },
   );
   // Account session oversight: asked only when ordinary visibility refused, so
-  // the common path never pays for it, and only for a human credential.
+  // the common path never pays for it, only for a human credential, and only
+  // on a route that opts in (`oversight`: the chat reads and content-free actions).
   if (
     !visible &&
+    opts.oversight === true &&
     boundCredentialSessionId === null &&
     (await hasAccountSessionOversight(loaded.userId, loaded.row.accountId))
   ) {
@@ -421,17 +633,45 @@ async function sessionReadAccess(
     opts.spawnAncestorRead === true &&
     (!visible || (agentPrincipal && !agentSessionStanding(boundCredentialSessionId, row, visible).visible)) &&
     spaceVisible &&
-    (await isSpawnAncestor(loaded.row.projectId, boundCredentialSessionId, sessionId));
+    ((await isSpawnAncestor(loaded.row.projectId, boundCredentialSessionId, sessionId)) ||
+      // A Bot chat's session reads the chat's earlier sessions, on the same read routes.
+      (resolveFeatureFlag(loaded.row.metadata, 'kortix_v2_ux') &&
+        (await isEarlierChatGeneration(loaded.row.projectId, boundCredentialSessionId, sessionId, loaded.userId))));
   if (ancestor) visible = true;
+  // A session token reads what it may message: the `peer-messages` rule, one predicate.
+  // Asked only when every rule above refused the row, never across a hidden channel
+  // or to another end user's backend session.
+  const peer =
+    opts.peerRead === true &&
+    !ancestor &&
+    boundCredentialSessionId !== null &&
+    (!visible || (agentPrincipal && !agentSessionStanding(boundCredentialSessionId, row, visible).visible)) &&
+    spaceVisible &&
+    isSessionTargetVisibleToCaller(ownership) &&
+    (await sessionTokenMayMessage({
+      userId: loaded.userId,
+      accountId: loaded.row.accountId,
+      projectId: loaded.row.projectId,
+      sessionId,
+      agentMayPrompt: agentGrantMayPrompt(loaded.actor),
+      boundCredentialSessionId,
+    }));
+  if (peer) visible = true;
   const reader = opts.triggerReaderRead === true &&
-    (!visible || (agentPrincipal && !agentSessionStanding(boundCredentialSessionId, row, visible, ancestor).visible)) && spaceVisible && isSessionTargetVisibleToCaller(ownership) &&
+    (!visible || (agentPrincipal && !agentSessionStanding(boundCredentialSessionId, row, visible, ancestor || peer).visible)) && spaceVisible && isSessionTargetVisibleToCaller(ownership) &&
     await mayReadTriggerSession(row, opts.readerPrincipal ?? await triggerReaderPrincipal(loaded.actor, loaded.row.projectId, boundCredentialSessionId), opts.readerSpaceKinds);
+  // My Kortix reads with its person's standing, on a read route only. Asked
+  // only when every rule above refused, so no other caller pays for it.
+  const person = opts.personRead === true && !visible && !reader && spaceVisible &&
+    isSessionTargetVisibleToCaller(ownership) &&
+    await myKortixPersonRead(loaded, row, ownership, boundCredentialSessionId, opts.myKortixPerson);
+  if (person) return { canManageProject, isOwner: false };
   if (!visible && !reader) return null;
   let isOwner = row.createdBy === loaded.userId;
   if (agentPrincipal) {
     // Spec §2: never the launcher's standing. Checked after the ordinary
     // rules so it can only narrow them.
-    const standing = agentSessionStanding(boundCredentialSessionId, row, visible, ancestor);
+    const standing = agentSessionStanding(boundCredentialSessionId, row, visible, ancestor || peer);
     if (!standing.visible && !reader) return null;
     isOwner = standing.isOwner;
   }
@@ -473,6 +713,29 @@ async function finalizeVisibleAccess(
   };
 }
 
+/** Content-only reads need neither the sharing editor's full grant list nor
+ * lifecycle capabilities. Only restricted non-owner reads can depend on grants. */
+export async function loadVisibleSessionRow(
+  loaded: VisibleSessionRequest,
+  sessionId: string,
+  callerSessionId: string | null,
+  boundCredentialSessionId: string | null,
+  opts: SessionReadOptions,
+): Promise<ProjectSessionRow | null> {
+  const row = await loadProjectSessionRow(loaded, sessionId);
+  if (!row) return null;
+  const needsGrants = row.visibility === 'restricted' && row.createdBy !== loaded.userId;
+  const [subject, grants, hidden] = await Promise.all([
+    needsGrants ? resolveShareSubject(loaded.userId) : { userId: loaded.userId, groupIds: [] },
+    needsGrants ? loadSessionGrants([sessionId]) : null,
+    hiddenSpaceIds(loaded.row.projectId, loaded.userId, boundCredentialSessionId),
+  ]);
+  const access = await sessionReadAccess(
+    loaded, row, sessionId, subject, grants?.get(sessionId) ?? [], callerSessionId, boundCredentialSessionId, hidden, opts,
+  );
+  return access ? row : null;
+}
+
 export async function loadVisibleSession(
   loaded: {
     row: ProjectRow;
@@ -511,6 +774,111 @@ export async function loadVisibleSession(
   );
   if (!access) return null;
   return finalizeVisibleAccess(loaded, row, subject, grants, access);
+}
+
+/** The refusal text of a route that oversight does not open; the code is `session_read_only`. */
+export const OVERSIGHT_CHAT_ONLY_ERROR =
+  'You can read this session\'s chat through account session oversight, and nothing more. ' +
+  'Only its owner and the people it is shared with can do this.';
+
+/**
+ * Whether the caller reaches this session through account session oversight
+ * alone, for a refusal path: the route refused the session without
+ * `oversight`, and answers 403 `session_read_only` instead of 404 when this
+ * is true. Never a grant.
+ */
+export async function readsThroughOversightOnly(
+  loaded: VisibleSessionRequest,
+  sessionId: string,
+  callerSessionId: string | null,
+  boundCredentialSessionId: string | null,
+): Promise<boolean> {
+  if (boundCredentialSessionId !== null) return false;
+  const readable = await loadVisibleSession(loaded, sessionId, callerSessionId, boundCredentialSessionId, { oversight: true });
+  return readable !== null && !sessionIsTombstoned(readable.row);
+}
+
+/**
+ * The session `sessionId` of the loaded project when this caller may read it
+ * and it is not deleted, else null: the read test of the session routes
+ * (`guardSession`), with no request. `binding`: the caller's Kortix session
+ * binding (`callerKortixSessionId`), null for a person.
+ */
+export async function readableSession(
+  loaded: Parameters<typeof loadVisibleSession>[0],
+  sessionId: string,
+  binding: string | null,
+): Promise<VisibleSessionAccess | null> {
+  const session = await loadVisibleSession(loaded, sessionId, binding, binding);
+  return session && !sessionIsTombstoned(session.row) ? session : null;
+}
+
+/**
+ * Whether a person whose read of `sessionId` was refused may ask for it
+ * (`request_access`, ./grant-requests.ts). Never a grant. False for a machine
+ * caller, for an unknown or deleted session, for one no share can open to
+ * them (another member's private channel or direct chat, or a private Space),
+ * and for one nobody could decide (its person left; a machine's session that
+ * managers cannot open). Those stay a plain 404, so the answer tells nothing
+ * about them.
+ */
+export async function sessionAccessRequestable(
+  loaded: VisibleSessionRequest,
+  sessionId: string,
+  boundCredentialSessionId: string | null,
+): Promise<boolean> {
+  if (!isHumanCaller({ credentialKind: loaded.actor?.credential.kind, boundSessionId: boundCredentialSessionId })) return false;
+  const row = await loadProjectSessionRow(loaded, sessionId);
+  if (!row || sessionIsTombstoned(row)) return false;
+  const [hidden, foreignDms, privateSpace, owners] = await Promise.all([
+    hiddenSpaceIds(loaded.row.projectId, loaded.userId, boundCredentialSessionId),
+    foreignDmSpaceIds(loaded.row.projectId, loaded.userId),
+    privateSpaceOfSession(loaded.row.projectId, sessionId),
+    row.createdBy ? accountMembersAmong(loaded.row.accountId, [row.createdBy]) : [],
+  ]);
+  if (!spaceVisibleFor(hidden, row.spaceId) || !spaceVisibleFor(foreignDms, row.spaceId) || privateSpace !== null) return false;
+  return owners.length > 0 || (isTriggerRunSession(row) && (await sessionOwnerIsMachine(loaded.row.accountId, row.createdBy)));
+}
+
+/**
+ * Why an agent session's token may not read a session its person may read,
+ * or null when that is not the reason for the refusal.
+ *
+ * A read route answers `404` when `loadVisibleSession` refuses. For an agent
+ * token that hid the cause: `sessions message` reaches a session the person may
+ * prompt, while `sessions info/log/cp` of the same id answered "not found".
+ * When the person the token acts for may see the session, its existence is no
+ * secret from this caller, so the route answers `403` with this reason. A token
+ * reads what it may message (`peerRead`), so the reason is why it may not. A
+ * session the person may not see, a deleted one, another end user's backend
+ * session and a hidden channel's thread stay `404`.
+ */
+export async function agentSessionReadRefusal(
+  loaded: VisibleSessionRequest,
+  sessionId: string,
+  boundCredentialSessionId: string | null,
+): Promise<{ error: string; code: 'session_not_readable_by_agent' } | null> {
+  if (!loaded.actor || !isAgentPrincipalActor(loaded.actor) || !boundCredentialSessionId) return null;
+  const verdict = await tokenTargetVerdict({
+    userId: loaded.userId,
+    accountId: loaded.row.accountId,
+    projectId: loaded.row.projectId,
+    sessionId,
+    boundCredentialSessionId,
+  });
+  if (!verdict?.person) return null;
+  const agent = credentialAgentGrant(loaded.actor)?.agent ?? 'this agent';
+  const short = sessionId.slice(0, 8);
+  const reads = 'its own session, the sessions it started, the sessions that started it, sessions shared with the workspace, and sessions it may message';
+  const why = !agentGrantMayPrompt(loaded.actor)
+    ? `it may not message other sessions: its kortix_permissions lack ${toWorkspaceAction(PROJECT_ACTIONS.PROJECT_SESSION_START)}`
+    : !verdict.token
+      ? `its person sees that trigger run with a manager's standing, which an agent token never carries. Message it: kortix sessions message ${short} "…"`
+      : `the person it acts for may see session ${short} but may not prompt it`;
+  return {
+    code: 'session_not_readable_by_agent',
+    error: `Agent "${agent}" reads ${reads}. It may not read session ${short}: ${why}.`,
+  };
 }
 
 /**
@@ -575,11 +943,14 @@ export async function loadVisibleSessionsForList(
   const readerSpaceKinds = readerPrincipal && readerPrincipal.kind !== 'none'
     ? await triggerReaderSpaceKinds(loaded.row.projectId, rows.flatMap((row) => row.spaceId ? [row.spaceId] : []))
     : undefined;
+  const myKortixPerson = opts.personRead && boundCredentialSessionId
+    ? await resolveMyKortixPerson(loaded, boundCredentialSessionId)
+    : undefined;
   for (const sessionId of ids) {
     const row = byId.get(sessionId);
     if (!row) continue;
     const access = await sessionReadAccess(
-      loaded, row, sessionId, subject, grants.get(sessionId) ?? [], callerSessionId, boundCredentialSessionId, hidden, { ...opts, readerPrincipal, readerSpaceKinds },
+      loaded, row, sessionId, subject, grants.get(sessionId) ?? [], callerSessionId, boundCredentialSessionId, hidden, { ...opts, readerPrincipal, readerSpaceKinds, myKortixPerson },
     );
     if (!access) continue;
     out.set(sessionId, await finalizeVisibleAccess(loaded, row, subject, grants.get(sessionId) ?? [], access));

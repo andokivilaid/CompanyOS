@@ -35,7 +35,7 @@ function streamingRoot() {
   const text = () => (host.querySelector('.kortix-markdown')?.textContent ?? '').replace(/\s+/g, ' ').trim();
   // A paragraph renders as a `div.leading-relaxed` (`MARKDOWN_COMPONENTS.p`).
   const paragraphs = () => [...host.querySelectorAll('.leading-relaxed')].map((p) => p.textContent);
-  return { root, paint, text, paragraphs };
+  return { host, root, paint, text, paragraphs };
 }
 
 describe('UnifiedMarkdown while streaming', () => {
@@ -64,6 +64,30 @@ describe('UnifiedMarkdown while streaming', () => {
     expect(m.paragraphs()).toEqual(['First paragraph.', 'Second']);
     m.paint('First paragraph.\n\nSecond paragraph.', false);
     expect(m.paragraphs()).toEqual(['First paragraph.', 'Second paragraph.']);
+    flushSync(() => m.root.unmount());
+  });
+
+  test('repairs incomplete bold, italic, inline code, and links on the active streaming block only', () => {
+    const m = streamingRoot();
+    m.paint('Settled intro.\n\n**bold text', true);
+    const strong = m.host.querySelector('strong');
+    expect(strong?.textContent).toBe('bold text');
+    // Settled prefix block must not get streaming word wrappers.
+    const introBlock = m.host.querySelectorAll('.leading-relaxed')[0];
+    expect(introBlock?.querySelector('.kx-stream-word')).toBeNull();
+
+    // Incomplete link label/URL renders as a styled non-anchor span, never raw `[label](https://ex`.
+    m.paint('Settled intro.\n\n[label](https://ex', true);
+    expect(m.host.querySelector('a')).toBeNull();
+    expect(m.paragraphs()).toEqual(['Settled intro.', 'label']);
+    expect(m.text()).not.toContain('https://ex');
+
+    // Incomplete inline code & italic also repair while streaming.
+    m.paint('Settled intro.\n\n*ital', true);
+    expect(m.host.querySelector('em')?.textContent).toBe('ital');
+    m.paint('Settled intro.\n\n`code', true);
+    expect(m.host.querySelector('code')?.textContent).toBe('code');
+
     flushSync(() => m.root.unmount());
   });
 });

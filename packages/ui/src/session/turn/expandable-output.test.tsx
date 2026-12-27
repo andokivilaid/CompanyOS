@@ -21,9 +21,8 @@ const renderRegion = (props: Partial<React.ComponentProps<typeof ExpandableRegio
   );
 
 /**
- * `max-height:` with the colon, never the bare string — the clamp's className
- * carries `transition-[max-height]`, so a substring check for `max-height`
- * matches every render and the assertion could never fail.
+ * `max-height:` with the colon, never the bare string: a class such as
+ * `transition-[max-height]` must not satisfy a check for the inline clamp.
  */
 const INLINE_CLAMP = 'max-height:';
 
@@ -155,9 +154,10 @@ describe('nextContentHeight — a skipped subtree must not read as empty', () =>
 });
 
 describe('ExpandableRegion — motion', () => {
-  test('animates only the properties it changes, and honours reduced motion', () => {
+  test('takes its height in one layout, animates only the fade, and honours reduced motion', () => {
     const markup = renderRegion();
-    expect(markup).toContain('transition-[max-height]');
+    // An animated height moved the lines under it for 300ms and laid the transcript out each frame (KRTX-6049).
+    expect(markup).not.toContain('transition-[max-height]');
     expect(markup).toContain('transition-opacity');
     // Principle: never `transition: all`. The Button base now ships an explicit
     // property list, and the className below still has to win the twMerge

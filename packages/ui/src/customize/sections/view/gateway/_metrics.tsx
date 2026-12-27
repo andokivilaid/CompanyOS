@@ -183,7 +183,7 @@ export function UsageChart({
                   <span className="flex w-full items-center justify-between gap-3">
                     <span className="text-muted-foreground flex items-center gap-1.5">
                       <span
-                        className="size-2 rounded-sm"
+                        className="size-2 rounded-md"
                         style={{ backgroundColor: `var(--color-${String(name)})` }}
                       />
                       {cfg?.label ?? name}
@@ -253,7 +253,7 @@ export function CostSection({
 export function CostPanel({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <div
-      className={cn('border-border bg-surface flex flex-col rounded-md border px-4 py-1', className)}
+      className={cn('border-border bg-surface flex flex-col rounded-lg border px-4 py-1', className)}
     >
       {children}
     </div>

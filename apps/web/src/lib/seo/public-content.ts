@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { PRICING_PLANS } from '@/features/billing/pricing-plans';
+import { SETUP_PROMPT } from '@kortix/shared/setup-guide';
 import { CANONICAL_ORIGIN, siteMetadata } from '@kortix/ui/internal/lib/site-metadata';
 
 // The blog is not listed here: it is its own app (kortix-ai/marketing), served
@@ -65,6 +66,14 @@ const MARKETING_RECORDS: PublicContentRecord[] = [
   },
   {
     kind: 'marketing',
+    slug: 'working-session',
+    title: 'Book a call with our team',
+    description:
+      'Book a 30-minute video call with the Kortix team. See the platform and discuss deployment, security and pricing.',
+    htmlPath: '/working-session',
+  },
+  {
+    kind: 'marketing',
     slug: 'about',
     title: 'About',
     description:
@@ -108,7 +117,7 @@ const MARKETING_RECORDS: PublicContentRecord[] = [
     slug: 'use-cases',
     title: 'Use cases: AI agents doing real company work',
     description:
-      'How teams put a workforce of AI agents to work — the loops they engineer, the deliverables they ship, and the reviewed changes that make the company better every day.',
+      'How teams put a workforce of AI agents to work — the triggers they set up, the deliverables they ship, and the reviewed changes that make the company better every day.',
     htmlPath: '/use-cases',
   },
   {
@@ -201,7 +210,7 @@ const MARKETING_RECORDS: PublicContentRecord[] = [
     slug: 'compliance',
     title: 'Compliance',
     description:
-      'SAML 2.0 single sign-on, SCIM 2.0 directory sync, roles and groups, approval rules you set, and an audit log you can export or stream. SOC 2 Type I verified.',
+      'SAML 2.0 single sign-on, SCIM 2.0 directory sync, roles and groups, approval rules you set, and an audit log you can export or stream. SOC 2 Type II verified.',
     htmlPath: '/compliance',
   },
   {
@@ -218,7 +227,7 @@ const MARKETING_RECORDS: PublicContentRecord[] = [
     slug: 'white-label',
     title: 'White-label: your AI product on Platinum.dev compute',
     description:
-      'Fork Kortix, put your brand on it, and sell it as your own product. The license is free. The one requirement is that your compute runs on Platinum.dev.',
+      'Fork Kortix, put your brand on it, and sell it as your own product. The license is free. It requires that your compute runs on Platinum.dev.',
     htmlPath: '/white-label',
     markdownPath: '/markdown/white-label.md',
   },
@@ -417,6 +426,15 @@ function renderCopyBlock(attrs: Record<string, string>): string {
   return `${title}\`\`\`${attrs.lang ?? ''}\n${(attrs.code ?? '').trim()}\n\`\`\``;
 }
 
+/**
+ * `<SetupPrompt />` (blume-components/SetupPrompt.astro): the general-purpose
+ * setup prompt from @kortix/shared, as a fenced block, so an agent reading the
+ * Markdown twin gets the same words the page shows.
+ */
+function renderSetupPrompt(): string {
+  return `\`\`\`text\n${SETUP_PROMPT}\n\`\`\``;
+}
+
 function renderToolNeed(attrs: Record<string, string>): string {
   return `- **${attrs.name || 'Tool'}**${attrs.tag ? ` (${attrs.tag})` : ''}`;
 }
@@ -453,6 +471,7 @@ function renderMdxTagLine(line: string, stack: MdxRenderContext[]): string | nul
     if (tag === 'Stat') return `- **${attrs.value || 'Stat'}:** ${attrs.label || ''}`.trimEnd();
     if (tag === 'Card') return renderCard(attrs);
     if (tag === 'CopyBlock') return renderCopyBlock(attrs);
+    if (tag === 'SetupPrompt') return renderSetupPrompt();
     if (tag === 'ToolNeed') return renderToolNeed(attrs);
     return undefined;
   }

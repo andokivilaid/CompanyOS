@@ -16,6 +16,13 @@ import { type DriveSyncApi, type SyncMountInfo, createHttpDriveSyncApi } from '.
  */
 
 export const DRIVE_SYNC_ENV = 'KORTIX_DRIVE_SYNC'
+/**
+ * Set with {@link DRIVE_SYNC_ENV} on a Platinum box: its drives are mounted,
+ * and only the single files its person picked arrive as copies to sync
+ * (apps/api drives/own-files.ts). The /drives folder then holds mounts, so the
+ * daemon does not watch it: a change goes up at the next poll.
+ */
+export const DRIVE_COPIES_ENV = 'KORTIX_DRIVE_COPIES'
 const DRIVES_PREFIX = '/drives'
 
 export interface DriveSyncServiceOptions {
@@ -25,6 +32,8 @@ export interface DriveSyncServiceOptions {
   stateDir: string
   intervalMs?: number
   settleMs?: number
+  /** Watch /drives for local writes (default true). Off on a Platinum box, whose /drives holds mounts. */
+  watch?: boolean
 }
 
 export class DriveSyncService {
@@ -52,7 +61,8 @@ export class DriveSyncService {
   }
 
   private key(m: SyncMountInfo): string {
-    return `${m.driveId}:${m.mountPath}`
+    // Copies of other files are another sync: the old ones leave the box first.
+    return `${m.driveId}:${m.mountPath}${m.files ? `:${m.files.join('|')}` : ''}`
   }
 
   /** Bring the set of synced mounts in line with what the API says. False until the boot recorded them. */
@@ -85,6 +95,7 @@ export class DriveSyncService {
           remoteDir: info.subdir ?? '/',
           readOnly: info.readOnly,
           statePath: join(this.opts.stateDir, `${info.driveId}${info.mountPath.replace(/[^A-Za-z0-9_-]+/g, '_')}.json`),
+          ...(info.files ? { files: info.files } : {}),
           ...(this.opts.settleMs !== undefined ? { settleMs: this.opts.settleMs } : {}),
         }),
       })
@@ -167,7 +178,7 @@ export class DriveSyncService {
       } else this.timer = setTimeout(loop, this.intervalMs)
     }
     this.runLoop = loop
-    this.watchLocal()
+    if (this.opts.watch !== false) this.watchLocal()
     void loop()
   }
 
@@ -280,10 +291,12 @@ export function startDriveSyncFromEnv(cfg: Config, env: NodeJS.ProcessEnv = proc
     env.KORTIX_DRIVE_SYNC_ROOT?.trim() || DRIVES_PREFIX,
     join(env.HOME?.trim() || '/home/kortix', 'drives'),
   )
+  const copies = (env[DRIVE_COPIES_ENV] ?? '').trim() === '1'
   service = new DriveSyncService({
-    api: createHttpDriveSyncApi({ apiUrl: cfg.apiUrl, projectId: cfg.projectId, sessionId, token: cfg.sandboxToken }),
+    api: createHttpDriveSyncApi({ apiUrl: cfg.apiUrl, projectId: cfg.projectId, sessionId, token: cfg.sandboxToken, copies }),
     root,
     stateDir: join(resolveKortixRuntimeStateDirectory(env), 'drive-sync'),
+    watch: !copies,
   })
   service.start()
   logger.info('[drive-sync] started')

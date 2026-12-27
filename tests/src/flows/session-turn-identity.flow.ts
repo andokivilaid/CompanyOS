@@ -152,6 +152,7 @@ flow(
       accountId: team.id,
       userId: ctx.P.OWNER.userId!,
       visibility: 'project',
+      agentName: AGENT,
     });
     ctx.track('session', sessionId, { projectId: project.id });
     await seedDatabaseRunningFirstPrompt(ctx.env, {
@@ -293,6 +294,7 @@ flow(
       accountId: team.id,
       userId: ctx.P.OWNER.userId!,
       visibility: 'project',
+      agentName: AGENT,
     });
     ctx.track('session', sessionId, { projectId: project.id });
     const params = { projectId: project.id, sessionId };

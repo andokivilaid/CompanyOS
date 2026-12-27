@@ -169,6 +169,9 @@ export function createPersistedQueryCache(options: PersistedQueryCacheOptions): 
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writing: Promise<void> = Promise.resolve();
+  /** Last persisted `(dataUpdatedAt, data)` per serialized query key, so fetch-start
+   *  and unchanged observer updates skip serialization completely. */
+  const lastPersisted = new Map<string, { updatedAt: number; data: unknown }>();
 
   const forget = (): Promise<void> => {
     try {
@@ -202,6 +205,7 @@ export function createPersistedQueryCache(options: PersistedQueryCacheOptions): 
       if (!entry || !Array.isArray(entry.k) || entry.d === undefined) continue;
       if (typeof entry.t !== 'number' || now() - entry.t > maxAgeMs) continue;
       if (!shouldPersist(entry.k)) continue;
+      lastPersisted.set(JSON.stringify(entry.k), { updatedAt: entry.t, data: entry.d });
       const current = client.getQueryState(entry.k);
       if (current && current.data !== undefined && current.dataUpdatedAt >= entry.t) continue;
       client.setQueryData(entry.k, entry.d, { updatedAt: entry.t });
@@ -221,31 +225,40 @@ export function createPersistedQueryCache(options: PersistedQueryCacheOptions): 
       .map((query) => ({ k: query.queryKey, d: query.state.data, t: query.state.dataUpdatedAt }))
       .sort((a, b) => b.t - a.t);
 
-  /** Newest first, up to `budget` code units of serialized entries. */
-  const fit = (entries: StoredEntry[], budget: number): StoredEntry[] => {
-    const kept: StoredEntry[] = [];
+  /** Newest first, up to `budget` code units of serialized entries, keeping each
+   *  serialized JSON string so `write` never runs `JSON.stringify` a second time. */
+  const fit = (entries: StoredEntry[], budget: number): Array<{ entry: StoredEntry; json: string }> => {
+    const kept: Array<{ entry: StoredEntry; json: string }> = [];
     let used = 0;
     for (const entry of entries) {
-      const size = JSON.stringify(entry).length + 1;
+      const json = JSON.stringify(entry);
+      const size = kept.length === 0 ? json.length : json.length + 1;
       if (used + size > budget) continue;
-      kept.push(entry);
+      kept.push({ entry, json });
       used += size;
     }
     return kept;
   };
 
   const write = async (client: PersistableQueryClient): Promise<void> => {
-    let entries = fit(snapshot(client), maxBytes);
+    const entries = snapshot(client);
+    const header = `{"v":${JSON.stringify(version)},"user":${JSON.stringify(userId)},"at":${now()},"queries":[`;
+    const overhead = header.length + 2; // closing "]}"
+    let kept = fit(entries, Math.max(0, maxBytes - overhead));
     // A full store refuses the write. Halve the payload, newest kept, until it
     // fits or nothing is left to keep.
     while (true) {
-      const payload: StoredCache = { v: version, user: userId, at: now(), queries: entries };
+      const serialized = `${header}${kept.map((item) => item.json).join(',')}]}`;
       try {
-        await settle(storage.setItem(storageKey, JSON.stringify(payload)));
+        await settle(storage.setItem(storageKey, serialized));
+        lastPersisted.clear();
+        for (const item of entries) {
+          lastPersisted.set(JSON.stringify(item.k), { updatedAt: item.t, data: item.d });
+        }
         return;
       } catch {
-        if (entries.length === 0) return;
-        entries = entries.slice(0, Math.floor(entries.length / 2));
+        if (kept.length === 0) return;
+        kept = kept.slice(0, Math.floor(kept.length / 2));
       }
     }
   };
@@ -299,7 +312,20 @@ export function createPersistedQueryCache(options: PersistedQueryCacheOptions): 
       dirty = true;
       const unsubscribe = client.getQueryCache().subscribe((event) => {
         if (event.type !== 'updated' && event.type !== 'removed' && event.type !== 'added') return;
-        if (!shouldPersist(event.query.queryKey)) return;
+        const key = event.query.queryKey;
+        if (!shouldPersist(key)) return;
+        const serializedKey = JSON.stringify(key);
+        if (event.type === 'removed') {
+          if (!lastPersisted.has(serializedKey)) return;
+          lastPersisted.delete(serializedKey);
+          schedule();
+          return;
+        }
+        if (event.query.state.data === undefined) return;
+        const prev = lastPersisted.get(serializedKey);
+        if (prev && prev.updatedAt === event.query.state.dataUpdatedAt && prev.data === event.query.state.data) {
+          return;
+        }
         schedule();
       });
       return () => {
@@ -307,6 +333,7 @@ export function createPersistedQueryCache(options: PersistedQueryCacheOptions): 
         if (attached !== client) return;
         attached = null;
         cancelTimer();
+        lastPersisted.clear();
       };
     },
 
@@ -319,6 +346,7 @@ export function createPersistedQueryCache(options: PersistedQueryCacheOptions): 
       cancelTimer();
       attached = null;
       dirty = false;
+      lastPersisted.clear();
       await writing;
       await forget();
     },

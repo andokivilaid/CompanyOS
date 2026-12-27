@@ -11,7 +11,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { config } from '../config';
 import { db } from '../shared/db';
-import { readSessionLogPage } from './session-log-read';
+import { readSessionLogPage, readSessionLogPageDocument } from './session-log-read';
 
 /**
  * KRTX-4508: `GET /v1/projects/:id/sessions/:id/log` read a whole window of
@@ -163,6 +163,72 @@ describeWithDb('GET …/log page budget — real PostgreSQL', () => {
     expect(page.messages.length).toBe(1);
     expect(page.messages[0].seq).toBe(1);
     expect(page.has_more).toBe(false);
+  });
+
+  test('empty window and exact byte cutoff on stored records', async () => {
+    await cleanup();
+    await reseed();
+    seq = 0;
+    const input = { sessionId: SESSION_ID, threadId: 'root', beforeSeq: null, limit: 3 };
+    expect(pageOf(await readSessionLogPage(input))).toMatchObject({ messages: [], has_more: false });
+    await seedMessage(1);
+    await seedMessage(2);
+    await seedMessage(3);
+    const [size] = await db.execute<{ bytes: number }>(sql`
+      select sum(pg_column_size(record))::int as bytes from ${sessionLogMessages} where session_id = ${SESSION_ID}
+    `);
+    const original = config.SESSION_LOG_PAGE_MAX_BYTES;
+    try {
+      config.SESSION_LOG_PAGE_MAX_BYTES = size.bytes;
+      const exact = pageOf(await readSessionLogPage(input));
+      expect(exact.messages.map((m) => m.seq)).toEqual([1, 2, 3]);
+      expect(exact.has_more).toBe(false);
+      config.SESSION_LOG_PAGE_MAX_BYTES--;
+      const cut = pageOf(await readSessionLogPage(input));
+      expect(cut.messages.map((m) => m.seq)).toEqual([2, 3]);
+      expect(cut.has_more).toBe(true);
+    } finally {
+      config.SESSION_LOG_PAGE_MAX_BYTES = original;
+    }
+  });
+
+  test('a page read again is the same body until any row of it changes, whatever wrote it', async () => {
+    await cleanup();
+    await reseed();
+    seq = 0;
+    for (let i = 0; i < 4; i++) await seedMessage(2);
+    const input = { sessionId: SESSION_ID, threadId: null, beforeSeq: null, limit: 3 };
+    const body = async (variant = 'full') => {
+      const read = await readSessionLogPageDocument(input, variant, (page) => page);
+      if (!read || read === 'unknown_thread') throw new Error(`expected a page, got ${String(read)}`);
+      return read;
+    };
+    let last = await body();
+    // The same document: the page was not read again.
+    expect(await body()).toBe(last);
+    expect(await body('attachments')).not.toBe(last);
+    const row = (table: unknown, set: string, where = 'true') =>
+      db.execute(sql`update ${table} set ${sql.raw(set)} where session_id = ${SESSION_ID} and ${sql.raw(where)}`);
+    const writes: Record<string, () => Promise<unknown>> = {
+      'a new message': () => seedMessage(2),
+      'a message rewritten, its rev and dates kept': () => row(sessionLogMessages, `record = record || '{"edited":true}'`, `seq = 4`),
+      'a message deleted': () => row(sessionLogMessages, 'deleted_at = now()', 'seq = 5'),
+      'a message moved to another thread': () => row(sessionLogMessages, `thread_id = 'other'`, 'seq = 4'),
+      'a thread record': () => row(sessionLogThreads, `record = record || '{"title":"new"}'`),
+      'a new thread': () => db.insert(sessionLogThreads).values({ sessionId: SESSION_ID, threadId: 'other', parentThreadId: 'root', v: 2, record: { id: 'other' } }),
+      'the log row, its updated_at kept': () => row(sessionLogs, 'generation = generation + 1'),
+      'the oldest message, which only has_more reads': () => db.execute(sql`delete from ${sessionLogMessages} where session_id = ${SESSION_ID} and seq = 1`),
+    };
+    for (const [what, write] of Object.entries(writes)) {
+      await write();
+      const next = await body();
+      expect(next, what).not.toBe(last);
+      expect(JSON.parse(next.body), what).toEqual(JSON.parse(JSON.stringify(await readSessionLogPage(input))));
+      expect(await body(), what).toBe(next);
+      last = next;
+    }
+    await cleanup();
+    expect(await readSessionLogPageDocument(input, 'full', (page) => page)).toBeNull();
   });
 
   test('the newest message is served however large it is', async () => {

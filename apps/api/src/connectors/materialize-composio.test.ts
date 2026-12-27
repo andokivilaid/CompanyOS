@@ -24,3 +24,13 @@ test('connectorConfig persists the Composio toolkit used by connect and executio
     account: 'search',
   });
 });
+
+test('connectorConfig persists the App an App connector runs on: the gateway and its events read it', () => {
+  const loaded = extractConnectors({
+    path: 'kortix.yaml',
+    raw: { connectors: [{ slug: 'crm', provider: 'app', app: 'crm-connector' }] },
+  });
+
+  expect(loaded.errors).toEqual([]);
+  expect(connectorConfig(loaded.specs[0]!)).toMatchObject({ app: 'crm-connector', auth: { type: 'none' } });
+});

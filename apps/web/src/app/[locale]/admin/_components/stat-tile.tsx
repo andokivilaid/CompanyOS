@@ -47,7 +47,7 @@ export function StatTile({
   className?: string;
 }) {
   return (
-    <div className={cn('bg-popover min-w-0 rounded-md border px-4 py-3', className)}>
+    <div className={cn('bg-popover min-w-0 rounded-lg border px-4 py-3', className)}>
       <div className="text-muted-foreground truncate text-xs">{label}</div>
       <div className={cn('mt-1 truncate text-xl font-medium tabular-nums', TONE[tone])}>{value}</div>
       {hint != null && <div className="text-muted-foreground mt-0.5 truncate text-xs">{hint}</div>}
@@ -77,7 +77,7 @@ export function StatGridSkeleton({ count = 4, className }: { count?: number; cla
   return (
     <StatGrid className={className}>
       {Array.from({ length: count }).map((_, i) => (
-        <Skeleton key={i} className="h-[70px] rounded-md" />
+        <Skeleton key={i} className="h-[70px] rounded-lg" />
       ))}
     </StatGrid>
   );

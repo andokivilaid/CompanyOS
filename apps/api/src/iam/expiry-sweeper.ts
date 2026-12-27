@@ -1,14 +1,22 @@
 // Sweeper for time-bounded grants.
 //
 // The engine already filters expired assignments out of authorize() (the
-// `expires_at IS NULL OR expires_at > now()` predicate on every read), so
-// correctness does not depend on this job. What it adds:
+// `expires_at IS NULL OR expires_at > now()` predicate on every read), so a
+// decision never depends on this job. What it adds:
 //
 //   1. One `iam.assignment.expired` audit event per assignment that has just
 //      lapsed, so an admin reading the audit log can see WHY a member lost
 //      access today.
 //   2. A latch on the row (`updated_at` touched past `expires_at`) so the same
 //      expiry is never logged twice.
+//   3. The boxes that hold the project folder (`/Project`) in the grant's scope
+//      come in line (`followAssignment`), and with Bots on, the boxes that hold
+//      the own folder of an agent whose grant lapsed (`onAgentGrantChange`). A
+//      box's mounts are decided when they are planned, so a lapsed grant
+//      reaches a running box here, within a tick. A lapsed config grant to an
+//      agent, or a lapsed role of one, converges its project's running boxes
+//      onto their views, in view mode (`followConfigView`, Drive-style Access
+//      Plan A5.2, trap T26).
 //
 // It does NOT delete the row. The grant stays visible in the audit trail as an
 // expired assignment until it is removed deliberately.
@@ -29,7 +37,8 @@
 
 import { sql } from 'drizzle-orm';
 import { db } from '../shared/db';
-import { auditAssignmentExpired, listAssignmentsByIds } from './assignments';
+import { type AssignmentRow, auditAssignmentExpired, configViewProjectOf, followAssignment, followConfigView, listAssignmentsByIds } from './assignments';
+import { invalidateIamCacheForPolicyPrincipal } from './cache-invalidation';
 
 /**
  * One pass over `role_assignments`.
@@ -72,4 +81,29 @@ export async function runGrantExpirySweepOnce(): Promise<void> {
       ),
     ),
   );
+  // A lapsed grant took its right away: the boxes that hold the project folder
+  // in its scope follow now, once per scope, reading past any cached decision.
+  const scopes = new Map<string, AssignmentRow>();
+  // A lapsed config grant to an agent, or a lapsed role of one: its view narrows (Drive-style Access Plan A5.2, trap T26). Once per project.
+  const views = new Set<string>();
+  for (const row of assignments) {
+    await invalidateIamCacheForPolicyPrincipal(row.principalType, row.principalId);
+    if (row.objectType === null) scopes.set(row.scopeType === 'project' && row.scopeId ? row.scopeId : row.accountId, row);
+    const view = configViewProjectOf(row);
+    if (view) views.add(view);
+  }
+  for (const row of scopes.values()) await followAssignment(row);
+  for (const projectId of views) followConfigView(projectId);
+  // A lapsed grant on an agent: with Bots (`kortix_v2_ux`) on, the running boxes
+  // of its project drop that agent's own folder (/drives/agent) now, as a
+  // revoke does (drives/agent-folder.ts `onAgentGrantChange`, never throws).
+  const agents = new Map<string, { projectId: string; agentName: string }>();
+  for (const row of assignments) {
+    if (row.objectType !== 'agent' || row.scopeType !== 'project' || !row.scopeId || !row.objectId) continue;
+    agents.set(JSON.stringify([row.scopeId, row.objectId]), { projectId: row.scopeId, agentName: row.objectId });
+  }
+  if (agents.size === 0) return;
+  // Loaded here: the drive service imports the IAM modules.
+  const { onAgentGrantChange } = await import('../drives/agent-folder');
+  for (const { projectId, agentName } of agents.values()) await onAgentGrantChange(projectId, agentName);
 }

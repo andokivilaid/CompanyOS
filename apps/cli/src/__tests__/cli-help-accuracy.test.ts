@@ -1,7 +1,8 @@
+import { cliCommand } from './support/cli-command.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 // The CLI help + error-routing accuracy contract, black-box: a real CLI
 // process against a recording local API. One test per defect the dogfood
@@ -16,8 +17,6 @@ import { join, resolve } from 'node:path';
 //   KRTX-1914  `connectors policy --help` is focused and the stale
 //              local-file claim is gone
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
 const ORIGINAL_ENV = { ...process.env };
 
 const ME = {
@@ -86,7 +85,7 @@ async function runCli(args: string[]): Promise<{ code: number; stdout: string; s
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...cliCommand, ...args],
     cwd: tmp,
     env,
     stdin: 'ignore',

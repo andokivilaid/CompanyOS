@@ -54,6 +54,20 @@ export function relativeShort(elapsedMs: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * `18:55` for an instant today, `Dec 5 18:55` for an earlier day, in local
+ * time: what a turn header prints. It never changes while the turn is on
+ * screen, so a transcript needs no clock to keep it current.
+ */
+export function clockTime(atMs: number, nowMs: number): string {
+  if (!Number.isFinite(atMs)) return '';
+  const at = new Date(atMs);
+  const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  return at.toDateString() === new Date(nowMs).toDateString() ? time : `${MONTHS[at.getMonth()]} ${at.getDate()} ${time}`;
+}
+
 /** `in 5m` for a future instant, `due` for a past one, `—` for none. */
 export function relativeUntil(targetMs: number, nowMs: number): string {
   if (!Number.isFinite(targetMs) || !Number.isFinite(nowMs)) return '—';

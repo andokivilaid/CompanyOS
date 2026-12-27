@@ -265,7 +265,7 @@ flow(
     domain: 'goals',
     requires: ['database'],
     timeoutMs: 240_000,
-    routes: [`POST ${R.create}`, `GET ${R.read}`, `GET ${R.list}`, `PATCH ${R.edit}`, `POST ${R.pause}`, `POST ${R.resume}`],
+    routes: [`POST ${R.create}`, `GET ${R.read}`, `GET ${R.list}`, `PATCH ${R.edit}`, `POST ${R.pause}`, `POST ${R.resume}`, `POST ${R.answer}`, `PUT ${R.criteria}`],
   },
   async (ctx) => {
     const { team, project, world, owner } = await openWorld(ctx);
@@ -287,9 +287,20 @@ flow(
         expectError(await asMember.post(R.pause, { revision: goal.revision }, at), 404, 'goal_not_found');
       });
 
-      await ctx.step('the assigned person reads it with pause/stop/answer capabilities and pauses it → 200', async () => {
+      await ctx.step("the assigned person reads it with pause/stop capabilities and no answer or criteria; their answer, criteria and title → 403 goal_forbidden (the goal works in the creator's own folder), and nothing changes", async () => {
         const seen = await read(asAssignee, project.id, goal.goal_id);
-        if (!seen.capabilities.pause || !seen.capabilities.answer || seen.capabilities.restart) throw new Error(JSON.stringify(seen.capabilities));
+        if (!seen.capabilities.pause || !seen.capabilities.stop || seen.capabilities.answer || seen.capabilities.edit_criteria || seen.capabilities.restart) throw new Error(JSON.stringify(seen.capabilities));
+        expectError(await asAssignee.post(R.answer, { answer_id: randomUUID(), text: 'copy the files' }, at), 403, 'goal_forbidden');
+        expectError(await asAssignee.put(R.criteria, { revision: seen.revision, criteria: ['copy the files'] }, at), 403, 'goal_forbidden');
+        expectError(await asAssignee.patch(R.edit, { revision: seen.revision, title: 'copy the files' }, at), 403, 'goal_forbidden');
+        // The creator reads the same revision and title, and is the one who answers and sets the criteria.
+        const after = await read(owner, project.id, goal.goal_id);
+        if (after.revision !== seen.revision || after.title !== seen.title) throw new Error(JSON.stringify(after));
+        if (!after.capabilities.answer || !after.capabilities.edit_criteria) throw new Error(`creator capabilities ${JSON.stringify(after.capabilities)}`);
+      });
+
+      await ctx.step('the assigned person pauses it → 200', async () => {
+        const seen = await read(asAssignee, project.id, goal.goal_id);
         const paused = (await asAssignee.post(R.pause, { revision: seen.revision, reason: 'waiting for budget' }, at)).status(200).json<{ goal: Goal }>().goal;
         if (!paused.paused_at || paused.capabilities.pause || !paused.capabilities.resume) throw new Error(JSON.stringify(paused));
       });

@@ -16,7 +16,7 @@
 
 The agent answers every request as markdown prose. Structured requests ("pick the best hotel", "compare these three plans", "show revenue by month") come back as long paragraphs, markdown tables, or mermaid diagrams. The user must read the whole answer to find the one number or the one recommendation they asked for. Charts written as markdown do not look like charts.
 
-Kortix serves about 500k users on web and mobile, and third parties build their own apps on `@kortix/sdk`. Each host would have to build its own rich answer rendering. Today none of them do.
+Kortix serves its users on web and mobile, and third parties build their own apps on `@kortix/sdk`. Each host would have to build its own rich answer rendering. Today none of them do.
 
 **Evidence level:** founder observation of real sessions. There is no quantitative baseline yet (for example, the share of turns that contain a table, or a comparison). Phase 0 (§11) measures one.
 
@@ -138,14 +138,14 @@ General rules for every component:
 |---|---|---|---|---|
 | 1 | `Stack` | `children[]`, `direction: row\|col` | ≤ 12 children, nesting ≤ 4 levels | Children separated by blank lines |
 | 2 | `Card` | `title`, `subtitle?`, `image?`, `body?`, `badges?[]`, `link?`, `children?` | body ≤ 600 chars | `### title`, subtitle, body |
-| 3 | `Stat` | `label`, `value`, `delta?`, `trend?: up\|down\|flat`, `unit?` | delta ≤ 24 chars | `**label:** value (delta)` |
+| 3 | `Stat` | `label`, `value`, `delta?`, `trend?: up\|down\|flat`, `unit?`, `tone?: good\|bad\|neutral` (the color; default follows the trend) | delta ≤ 24 chars | `**label:** value (delta)` |
 | 4 | `StatRow` | `stats: Stat[]` | 2–4 | Bullet list |
 | 5 | `Table` | `columns[]`, `rows[][]`, `caption?` | ≤ 8 columns, ≤ 50 rows | GFM table |
 | 6 | `Compare` | `items[{name, specs{}, pros[], cons[]}]`, `winner?` | 2–4 items | Spec table plus pros and cons bullets |
 | 7 | `RankedList` | `items[{rank, title, reason, meta?, image?, link?}]` | ≤ 10 items | Numbered list with reasons |
-| 8 | `BarChart` | `categories[]`, `series[{name, values[]}]`, `unit?`, `source` | ≤ 24 categories, ≤ 4 series | Value table plus `Source:` |
-| 9 | `LineChart` | `x[]`, `series[{name, values[]}]`, `unit?`, `source` | ≤ 365 points, ≤ 4 series | Value table plus `Source:` |
-| 10 | `PieChart` | `slices[{label, value}]`, `unit?`, `source` | ≤ 6 slices | List with percentages plus `Source:` |
+| 8 | `BarChart` | `categories[]`, `series[{name, values[]}]`, `unit?`, `source`, `title?` | ≤ 24 categories, ≤ 4 series | Value table plus `Source:` |
+| 9 | `LineChart` | `x[]`, `series[{name, values[]}]`, `unit?`, `source`, `title?` | ≤ 365 points, ≤ 4 series | Value table plus `Source:` |
+| 10 | `PieChart` | `slices[{label, value}]`, `unit?`, `source`, `variant?`, `title?` | ≤ 6 slices | List with percentages plus `Source:` |
 | 11 | `Map` | `markers[{lat, lng, label, description?}]`, `source`, `zoom?` (1–18), `route?[[lat,lng]]` (argument order: markers, source, zoom, route) | ≤ 25 markers, ≤ 500 route points | Marker list, each with an OpenStreetMap link |
 | 12 | `Tabs` | `tabs[{label, children[]}]`, `default?` | 2–5 tabs | Each tab as a `####` heading, all expanded |
 | 13 | `Accordion` | `items[{title, children[]}]`, `open?[]` | ≤ 10 items | Each item as a `####` heading, all expanded |
@@ -154,7 +154,7 @@ General rules for every component:
 | 16 | `Image` | `src`, `alt`, `caption?` | `alt` required | `![alt](src)` |
 | 17 | `Link` | `label`, `href` | http(s) only | `[label](href)` |
 | 18 | `Steps` | `steps: Step[{title, text?, image?, meta?}]`: a journey or process, a photo rail | 1–12 steps; title ≤ 80, text ≤ 500, meta ≤ 40 chars | Numbered list, `**title** — text (meta)` |
-| 19 | `Checklist` | `title`, `items[]`; ticks stay local, never stored or sent | 1–20 items, each ≤ 120 chars | `**title**` then a task list (`- [ ]`) |
+| 19 | `Checklist` | `title`, `items[]`; ticks stay on the device, never sent | 1–20 items, each ≤ 120 chars | `**title**` then a task list (`- [ ]`) |
 
 ### 6.1 Charts
 - **Web:** `recharts`. It is already a dependency (`apps/web/package.json`) and the shadcn `packages/ui/src/primitives/chart.tsx` wraps it. The chart code loads only when a chart block appears.
@@ -233,7 +233,7 @@ The Phase 0 evaluation set includes negative cases, where the correct answer is 
 - [ ] Parse runs on the existing update tick (web 32ms `STREAM_COMMIT_MS`, mobile ~20Hz pacer), never per delta.
 - [ ] One parser per (`partID`, block index), reused across ticks.
 - [ ] Nodes are keyed by statement name. Unchanged statements do not re-render (asserted by render count in a test).
-- [ ] An unfinished last statement is held back. A referenced but undefined statement shows a fixed-size placeholder.
+- [ ] An unfinished last statement is held back, except a `Table` on web: it shows its header and the rows it has finished (`GenuiPending`). A referenced but undefined statement shows a fixed-size placeholder.
 - [ ] Each component reserves its final height, so finishing the block causes no layout jump.
 - [ ] `rehypeStreamWords` word fade-in is off inside blocks.
 - [ ] A stream that ends mid-block renders its valid statements and a one-line "Response was cut off" note.

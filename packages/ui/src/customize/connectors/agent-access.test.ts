@@ -51,3 +51,23 @@ describe('connectorRuleSetUsage', () => {
     });
   });
 });
+
+describe('built-in connectors on the Agents tab', () => {
+  const grants = manifestAgentGrants(`agents:
+  on:
+    connectors: [gmail]
+    kortix_permissions: "*"
+  off:
+    connectors: [kortix]
+  limited:
+    kortix_permissions: [workspace.read]
+`);
+  test('Kortix follows kortix_permissions, never the connectors list', () => {
+    expect(agentConnectorAccess(grants.on, 'kortix')).toEqual({ granted: true, policySet: null, kortix: 'on' });
+    expect(agentConnectorAccess(grants.off, 'kortix')).toEqual({ granted: false, policySet: null, kortix: 'off' });
+    expect(agentConnectorAccess(grants.limited, 'kortix')).toEqual({ granted: true, policySet: null, kortix: 'limited' });
+  });
+  test('every agent holds Kortix Toolbox', () => {
+    expect(agentConnectorAccess(grants.off, 'kortix_toolbox')).toEqual({ granted: true, policySet: null, builtIn: true });
+  });
+});

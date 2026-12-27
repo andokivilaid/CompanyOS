@@ -20,7 +20,7 @@ import {
   requestLogLevel,
   requestTimingLogField,
 } from './request-log-level';
-import { beginStage } from './server-timing';
+import { beginStage, markTiming, startTimingClock } from './server-timing';
 
 describe('requestLogLevel', () => {
   test('a successful or client-error request is INFO, however slow', () => {
@@ -64,6 +64,16 @@ describe('requestTimingLogField', () => {
       return requestTimingLogField(30, 500);
     });
     expect(line).toContain('db;dur=');
+  });
+
+  test('slow and failed requests retain stage marks, but fast successes omit them', async () => {
+    await runWithContext('GET', '/archive', async () => {
+      startTimingClock();
+      markTiming('archive-route');
+      expect(requestTimingLogField(25_000, 503)).toMatch(/^m-archive-route;dur=\d+$/);
+      expect(requestTimingLogField(1_100, 200)).toMatch(/^m-archive-route;dur=\d+$/);
+      expect(requestTimingLogField(30, 200)).toBe('');
+    });
   });
 
   test('outside a request context it is empty, not a throw', () => {

@@ -1,16 +1,9 @@
-/**
- * Sandbox file hooks. Reads and the rename/delete verbs go through the
- * `@kortix/sdk` file client, each call naming its sandbox with `baseUrl`. The
- * `{ uri }` multipart upload goes through the SDK's `uploadNativeFile`. The
- * download to disk streams natively (bytes never enter the JS heap) with the
- * SDK's `fileDownloadRequest` URL and headers.
- */
+/** Session-scoped file queries and authenticated stream-to-disk downloads. */
 
-import { useMutation, useQuery, useQueryClient, type UseMutationOptions, type UseQueryOptions } from '@tanstack/react-query';
+import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import * as FileSystem from 'expo-file-system/legacy';
-import { deleteFile, fileDownloadRequest, listFiles, readBlob, readFile, renameFile, uploadNativeFile, type UploadResult } from '@kortix/sdk';
-import type { SandboxFile } from '@/api/types';
-import { normalizeFilenameToNFC } from './utils';
+import { ApiError, fetchSessionAttachment, fileDownloadRequest, isSessionAttachmentRef, readBlob, readFile, sessionAttachmentDownloadRequest } from '@kortix/sdk';
+import { useSessionFileSource, type SessionFileSource } from '@/components/session/SessionFileScope';
 
 // ============================================================================
 // Query Keys
@@ -28,45 +21,34 @@ export const fileKeys = {
 // Reads
 // ============================================================================
 
-/** List a sandbox directory. */
-export function useSandboxFiles(
-  sandboxUrl: string | undefined,
-  path: string = '/workspace',
-  options?: Omit<UseQueryOptions<SandboxFile[], Error>, 'queryKey' | 'queryFn'>
-) {
-  return useQuery({
-    queryKey: fileKeys.list(sandboxUrl || '', path),
-    queryFn: async () => {
-      if (!sandboxUrl) throw new Error('No sandbox URL');
-      const nodes = await listFiles(path, sandboxUrl);
-      return nodes.map((node): SandboxFile => ({ name: node.name, path: node.path, type: node.type }));
-    },
-    enabled: !!sandboxUrl,
-    staleTime: 5_000,
-    gcTime: 2 * 60_000,
-    retry: (count, error) => {
-      const status = (error as { status?: number } | null)?.status;
-      if (status === 404 || status === 403) return false;
-      return count < 2;
-    },
-    ...options,
+// React Native Blob has no text() method.
+function attachmentText(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.readAsText(blob);
   });
 }
 
-/** Read a file's text. A binary file comes back as its base64 string. */
+/** Read text through the persistent provider, or legacy daemon when scoped to one. */
 export function useSandboxFileContent(
   sandboxUrl: string | undefined,
   filePath: string | undefined,
   options?: Omit<UseQueryOptions<string, Error>, 'queryKey' | 'queryFn'>
 ) {
+  const source = useSessionFileSource();
   return useQuery({
-    queryKey: fileKeys.file(sandboxUrl || '', filePath || ''),
-    queryFn: async () => {
-      if (!sandboxUrl || !filePath) throw new Error('Missing params');
-      return (await readFile(filePath, sandboxUrl)).content ?? '';
+    queryKey: fileKeys.file(source?.key ?? sandboxUrl ?? '', filePath || ''),
+    queryFn: async ({ signal }) => {
+      if (!filePath) throw new Error('Missing path');
+      if (isSessionAttachmentRef(filePath)) return attachmentText(await fetchSessionAttachment(filePath, signal));
+      if (!source && !sandboxUrl) throw new Error('Missing source');
+      if (source) return (await source.files.rawResponse(filePath, { signal })).text();
+      return (await readFile(filePath, sandboxUrl, signal)).content;
     },
-    enabled: !!sandboxUrl && !!filePath,
-    staleTime: 5 * 60_000,
+    enabled: !!(source || sandboxUrl) && !!filePath,
+    staleTime: source ? 0 : 5 * 60_000,
     ...options,
   });
 }
@@ -77,14 +59,17 @@ export function useSandboxFileBlob(
   filePath: string | undefined,
   options?: Omit<UseQueryOptions<Blob, Error>, 'queryKey' | 'queryFn'>
 ) {
+  const source = useSessionFileSource();
   return useQuery({
-    queryKey: fileKeys.blob(sandboxUrl || '', filePath || ''),
-    queryFn: async () => {
-      if (!sandboxUrl || !filePath) throw new Error('Missing params');
-      return readBlob(filePath, sandboxUrl);
+    queryKey: fileKeys.blob(source?.key ?? sandboxUrl ?? '', filePath || ''),
+    queryFn: async ({ signal }) => {
+      if (!filePath) throw new Error('Missing path');
+      if (isSessionAttachmentRef(filePath)) return fetchSessionAttachment(filePath, signal);
+      if (!source && !sandboxUrl) throw new Error('Missing source');
+      return source ? source.files.readBlob(filePath, signal) : readBlob(filePath, sandboxUrl, signal);
     },
-    enabled: !!sandboxUrl && !!filePath,
-    staleTime: 10 * 60_000,
+    enabled: !!(source || sandboxUrl) && !!filePath,
+    staleTime: source ? 0 : 10 * 60_000,
     // A blob can hold a whole preview-sized file; release it soon after the viewer closes.
     gcTime: 60_000,
     ...options,
@@ -92,114 +77,50 @@ export function useSandboxFileBlob(
 }
 
 /**
- * Download a file straight to the cache directory with GET {sandboxUrl}/file/raw.
+ * Download a file straight to the cache directory from its storage provider.
  * The bytes stream to disk natively and never enter the JS heap, so this works
  * for files too large to preview. Returns the local file:// URI.
  */
 export async function downloadSandboxFileToCache(
-  sandboxUrl: string,
+  sandboxUrl: string | undefined,
   filePath: string,
   fileName: string,
+  source?: SessionFileSource | null,
 ): Promise<string> {
-  const request = await fileDownloadRequest(filePath, sandboxUrl);
-  const target = `${FileSystem.cacheDirectory}${fileName}`;
+  if (!isSessionAttachmentRef(filePath) && !source && !sandboxUrl) throw new Error('No file source');
+  const request = await (isSessionAttachmentRef(filePath) ? sessionAttachmentDownloadRequest(filePath)
+    : source ? source.files.downloadRequest(filePath) : fileDownloadRequest(filePath, sandboxUrl));
+  const safe = fileName.replace(/[^A-Za-z0-9._-]/g, '_');
+  const target = `${FileSystem.cacheDirectory}download-${Date.now()}-${++downloadSeq}-${safe}`;
   const result = await FileSystem.downloadAsync(request.url, target, { headers: request.headers });
   const contentType = Object.entries(result.headers).find(
     ([name]) => name.toLowerCase() === 'content-type',
   )?.[1];
   // A text/html body for a non-HTML file is the SPA shell of a stale proxy, not the file.
-  const isSpaShell = (contentType ?? '').includes('text/html') && !/\.html?$/i.test(filePath);
+  const isSpaShell = !isSessionAttachmentRef(filePath) && (contentType ?? '').includes('text/html') && !/\.html?$/i.test(filePath);
   if (result.status !== 200 || isSpaShell) {
     FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
-    throw new Error(`Failed to download file: ${result.status}`);
+    throw new ApiError(`Failed to download file: ${result.status}`, { status: result.status });
   }
   return result.uri;
 }
 
 /**
- * Upload a file from the device: POST {sandboxUrl}/file/upload with a `{ uri }` part.
+ * Download a file for an in-app preview: a unique cache file per call, so two
+ * previews of one name never share a file. The bytes stream to disk natively
+ * (no base64 copy in JS). Returns the `file://` URI and the size on disk. The
+ * caller deletes the file when the preview closes.
  */
-export function useUploadSandboxFile(
-  options?: UseMutationOptions<
-    UploadResult[],
-    Error,
-    { sandboxUrl: string; file: { uri: string; name: string; type: string }; targetPath: string }
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({ sandboxUrl, file, targetPath }) =>
-      uploadNativeFile(
-        { uri: file.uri, name: normalizeFilenameToNFC(file.name), type: file.type },
-        targetPath,
-        sandboxUrl,
-      ),
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: fileKeys.sandbox(variables.sandboxUrl),
-        refetchType: 'all',
-      });
-    },
-    ...options,
-  });
-}
-
-/**
- * Write (create or OVERWRITE) a text file.
- *
- * /file/upload never overwrites: it suffixes on collision. So the new content
- * goes up under a unique temp name in the same directory and is then renamed
- * onto the target. The rename overwrites atomically, so the file is never
- * missing; when the rename fails the temp upload is removed.
- */
-export function useWriteSandboxFile(
-  options?: UseMutationOptions<
-    { path: string },
-    Error,
-    { sandboxUrl: string; path: string; content: string }
-  >
-) {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: async ({ sandboxUrl, path: fullPath, content }) => {
-      const slash = fullPath.lastIndexOf('/');
-      const dir = slash >= 0 ? fullPath.slice(0, slash) : '';
-      const name = slash >= 0 ? fullPath.slice(slash + 1) : fullPath;
-      const tempName = `${name}.ktx-save-${Date.now()}`;
-      const remoteTemp = dir ? `${dir}/${tempName}` : tempName;
-
-      // 1. Stage the new content as a local temp file (decoupled from the
-      //    multipart filename, which is what the server uses for the dest path).
-      const localUri = `${FileSystem.cacheDirectory}ktx-edit-${Date.now()}.tmp`;
-      await FileSystem.writeAsStringAsync(localUri, content);
-
-      try {
-        // 2. Upload to the unique temp name → lands exactly at {dir}/{tempName}.
-        await uploadNativeFile({ uri: localUri, name: tempName, type: 'text/plain' }, dir, sandboxUrl);
-
-        // 3. Rename temp → target (atomic overwrite).
-        try {
-          await renameFile(remoteTemp, fullPath, sandboxUrl);
-        } catch (error) {
-          // Best-effort: drop the orphaned temp so it doesn't litter the tree.
-          deleteFile(remoteTemp, sandboxUrl).catch(() => {});
-          throw error;
-        }
-        return { path: fullPath };
-      } finally {
-        FileSystem.deleteAsync(localUri, { idempotent: true }).catch(() => {});
-      }
-    },
-    onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: fileKeys.sandbox(variables.sandboxUrl),
-        refetchType: 'all',
-      });
-    },
-    ...options,
-  });
+let downloadSeq = 0;
+export async function downloadSandboxFileForPreview(
+  sandboxUrl: string | undefined,
+  filePath: string,
+  source?: SessionFileSource | null,
+  name?: string,
+): Promise<{ uri: string; size: number | undefined }> {
+  const uri = await downloadSandboxFileToCache(sandboxUrl, filePath, name ?? (filePath.split('/').pop() || 'file'), source);
+  const info = await FileSystem.getInfoAsync(uri);
+  return { uri, size: info.exists ? info.size : undefined };
 }
 
 // ============================================================================

@@ -108,7 +108,7 @@ export function AuthArt({ className }: { className?: string }) {
     <div aria-hidden className={cn('p-3 pl-0', className)}>
       <div
         ref={pane}
-        className="dark bg-muted relative size-full touch-none overflow-hidden rounded-md select-none"
+        className="dark bg-muted relative size-full touch-none overflow-hidden rounded-lg select-none"
         onPointerDown={(event) => {
           if (reduceMotion || event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -140,7 +140,7 @@ export function AuthArt({ className }: { className?: string }) {
               scale={0.6}
               speed={reduceMotion ? 0 : 0.15}
               // The pane's clip does not reach a WebGL canvas: round it too.
-              className="rounded-md"
+              className="rounded-lg"
               style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
             />
           </ShaderSafe>

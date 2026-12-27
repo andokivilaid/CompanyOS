@@ -17,22 +17,17 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Sheet, useCloseThen, type SheetRef } from '@/components/kortix/sheet';
 import { useControlFill } from '@/components/kortix/surface-context';
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/kortix/confirm-dialog';
 import { Icon } from '@/components/ui/icon';
 import { cn } from '@/lib/utils/utils';
 import { Text } from '@/components/ui/text';
 import { haptics } from '@/lib/haptics';
-import { CameraIcon, FilesIcon, ImageIcon, type AppIcon } from '@/lib/icons';
-import { ATTACH_SOURCES, type AttachSource, type AttachSourceId } from '@/lib/session/attach-sources';
+import { CameraIcon, ClipboardIcon, FilesIcon, ImageIcon, type AppIcon } from '@/lib/icons';
+import {
+  ATTACH_SOURCES,
+  type AttachSource,
+  type AttachSourceId,
+} from '@/lib/session/attach-sources';
 import type { AttachedFile } from '@/lib/session/attachments';
 import { useAttachmentPicker } from './useAttachmentPicker';
 import { usePressScale } from './use-press-scale';
@@ -41,6 +36,7 @@ const SOURCE_ICONS: Record<AttachSourceId, AppIcon> = {
   camera: CameraIcon,
   photos: ImageIcon,
   files: FilesIcon,
+  paste: ClipboardIcon,
 };
 
 export interface AttachSheetRef extends SheetRef {
@@ -50,20 +46,32 @@ export interface AttachSheetRef extends SheetRef {
 
 export interface AttachSheetProps {
   onPick: (files: AttachedFile[]) => void;
+  /** True while picked photos are still being scaled down (`useAttachmentPicker`). */
+  onPreparingChange?: (preparing: boolean) => void;
   /** More blocks under the tiles. */
   children?: React.ReactNode;
 }
 
 /** Memoized: the composer around it re-renders on every keystroke and passes stable props. */
 export const AttachSheet = React.memo(React.forwardRef<AttachSheetRef, AttachSheetProps>(
-  ({ onPick, children }, ref) => {
+  ({ onPick, onPreparingChange, children }, ref) => {
     const sheetRef = React.useRef<SheetRef>(null);
     const { deferAfterClose, takeAfterClose, clearAfterClose } = useCloseThen();
     const insets = useSafeAreaInsets();
-    const [cameraDenied, setCameraDenied] = React.useState(false);
-
-    const showCameraDenied = React.useCallback(() => setCameraDenied(true), []);
-    const openSource = useAttachmentPicker(onPick, showCameraDenied);
+    // Camera permission denied: one confirm that offers Settings (the native
+    // alert on iOS, design.md → Confirmations).
+    const { confirm, dialog: cameraDeniedDialog } = useConfirmDialog();
+    const showCameraDenied = React.useCallback(
+      () =>
+        confirm({
+          title: 'Turn on camera access?',
+          description: 'Allow Camera for Kortix in Settings to take a photo.',
+          confirmLabel: 'Open Settings',
+          onConfirm: () => void Linking.openSettings(),
+        }),
+      [confirm],
+    );
+    const openSource = useAttachmentPicker(onPick, showCameraDenied, onPreparingChange);
 
     const closeThen = React.useCallback(
       (action: () => void) => {
@@ -107,39 +115,14 @@ export const AttachSheet = React.memo(React.forwardRef<AttachSheetRef, AttachShe
           </View>
         </Sheet>
 
-        <AlertDialog open={cameraDenied} onOpenChange={setCameraDenied}>
-          <AlertDialogContent className="rounded-3xl">
-            <AlertDialogHeader>
-              <AlertDialogTitle>Camera access is off</AlertDialogTitle>
-              <AlertDialogDescription>
-                Turn on Camera for Kortix in Settings to take a photo.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel asChild>
-                <Button variant="secondary" size="lg" className="rounded-full">
-                  <Text>Cancel</Text>
-                </Button>
-              </AlertDialogCancel>
-              <Button
-                size="lg"
-                className="rounded-full"
-                onPress={() => {
-                  setCameraDenied(false);
-                  void Linking.openSettings();
-                }}>
-                <Text>Open Settings</Text>
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        {cameraDeniedDialog}
       </>
     );
   },
 ));
 AttachSheet.displayName = 'AttachSheet';
 
-/** One source: 24pt icon over its label on a `bg-secondary` tile (the glass fill on the iOS 26 sheet), a third of the row. */
+/** One source: 24pt icon over its label on a `bg-secondary` tile (the glass fill on the iOS 26 sheet), an equal share of the row. */
 function SourceTile({ source, onPress }: { source: AttachSource; onPress: () => void }) {
   const { onPressIn, onPressOut, animatedStyle } = usePressScale(0.96);
   const fill = useControlFill();
@@ -165,3 +148,4 @@ function SourceTile({ source, onPress }: { source: AttachSource; onPress: () => 
     </Reanimated.View>
   );
 }
+

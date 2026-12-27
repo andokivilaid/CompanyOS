@@ -1,6 +1,6 @@
 ---
 name: contributing
-description: "The pull request loop for this repo: branch → commit → verify in your own box (local tests + local stack) → PR into dev → demo video recorded with agent-browser on the local stack → `gh --attach` → self-merge → verify on dev. A PR into dev runs no CI unless a person adds the `test` or `preview` label (one run each). Load when opening, updating, or finishing a pull request; when asking what CI runs where; when adding or explaining PR labels or the per-PR preview environment; or when attaching an image or video to a PR, issue, or comment. The PR title and body are the create-pr skill."
+description: "The pull request loop for this repo: branch → commit → verify in your own box (local tests + local stack) → PR into dev → demo video recorded with agent-browser on the local stack → `gh --attach` → self-merge → verify on dev. A PR into dev runs the isolated authorization fixture; other test or preview lanes require the `test` or `preview` label (one run each). Load when opening, updating, or finishing a pull request; when asking what CI runs where; when adding or explaining PR labels or the per-PR preview environment; or when attaching an image or video to a PR, issue, or comment. The PR title and body are the create-pr skill."
 ---
 
 # Contributing: the pull request loop
@@ -41,6 +41,9 @@ Done when `git branch --show-current` prints the canonical branch inside its wor
 
 - Use the Conventional Commits subject style that `git log` shows:
   `fix(sandbox): …`, `feat(web): …`, `refactor(api): …`, `docs(repo): …`.
+- The repo is public and commit messages stay forever. Say what the code change does and
+  keep the context behind it vague (`AGENTS.md` → "Commit messages and PR text are public
+  forever").
 - `pnpm install` arms `.githooks`. The hooks encrypt staged `.env` files, block plaintext
   secrets, refuse blocked customer terms, and refuse a crash dump or a file over 20 MB. When a
   hook fires, fix the content and commit again. Keep the hooks on every commit (never
@@ -100,7 +103,7 @@ ab close
 ```
 
 `preview-sign-in.sh` creates `pr-demo-<epoch>@example.test` and requests the sign-in email.
-On a local origin it reads the link or code from local Supabase's Mailpit
+On a local origin it reads the sign-in link from local Supabase's Mailpit
 (`127.0.0.1:54324`), and it waits until the browser leaves `/auth`. Load
 `agent-browser skills get core` for the full command set.
 
@@ -125,7 +128,8 @@ for t in 1 5 10 15; do ffmpeg -v error -y -ss $t -i output/pr/demo.mp4 -frames:v
 Blank frames mean the page had not rendered. An oversized pointer means the page's CSS
 broke the `--cursor` overlay: record that page without `--cursor`.
 
-Done when the frames show the change from start to result, with only synthetic data.
+Done when the frames show the change from start to result, with only synthetic data. Keep
+the frames and screenshots: the final message shows the same files (step 8).
 
 ### 5. Open the PR
 
@@ -176,7 +180,8 @@ gh pr view <pr> --json body --jq .body | grep -cE '\]\(\./output/'              
 
 - Keep the PR mergeable: `gh pr view <pr> --json mergeable` must not say `CONFLICTING`.
   Merge `origin/dev` into the branch and push.
-- When the behaviour in the video changes, record the video again and repeat step 6.
+- When the behaviour in the video or a screenshot changes, record it again and repeat step 6.
+  Replace the old file in the body; do not append. The body always shows the PR head.
 - Edit the body after an upload from the live copy (**create-pr** → "Update an existing
   PR").
 - Merge `origin/dev` into the branch daily. Git's rename detection carries `dev`'s edits
@@ -187,13 +192,24 @@ gh pr view <pr> --json body --jq .body | grep -cE '\]\(\./output/'              
 - Self-merge when the change is verified (`AGENTS.md` → "Default delivery", rule 5): the
   local checks passed and the PR is mergeable. Do not wait for the user's approval, and do
   not wait for a CI check: none runs. `gh pr merge <pr> --squash`.
+- The PR title becomes the commit message on `dev`, and the title and body stay public
+  forever. Read both once more before the merge: no customer data, no confidential context (`AGENTS.md`
+  → "Commit messages and PR text are public forever").
+- Right before the merge, run `scripts/check-strix-review.sh <pr>`. Strix posts a security
+  review about a minute after a PR opens. Exit 2: no finished review yet, so wait and run
+  it again. Exit 1: the review lists findings to fix before merging. Fix each one, push,
+  re-run the review from its link, and check again. A review of an older commit passes
+  with a warning; re-run it after a push that changes security-relevant code.
 - A PR that adds a file under `packages/db/migrations/`: run
   `sh scripts/check-migration-order.sh --pr <pr>` right before `gh pr merge`. It fetches
   `origin/dev` and the PR head, and exits 1 when a new migration sorts at or before dev's
-  newest. The pre-push hook checked against `dev` as it was at your last push; `dev` can
-  have a newer migration by merge time, and `gh pr merge` runs no hook. On exit 1, rename
-  the file to a fresh timestamp, push, and check again. The "Migrations are sequential"
-  job on the push to `dev` is the backstop after the merge, and a missed one stops every
+  newest, or is dated more than 5 minutes ahead of UTC. The pre-push hook checked against
+  `dev` as it was at your last push; `dev` can have a newer migration by merge time, and
+  `gh pr merge` runs no hook. On exit 1, re-date the file from `date -u +%Y%m%d%H%M%S000`,
+  push, and check again. When the message says dev's newest migration is dated ahead of
+  UTC, wait until that time first: never date yours after it. The "Migrations are
+  sequential" job on the push to `dev` is the backstop after the merge: it fails while any
+  migration on `dev` is dated more than 5 minutes ahead, and a missed order stops every
   `migrate-db` on dev.
 - A push to `dev` does not deploy dev and does not run `Tests`. Deploy deliberately:
   `gh workflow run deploy-dev.yml -f surface=changed` (`changed` diffs each surface against
@@ -203,7 +219,9 @@ gh pr view <pr> --json body --jq .body | grep -cE '\]\(\./output/'              
   never rolls the dev API. Follow the
   run to the "Live on dev" comment, then verify the change on dev.
 - Report the PR URL, the merge SHA, the local test commands and their results, the dev
-  verification, and anything still unverified.
+  verification, and anything still unverified. Show the screenshots and the demo video from
+  `output/pr/` in the final message, and end it with the PR link, the PR status and the dev
+  status (`AGENTS.md` → "Show the result in the chat").
 - Merging into `staging` or `prod`, and every release step, still needs the user's explicit
   approval (the **kortix-release** skill).
 
@@ -211,15 +229,16 @@ gh pr view <pr> --json body --jq .body | grep -cE '\]\(\./output/'              
 
 | Event | Workflows | Blocks? |
 | --- | --- | --- |
-| PR into `dev` | none. Adding `test` runs the `Tests` lanes once (~20 min); adding `preview` deploys once (~7 min), with no tests. A push re-runs neither. | no |
-| Push to `dev` (the merge) | no `Tests` lane. `secret-scan`, `secrets-guard`, path-gated `DB Migrations`, `i18n-catalogs`, `deploy-api-router-dev`, `Terraform Apply Global`; requested mobile-input-gated `Mobile TestFlight` build (production API, TestFlight only). | no |
-| Dispatch / schedule on `dev` | `Deploy Dev` and `Desktop`: dispatch only. `Tests`: nightly (a red night comments on the commit). `drata`: daily. `CI`, `CodeQL`: weekly. | no |
+| PR into `dev` | isolated authorization HTTP fixture. Adding `test` runs the full `Tests` lanes once (~20 min); adding `preview` deploys once (~7 min), with no tests. A push re-runs neither labeled lane. | no |
+| Push to `dev` (the merge) | no `Tests` lane. `secret-scan`, `secrets-guard`, path-gated `DB Migrations`, `i18n-catalogs`, `deploy-api-router-dev`, `Terraform Apply Global`. | no |
+| Dispatch / schedule on `dev` | `Deploy Dev` and `Desktop`: dispatch only. `Tests`: nightly (a red night comments on the commit). `drata`: daily. `Mobile TestFlight`: daily at 04:23 UTC, one iOS build when mobile app files changed (production API, TestFlight only). `CI`, `CodeQL`: weekly. | no |
 | PR into `staging` | none: Promote to Production opens and merges it | no |
-| PR into `prod` (release PR) | the release suite, once: `tests-release.yml` (contract lanes, deployed API smoke, browser journeys against staging) plus `CI`, `CodeQL`, `secret-scan`, `secrets-guard`, path-gated `DB Migrations`, `Terraform CI`, `Security Scan`, `i18n-catalogs`, `drata`. `full suite + quality gates` requires every one green and is the only required check in the repo. | **yes, the only gate** |
+| PR into `prod` (release PR) | the release suite, once: `tests-release.yml` (contract lanes; no staging credential) plus `CI`, `CodeQL`, `secret-scan`, `secrets-guard`, path-gated `DB Migrations`, `Terraform CI`, `Security Scan`, `i18n-catalogs`, `drata`. The staging-credential deployed jobs run only on the trusted `workflow_dispatch` path. `full suite + quality gates` requires every one green and is the only required check in the repo. | **yes, the only gate** |
 
-`tests/unit/sandbox-workflow.test.ts` fails when a workflow other than the label-gated
-`tests.yml` and `deploy-preview.yml` triggers on a pull request into `dev`. Put a new check in the release suite on the PR into `prod`
-(one run per release tree), a schedule, or a dispatch. Never on PRs into `dev`, and never on the push to
+`tests/unit/sandbox-workflow.test.ts` allows only `tests.yml` and `deploy-preview.yml`
+on pull requests into `dev`, with the isolated authorization fixture as the only
+unlabeled lane. Put other checks in the release suite on the PR into `prod`
+(one run per release tree), a schedule, or a dispatch. Never on the push to
 `dev` unless it is a seconds-long guard. GitHub-hosted runners are
 free on this public repo; the limit is the organization's concurrent-job cap, so a
 new `push: dev` workflow must queue (`cancel-in-progress: false` per ref), never run

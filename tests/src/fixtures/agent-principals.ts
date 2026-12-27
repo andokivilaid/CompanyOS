@@ -54,12 +54,17 @@
  * Generic fixtures only (`example-org`, `example.test`); no customer names.
  */
 import { randomUUID } from 'node:crypto';
+import type { FeatureFlagKey } from '@kortix/api-contract';
 import { mintAccountToken, type Client } from '../core/client';
 import { fail } from '../core/expect';
 import type { FlowContext, Principal } from '../core/types';
 import { sleep } from '../core/poll';
+import { setFeatureAsOperator } from './feature-flags';
 import { withTransientGitRetry } from './git-transient';
 import { lockProjectFirst } from './token-binding-lock';
+
+/** Flags only a platform operator may turn on, while a project admin may still turn them off (`adminMayTurnOff`). */
+const OPERATOR_TURNS_ON: ReadonlySet<string> = new Set(['channels']);
 
 export interface Db {
   query<R = any>(sql: string, params?: unknown[]): Promise<{ rows: R[]; rowCount: number | null }>;
@@ -168,22 +173,7 @@ export class AgentPrincipalsWorld {
     const { tmpdir } = await import('node:os');
     const { join, dirname } = await import('node:path');
     const work = await mkdtemp(join(tmpdir(), 'ke2e-agp-'));
-    const local = await this.localRepoPath();
-    let remote: string;
-    let extraEnv: Record<string, string> = {};
-    if (local) {
-      remote = local;
-    } else {
-      const credential = await mintAccountToken(this.owner, this.ctx.fixtures.name('agp-manifest-writer'));
-      this.tokens.push(credential.token_id);
-      const secret = credential.secret_key;
-      remote = `${this.ctx.env.apiUrl.replace(/\/v1$/, '')}/v1/git/${this.projectId}`;
-      extraEnv = {
-        GIT_CONFIG_COUNT: '1',
-        GIT_CONFIG_KEY_0: 'http.extraHeader',
-        GIT_CONFIG_VALUE_0: `Authorization: Bearer ${secret}`,
-      };
-    }
+    const { remote, env: extraEnv } = await this.gitRemote();
     try {
       await git(['clone', '--branch', 'main', remote, work], { env: extraEnv });
       for (const [path, content] of Object.entries(files)) {
@@ -202,13 +192,65 @@ export class AgentPrincipalsWorld {
     }
   }
 
+  /**
+   * The project repository as a git remote. Local target: the fixture's bare
+   * repository. Deployed target: the Kortix Git proxy with an OWNER PAT.
+   */
+  private async gitRemote(): Promise<{ remote: string; env: Record<string, string> }> {
+    const local = await this.localRepoPath();
+    if (local) return { remote: local, env: {} };
+    const credential = await mintAccountToken(this.owner, this.ctx.fixtures.name('agp-manifest-writer'));
+    this.tokens.push(credential.token_id);
+    return {
+      remote: `${this.ctx.env.apiUrl.replace(/\/v1$/, '')}/v1/git/${this.projectId}`,
+      env: {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'http.extraHeader',
+        GIT_CONFIG_VALUE_0: `Authorization: Bearer ${credential.secret_key}`,
+      },
+    };
+  }
+
+  /**
+   * Adopt the default branch's head as the manifest commit a minted session's
+   * grant must resolve at. Call it after a product route wrote `kortix.yaml`
+   * itself (a Bot create writes its agent block): the server resolves the grant
+   * at that newer commit, never at this fixture's last write.
+   */
+  async adoptManifestHead(): Promise<string> {
+    const { remote, env } = await this.gitRemote();
+    const sha = (await git(['ls-remote', remote, 'refs/heads/main'], { env })).trim().split(/\s+/)[0] ?? '';
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`no main head in the project repository: ${JSON.stringify(sha)}`);
+    this.lastManifestCommit = sha;
+    return sha;
+  }
+
+  /**
+   * Adopt a config volume version (`vc_…`, the head `GET config/versions`
+   * returns) as the manifest commit a minted session's grant must resolve at:
+   * a workspace served from its config volume resolves there, never at git.
+   */
+  adoptManifestVersion(version: string): void {
+    this.lastManifestCommit = version;
+  }
+
   /** Write `kortix.yaml` on the default branch. */
   async writeManifest(yaml: string, message = 'agp: governed agents'): Promise<string> {
     return this.commitToMain({ 'kortix.yaml': yaml }, message);
   }
 
-  /** Enable (or clear) one project feature flag through the product route. */
+  /**
+   * Enable (or clear) one project feature flag through the product route.
+   * Turning the legacy `channels` flag on is operator-only since #14620
+   * (registry `catalogHidden` + `adminMayTurnOff`): that one write goes through
+   * the operator route as the run's platform admin. Off and reset stay on the
+   * product route, which a project admin may still use.
+   */
   async setFeature(feature: string, enabled: boolean | null): Promise<void> {
+    if (enabled === true && OPERATOR_TURNS_ON.has(feature)) {
+      await setFeatureAsOperator(this.ctx, this.projectId, feature as FeatureFlagKey, true);
+      return;
+    }
     const r = await this.owner.patch(
       '/v1/projects/:projectId/features',
       { feature, enabled },

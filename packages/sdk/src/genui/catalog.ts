@@ -1,10 +1,11 @@
-import { createLibrary, defineComponent, type DefinedComponent, type Library } from '@openuidev/lang-core';
+import { createLibrary, defineComponent, type DefinedComponent, type Library, type LibraryJSONSchema } from '@openuidev/lang-core';
 import { z } from 'zod/v4';
 
 import type { GenuiNode } from './types';
+import { osmLink } from './urls';
 
 /** A prop that holds child components. Validated by Kortix, because lang-core does not enforce `.min()`/`.max()`. */
-export interface GenuiSlot {
+interface GenuiSlot {
   accepts: readonly string[];
   min: number;
   max: number;
@@ -13,9 +14,9 @@ export interface GenuiSlot {
   lazy?: boolean;
 }
 
-export type GenuiChildToMarkdown = (node: GenuiNode) => string;
+type GenuiChildToMarkdown = (node: GenuiNode) => string;
 
-export interface GenuiComponentSpec {
+interface GenuiComponentSpec {
   name: string;
   /** May appear directly inside a Stack, Tab, or AccordionItem. */
   block: boolean;
@@ -146,11 +147,13 @@ function seriesTable(labels: string[], series: GenuiNode[], unit: unknown): stri
   return mdTable(head, rows);
 }
 
-const osmLink = (lat: number, lng: number): string =>
-  `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=15/${lat}/${lng}`;
-
 // ── Field shorthands ────────────────────────────────────────────────────────
 
+/**
+ * The limits below are what the renderers can show, not what reads best: the descriptions and the skill ask for less.
+ * A block past a limit shows nothing at all, and a long list folds on screen, so a limit is generous. Text past its
+ * limit is shortened (coerce.ts), never dropped.
+ */
 const text = (max: number) => z.string().min(1).max(max);
 const optText = (max: number) => z.string().max(max).optional();
 const url = () => z.string().max(2048);
@@ -199,13 +202,14 @@ component({
 
 component({
   name: 'Stat',
-  description: 'One key number. trend: up, down, flat',
+  description: 'One key number. trend is the direction: up, down, flat. tone is what the change means: good, bad, neutral',
   fields: {
     label: text(40),
     value: text(24),
     delta: optText(24),
     trend: z.enum(['up', 'down', 'flat']).optional(),
     unit: optText(12),
+    tone: z.enum(['good', 'bad', 'neutral']).optional(),
   },
   toMarkdown: (p) => `**${inline(p.label)}:** ${withUnit(inline(p.value), p.unit)}${p.delta ? ` (${inline(p.delta)})` : ''}`,
 });
@@ -213,7 +217,7 @@ component({
 component({
   name: 'StatRow',
   description: '2 to 4 Stats in a row, for the key numbers of an answer',
-  fields: { stats: { accepts: ['Stat'], min: 2, max: 4 } },
+  fields: { stats: { accepts: ['Stat'], min: 2, max: 8 } },
   toMarkdown: (p, child) => nodes(p.stats).map((stat) => `- ${child(stat)}`).join('\n'),
 });
 
@@ -221,8 +225,8 @@ component({
   name: 'Table',
   description: 'Rows a user scans or sorts. Up to 8 columns and 50 rows',
   fields: {
-    columns: z.array(text(40)).min(1).max(8),
-    rows: z.array(z.array(z.union([z.string().max(200), z.number()])).max(8)).max(50),
+    columns: z.array(text(40)).min(1).max(12),
+    rows: z.array(z.array(z.union([z.string().max(200), z.number()])).max(12)).max(200),
     caption: optText(120),
   },
   toMarkdown: (p) =>
@@ -288,7 +292,7 @@ component({
 component({
   name: 'RankedList',
   description: 'A ranked recommendation, best first. Up to 10 items',
-  fields: { items: { accepts: ['RankedItem'], min: 1, max: 10 } },
+  fields: { items: { accepts: ['RankedItem'], min: 1, max: 30 } },
   toMarkdown: (p, child) => nodes(p.items).map((item, i) => `${i + 1}. ${child(item)}`).join('\n'),
 });
 
@@ -302,35 +306,40 @@ component({
   toMarkdown: (p) => `${inline(p.name)}: ${(p.values as number[]).map(formatNumber).join(', ')}`,
 });
 
+/** A chart's title, as a bold line above its values. */
+const chartTitle = (title: unknown): string => (title ? `**${inline(title)}**\n\n` : '');
+
 const chartA11y = (kind: string) => (p: Record<string, any>) =>
-  `${kind}: ${nodes(p.series)
+  `${kind}: ${p.title ? `${p.title}. ` : ''}${nodes(p.series)
     .map((s) => s.props.name)
     .join(', ')}. Source: ${p.source}`;
 
 component({
   name: 'BarChart',
-  description: 'Amounts across up to 24 categories, up to 4 series. source names where the data came from',
+  description: 'Amounts across up to 24 categories, up to 4 series. source names where the data came from. title says what it shows',
   fields: {
-    categories: z.array(text(40)).min(1).max(24),
+    categories: z.array(text(40)).min(1).max(60),
     series: { accepts: ['Series'], min: 1, max: 4 },
     source: text(200),
     unit: optText(12),
+    title: optText(80),
   },
   toMarkdown: (p) =>
-    `${seriesTable(p.categories as string[], nodes(p.series), p.unit)}\n\n${sourceLine(p.source)}`,
+    `${chartTitle(p.title)}${seriesTable(p.categories as string[], nodes(p.series), p.unit)}\n\n${sourceLine(p.source)}`,
   a11y: chartA11y('Bar chart'),
 });
 
 component({
   name: 'LineChart',
-  description: 'A trend over time: x labels, up to 4 series. source names where the data came from',
+  description: 'A trend over time: x labels, up to 4 series. source names where the data came from. title says what it shows',
   fields: {
     x: z.array(text(40)).min(2).max(365),
     series: { accepts: ['Series'], min: 1, max: 4 },
     source: text(200),
     unit: optText(12),
+    title: optText(80),
   },
-  toMarkdown: (p) => `${seriesTable(p.x as string[], nodes(p.series), p.unit)}\n\n${sourceLine(p.source)}`,
+  toMarkdown: (p) => `${chartTitle(p.title)}${seriesTable(p.x as string[], nodes(p.series), p.unit)}\n\n${sourceLine(p.source)}`,
   a11y: chartA11y('Line chart'),
 });
 
@@ -348,12 +357,13 @@ component({
     'Shares of a whole, 2 to 6 slices. source names where the data came from. variant picks the layout: ' +
     'donut: the total and every share (default). focus: the answer is about the first slice. ' +
     'ring: one share dominates and is the headline. treemap: 4 to 6 slices, sizes matter more than the total. ' +
-    'gauge: 2 or 3 slices, like used against left. stack: a receipt, exact values to read',
+    'gauge: 2 or 3 slices, like used against left. stack: a receipt, exact values to read. title says what it shows',
   fields: {
-    slices: { accepts: ['Slice'], min: 2, max: 6 },
+    slices: { accepts: ['Slice'], min: 2, max: 10 },
     source: text(200),
     unit: optText(12),
     variant: z.enum(['donut', 'focus', 'ring', 'treemap', 'gauge', 'stack']).optional(),
+    title: optText(80),
   },
   toMarkdown: (p) => {
     const slices = nodes(p.slices);
@@ -363,10 +373,10 @@ component({
       const percent = total > 0 ? Math.round((value / total) * 100) : 0;
       return `- ${inline(s.props.label)}: ${withUnit(formatNumber(value), p.unit)} (${percent}%)`;
     });
-    return `${lines.join('\n')}\n\n${sourceLine(p.source)}`;
+    return `${chartTitle(p.title)}${lines.join('\n')}\n\n${sourceLine(p.source)}`;
   },
   a11y: (p) =>
-    `Pie chart: ${nodes(p.slices)
+    `Pie chart: ${p.title ? `${p.title}. ` : ''}${nodes(p.slices)
       .map((s) => `${s.props.label} ${formatNumber(s.props.value)}`)
       .join(', ')}. Source: ${p.source}`,
 });
@@ -400,7 +410,7 @@ component({
   name: 'Map',
   description: 'Up to 25 places, zoom 1-18, then an optional route as [lat, lng] pairs. source names where the coordinates came from',
   fields: {
-    markers: { accepts: ['Marker'], min: 1, max: 25 },
+    markers: { accepts: ['Marker'], min: 1, max: 60 },
     source: text(200),
     zoom: z.number().int().min(1).max(18).optional(),
     route: z.array(z.array(z.number()).length(2)).max(500).optional(),
@@ -461,22 +471,40 @@ component({
 component({
   name: 'Steps',
   description: 'A journey or a process in order: up to 12 rows, each with its photo, joined by a line',
-  fields: { steps: { accepts: ['Step'], min: 1, max: 12 } },
+  fields: { steps: { accepts: ['Step'], min: 1, max: 24 } },
   toMarkdown: (p, child) => nodes(p.steps).map((step, i) => `${i + 1}. ${child(step)}`).join('\n'),
 });
 
 component({
   name: 'Checklist',
   description: 'Things to pack or gather: a title and up to 20 items, each under 120 characters, the reader ticks off',
-  fields: { title: text(80), items: z.array(text(120)).min(1).max(20) },
+  fields: { title: text(80), items: z.array(text(120)).min(1).max(60) },
   toMarkdown: (p) => `**${inline(p.title)}**\n\n${(p.items as string[]).map((item) => `- [ ] ${inline(item)}`).join('\n')}`,
+});
+
+// ── Connect apps ────────────────────────────────────────────────────────────
+
+component({
+  name: 'ConnectApp',
+  description:
+    'One app inside ConnectApps. app is its connector slug, "claude" or "chatgpt". note says in under 40 characters what it is for. owner: me (default) or workspace',
+  block: false,
+  fields: { app: text(80), name: text(40), note: optText(120), owner: z.enum(['me', 'workspace']).optional() },
+  toMarkdown: (p) => `**${inline(p.name)}**${p.note ? ` — ${inline(p.note)}` : ''}`,
+});
+
+component({
+  name: 'ConnectApps',
+  description: 'Up to 12 apps to connect, each with its logo, live status, and a Connect button',
+  fields: { apps: { accepts: ['ConnectApp'], min: 1, max: 24 } },
+  toMarkdown: (p, child) => nodes(p.apps).map((app) => `- ${child(app)}`).join('\n'),
 });
 
 // ── Containers ──────────────────────────────────────────────────────────────
 
 export const GENUI_BLOCKS = [
   'Stack', 'Card', 'Stat', 'StatRow', 'Table', 'Compare', 'RankedList', 'BarChart', 'LineChart',
-  'PieChart', 'Map', 'Steps', 'Checklist', 'Tabs', 'Accordion', 'Badge', 'Callout', 'Image', 'Link',
+  'PieChart', 'Map', 'Steps', 'Checklist', 'ConnectApps', 'Tabs', 'Accordion', 'Badge', 'Callout', 'Image', 'Link',
 ] as const;
 const INNER_BLOCKS = GENUI_BLOCKS.filter((name) => name !== 'Tabs' && name !== 'Accordion');
 
@@ -519,7 +547,7 @@ component({
     'layout, for 2 or more Cards: grid (big images) or list (small thumbnails); empty lets the app choose from the images',
   container: true,
   fields: {
-    children: { accepts: GENUI_BLOCKS, min: 1, max: 12, lazy: true },
+    children: { accepts: GENUI_BLOCKS, min: 1, max: 24, lazy: true },
     direction: z.enum(['col', 'row']).optional(),
     layout: z.enum(['list', 'grid']).optional(),
   },
@@ -532,6 +560,10 @@ export const GENUI_LIBRARY: Library<string> = createLibrary({
   components: Object.values(defined),
   root: 'Stack',
 });
+
+let schema: LibraryJSONSchema | null = null;
+/** The library as lang-core's JSON schema, built once. */
+export const librarySchema = (): LibraryJSONSchema => (schema ??= GENUI_LIBRARY.toJSONSchema());
 
 /** Maximum container nesting (Stack, Tabs, Accordion) inside one block. */
 export const GENUI_MAX_DEPTH = 4;

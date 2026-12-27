@@ -8,7 +8,7 @@ Object.defineProperty(globalThis, 'window', {
     location: new URL('http://localhost/workspaces/synthetic-project?tab=audit&filter=rename'),
   },
 });
-let auth: { user: { id: string } | null; isLoading: boolean } = {
+let auth: { bootstrapError?: Error | null; user: { id: string } | null; isLoading: boolean } = {
   user: { id: 'synthetic-user' },
   isLoading: false,
 };
@@ -42,8 +42,21 @@ describe('mounted session loss', () => {
       tree?.update(createElement(Surface));
     });
     expect(replace).toHaveBeenCalledWith(
-      '/auth?redirect=%2Fworkspaces%2Fsynthetic-project%3Ftab%3Daudit%26filter%3Drename',
+      '/auth?redirect=%2Fworkspaces%2Fsynthetic-project%3Ftab%3Daudit%26filter%3Drename&reason=session_ended',
     );
+  });
+
+  test('keeps the retry screen on a failed session check, then redirects on confirmed session loss', () => {
+    auth = { user: null, isLoading: false, bootstrapError: new Error('Session check timed out') };
+    act(() => {
+      tree = create(createElement(Surface));
+    });
+    expect(replace).not.toHaveBeenCalled();
+    auth.bootstrapError = null;
+    act(() => {
+      tree?.update(createElement(Surface));
+    });
+    expect(replace).toHaveBeenCalledTimes(1);
   });
 
   test('waits for auth loading and leaves explicit sign-out navigation alone', () => {

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveAccountContext } from '../command-helpers.ts';
+import { cliCommand } from './support/cli-command.ts';
 
 const keys = ['KORTIX_CONFIG_FILE', 'KORTIX_AUTH_FILE', 'KORTIX_TOKEN', 'KORTIX_API_URL', 'KORTIX_DISABLE_SANDBOX_ENV_FILE', 'KORTIX_WORKSPACE_ID', 'KORTIX_PROJECT_ID'] as const;
 const saved: Record<string, string | undefined> = {};
@@ -70,7 +71,7 @@ test('real permissions and audit CLI processes send the named host account', asy
   configure('other-account', 'synthetic-other-token', `http://127.0.0.1:${server.port}`);
   try {
     for (const command of ['permissions', 'audit']) {
-      const child = Bun.spawn([process.execPath, new URL('../index.ts', import.meta.url).pathname, command, 'ls', '--host', 'other', '--json'], {
+      const child = Bun.spawn([...cliCommand, command, 'ls', '--host', 'other', '--json'], {
         env: { ...process.env, KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe',
       });
       const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
@@ -130,7 +131,7 @@ test('real groups CLI process creates the group in the linked workspace', async 
   writeFileSync(join(dir, '.kortix', 'link.json'), JSON.stringify({ project_id: 'synthetic-project', account_id: 'linked-account', host: 'home' }));
   try {
     const run = async (...extra: string[]) => {
-      const child = Bun.spawn([process.execPath, new URL('../index.ts', import.meta.url).pathname, 'groups', 'create', 'ops', ...extra], {
+      const child = Bun.spawn([...cliCommand, 'groups', 'create', 'ops', ...extra], {
         cwd: dir, env: { ...process.env, KORTIX_NO_UPDATE_CHECK: '1' }, stdout: 'pipe', stderr: 'pipe',
       });
       await child.exited;

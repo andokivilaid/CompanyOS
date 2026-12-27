@@ -21,7 +21,7 @@ describe('composioConnectionIsAuthorized', () => {
     ).toBe(true);
     expect(
       composioConnectionIsAuthorized({
-        provider: 'pipedream',
+        provider: 'mcp',
         session_id: 'trs_1',
         is_no_auth: true,
       }),

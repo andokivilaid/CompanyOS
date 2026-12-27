@@ -15,7 +15,7 @@ describe('AccessRow anatomy', () => {
     expect(html).toContain(ACCESS_ROW_CLASS.split(' ')[0]);
     expect(html).toContain('alice@corp.com');
     expect(ACCESS_ROW_CLASS).toBe(
-      'bg-popover flex items-center gap-3 rounded-md border px-4 py-2.5',
+      'bg-popover flex items-center gap-3 rounded-lg border px-4 py-2.5',
     );
   });
 

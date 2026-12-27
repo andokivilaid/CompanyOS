@@ -17,31 +17,50 @@
  */
 
 import type { PromptAttachmentItem } from '@kortix/sdk';
-import type { PastedContent } from '@kortix/shared';
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { utf8Bytes, type PastedContent } from '@kortix/shared';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 
 import { Button } from '../../primitives/button';
 import Hint from '../../primitives/hint';
+import { errorToast } from '../../primitives/toast';
 import { IconRefresh } from '../../primitives/kortix-icons';
 import { ProgressRing } from '../../primitives/progress-ring';
 import { useTranslations } from '../../i18n';
 import { cn } from '../../lib/utils';
 import { convertHeicBlobToJpeg, isHeicFile } from '../../internal/lib/utils/heic-convert';
+import { getFileCategory } from '../../files/viewer/preview-policy';
+import { MediaViewer, type MediaViewerItem } from '../media/media-viewer';
+import { isTextPreview } from '../turn/text-preview';
 import { PastedTextModal } from './pasted-text';
 import { holdConvertedPreview } from './sent-attachment-previews';
 
 import {
   AttachmentRemoveButton,
   AttachmentTile,
-  PASTE_PREVIEW_CHARS,
   isPreviewableImage,
+  PASTED_FILE,
+  pastedTextName,
 } from './attachment-tile';
 import {
   attachmentFailureReason,
   attachmentFailureRetryable,
   type AttachmentFailureReason,
 } from './attachment-submission';
+import type { StoredPaste } from './draft/composer-draft';
 import type { AttachedFile } from './types';
+
+// The PDF viewer loads when a document opens, not with the composer.
+const AttachmentPreview = lazy(() =>
+  import('../turn/attachment-preview').then((m) => ({ default: m.AttachmentPreview })),
+);
 
 type AttachmentTileCopyKey =
   | 'uploadFailed'
@@ -50,7 +69,10 @@ type AttachmentTileCopyKey =
   | 'billingRequired'
   | 'budgetExceeded'
   | 'tooLarge'
-  | 'expired';
+  | 'fileType'
+  | 'expired'
+  | 'pastedNotLoaded'
+  | 'pastedNotShown';
 
 type AttachmentTileTranslator = (key: AttachmentTileCopyKey, values?: { name?: string }) => string;
 
@@ -58,6 +80,7 @@ const REASON_COPY: Record<AttachmentFailureReason, AttachmentTileCopyKey> = {
   billing: 'billingRequired',
   budget: 'budgetExceeded',
   tooLarge: 'tooLarge',
+  fileType: 'fileType',
   expired: 'expired',
   connection: 'uploadFailed',
 };
@@ -69,6 +92,8 @@ export function attachmentTileCopy(t: AttachmentTileTranslator) {
     failureReason: (reason: AttachmentFailureReason) => t(REASON_COPY[reason]),
     retryNamed: (name: string) => t('retryNamed', { name }),
     didNotUpload: (name: string) => t('didNotUpload', { name }),
+    pastedNotLoaded: () => t('pastedNotLoaded'),
+    pastedNotShown: () => t('pastedNotShown'),
   };
 }
 
@@ -182,11 +207,16 @@ function AttachmentImageTile({
   name,
   corner,
   overlay,
+  onOpen,
+  onConverted,
 }: {
   af: AttachedFile;
   name: string;
   corner?: ReactNode;
   overlay?: ReactNode;
+  onOpen?: () => void;
+  /** A HEIC file's JPEG, which the viewer shows too. */
+  onConverted: (af: AttachedFile, url: string) => void;
 }) {
   const isHeic = isHeicFile(name);
   const [heicUrl, setHeicUrl] = useState<string | null>(null);
@@ -214,6 +244,7 @@ function AttachmentImageTile({
           ? holdConvertedPreview(af.uploadId, objectUrl)
           : () => URL.revokeObjectURL(objectUrl);
         setHeicUrl(objectUrl);
+        onConverted(af, objectUrl);
       })
       .catch(() => {
         if (!cancelled) setFailedFor(af);
@@ -224,7 +255,7 @@ function AttachmentImageTile({
     };
     // `af` (not `af.file`) matches the dependency the original
     // `attachment-preview.tsx` HEIC effect tracked.
-  }, [af, isHeic]);
+  }, [af, isHeic, onConverted]);
 
   // A restored upload (`uploaded`) has no picture in this tab: the named tile below.
   const src = isHeic
@@ -248,9 +279,24 @@ function AttachmentImageTile({
       imageSrc={src}
       corner={corner}
       overlay={overlay}
+      onOpen={onOpen}
     />
   );
 }
+
+/** What the viewer draws an attached file as, or null for a file it does not show. */
+function attachedMedia(af: AttachedFile): 'image' | 'video' | null {
+  // A restored upload has no bytes in this tab.
+  if (af.kind === 'uploaded') return null;
+  const category = getFileCategory(attachmentName(af), attachmentMime(af));
+  return category === 'image' || category === 'video' ? category : null;
+}
+
+const attachedKey = (af: AttachedFile) =>
+  af.kind === 'remote' ? af.url : (af.uploadId ?? (af.kind === 'local' ? af.localUrl : ''));
+
+/** A paste a stored draft named: its text is still loading from this device, or is not there. */
+export type RestoringPaste = StoredPaste & { missing?: true };
 
 export function AttachmentTiles({
   files,
@@ -260,6 +306,8 @@ export function AttachmentTiles({
   pastes = [],
   onRemovePaste,
   onOpenPaste,
+  restoring = [],
+  onRemoveRestoring,
 }: {
   files: AttachedFile[];
   uploads?: readonly PromptAttachmentItem[];
@@ -270,17 +318,55 @@ export function AttachmentTiles({
   onRemovePaste?: (id: string) => void;
   /** Pressing a paste tile opens its text (the side panel). Without it the tile opens `PastedTextModal`. */
   onOpenPaste?: (paste: PastedContent) => void;
+  /** Pastes a stored draft named, before their text is back. */
+  restoring?: readonly RestoringPaste[];
+  onRemoveRestoring?: (id: string) => void;
 }) {
   const t = useTranslations('hardcodedUi.composerAttachments');
   const copy = attachmentTileCopy(t);
   // A host with no side panel (project home) opens the paste in a modal instead.
   const [modalText, setModalText] = useState<string | null>(null);
-  if (files.length === 0 && pastes.length === 0) return null;
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [document, setDocument] = useState<File | null>(null);
+  const [converted, setConverted] = useState<ReadonlyMap<AttachedFile, string>>(new Map());
+  const onConverted = useCallback(
+    (af: AttachedFile, url: string) => setConverted((all) => new Map(all).set(af, url)),
+    [],
+  );
+  const loadDocument = useCallback(async () => document as Blob, [document]);
+  if (files.length === 0 && pastes.length === 0 && restoring.length === 0) return null;
+
+  const refused = (af: AttachedFile) => {
+    const upload = uploads.find((item) => af.kind !== 'remote' && item.id === af.uploadId);
+    return upload?.status === 'error' || upload?.status === 'aborted';
+  };
+  const media = files.flatMap((af): MediaViewerItem[] => {
+    const kind = attachedMedia(af);
+    if (!kind || af.kind === 'uploaded' || refused(af)) return [];
+    const src = isHeicFile(attachmentName(af))
+      ? (converted.get(af) ?? null)
+      : af.kind === 'local'
+        ? af.localUrl
+        : af.url;
+    return [{ key: attachedKey(af), name: attachmentName(af), kind, source: { src } }];
+  });
 
   // One row that scrolls sideways, never a second row: at 720×480 six wrapped
   // tiles left the transcript ~60px. `pt-1.5 -mt-1.5` keeps the remove dots
   // (`-top-1.5`) inside the scroll box, which clips both axes.
   return (
+    <>
+    <MediaViewer items={media} openKey={openKey} onOpenKeyChange={setOpenKey} />
+    {document && (
+      <Suspense fallback={null}>
+        <AttachmentPreview
+          name={document.name}
+          mime={document.type}
+          load={loadDocument}
+          onClose={() => setDocument(null)}
+        />
+      </Suspense>
+    )}
     <ul className="scrollbar-hide -mt-1.5 flex gap-2 overflow-x-auto px-3 pt-1.5">
       {/* Portals to the body: no DOM inside the list. */}
       <PastedTextModal text={modalText} onClose={() => setModalText(null)} />
@@ -290,7 +376,8 @@ export function AttachmentTiles({
           <div className="group relative">
             <AttachmentTile
               filename="Pasted text"
-              preview={paste.text.slice(0, PASTE_PREVIEW_CHARS)}
+              pastedName={pastedTextName(paste.id)}
+              bytes={utf8Bytes(paste.text)}
               onOpen={() => (onOpenPaste ? onOpenPaste(paste) : setModalText(paste.text))}
             />
             {onRemovePaste && (
@@ -303,8 +390,8 @@ export function AttachmentTiles({
         const name = attachmentName(af);
         const uploadId = af.kind === 'remote' ? undefined : af.uploadId;
         const upload = uploadId ? uploads.find((item) => item.id === uploadId) : undefined;
-        // `submit` unlists an id: a send holds it now, so this tray cannot remove it.
-        const held = uploadId !== undefined && !upload;
+        // A send holds it (`submit` unlists it, or marks it `submitted`): this tray cannot remove it.
+        const held = uploadId !== undefined && (!upload || upload.submitted === true);
         const failed = upload?.status === 'error' || upload?.status === 'aborted';
         const running =
           upload?.status === 'pending' ||
@@ -318,7 +405,7 @@ export function AttachmentTiles({
               name={name}
             />
           ) : undefined;
-        // A refusal (billing, budget, size, expiry) answers Retry the same way, so it
+        // A refusal (billing, budget, size, file type, expiry) answers Retry the same way, so it
         // offers only Remove. The reason is a tooltip on the whole tile and a line for
         // screen readers.
         const reason = failed ? attachmentFailureReason(upload?.error) : undefined;
@@ -341,15 +428,48 @@ export function AttachmentTiles({
               </span>
             </Hint>
           ) : undefined;
+        // A paste too large to send inline opens as every other paste does, after a reload too
+        // (`draft/pasted-text-store.ts`). When this device lost its text, the server still has the
+        // file: it sends in full, and pressing the card says why it does not open.
+        const pasted = af.kind === 'local' && !overlay && PASTED_FILE.test(name) ? af : null;
+        const notShown = af.kind === 'uploaded' && !overlay && PASTED_FILE.test(name);
+        // Pressing the tile shows the file: a picture or a video full screen, a document in a dialog.
+        // A failed tile holds Retry instead.
+        const openFile = overlay
+          ? undefined
+          : attachedMedia(af)
+            ? () => setOpenKey(attachedKey(af))
+            : af.kind === 'local' && isTextPreview(name, attachmentMime(af))
+              ? () => setDocument(af.file)
+              : undefined;
+        // Refused for its type: the bytes are not the picture the name promises.
         const tile =
-          af.isImage && isPreviewableImage(name, attachmentMime(af)) ? (
-            <AttachmentImageTile af={af} name={name} corner={corner} overlay={overlay} />
+          af.isImage && reason !== 'fileType' && isPreviewableImage(name, attachmentMime(af)) ? (
+            <AttachmentImageTile
+              af={af}
+              name={name}
+              corner={corner}
+              overlay={overlay}
+              onOpen={openFile}
+              onConverted={onConverted}
+            />
           ) : (
             <AttachmentTile
               filename={name}
               mime={attachmentMime(af)}
+              bytes={af.kind === 'local' ? af.file.size : af.kind === 'uploaded' ? af.size : undefined}
               corner={corner}
               overlay={overlay}
+              onOpen={
+                pasted
+                  ? () =>
+                      void pasted.file.text().then((text) =>
+                        onOpenPaste ? onOpenPaste({ id: pasted.uploadId ?? name, text }) : setModalText(text),
+                      )
+                  : notShown
+                    ? () => errorToast(copy.pastedNotShown())
+                    : openFile
+              }
             />
           );
         return (
@@ -387,6 +507,21 @@ export function AttachmentTiles({
           </li>
         );
       })}
+      {restoring.map(({ id, filename, size, missing }) => {
+        const name = filename ?? pastedTextName(id);
+        const note = missing ? copy.pastedNotLoaded() : undefined;
+        return (
+          <li key={`restoring:${id}`} className="contents">
+            <div className="group relative" aria-busy={missing ? undefined : true}>
+              <AttachmentTile filename={name} pastedName={name} bytes={size} note={note} title={note} />
+              {onRemoveRestoring && (
+                <AttachmentRemoveButton filename={name} onRemove={() => onRemoveRestoring(id)} />
+              )}
+            </div>
+          </li>
+        );
+      })}
     </ul>
+    </>
   );
 }

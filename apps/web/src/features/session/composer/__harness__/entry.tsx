@@ -115,7 +115,7 @@ function Harness() {
                 (composer pinned to the bottom, palette stacked on top of it)
                 rather than only the floating `@` case. */}
             <div id="slash-dock" />
-            <div id="composer-shell" className="bg-popover w-full rounded-2xl border p-3">
+            <div id="composer-shell" className="bg-popover w-full rounded-3xl border p-3">
               {editor}
             </div>
           </div>

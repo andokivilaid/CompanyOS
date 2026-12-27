@@ -109,12 +109,12 @@ describe('Platinum CI worker plan', () => {
     expect(command).toContain('docker compose version');
   });
 
-  test('lists sandboxes in the home region, so a page past row 10000 is not refused', () => {
+  test('lists sandboxes in the home region with no total, so a page past row 10000 is not refused and no page counts the org', () => {
     // Without `regions`, Platinum merges every region and rejects any page that
-    // ends above row 10000 (`pagination_limit`, HTTP 400).
-    expect(platinumSandboxListPath(100, 10_100)).toBe(
-      '/v1/sandboxes?paginated=true&limit=100&regions=local&offset=10100',
-    );
+    // ends above row 10000 (`pagination_limit`, HTTP 400). `paginated=true` made
+    // Platinum count the whole org (~18,000 rows) for every page (2026-12-07).
+    expect(platinumSandboxListPath(200, 10_200)).toBe('/v1/sandboxes?limit=200&regions=local&offset=10200');
+    expect(platinumSandboxListPath(200, 0, 'running')).toBe('/v1/sandboxes?limit=200&regions=local&offset=0&state=running');
   });
 
   test('reuses the exact ready or building content-addressed template', () => {

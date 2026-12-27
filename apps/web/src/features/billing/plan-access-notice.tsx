@@ -49,7 +49,7 @@ export function PlanAccessNotice({ state }: { state: AccountState }) {
       {grace ? (
         <BannerAlert variant="warning" ><BannerAlertTitle>{t('graceTitle')}</BannerAlertTitle><BannerAlertDescription>
           {t('graceBodyContract', { date: formatDay(grace.ends_at, locale) })}
-        </BannerAlertDescription><BannerAlertActions>{<Button size="sm" variant="outline" disabled={sales.isPending} onClick={sales.talk}>
+        </BannerAlertDescription><BannerAlertActions>{<Button variant="outline" disabled={sales.isPending} onClick={sales.talk}>
               {t('talkToSales')}
             </Button>}</BannerAlertActions></BannerAlert>
       ) : null}
@@ -88,7 +88,7 @@ function OfferBanner({ offer, manager }: { offer: NonNullable<AccountState['ente
       {t('offerLicense', { license: formatWholeUsd(offer.license_usd, locale), months: offer.term_months })}{' '}
       {offer.collection !== 'checkout' ? t('offerInvoiced') : manager ? null : t('offerAskManager')}
     </BannerAlertDescription><BannerAlertActions>{offer.collection === 'checkout' && manager ? (
-          <Button size="sm" className="gap-1.5" onClick={acceptOffer} disabled={accept.isPending}>
+          <Button className="gap-1.5" onClick={acceptOffer} disabled={accept.isPending}>
             {accept.isPending ? <Loading className="size-4 shrink-0" /> : null}
             {t('offerAccept')}
           </Button>

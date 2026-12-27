@@ -9,13 +9,22 @@
  * assertion is on the exact method + path + body that left the CLI.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { describeSharing } from '../commands/sessions-share.ts';
+import { compiledCli, sourceCommand } from './support/cli-command.ts';
 
-const CLI_ROOT = resolve(import.meta.dir, '..', '..');
-const CLI_ENTRY = join(CLI_ROOT, 'src', 'index.ts');
+const buildDir = mkdtempSync(join(tmpdir(), 'kortix-sessions-build-'));
+let executable: string;
+
+beforeAll(async () => {
+  executable = await compiledCli(join(buildDir, 'kortix'));
+});
+
+afterAll(() => rmSync(buildDir, { recursive: true, force: true }));
+
 const ORIGINAL_ENV = { ...process.env };
 
 const PROJECT = '00000000-0000-4000-a000-000000000301';
@@ -59,6 +68,8 @@ let compactStartFailure = false;
 let compactBusy = false;
 let sessionReadStatus = 200;
 let ambiguousSessions = false;
+/** The workspace's `path_access` flag as the fake API sees it. */
+let pathAccessOn = true;
 
 function sessionRow(sessionId = SESSION) {
   // A running row names its own box, exactly as `/start` does below.
@@ -69,7 +80,7 @@ function sessionRow(sessionId = SESSION) {
     project_id: PROJECT,
     branch_name: sessionId,
     base_ref: 'main',
-    sandbox_provider: 'daytona',
+    sandbox_provider: 'platinum',
     sandbox_id: 'sandbox-row-id',
     sandbox_url: `http://127.0.0.1/v1/p/${external}/8000`,
     runtime_session_id: 'ses_oc',
@@ -221,7 +232,17 @@ function startServer(): string {
         return Response.json(sessionRow(SESSION_PI));
       }
       if (method === 'POST' && path === `${project}/sessions`) {
-        return Response.json({ ...sessionRow(SESSION_FAILED_TURN), status: 'provisioning' }, { status: 201 });
+        // The API stores a sent file scope on the session (`metadata.file_scope`) and refuses a path outside the person's folder.
+        const scope = (body as { file_scope?: unknown } | null)?.file_scope;
+        // With `path_access` off a list is refused; `null` changes nothing.
+        if (!pathAccessOn && Array.isArray(scope)) {
+          return Response.json({ error: 'Choosing which of your files a session sees needs Drive-style access, which is off in this workspace. Start the session without file_scope.', code: 'file_scope_unavailable' }, { status: 400 });
+        }
+        if (Array.isArray(scope) && scope.some((p) => String(p).includes('..'))) {
+          return Response.json({ error: `file_scope holds a path that is not inside your folder: ${JSON.stringify(scope)}`, code: 'invalid_file_scope' }, { status: 400 });
+        }
+        const stored = Array.isArray(scope) ? { metadata: { file_scope: { paths: scope, from: 'session' } } } : {};
+        return Response.json({ ...sessionRow(SESSION_FAILED_TURN), status: 'provisioning', ...stored }, { status: 201 });
       }
       if (method === 'POST' && path === `${project}/sessions/${SESSION_FAILED_TURN}/start`) {
         return Response.json({ stage: 'ready' });
@@ -410,6 +431,17 @@ function startServer(): string {
         );
       }
 
+      if (method === 'GET' && path.startsWith(`${session}/workspace-volume/`)) {
+        if (compactStatus !== 'stopped') return Response.json({ code: 'no_workspace_volume' }, { status: 404 });
+        if (path.endsWith('/files')) return Response.json({ entries: [
+          { name: 'report.md', path: '/workspace/out/report.md', type: 'file', size: 22, mtime: 1 },
+        ] });
+        if (path.endsWith('/files/content')) return new Response('synthetic report bytes');
+        if (path.endsWith('/files/find')) return Response.json([
+          { path: 'out/report.md', lines: 'report line', line_number: 4, absolute_offset: 0, submatches: [] },
+        ]);
+      }
+
       // ── sandbox daemon (through the /v1/p proxy) ─────────────────────────
       if (method === 'GET' && path === `${daemon}/kortix/health`) {
         return Response.json({
@@ -502,6 +534,7 @@ async function runCli(
   args: string[],
   configFile?: string,
   stdin?: Blob,
+  command = [executable],
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const env: Record<string, string | undefined> = {
     ...process.env,
@@ -522,7 +555,7 @@ async function runCli(
     delete env[key];
   }
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI_ENTRY, ...args],
+    cmd: [...command, ...args],
     cwd: tmp,
     env,
     stdin: stdin ?? 'ignore',
@@ -555,6 +588,7 @@ beforeEach(() => {
   compactBusy = false;
   sessionReadStatus = 200;
   ambiguousSessions = false;
+  pathAccessOn = true;
   compactResponse = undefined;
   auditActions = [
     auditRow({ approval_url: 'https://kortix.example.test/approve/ksl_pending' }),
@@ -582,6 +616,13 @@ afterEach(() => {
 const P = ['--project', PROJECT];
 
 describe('kortix sessions — help', () => {
+  test('compiled and source entrypoints agree on a missing session id', async () => {
+    const args = ['sessions', 'start', ...P];
+    const source = await runCli(args, config, undefined, sourceCommand);
+    expect(source.code).toBe(2);
+    expect(await runCli(args, config)).toEqual(source);
+  });
+
   test('documents every new subcommand', async () => {
     const r = await runCli(['sessions', '--help']);
     expect(r.code).toBe(0);
@@ -659,6 +700,73 @@ describe('kortix sessions stop / start / warm', () => {
   });
 });
 
+// Drive-style Access Plan A6.8: which files of the person's own folder a new session sees.
+describe('kortix sessions new --files / --no-files / --all-files', () => {
+  const created = () => calls('POST', `/v1/workspaces/${PROJECT}/sessions`).filter((c) => c.path === `/v1/workspaces/${PROJECT}/sessions`);
+
+  test('--files a.md,notes/ --files b.md POSTs file_scope in that order, and --json reads the stored scope back', async () => {
+    const r = await runCli(['sessions', 'new', '--files', 'a.md,notes/', '--files', 'b.md', '--json', ...P], config);
+    expect(r.code).toBe(0);
+    expect(created()).toHaveLength(1);
+    expect((created()[0]?.body as { file_scope?: unknown }).file_scope).toEqual(['a.md', 'notes/', 'b.md']);
+    expect(JSON.parse(r.stdout).metadata.file_scope).toEqual({ paths: ['a.md', 'notes/', 'b.md'], from: 'session' });
+  });
+
+  test('--no-files POSTs an empty file_scope and prints "your files none"', async () => {
+    const r = await runCli(['sessions', 'new', '--no-files', ...P], config);
+    expect(r.code).toBe(0);
+    expect((created()[0]?.body as { file_scope?: unknown }).file_scope).toEqual([]);
+    expect(r.stdout.replace(/\x1b\[[0-9;]*m/g, '')).toMatch(/your files\s+none/);
+  });
+
+  test('without either flag the request carries no file_scope (the saved default, else none of your files: AD84)', async () => {
+    const r = await runCli(['sessions', 'new', ...P], config);
+    expect(r.code).toBe(0);
+    expect(created()[0]?.body).not.toHaveProperty('file_scope');
+    expect(r.stdout).not.toContain('your files');
+  });
+
+  test('--all-files POSTs file_scope null (the whole folder, over a saved default) and prints no "your files" line', async () => {
+    const r = await runCli(['sessions', 'new', '--all-files', ...P], config);
+    expect(r.code).toBe(0);
+    expect(created()).toHaveLength(1);
+    expect(created()[0]?.body).toHaveProperty('file_scope', null);
+    expect(r.stdout).not.toContain('your files');
+  });
+
+  test('path_access off: --all-files creates exactly what a plain create does; --files is refused (exit 1)', async () => {
+    pathAccessOn = false;
+    const plain = await runCli(['sessions', 'new', '--json', ...P], config);
+    const all = await runCli(['sessions', 'new', '--all-files', '--json', ...P], config);
+    expect(plain.code).toBe(0);
+    expect(all.code).toBe(0);
+    expect(all.stdout).toBe(plain.stdout);
+    expect(created()).toHaveLength(2);
+    expect(created()[0]?.body).not.toHaveProperty('file_scope');
+    expect(created()[1]?.body).toHaveProperty('file_scope', null);
+    const refused = await runCli(['sessions', 'new', '--files', 'a.md', ...P], config);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain('needs Drive-style access');
+  });
+
+  test.each([
+    [['--files', 'a.md', '--no-files']],
+    [['--all-files', '--no-files']],
+    [['--files', 'a.md', '--all-files']],
+  ])('%p together exits 2 and sends nothing', async (flags) => {
+    const r = await runCli(['sessions', 'new', ...flags, ...P], config);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('pass only one of --files <paths>, --no-files or --all-files');
+    expect(created()).toHaveLength(0);
+  });
+
+  test('a path outside the folder: the API refusal exits 1 with its sentence', async () => {
+    const r = await runCli(['sessions', 'new', '--files', '../other/x.md', ...P], config);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('not inside your folder');
+  });
+});
+
 describe('kortix sessions share', () => {
   test('--show prints the stored sharing without writing', async () => {
     const r = await runCli(['sessions', 'share', SESSION, '--show', '--json', ...P], config);
@@ -666,8 +774,17 @@ describe('kortix sessions share', () => {
     expect(JSON.parse(r.stdout)).toEqual({
       session_id: SESSION,
       sharing: { mode: 'private', ownerId: 'user-1' },
+      trigger_readers: null,
     });
     expect(calls('PUT', `/v1/workspaces/${PROJECT}`)).toEqual([]);
+  });
+
+  test('a private trigger run that every member can read is never shown as owner only', () => {
+    const readers = { humans: 'members', agents: ['observer'] };
+    expect(describeSharing({ mode: 'private', ownerId: '' })).toBe('private (owner only)');
+    expect(describeSharing({ mode: 'private', ownerId: '' }, readers)).toBe(
+      'private (owner), and its trigger lets every workspace member and the agent observer read it',
+    );
   });
 
   test('--mode project PUTs the project intent', async () => {
@@ -851,12 +968,21 @@ describe('kortix sessions chat --queue', () => {
     expect(body.message_id).toMatch(/^msg_[0-9a-f]{12}[A-Za-z0-9]{14}$/);
     expect(body.client_message_id).toMatch(/^[0-9a-f-]{36}$/);
     expect(body.parts).toEqual([{ type: 'text', text: 'ship the thing' }]);
+    // The saved agent runs without being named: a named agent is a switch (KRTX-5912).
     expect(body.overrides).toEqual({
-      agent: 'kortix',
       model: { providerID: 'kortix', modelID: 'glm-5.3-flash' },
     });
     expect(typeof body.client_sent_at_ms).toBe('number');
     expect(JSON.parse(r.stdout).prompt_id).toBe(PROMPT_ROW);
+  });
+
+  test('--agent rides the queued prompt, so the server switches the session first (KRTX-5912)', async () => {
+    const r = await runCli(['sessions', 'chat', SESSION, '-p', 'review it', '--queue', '--agent', 'reviewer', '--json', ...P], config);
+    expect(r.code).toBe(0);
+    const post = calls('POST', `/v1/workspaces/${PROJECT}/sessions/${SESSION}/prompts`)[0];
+    expect(post?.body).toMatchObject({
+      overrides: { model: { providerID: 'kortix', modelID: 'glm-5.3-flash' }, agent: 'reviewer' },
+    });
   });
 
   test('--queue never touches the runtime (no /start, no daemon call)', async () => {
@@ -958,7 +1084,7 @@ describe('kortix sessions compact', () => {
     const env = { ...process.env };
     for (const key of ['KORTIX_API_URL', 'KORTIX_CLI_TOKEN', 'KORTIX_FRONTEND_URL', 'KORTIX_PROJECT_ID', 'KORTIX_TOKEN', 'BASH_ENV']) delete env[key];
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI_ENTRY, 'sessions', 'compact', SESSION, '--json', ...P],
+      cmd: [executable, 'sessions', 'compact', SESSION, '--json', ...P],
       cwd: tmp,
       env: { ...env, KORTIX_CONFIG_FILE: config, KORTIX_NO_UPDATE_CHECK: '1',
         KORTIX_DISABLE_SANDBOX_ENV_FILE: '1', NO_COLOR: '1' },
@@ -1137,6 +1263,24 @@ describe('kortix sessions approvals', () => {
 
 describe('kortix sessions files', () => {
   const daemon = `/v1/p/${EXTERNAL}/8000`;
+
+  test('stopped sessions list, search and download using only the volume', async () => {
+    compactStatus = 'stopped';
+    const volume = `/v1/workspaces/${PROJECT}/sessions/${SESSION}/workspace-volume`;
+    const r = await runCli(['sessions', 'files', SESSION, 'ls', 'out', '--json', ...P], config);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)[0].path).toBe('/workspace/out/report.md');
+    expect(calls('GET', `${volume}/files?path=%2Fworkspace%2Fout`)).toHaveLength(1);
+    const grep = await runCli(['sessions', 'files', SESSION, 'find', 'report', '--content', ...P], config);
+    expect(grep.code).toBe(0);
+    expect(grep.stdout).toContain('out/report.md:4');
+    const target = join(tmp, 'copied.md');
+    const copy = await runCli(['sessions', 'cp', `${SESSION}:out/report.md`, target, ...P], config);
+    expect(copy.code).toBe(0);
+    expect(await Bun.file(target).text()).toBe('synthetic report bytes');
+    expect(calls('GET', `${volume}/files/content`)).toHaveLength(1);
+    expect(seen.filter((request) => request.path.includes('/start') || request.path.startsWith('/v1/p/'))).toEqual([]);
+  });
 
   test('ls reads the daemon file listing for the resolved sandbox', async () => {
     const r = await runCli(['sessions', 'files', SESSION, 'ls', 'out', '--json', ...P], config);

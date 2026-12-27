@@ -124,11 +124,11 @@ export function ChromePanelHome() {
     <main className="bg-background text-foreground flex min-h-svh flex-col">
       <header className="flex h-12 shrink-0 items-center px-2">
         {listsLoading && !project ? (
-          <Skeleton className="h-6 w-32 rounded-md" />
+          <Skeleton className="h-6 w-32 rounded-lg" />
         ) : projects.length ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" title={t('project')} className="max-w-full min-w-0">
+              <Button variant="ghost" title={t('project')} className="max-w-full min-w-0">
                 <span className="truncate font-medium">{project?.name}</span>
                 <CaretDownIcon className="text-muted-foreground" />
               </Button>
@@ -150,7 +150,7 @@ export function ChromePanelHome() {
         {!listsLoading && !projects.length ? (
           <div className="space-y-2">
             <p className="text-muted-foreground text-sm text-pretty">{t('noProjects')}</p>
-            <Button asChild variant="outline" size="sm">
+            <Button asChild variant="outline">
               <Link href="/workspaces/start">{t('createProject')}</Link>
             </Button>
           </div>
@@ -166,7 +166,6 @@ export function ChromePanelHome() {
                   <li key={key}>
                     <Button
                       variant="outline"
-                      size="sm"
                       className="w-full justify-start"
                       disabled={!projectId || sending || !tabs.some((tab) => tab.readable)}
                       onClick={() => void send(t(`prompts.${key}`), 'read')}
@@ -187,7 +186,7 @@ export function ChromePanelHome() {
                       input.current?.focus();
                     }}
                     trigger={
-                      <Button variant="outline" size="sm" className="w-full justify-start" disabled={!channel.inPanel}>
+                      <Button variant="outline" className="w-full justify-start" disabled={!channel.inPanel}>
                         <ColumnsIcon className="text-muted-foreground" />
                         {t('actions.compare')}
                       </Button>
@@ -204,7 +203,7 @@ export function ChromePanelHome() {
                     <li key={session.id}>
                       <Link
                         href={`/workspaces/${projectId}/sessions/${session.id}`}
-                        className="hover:bg-muted -mx-2 flex items-center rounded-md px-2 py-1.5 text-sm"
+                        className="hover:bg-muted -mx-2 flex items-center rounded-lg px-2 py-1.5 text-sm"
                       >
                         <span className="truncate">{session.title}</span>
                       </Link>
@@ -224,15 +223,15 @@ export function ChromePanelHome() {
           void send();
         }}
       >
-        <div className="bg-popover border-border flex flex-col gap-2 rounded-xl border p-2">
+        <div className="bg-popover border-border flex flex-col gap-2 rounded-2xl border p-2">
           {quote?.quote ? (
-            <div className="bg-muted flex items-start gap-2 rounded-md py-1.5 pr-1 pl-2">
+            <div className="bg-muted flex items-start gap-2 rounded-lg py-1.5 pr-1 pl-2">
               <QuotesIcon className="text-muted-foreground mt-0.5 size-3.5 shrink-0" />
               <p className="line-clamp-4 flex-1 text-xs">{quote.quote}</p>
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-xs"
+                size="icon"
                 aria-label={t('removeQuote')}
                 onClick={() => setQuote(null)}
               >
@@ -258,7 +257,6 @@ export function ChromePanelHome() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="xs"
                   className="text-muted-foreground"
                   onClick={() => quote.tab && setAdded((current) => [...current, quote.tab as PanelTab])}
                 >
@@ -273,7 +271,7 @@ export function ChromePanelHome() {
                   chosen={tabs}
                   onAdd={(more) => setAdded((current) => [...current, ...more])}
                   trigger={
-                    <Button type="button" variant="ghost" size="xs" className="text-muted-foreground">
+                    <Button type="button" variant="ghost" className="text-muted-foreground">
                       <PlusIcon />
                       {t('addTab')}
                     </Button>
@@ -284,7 +282,6 @@ export function ChromePanelHome() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="xs"
                   aria-pressed={shot}
                   className={cn(shot ? 'bg-muted text-foreground' : 'text-muted-foreground')}
                   onClick={() => setShot((on) => !on)}
@@ -319,7 +316,7 @@ export function ChromePanelHome() {
             <Hint label={t('send')} side="top">
               <Button
                 type="submit"
-                size="icon-sm"
+                size="icon"
                 aria-label={t('send')}
                 disabled={!text.trim() || !projectId || sending}
               >
@@ -350,13 +347,13 @@ function TabChip({
   const chip = (
     <span
       className={cn(
-        'bg-muted inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md pr-0.5 pl-2 text-xs',
+        'bg-muted inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg pr-0.5 pl-2 text-xs',
         !tab.readable && 'text-muted-foreground',
       )}
     >
       <GlobeIcon className="size-3.5 shrink-0" />
       <span className="max-w-48 truncate">{tab.title}</span>
-      <Button type="button" variant="ghost" size="icon-xs" aria-label={removeLabel} onClick={onRemove}>
+      <Button type="button" variant="ghost" size="icon" aria-label={removeLabel} onClick={onRemove}>
         <XIcon />
       </Button>
     </span>
@@ -420,7 +417,7 @@ function TabPicker({
           <ul className="max-h-64 overflow-y-auto">
             {tabs.map((tab) => (
               <li key={tab.id}>
-                <label className="hover:bg-muted flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5">
+                <label className="hover:bg-muted flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5">
                   <Checkbox checked={ticked.has(tab.id)} onCheckedChange={(on) => toggle(tab.id, on === true)} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm">{tab.title}</span>
@@ -434,11 +431,10 @@ function TabPicker({
           <p className="text-muted-foreground px-2 pb-2 text-xs">{t('noTabs')}</p>
         )}
         <div className="flex justify-end gap-2 px-1 pt-2">
-          <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>
+          <Button variant="ghost" onClick={() => setOpen(false)}>
             {t('cancel')}
           </Button>
           <Button
-            size="sm"
             disabled={!ticked.size}
             onClick={() => {
               onAdd((tabs ?? []).filter((tab) => ticked.has(tab.id)));

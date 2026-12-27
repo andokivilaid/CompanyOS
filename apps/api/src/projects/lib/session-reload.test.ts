@@ -122,7 +122,7 @@ describe('the reload never hard-resets the session branch', () => {
     // every read after it must fetch.
     const reload = bodyOf('reloadSessionConfig');
     expect(reload).toBeTruthy();
-    expect(reload).toContain('invalidateProjectMirror(input.projectId)');
+    expect(reload).toContain('expireProjectMirror(input.projectId)');
     // The etag read proves its ref against the remote instead (a `git ls-remote`
     // per poll, a fetch only when the branch moved) and bounds the wait: the
     // stamp drop made every later unforced read of the same request pay its own
@@ -130,7 +130,7 @@ describe('the reload never hard-resets the session branch', () => {
     // mirror (KRTX-818).
     const etag = bodyOf('latestAgentConfigEtag');
     expect(etag).toBeTruthy();
-    expect(etag).not.toContain('invalidateProjectMirror(input.projectId)');
+    expect(etag).not.toContain('expireProjectMirror(input.projectId)');
     expect(etag).toContain('forceRefresh: true');
     expect(etag).toContain('withTimeout(');
   });

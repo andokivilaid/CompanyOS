@@ -93,6 +93,9 @@ export const sheetHandleIndicatorStyle = (isDark: boolean): ViewStyle => ({
   width: 36,
   height: 5,
   borderRadius: 3,
+  // No grabber on any sheet (owner, 2026-12-08). The slot keeps its height so
+  // the title row does not move; the bar itself is not drawn.
+  opacity: 0,
 });
 
 /**
@@ -319,7 +322,7 @@ export function SheetTitleRow({
             onPress={onClose}
             accessibilityLabel="Close"
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <Icon as={XIcon} size={20} className="text-foreground" />
+            <Icon as={XIcon} size={22} className="text-foreground" />
           </Button>
         </GlassSlot>
       )}

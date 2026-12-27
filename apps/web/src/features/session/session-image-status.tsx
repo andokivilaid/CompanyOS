@@ -97,7 +97,7 @@ export function SessionImageBanner({
         className,
       )}
     >
-      <div className="bg-background border-border pointer-events-auto rounded-xl border px-4 py-3 shadow-xs">
+      <div className="bg-background border-border pointer-events-auto rounded-2xl border px-4 py-3 shadow-xs">
         <SessionImageStepBody step={step} />
       </div>
     </div>

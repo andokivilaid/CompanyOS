@@ -33,6 +33,8 @@ test.each([
   ['morph_abliterated', 'morph-dsv41flash-abliterated', 0.000273],
   ['claude-agent', 'claude-opus-5-5', 0.0041],
   ['claude-agent', 'claude-sonnet-5-5', 0.00205],
+  ['claude-agent', 'claude-opus-5-6', 0.0041],
+  ['claude-agent', 'claude-sonnet-5-6', 0.00205],
 ])('prices %s/%s independently of charges', (provider, model, expected) => {
   expect(estimateLlmValue({ ...call, provider, model })).toBeCloseTo(expected, 10);
 });

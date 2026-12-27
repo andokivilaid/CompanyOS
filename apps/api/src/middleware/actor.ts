@@ -1,11 +1,15 @@
 /**
  * The bridge from a Hono request to an IAM `Actor`: what the auth middleware
  * put on the context, folded into the plain values `iam/` authorizes. The
- * Actor type and the out-of-band builders (`actorForUser`, `actorForToken`, …)
- * live in `iam/actor.ts`, which re-exports these three.
+ * The Actor type and token classification live in the leaf
+ * `iam/token-credential.ts`, which breaks the import cycle with `iam/actor.ts`;
+ * the out-of-band builders (`actorForUser`, `actorForToken`, …) live in
+ * `iam/actor.ts`.
  */
 import type { Context } from 'hono';
-import { tokenCredential, type Actor, type TokenBinding } from '../iam/actor';
+import type { TokenBinding } from '../types';
+import { tokenCredential, type Actor } from '../iam/token-credential';
+import { callerKortixSessionId } from './caller-session';
 import { requestClientIp } from './client-ip';
 import { enforceSessionPolicy } from './session-gate';
 
@@ -24,9 +28,11 @@ export async function buildActor(c: Context, accountIdOverride?: string): Promis
   const accountId = accountIdOverride ?? (c.get('accountId') as string | undefined) ?? '';
   if (!userId) return null;
 
+  const approvedExecutionId = c.get('approvedExecutionId') as string | undefined;
   const ctx = {
     ip: requestClientIp(c) ?? undefined,
     mfaAal: requestMfaAal(c, accountId),
+    ...(approvedExecutionId ? { approvedExecutionId } : {}),
   };
 
   const authType = c.get('authType') as string | undefined;
@@ -57,11 +63,13 @@ export async function buildActor(c: Context, accountIdOverride?: string): Promis
     return {
       userId,
       accountId,
+      ...(seeded?.tokenId === tokenId ? { validatedBinding: seeded } : {}),
       credential: await tokenCredential(
         tokenId,
         accountId,
         (c.get('sessionId') as string | undefined) ?? null,
         seeded?.tokenId === tokenId ? seeded : undefined,
+        userId,
       ),
       ctx,
     };
@@ -133,4 +141,19 @@ export async function actorOf(c: Context, accountId: string): Promise<Actor> {
   // run beside the actor build so it adds no depth.
   const [actor] = await Promise.all([actorFor(c, accountId), enforceSessionPolicy(c, accountId)]);
   return actor ?? { userId: '', accountId, credential: { kind: 'jwt' }, ctx: {} };
+}
+
+/**
+ * The person behind this request, for a product analytics event: a browser
+ * sign-in, or a personal token outside any session. Null for an agent's
+ * session token, an API key, a service account or an OAuth app, so automation
+ * never counts as a person's activity (product-analytics skill, rule 8). The
+ * same rule as `personUserId` for project routes.
+ */
+export function personRequestUserId(c: Context, actor: Actor): string | null {
+  const authType = c.get('authType') as string | undefined;
+  if (!actor.userId) return null;
+  if (authType === 'supabase' && actor.credential.kind === 'jwt') return actor.userId;
+  if (authType === 'pat' && actor.credential.kind === 'pat' && !callerKortixSessionId(c)) return actor.userId;
+  return null;
 }

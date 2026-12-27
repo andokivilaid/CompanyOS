@@ -9,12 +9,14 @@
  * elsewhere — the file sheet or the Browser tab — never inside the bubble.
  */
 
-import { Image, View } from 'react-native';
+import { Image } from 'expo-image';
+import { View } from 'react-native';
 import { useColorScheme } from 'nativewind';
 
 import { PressableSurface } from '@/components/kortix/pressable-surface';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
+import { IMAGE_FADE } from '@/lib/files/image-cache';
 import { CaretRightIcon, type AppIcon } from '@/lib/icons';
 import { THEME } from '@/lib/utils/theme';
 import { TURN_TYPE, useTurnPalette } from './styles';
@@ -73,7 +75,14 @@ export function ResultRow({
         }}
       >
         {imageUri ? (
-          <Image source={{ uri: imageUri }} resizeMode="cover" style={{ width: '100%', height: '100%' }} />
+          <Image
+            source={{ uri: imageUri }}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            transition={IMAGE_FADE}
+            recyclingKey={imageUri}
+            style={{ width: '100%', height: '100%' }}
+          />
         ) : (
           <Icon as={icon} size={20} color={palette.mutedForeground} />
         )}

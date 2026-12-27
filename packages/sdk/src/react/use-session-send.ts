@@ -49,6 +49,7 @@ import {
   type SendMessageOptions,
 } from './use-runtime-sessions';
 import { readStartStash, writeStartStash, type StartStash } from './session-start-stash';
+import { addOptimisticUserMessage } from './optimistic-user-message';
 // The Stop primitives live in `session-stop.ts` so `useSession().cancel()` can
 // share them without importing this module (which imports FROM `use-session`).
 // Re-exported here: these names are part of the public `./react` surface.
@@ -83,31 +84,7 @@ export function beginOptimisticSend(
   text: string,
   partIds?: string[],
 ): void {
-  const parts: Part[] = text.trim()
-    ? [
-        {
-          id: partIds?.[0] ?? ascendingId('prt'),
-          sessionID: sessionId,
-          messageID: messageId,
-          type: 'text' as const,
-          text,
-        },
-      ]
-    : [];
-  // Minimal optimistic stub — omits `agent`/`model` (required on the real
-  // `UserMessage`) since the server fills those in; same stub-message
-  // convention used by the sync store's own SSE handlers.
-  const info = {
-    id: messageId,
-    sessionID: sessionId,
-    role: 'user',
-    // No `time.created`: display order is by the BOX's `time.created`
-    // (`compareMessagesForDisplay`), and a stub stamped from the browser's
-    // clock sorted ABOVE real messages whenever the box ran behind it. An
-    // untimed stub is "the newest thing the user did", on every clock.
-    time: {},
-  } as unknown as Message;
-  useSyncStore.getState().optimisticAdd(sessionId, info, parts);
+  addOptimisticUserMessage(sessionId, messageId, text, partIds?.[0]);
 }
 
 /**

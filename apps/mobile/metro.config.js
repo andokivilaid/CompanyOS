@@ -9,10 +9,16 @@ const monorepoRoot = path.resolve(projectRoot, '../..');
 
 const config = getDefaultConfig(__dirname);
 
-// Configure SVG transformer
+// Configure SVG transformer and inlineRequires for faster cold start
 config.transformer = {
   ...config.transformer,
   babelTransformerPath: require.resolve('react-native-svg-transformer'),
+  getTransformOptions: async () => ({
+    transform: {
+      experimentalImportSupport: false,
+      inlineRequires: true,
+    },
+  }),
 };
 
 // Force Metro to resolve React from mobile app's node_modules to avoid multiple instances

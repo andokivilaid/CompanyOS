@@ -1,13 +1,16 @@
 import type { UiTranslator } from '../../i18n';
-import type { PendingSessionPrompt, SessionPrompt } from '@kortix/sdk';
+import type { PendingSessionPrompt, SessionPrompt, SessionStartResult } from '@kortix/sdk';
 import { isOptimisticSessionPrompt, readStartStash } from '@kortix/sdk/react';
 
+import { shouldPaintFatalCard, shouldPaintTerminalCard } from '../../terminal/terminal-card-gate';
 import { isFirstPromptRow } from '../composer/queue-projection';
 
 interface ProvisioningFailurePresentation {
   title: string;
   message: string;
   retryable: boolean;
+  /** The Git host refused the repository: the fix is in Git settings, not in another Retry. */
+  gitAccess?: true;
 }
 
 /** Build stable error-card copy from API-owned sandbox failure metadata. */
@@ -28,7 +31,7 @@ export function provisioningFailurePresentation(
   }
 
   if (category === 'git-auth') {
-    return { title: tI18nComplete.raw('textd557bdc340e8'), message, retryable: true };
+    return { title: tI18nComplete.raw('textd557bdc340e8'), message, retryable: true, gitAccess: true };
   }
 
   return {
@@ -36,6 +39,60 @@ export function provisioningFailurePresentation(
     message,
     retryable: true,
   };
+}
+
+/**
+ * The card for a session that did not start, or null while there is none to
+ * show. `/start` can name a failure, and return the failed box row with it,
+ * while it still retries (`{stage:'starting', retriable:true, failure}`): that
+ * is a session on its way, not a dead end.
+ */
+export function startFailurePresentation({
+  session,
+  sandbox,
+  unmaterializedFailure,
+  sandboxLabel,
+  t,
+}: {
+  session: {
+    stage: SessionStartResult['stage'] | null;
+    retriable: boolean;
+    activelyStarting: boolean;
+    failure?: SessionStartResult['failure'];
+    startError: { message: string } | null;
+  };
+  sandbox: { status: string; metadata?: Record<string, unknown> | null } | null | undefined;
+  unmaterializedFailure: boolean;
+  sandboxLabel: string | undefined;
+  t: UiTranslator;
+}): ProvisioningFailurePresentation | null {
+  const metadata = sandbox?.metadata ?? {};
+  if (
+    session.failure &&
+    shouldPaintTerminalCard({
+      hasFailure: true,
+      retriable: session.retriable,
+      activelyStarting: session.activelyStarting,
+    })
+  ) {
+    return provisioningFailurePresentation(
+      { ...metadata, failureCategory: session.failure.category, errorMessage: session.failure.message },
+      sandboxLabel,
+      t,
+    );
+  }
+  if (sandbox?.status === 'error' && shouldPaintFatalCard({ stage: session.stage })) {
+    return provisioningFailurePresentation(metadata, sandboxLabel, t);
+  }
+  if (unmaterializedFailure) return provisioningFailurePresentation({}, sandboxLabel, t);
+  if (session.startError) {
+    return provisioningFailurePresentation(
+      { failureCategory: 'sandbox-provider', errorMessage: session.startError.message },
+      sandboxLabel,
+      t,
+    );
+  }
+  return null;
 }
 
 /** Read the server-owned recovery copy. This function never consumes it. */

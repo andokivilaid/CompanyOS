@@ -10,11 +10,11 @@ const MAX_CONNECTOR_SLUG_LENGTH = 128;
 export interface EasyConnectApp {
   slug: string;
   name: string;
-  /** Hosted connector provider. Omitted only by legacy Pipedream callers. */
-  provider?: 'composio' | 'pipedream';
-  /** Catalogue metadata, when the source publishes it (Pipedream apps do).
-   *  Optional so a hand-typed `{ slug, name }` stays valid; the connection
-   *  modal simply renders less without them. */
+  /** Hosted connector provider. */
+  provider: 'composio';
+  /** Catalogue metadata, when the source publishes it.
+   *  Optional so a hand-typed `{ slug, name, provider }` stays valid; the
+   *  connection modal renders less without them. */
   description?: string | null;
   imgSrc?: string | null;
 }
@@ -145,7 +145,7 @@ export function buildEasyConnectConnectorDraft(
   return createOnlyConnectorDraft({
     slug: connection.slug,
     name: connection.name.trim(),
-    provider: app.provider ?? 'pipedream',
+    provider: app.provider,
     app: app.slug,
     account: 'default',
   });

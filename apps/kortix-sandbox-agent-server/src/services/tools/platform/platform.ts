@@ -81,7 +81,22 @@ interface MachineError {
   status?: number
   code?: string
   action?: string
+  execution_id?: string | null
+  approval_url?: string | null
 }
+
+/** A call a workspace rule held for a person's approval: Kortix runs it once after approval. */
+interface HeldCall {
+  executionId: string | null
+  approvalUrl: string | null
+}
+
+// Which tool errors are a held call, not a failure. Keyed by the error object, so the card contract stays the same.
+const heldCalls = new WeakMap<KortixToolError, HeldCall>()
+
+/** Refusals of the person's own role. Only an owner or admin changes a role (`member.update`), never a Manager. */
+const ROLE_REFUSALS = new Set(['project_role_insufficient', 'account_role_insufficient'])
+const roleDenials = new WeakSet<KortixToolError>()
 
 /** The last `{"kortix_error":…}` line of a run's stderr. */
 function machineError(stderr: string): MachineError | null {
@@ -109,11 +124,28 @@ function lastHumanLine(stderr: string): string {
 /** A failed run as the tool error the model and the card read. */
 export function cliError(run: CliRun): KortixToolError {
   const parsed = machineError(run.stderr)
+  // Exit 3: a workspace rule held the call for a person (apps/cli EXIT_PENDING_APPROVAL).
+  if (run.code === 3 || parsed?.kind === 'pending_approval') {
+    const held: HeldCall = { executionId: parsed?.execution_id ?? null, approvalUrl: parsed?.approval_url ?? null }
+    const error: KortixToolError = {
+      kind: 'failed',
+      message: `A workspace rule holds this for a person's approval${held.approvalUrl ? ` (${held.approvalUrl})` : ''}. Kortix runs it once they approve and resumes this session: do not call it again. Tell the person what it does and where to approve.`,
+      note: 'A person approves it; Kortix then runs it once.',
+    }
+    heldCalls.set(error, held)
+    return error
+  }
   const status = parsed?.status
   const message = parsed?.message || lastHumanLine(run.stderr) || `The command exited ${run.code}.`
   if (parsed?.kind === 'denied' || status === 401 || status === 403) {
     const action = parsed?.action ? ` (${parsed.action})` : ''
-    return { kind: 'denied', message: `Kortix refused this: it needs a permission the person does not have${action}.` }
+    // The server's sentence names what is missing and who grants it: the person's role or the agent's grant.
+    const error: KortixToolError = {
+      kind: 'denied',
+      message: parsed?.message ? `Kortix refused this${action}: ${parsed.message}` : `Kortix refused this: it needs a permission the person does not have${action}.`,
+    }
+    if (ROLE_REFUSALS.has(parsed?.code ?? '')) roleDenials.add(error)
+    return error
   }
   if (status === 404) return { kind: 'not_found', message }
   if (status === 400 || status === 409 || status === 422) return { kind: 'invalid', message }
@@ -136,7 +168,7 @@ export function sessionHref(env: PlatformToolContext['env'], sessionId: string):
 }
 
 export function agentHref(env: PlatformToolContext['env'], agent: string): string {
-  return projectHref(env, `/admin/agents/${encodeURIComponent(agent)}`)
+  return projectHref(env, `/settings/agents/${encodeURIComponent(agent)}`)
 }
 
 /**
@@ -146,9 +178,9 @@ export function agentHref(env: PlatformToolContext['env'], agent: string): strin
  */
 export type AdminSection = 'members' | 'connectors' | 'triggers' | 'models' | 'feature-flags' | 'secrets' | 'skills'
 
-/** A section of the workspace's one Settings panel (`/workspaces/<id>/admin/<section>`). */
+/** A section of the workspace's one Settings panel (`/workspaces/<id>/settings/<page>`); Members is on the People page. */
 export function adminHref(env: PlatformToolContext['env'], section: AdminSection): string {
-  return projectHref(env, `/admin/${section}`)
+  return projectHref(env, `/settings/${section === 'members' ? 'people' : section}`)
 }
 
 /** The workspace's Members section: where people, roles and invitations live. */
@@ -176,14 +208,34 @@ export async function fail(
   error: KortixToolError,
   context: PlatformToolContext,
 ): Promise<KortixToolResult> {
-  const grantors = error.kind === 'denied' ? await projectManagers(context) : []
+  const held = heldCalls.get(error)
+  if (held) {
+    return {
+      ok: false,
+      tool,
+      action,
+      card: {
+        title: `Waiting for approval: ${title.replace(/^Could not /, '')}`,
+        subtitle: error.note ?? 'A person approves it; Kortix then runs it once.',
+        status: 'needs_you',
+        ...(held.approvalUrl ? { links: [{ label: 'Review and approve', href: held.approvalUrl }] } : {}),
+      },
+      error,
+      data: { status: 'pending_approval', execution_id: held.executionId, approval_url: held.approvalUrl },
+    }
+  }
+  const roleDenial = roleDenials.has(error)
+  const canGrant = roleDenial ? (role?: string | null) => role === 'owner' || role === 'admin' : managesWorkspace
+  const grantors = error.kind === 'denied' ? await projectManagers(context, canGrant) : []
   const withGrantors: KortixToolError = grantors.length > 0 ? { ...error, grantors } : error
   const status: KortixToolCard['status'] = error.kind === 'denied' ? 'denied' : 'error'
   const subtitle =
     error.kind === 'denied'
       ? grantors.length > 0
         ? `${grantors.map((g) => g.name).join(', ')} can grant it.`
-        : 'A workspace manager can grant it.'
+        : roleDenial
+          ? 'A workspace owner or admin can grant it.'
+          : 'A workspace manager can grant it.'
       : error.note
   return {
     ok: false,
@@ -277,12 +329,12 @@ export async function projectRoster(context: PlatformToolContext): Promise<Roste
   return Array.isArray(read.value.members) ? read.value.members : []
 }
 
-/** Who can grant a workspace permission: its owners, admins and managers. */
-export async function projectManagers(context: PlatformToolContext): Promise<KortixGrantor[]> {
+/** Who can grant a workspace permission: its owners, admins and managers, or only those `canGrant` keeps. */
+export async function projectManagers(context: PlatformToolContext, canGrant = managesWorkspace): Promise<KortixGrantor[]> {
   const roster = await projectRoster(context)
   if (!roster) return []
   return roster
-    .filter((m) => managesWorkspace(workspaceRole(m)))
+    .filter((m) => canGrant(workspaceRole(m)))
     .slice(0, 6)
     .map((m) => ({ name: memberName(m), role: workspaceRole(m) ?? 'manager' }))
 }

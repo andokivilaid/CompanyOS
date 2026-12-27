@@ -25,12 +25,14 @@
  */
 import { and, eq, getTableName, inArray, sql } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
-import { artifacts, evalJobs, projectGoals, sessionSandboxIdentities, projectSessionGroups, projectSpaces, rooms, sessionIdleWatches, accountModelPreferences, accountSecretResources, accountSecretGrants, accountTokens, appArtifacts, apps, changeRequests, connectorAttachments, connectorCalls, connectorHeldCalls, connectorConnections, connectionOAuthApplications, connectionOAuthSessions, connectors, drives, gatewayApiKeys, projectAccessRequests, projectGitConnections, projectGitCredentials, projectMonitorBoxes, projectSessionConnectorBindings, projectSessionPublicShares, projectSessions, projectSnapshotBuilds, projectTriggerEventSubscriptions, projectTriggerEventPolls, iamRoles, promptAttachments, providerTransitions, reviewItems, roleAssignments, sandboxTemplates, serviceAccounts, sessionColleagueAccess, sessionContentPurges, sessionLifecycleCommands, sessionLogs, sessionPendingPermissions, sessionPendingQuestions, sessionRuntimeProjections, sessionSandboxes, sessionTurns } from '@kortix/db';
+import { accessGrantRequests, artifacts, evalJobs, projectGoals, sessionSandboxIdentities, projectSessionGroups, projectSpaces, rooms, sessionIdleWatches, accountModelPreferences, accountSecretResources, accountSecretGrants, accountTokens, appArtifacts, appDomains, apps, browserAccountRuns, browserAccounts, changeRequests, connectorAttachments, connectorCalls, connectorHeldCalls, connectorConnections, connectionOAuthApplications, connectionOAuthSessions, connectors, drives, gatewayApiKeys, projectAccessRequests, projectGitConnections, projectGitCredentials, projectMonitorBoxes, projectSessionConnectorBindings, projectSessionPublicShares, projectSessions, projectSnapshotBuilds, projectTriggerEventSubscriptions, projectTriggerEventPolls, iamRoles, promptAttachments, providerTransitions, reviewItems, roleAssignments, sandboxTemplates, serviceAccounts, sessionColleagueAccess, sessionContentPurges, sessionLifecycleCommands, sessionLogs, sessionPendingPermissions, sessionMessageReactions, sessionPendingQuestions, sessionRuntimeProjections, sessionSandboxes, sessionTurns } from '@kortix/db';
 import { db } from '../../shared/db';
+import { AGENT_DEFAULT_ROLE_KEY, agentMemberFallbackOn, agentRoleLock } from '../../iam/agent-default-role';
+import { isMyKortixAgentName } from '@kortix/shared';
 import { logger } from '../../lib/logger';
 import { decryptAccountSecret, encryptAccountSecret } from '../../secrets/account-resource';
 import { workspaceHasProjectDenial } from '../../workspaces/surface';
-import { blobKey, supabaseSiteStorage, type SiteStorage } from '../../apps/static-site';
+import { appSiteStorage, blobKey, type SiteStorage } from '../../apps/static-site';
 import { mapWithConcurrency } from '../../shared/map-with-concurrency';
 import { accountsView, moveProjectRowAccount, projectsView } from '../../workspaces/rows';
 
@@ -68,11 +70,15 @@ export const PROJECT_TRANSFER_TABLES: readonly PgTable[] = [
   sessionContentPurges,
   sessionRuntimeProjections,
   sessionPendingQuestions,
+  sessionMessageReactions,
   // A parked tool call waits in its session; a person of the project decides it.
   sessionPendingPermissions,
   // A colleague access ask and its allow: a person of the project decides it,
   // and the colleague's grant reads it on every turn.
   sessionColleagueAccess,
+  // An access request a person or an agent of the project made: a person of
+  // the project decides it (grant-requests.ts).
+  accessGrantRequests,
   sandboxTemplates,
   projectSnapshotBuilds,
   providerTransitions,
@@ -80,6 +86,14 @@ export const PROJECT_TRANSFER_TABLES: readonly PgTable[] = [
   gatewayApiKeys,
   apps,
   appArtifacts,
+  // A custom domain belongs to its App: the caps, the monthly charge and the
+  // funding check read its account_id, so it moves with the App. A period
+  // already charged stays charged to the source (the wallet ledger stays).
+  appDomains,
+  // Browser accounts (2026-12-05, #13788): a person's signed-in sites and their
+  // browser runs follow the workspace, like its connector connections.
+  browserAccounts,
+  browserAccountRuns,
   changeRequests,
   reviewItems,
   serviceAccounts,
@@ -227,6 +241,61 @@ export interface TransferProjectOwnershipOptions {
   split?: SplitDirectoryMap;
   /** Where static App blobs live. Default: the `app-sites` bucket. */
   siteStorage?: SiteStorage;
+  /**
+   * A plain transfer drops the project's custom-role rows (roles of the
+   * source account). Without `path_access`, an agent they leave with no role
+   * would reach every agent action in the target (Drive-style Access Plan
+   * AD86; with it on, such an agent is a member). This check gets those
+   * agents, before the copy and again inside the move under the account's
+   * agent-role lock, and refuses by throwing. Absent: Kortix itself moves
+   * the project, which may.
+   */
+  mayEndAgentRoles?: (agents: readonly UnboundAgent[]) => Promise<void>;
+}
+
+/** An agent of the project that a plain transfer would leave with no role. */
+export interface UnboundAgent {
+  serviceAccountId: string;
+  agentName: string;
+}
+
+/**
+ * The agents of `projectId` that hold a role in `fromAccountId` now (a live
+ * row, not `agent-default`) and none that a plain transfer keeps: no
+ * permanent project-scope row of a system role ({@link moveOwnedRows} moves
+ * only those; custom-role rows go, account-scope rows stay behind).
+ */
+async function agentsATransferUnbinds(runner: Pick<TransferTx, 'execute'>, fromAccountId: string, projectId: string): Promise<UnboundAgent[]> {
+  const rows = (await runner.execute(sql`
+    select sa.service_account_id, sa.agent_name
+      from kortix.service_accounts sa
+     where sa.account_id = ${fromAccountId} and sa.project_id = ${projectId} and sa.agent_name is not null
+       and exists (
+         select 1 from kortix.role_assignments ra join kortix.roles r on r.role_id = ra.role_id
+          where ra.account_id = ${fromAccountId} and ra.principal_type = 'service_account' and ra.principal_id = sa.service_account_id
+            and ra.object_type is null and (ra.expires_at is null or ra.expires_at > now())
+            and not (r.account_id is null and r.key = ${AGENT_DEFAULT_ROLE_KEY}))
+       and not exists (
+         select 1 from kortix.role_assignments ra join kortix.roles r on r.role_id = ra.role_id
+          where ra.account_id = ${fromAccountId} and ra.principal_type = 'service_account' and ra.principal_id = sa.service_account_id
+            and ra.object_type is null and ra.expires_at is null
+            and ra.scope_type = 'project' and ra.scope_id = ${projectId}
+            and r.account_id is null and r.key <> ${AGENT_DEFAULT_ROLE_KEY})`)) as unknown as Array<{ service_account_id: string; agent_name: string }>;
+  return rows.map((r) => ({ serviceAccountId: r.service_account_id, agentName: r.agent_name }));
+}
+
+/** Runs {@link TransferProjectOwnershipOptions.mayEndAgentRoles} on the agents a plain transfer would unbind, if any. */
+async function checkAgentRolesEnd(
+  runner: Pick<TransferTx, 'execute'>,
+  input: { projectId: string; fromAccountId: string },
+  options: Pick<TransferProjectOwnershipOptions, 'split' | 'mayEndAgentRoles'>,
+): Promise<void> {
+  if (options.split || !options.mayEndAgentRoles) return;
+  // With `path_access` on in a marked workspace an agent left with no role is a member (iam/agent-default-role.ts
+  // `agentMemberFallback`): the move only narrows it. My Kortix never falls back, so its roles are still asked.
+  const fallback = await agentMemberFallbackOn(input.projectId);
+  const agents = (await agentsATransferUnbinds(runner, input.fromAccountId, input.projectId)).filter((a) => !fallback || isMyKortixAgentName(a.agentName));
+  if (agents.length > 0) await options.mayEndAgentRoles(agents);
 }
 
 /** The distinct blobs (hash, content type) the project's static App deployments name. */
@@ -249,7 +318,7 @@ export async function projectSiteBlobs(projectId: string, accountId: string): Pr
  */
 export async function copyProjectSiteBlobs(
   input: { projectId: string; fromAccountId: string; toAccountId: string },
-  storage: SiteStorage = supabaseSiteStorage,
+  storage: SiteStorage = appSiteStorage(),
 ): Promise<{ copied: string[]; missing: string[] }> {
   const blobs = await projectSiteBlobs(input.projectId, input.fromAccountId);
   const missing = new Set<string>();
@@ -290,6 +359,8 @@ export async function transferProjectOwnership(
   if (input.fromAccountId === input.toAccountId) {
     throw new ProjectTransferError('same_account', 'Project is already in that account');
   }
+  // Refused before anything is copied; checked again inside the move, under the lock.
+  await checkAgentRolesEnd(db, input, options);
   await copyProjectSiteBlobs(input, options.siteStorage);
   const moved = await db.transaction((tx) => moveProjectInTransaction(tx, input, options));
   await afterProjectMoved(input);
@@ -315,6 +386,9 @@ export async function afterProjectMoved(input: { projectId: string; fromAccountI
       error: error instanceof Error ? error.message : String(error),
     });
   }
+  // A plain move drops the source's group, custom-role and pending grants: the
+  // boxes that hold the project folder follow now.
+  await import('../../drives/service').then(({ followAccessChange }) => followAccessChange({ projectId: input.projectId }));
 }
 
 /**
@@ -325,13 +399,17 @@ export async function afterProjectMoved(input: { projectId: string; fromAccountI
 export async function moveProjectInTransaction(
   tx: TransferTx,
   input: TransferProjectOwnershipInput,
-  options: Pick<TransferProjectOwnershipOptions, 'split'> = {},
+  options: Pick<TransferProjectOwnershipOptions, 'split' | 'mayEndAgentRoles'> = {},
 ): Promise<{ projectId: string; accountId: string; undecryptableSecrets: string[] }> {
   const { projectId, fromAccountId, toAccountId } = input;
   const split = options.split;
   if (fromAccountId === toAccountId) {
     throw new ProjectTransferError('same_account', 'Project is already in that account');
   }
+  // A plain transfer can end an agent's role (its custom-role rows go): the
+  // source account's agent-role lock first, before any row lock, as every
+  // role write takes it (iam/agent-default-role.ts `withAgentRoleLock`).
+  if (!split) await tx.execute(agentRoleLock(fromAccountId));
   // Lock the row: the CAS against a concurrent move happens under this lock.
   const [row] = await tx.select({ account_id: projectsView.accountId, status: projectsView.status })
     .from(projectsView).where(eq(projectsView.projectId, projectId)).for('update');
@@ -361,6 +439,7 @@ export async function moveProjectInTransaction(
 
 
   if (!split) {
+    await checkAgentRolesEnd(tx, input, options);
     // Source directory objects and invitation activation remain account-scoped.
     // Custom roles must not let source admins retain control after the move.
     await tx.execute(sql`DELETE FROM ${roleAssignments}
@@ -388,8 +467,9 @@ export async function moveProjectInTransaction(
  * Everything the project owns, from `fromAccountId` to `toAccountId`, inside
  * the caller's transaction: project secrets (re-sealed for the target), the
  * owned rows ({@link moveProjectRows}), and the project-scoped grants. In
- * split mode (`split`) the secrets' member grants are kept and group and
- * custom-role grants are remapped to the target's copies.
+ * split mode (`split`) the secrets' member grants are kept, and group and
+ * custom-role grants and the general access rows of a custom role are
+ * remapped to the target's copies.
  *
  * Idempotent: every statement matches only what is still on the source. The
  * split's repair pass runs it again after the move for rows a request wrote
@@ -449,6 +529,17 @@ export async function moveOwnedRows(
            AND role_id NOT IN (SELECT role_id FROM ${iamRoles} WHERE account_id = ${fromAccountId})`,
   );
   if (split) {
+    // A stored general access row of a role (`principal_type = 'role'` on
+    // `/Config/agents`, `/Config/skills`, `/Config`; Drive-style Access Plan AD40) names a
+    // custom role as its principal: it points at the copy, or the next switch
+    // prunes it as a role of another account (path-access-seed.ts
+    // `staleGeneralRows`). A split that copied no custom role sends nothing.
+    if (Object.keys(split.roles).length > 0) {
+      await tx.execute(sql`
+        UPDATE ${roleAssignments} SET principal_id = (${jsonMap(split.roles)}::jsonb ->> principal_id::text)::uuid, updated_at = now()
+         WHERE account_id = ${fromAccountId} AND scope_type = 'project' AND scope_id = ${projectId}
+           AND principal_type = 'role' AND ${jsonMap(split.roles)}::jsonb ? principal_id::text`);
+    }
     // Every remaining project-scoped grant: groups and custom roles point at
     // their copies; a pending invitee keeps the grant its split invite carries.
     await tx.execute(sql`

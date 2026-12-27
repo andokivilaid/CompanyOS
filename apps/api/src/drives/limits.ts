@@ -8,6 +8,7 @@
 // `driveProjectBytes` / `driveAccountBytes` entitlement override. Platinum's
 // own limits stay behind these, and its refusals are mapped in volumes.ts.
 
+import { failureText } from '../shared/error-cause';
 import { drives } from '@kortix/db';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { config } from '../config';
@@ -107,7 +108,7 @@ export async function driveLimitsFor(accountId: string): Promise<DriveLimits> {
     resolveAccountBilling(accountId).catch((err) => {
       logger.warn('[drives] reading the plan for the Files limits failed; the free plan applies', {
         accountId,
-        error: err instanceof Error ? err.message : String(err),
+        error: failureText(err),
       });
       return null;
     }),

@@ -194,6 +194,7 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
   );
 
   const hasPage = !!(currentUrl && authHeaders);
+  const trustedPreview = isTrustedProxyUrl(currentUrl, API_URL);
 
   return (
     <View className="flex-1 bg-background">
@@ -212,10 +213,10 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
               ref={webViewRef}
               source={{
                 uri: currentUrl,
-                // Only the trusted sandbox-proxy/API origin ever sees the live
-                // Supabase token; any other origin (a typed URL, a followed
-                // external link, a redirect off-host) must not, or it leaks.
-                headers: isTrustedProxyUrl(currentUrl, API_URL) ? authHeaders ?? undefined : undefined,
+                // Only a sandbox-preview proxy URL ever sees the live Supabase
+                // token or shared cookies; any other origin or API-host path
+                // (a typed URL, artifact content, a followed link) must not.
+                headers: trustedPreview ? authHeaders ?? undefined : undefined,
               }}
               originWhitelist={['*']}
               onShouldStartLoadWithRequest={allowBrowserNavigation}
@@ -236,7 +237,7 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
               allowsInlineMediaPlayback
               mediaPlaybackRequiresUserAction={false}
               allowsFullscreenVideo
-              sharedCookiesEnabled
+              sharedCookiesEnabled={trustedPreview}
               style={{ flex: 1, backgroundColor: background }}
             />
           </View>

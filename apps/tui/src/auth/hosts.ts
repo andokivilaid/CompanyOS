@@ -41,6 +41,9 @@ export interface ResolvedHost {
   accountId: string;
   /** The host's default project, when `kortix` recorded one. */
   defaultProjectId?: string;
+  /** The account and name `kortix` recorded with that project: boot opens it before any read. */
+  defaultProjectAccountId?: string;
+  defaultProjectName?: string;
   /** Signed-in identity, for the status bar. Empty when unknown. */
   userEmail: string;
   /** Which source won. */
@@ -149,6 +152,8 @@ export function resolveHost(env: Env = process.env): ResolvedHost | null {
     token: host.token,
     accountId: host.account_id ?? '',
     defaultProjectId: host.default_project?.project_id,
+    defaultProjectAccountId: host.default_project?.account_id,
+    defaultProjectName: host.default_project?.name,
     userEmail: host.user_email ?? '',
     source: 'config',
   };
@@ -178,6 +183,8 @@ export function resolvedFromHost(name: string, host: Host): ResolvedHost {
     token: host.token,
     accountId: host.account_id ?? '',
     defaultProjectId: host.default_project?.project_id,
+    defaultProjectAccountId: host.default_project?.account_id,
+    defaultProjectName: host.default_project?.name,
     userEmail: host.user_email ?? '',
     source: 'config',
   };

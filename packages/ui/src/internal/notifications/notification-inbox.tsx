@@ -38,9 +38,10 @@ import { useWebNotificationStore } from '../stores/web-notification-store';
 import type { InboxNotification, InboxNotificationKind } from '@kortix/sdk';
 import { useNotificationInbox } from '@kortix/sdk/react';
 import {
-  AtIcon,
   BellIcon,
+  ChatCircleSlashIcon,
   ChecksIcon,
+  GitPullRequestIcon,
   GearSixIcon,
   QuestionIcon,
   ShareIcon,
@@ -50,7 +51,7 @@ import {
   XIcon,
   type Icon as PhosphorIcon,
 } from '@phosphor-icons/react';
-import { useState, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { tabRows, tabUnreadCount, withoutNotificationParam, type NotificationTab } from './notification-rows';
 import { webPushSupported } from './web-push';
 
@@ -63,8 +64,8 @@ const solid = (Icon: PhosphorIcon): KindIcon =>
   };
 
 /** The glyph names the kind by shape; the hue reports the state (color.md, D5). */
-// `message` (Rooms) is retired: the API hides its stored rows.
-type LiveKind = Exclude<InboxNotificationKind, 'message'>;
+// `message` (Rooms) and `mention` (the calendar, 2026-12-04) are retired: the API hides their stored rows.
+type LiveKind = Exclude<InboxNotificationKind, 'message' | 'mention'>;
 
 const KIND_MARK: Record<LiveKind, { icon: KindIcon; className: string }> = {
   turn_done: { icon: SolidCheckIcon, className: 'text-kortix-green' },
@@ -76,7 +77,10 @@ const KIND_MARK: Record<LiveKind, { icon: KindIcon; className: string }> = {
   automation_recovered: { icon: SolidCheckIcon, className: 'text-kortix-green' },
   capture_device_down: { icon: solid(WarningIcon), className: 'text-kortix-red' },
   capture_device_recovered: { icon: SolidCheckIcon, className: 'text-kortix-green' },
-  mention: { icon: solid(AtIcon), className: 'text-muted-foreground' },
+  // A channel whose messages start no session (an email inbox, a Slack team…).
+  channel_failed: { icon: solid(ChatCircleSlashIcon), className: 'text-kortix-red' },
+  channel_recovered: { icon: SolidCheckIcon, className: 'text-kortix-green' },
+  review_waiting: { icon: solid(GitPullRequestIcon), className: 'text-kortix-yellow' },
 };
 
 /** Where "Notification settings" goes: a page (outside a project) or the Settings overlay (inside one). */
@@ -159,7 +163,7 @@ export function NotificationInboxView({
               </TabsList>
             </Tabs>
             {unreadCount > 0 ? (
-              <Button variant="outline" size="sm" className="gap-1.5" onClick={onMarkAllRead}>
+              <Button variant="outline" className="gap-1.5" onClick={onMarkAllRead}>
                 <ChecksIcon className="size-3.5 shrink-0" />
                 {t('inbox.markAllRead')}
               </Button>
@@ -167,11 +171,11 @@ export function NotificationInboxView({
           </div>
           {prompt ? (
             <BannerAlert variant="default" ><BannerAlertMedia><BellIcon /></BannerAlertMedia><BannerAlertTitle>{prompt}</BannerAlertTitle><BannerAlertActions>{<ButtonGroup>
-                  <Button variant="secondary" size="xs" onClick={onTurnOn}>
+                  <Button variant="secondary" onClick={onTurnOn}>
                     {t('inbox.turnOn')}
                   </Button>
                   <Hint label={t('inbox.dismiss')} side="top">
-                    <Button variant="secondary" size="icon-sm" aria-label={t('inbox.dismiss')} onClick={onDismissPrompt}>
+                    <Button variant="secondary" size="icon" aria-label={t('inbox.dismiss')} onClick={onDismissPrompt}>
                       <XIcon className="size-3.5 shrink-0" />
                     </Button>
                   </Hint>
@@ -180,7 +184,7 @@ export function NotificationInboxView({
           {state === 'loading' ? (
             <div className="space-y-0.5">
               {[0, 1, 2].map((index) => (
-                <Skeleton key={index} className="h-14 w-full rounded-lg" />
+                <Skeleton key={index} className="h-14 w-full rounded-xl" />
               ))}
             </div>
           ) : state === 'error' ? (
@@ -188,7 +192,7 @@ export function NotificationInboxView({
               size="sm"
               title={t('inbox.loadError')}
               action={
-                <Button variant="outline" size="sm" onClick={onRetry}>
+                <Button variant="outline" onClick={onRetry}>
                   {t('inbox.retry')}
                 </Button>
               }
@@ -214,11 +218,11 @@ export function NotificationInboxView({
           <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-muted-foreground text-sm text-pretty">{t('inbox.emailOptIn')}</p>
             {'href' in settings ? (
-              <Button asChild variant="outline" size="sm" className="gap-1.5 self-start sm:self-auto">
+              <Button asChild variant="outline" className="gap-1.5 self-start sm:self-auto">
                 <UiLink href={settings.href}>{settingsLabel}</UiLink>
               </Button>
             ) : (
-              <Button variant="outline" size="sm" className="gap-1.5 self-start sm:self-auto" onClick={settings.onOpen}>
+              <Button variant="outline" className="gap-1.5 self-start sm:self-auto" onClick={settings.onOpen}>
                 {settingsLabel}
               </Button>
             )}
@@ -246,7 +250,7 @@ function InboxRow({ row, onOpen }: { row: InboxNotification; onOpen: () => void 
       href={withoutNotificationParam(row.url)}
       onClick={onOpen}
       data-unread={unread ? '' : undefined}
-      className="hover:bg-hover focus-visible:ring-ring flex items-start gap-3 rounded-lg px-3 py-2.5 outline-none focus-visible:ring-2"
+      className="hover:bg-hover focus-visible:ring-ring flex items-start gap-3 rounded-xl px-3 py-2.5 outline-none focus-visible:ring-2"
     >
       <mark.icon className={cn('mt-0.5 size-4 shrink-0', mark.className, !unread && 'opacity-60')} aria-hidden />
       <span className="min-w-0 flex-1">
@@ -291,6 +295,8 @@ function InboxRow({ row, onOpen }: { row: InboxNotification; onOpen: () => void 
  * without it, "Notification settings" opens the project's Settings overlay.
  * `header` sits above the page (the account pages' top bar).
  */
+const subscribeNoop = () => () => {};
+
 export function NotificationInbox({
   settingsHref,
   header,
@@ -307,11 +313,13 @@ export function NotificationInbox({
   const requestPermission = useWebNotificationStore((s) => s.requestPermission);
   const setPreference = useWebNotificationStore((s) => s.setPreference);
   const dismissPrompt = useWebNotificationStore((s) => s.dismissPrompt);
+  const notificationSupported = useSyncExternalStore(subscribeNoop, isNotificationSupported, () => false);
+  const pushSupported = useSyncExternalStore(subscribeNoop, webPushSupported, () => false);
   if (!viewerId) return null;
 
   // A fresh profile enables notifications before OS permission is granted.
   const offerTurnOn =
-    isNotificationSupported() &&
+    notificationSupported &&
     (!notificationsOn || permission === 'default') &&
     permission !== 'denied' &&
     !promptDismissed;
@@ -321,7 +329,7 @@ export function NotificationInbox({
       rows={inbox.data?.notifications ?? []}
       state={inbox.data ? 'ready' : inbox.isError ? 'error' : 'loading'}
       unreadCount={inbox.unreadCount}
-      prompt={offerTurnOn ? (webPushSupported() ? t('inbox.promptPush') : t('inbox.promptBackground')) : null}
+      prompt={offerTurnOn ? (pushSupported ? t('inbox.promptPush') : t('inbox.promptBackground')) : null}
       settings={
         settingsHref
           ? { href: settingsHref }

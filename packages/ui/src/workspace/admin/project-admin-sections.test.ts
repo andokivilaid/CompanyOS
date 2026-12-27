@@ -5,6 +5,7 @@ import { buildStandaloneCapabilityNav } from '../../customize/shared/standalone-
 import { useSettingsPanelStore } from '../../internal/stores/settings-panel-store';
 
 import { buildProjectAdminNav } from './project-admin-nav';
+import { resolveSettingsTarget, settingsPageTabs } from './simple-settings';
 import {
   ACCOUNT_TAB_FOR_SECTION,
   DEFAULT_PROJECT_ADMIN_SECTION,
@@ -38,18 +39,20 @@ describe('Project admin /admin/<section> scheme', () => {
     for (const key of keys) {
       const href = projectAdminHref(PID, key as ProjectAdminSectionKey);
       const section = new URL(href, 'https://x.invalid').pathname.split('/').at(-1);
-      expect(parseProjectAdminSection(section)).toBe(key as ProjectAdminSectionKey);
+      // A section with a page of another name (`members` → `people`) links to that page.
+      const target = resolveSettingsTarget(section);
+      expect([parseProjectAdminSection(section), target?.tab ?? settingsPageTabs(target!.page)[0]]).toContain(key as ProjectAdminSectionKey);
     }
   });
 
   test('the default section is General, the first row of the Workspace group', () => {
     expect(DEFAULT_PROJECT_ADMIN_SECTION).toBe('general');
     expect(WORKSPACE_SETTINGS_GROUPS[0]!.sections[0]).toBe('general');
-    expect(projectAdminHref(PID)).toBe(`/workspaces/${PID}/admin/general`);
-    expect(projectAdminHref(PID, 'git')).toBe(`/workspaces/${PID}/admin/git`);
-    expect(projectAdminHref(PID, 'repo')).toBe(`/workspaces/${PID}/admin/repo`);
+    expect(projectAdminHref(PID)).toBe(`/workspaces/${PID}/settings/general`);
+    expect(projectAdminHref(PID, 'git')).toBe(`/workspaces/${PID}/settings/git`);
+    expect(projectAdminHref(PID, 'repo')).toBe(`/workspaces/${PID}/settings/code`);
     expect(projectAdminHref(PID, 'connectors', { scope: 'channels' })).toBe(
-      `/workspaces/${PID}/admin/connectors?scope=channels`,
+      `/workspaces/${PID}/settings/connectors?scope=channels`,
     );
   });
 
@@ -81,8 +84,13 @@ describe('Workspace settings rail — the shared registry', () => {
   test('the rail is the registry: Workspace, Library, People, Billing, Advanced, Danger zone, Support', () => {
     expect(WORKSPACE_SETTINGS_GROUPS).toBe(REGISTRY_GROUPS);
     expect(WORKSPACE_SETTINGS_GROUPS.map((group) => [group.id, [...group.sections]])).toEqual([
-      ['workspace', ['general', 'security', 'branding', 'api-keys', 'capture']],
-      ['library', ['agents', 'models', 'connectors', 'secrets', 'skills', 'drives', 'apps', 'triggers', 'sandbox', 'git', 'repo']],
+      // Security folded into General on 2026-12-04.
+      ['workspace', ['general', 'branding', 'api-keys', 'capture']],
+      ['agents', ['agents', 'models', 'skills', 'apps']],
+      ['automation', ['triggers', 'events']],
+      ['data', ['connectors', 'secrets', 'drives']],
+      // Versions (Config Volume Plan P5.1) shows only with config_volume on.
+      ['infrastructure', ['sandbox', 'git', 'versions', 'repo']],
       ['evals', ['evals', 'eval-datasets', 'eval-tasks', 'eval-jobs']],
       ['people', ['members', 'groups', 'roles', 'identity', 'audit']],
       ['billing', ['plan', 'usage']],
@@ -101,7 +109,8 @@ describe('Workspace settings rail — the shared registry', () => {
   test('old section ids land on the section that owns them now', () => {
     expect(parseProjectAdminSection('access')).toBe('members');
     expect(parseProjectAdminSection('access-projects')).toBe('members');
-    expect(parseProjectAdminSection('settings')).toBe('security');
+    expect(parseProjectAdminSection('settings')).toBe('general');
+    expect(parseProjectAdminSection('security')).toBe('general');
     expect(parseProjectAdminSection('tokens')).toBe('api-keys');
     expect(parseProjectAdminSection('billing')).toBe('plan');
     expect(parseProjectAdminSection('credits')).toBe('plan');
@@ -113,12 +122,15 @@ describe('Workspace settings rail — the shared registry', () => {
     for (const tab of VALID_TABS) {
       const section = SECTION_FOR_ACCOUNT_TAB[tab];
       // Access merged into Members: its per-workspace grants render under the roster.
-      const back = tab === 'access-projects' ? 'members' : tab;
+      // The Settings pane (Security) folded into General: General draws its
+      // parts itself (the host's `generalExtras`), not through an account pane.
+      const back = tab === 'access-projects' ? 'members' : tab === 'settings' ? undefined : tab;
       expect({ tab, section, back: ACCOUNT_TAB_FOR_SECTION[section] }).toEqual({ tab, section, back });
     }
-    expect(SECTION_FOR_ACCOUNT_TAB.settings).toBe('security');
+    expect(SECTION_FOR_ACCOUNT_TAB.settings).toBe('general');
     expect(SECTION_FOR_ACCOUNT_TAB['access-projects']).toBe('members');
     expect(SECTION_FOR_ACCOUNT_TAB.billing).toBe('plan');
+    expect(SECTION_FOR_ACCOUNT_TAB.help).toBe('help');
   });
 
   test('the en catalog holds the registry labels, word for word', () => {
@@ -157,9 +169,9 @@ describe('buildProjectAdminNav', () => {
     nav.navigate('llm-providers');
     nav.navigate('experimental');
     expect(pushed).toEqual([
-      `/workspaces/${PID}/admin/connectors?scope=channels`,
-      `/workspaces/${PID}/admin/models`,
-      `/workspaces/${PID}/admin/feature-flags`,
+      `/workspaces/${PID}/settings/connectors?scope=channels`,
+      `/workspaces/${PID}/settings/models`,
+      `/workspaces/${PID}/settings/feature-flags`,
     ]);
   });
 

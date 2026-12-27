@@ -1,18 +1,31 @@
+import { createHash } from 'node:crypto';
 import type { ParsedManifest } from '../triggers';
 import { logger } from '../../lib/logger';
 import { VALID_ACTIONS, toLegacyAction } from '../../iam/actions';
-import { isHumanOnlyAction } from '@kortix/shared/workspace-actions';
-import type { GitBackedProject, MirrorRefresh } from '../git';
+import { isHumanOnlyAction, toWorkspaceAction } from '@kortix/shared/workspace-actions';
+import { DEFAULT_SANDBOX_SLUG, type EnvironmentNetwork, environmentBuildsImage } from '@kortix/shared/sandbox';
+import type { MirrorRefresh } from '../git';
+import type { ConfigStoreProject } from '../config-source';
 import {
   GRANTABLE_KORTIX_PERMISSIONS as SCHEMA_GRANTABLE_KORTIX_PERMISSIONS,
   DEPRECATED_KORTIX_PERMISSION_ALIASES,
   RETIRED_KORTIX_PERMISSIONS,
   isManifestSyntaxError,
   resolveGrantSet,
+  isKortixPermissionGroup,
   SLUG_RE,
+  agentOwnPolicySetName,
+  isTable,
+  KORTIX_PERMISSION_CONNECTOR,
+  kortixPermissionsFromPolicySet,
+  kortixSetRunsAsRuleSet,
+  kortixSetWithoutPermissionRules,
   type GrantSetV2,
 } from '@kortix/manifest-schema';
 import { readAgentBlockV2 } from '../lib/agent-config-v2';
+import { canonicalJson } from '../trigger-events/canonical-json';
+import { canonicalConnectorAlias } from '../../shared/connector-alias';
+import { agentRunCommand } from './program';
 import { projectBuiltinAgents } from '../lib/my-kortix-agent';
 import {
   MANIFEST_FILENAME,
@@ -51,9 +64,11 @@ export function extractAgents(manifest: ParsedManifest): LoadedAgents {
 
   const specs: AgentSpec[] = [];
   const errors: AgentParseError[] = [];
+  const environments = manifest.raw.environments as Record<string, unknown> | undefined;
+  const defaultEnvironment = typeof manifest.raw.default_environment === 'string' ? manifest.raw.default_environment.trim() : '';
   for (const [name, block] of Object.entries(raw as Record<string, unknown>)) {
     // With `imports:`, attribute the agent to the file that declares it.
-    const result = parseAgentEntry(name, block, manifest.imports?.origins.agents[name] ?? filename);
+    const result = parseAgentEntry(name, block, manifest.imports?.origins.agents[name] ?? filename, environments, defaultEnvironment);
     if (!result.ok) {
       errors.push(result.error);
       continue;
@@ -83,14 +98,17 @@ function manifestDeclaresAgent(manifest: ParsedManifest, agentName: string): boo
  * The not-declared verdict + message the agent-name gates share: the config
  * GET (404) and the agent model-pin PUT (409). Names the declared agents so a
  * caller can self-correct. `null` = the agent is declared; the caller
- * proceeds.
+ * proceeds. An agent `hidden` from the caller (outside their agent scope)
+ * answers as not declared and is not named.
  */
 export function agentNotDeclaredError(
   manifest: ParsedManifest,
   agentName: string,
+  /** The caller's agent scope: required, so no gate forgets it. `() => false` when nothing is hidden. */
+  hidden: (name: string) => boolean,
 ): { error: string; code: 'agent_not_found' } | null {
-  if (manifestDeclaresAgent(manifest, agentName)) return null;
-  const declared = extractAgents(manifest).specs.map((spec) => spec.name);
+  if (!hidden(agentName) && manifestDeclaresAgent(manifest, agentName)) return null;
+  const declared = extractAgents(manifest).specs.map((spec) => spec.name).filter((name) => !hidden(name));
   const listed = declared.length > 0 ? declared.join(', ') : 'none';
   return {
     error: `No agent "${agentName}" declared in ${manifest.path || MANIFEST_FILENAME}. Declared agents: ${listed}.`,
@@ -109,15 +127,40 @@ export function agentNotDeclaredError(
  * SAME synthesized shape `loadManifestForEdit` (lib/triggers.ts) uses on the
  * agent-config WRITE path, so a blank project's first session-create resolves
  * the same declared default the write path already promises.
+ *
+ * The manifest comes from the project's config store (`configSourceFor`): the
+ * config volume for a workspace served from it, git otherwise. Pass a project
+ * that carries `metadata` (a `ProjectRow`, or a git project with the row's
+ * `metadata`): the store then decides the `config_volume` flag with no query.
+ * `forceRefresh` reaches only the git store, `maxListPages` only the volume
+ * store (a compile of the head lists each folder in at most that many pages;
+ * past them the read fails). A config volume version without a
+ * manifest is never the blank manifest (`ConfigVolumeNoManifestError`): it reads
+ * as an unreadable manifest, so no agent is declared and every grant is deny-all,
+ * and `rethrowReadErrors` rethrows it.
  */
 export async function loadProjectAgents(
-  project: GitBackedProject,
-  opts?: { forceRefresh?: MirrorRefresh; rethrowReadErrors?: boolean },
+  project: ConfigStoreProject,
+  opts?: {
+    forceRefresh?: MirrorRefresh;
+    rethrowReadErrors?: boolean;
+    maxListPages?: number;
+    /**
+     * Keep the roster of a manifest read at a git commit and answer the next read of the same
+     * commit with it (the same object: a caller that passes this never changes it). Its
+     * validation (`runtimeManifest`) re-checks the whole merged manifest: ~47 ms of CPU per read
+     * on a 13-import workspace, and the session grant reconcile reads it on every connector call
+     * and every prompt (dev 2026-12-07).
+     */
+    memoByCommit?: boolean;
+  },
 ): Promise<LoadedAgents> {
-  const { readManifest, runtimeManifest, synthesizeBlankManifest } = await import('../triggers');
+  const { runtimeManifest, synthesizeBlankManifest } = await import('../triggers');
+  const { readAccessManifest } = await import('../lib/config-volume-head');
   let manifest: ParsedManifest | null;
   try {
-    manifest = await readManifest(project, opts);
+    // A config volume version without a manifest throws here: it fails closed below.
+    manifest = await readAccessManifest(project, opts);
   } catch (err) {
     // FAIL CLOSED for callers that asked to. Both failure modes reaching here —
     // an unreadable manifest (rethrown by readManifest) and an unparseable one
@@ -154,13 +197,51 @@ export async function loadProjectAgents(
       ...(syntaxError ? { manifestSyntaxError: (err as Error).message } : {}),
     };
   }
-  const applied = runtimeManifest(manifest ?? synthesizeBlankManifest({ manifestPath: project.manifestPath }));
+  const memoKey = opts?.memoByCommit && manifest && GIT_COMMIT.test(manifest.commit ?? '')
+    ? `${project.projectId}\u0000${manifest.path}\u0000${manifest.commit}\u0000${manifest.revision ?? ''}`
+    : null;
+  const remembered = memoKey ? rosterByCommit.get(memoKey) : undefined;
+  if (memoKey && remembered) {
+    rosterByCommit.delete(memoKey);
+    rosterByCommit.set(memoKey, remembered);
+    return remembered;
+  }
+  const loaded = rosterOf(manifest ?? synthesizeBlankManifest({ manifestPath: project.manifestPath }), manifest, runtimeManifest);
+  if (memoKey) {
+    rosterByCommit.set(memoKey, loaded);
+    for (const key of rosterByCommit.keys()) {
+      if (rosterByCommit.size <= ROSTER_MEMO_MAX) break;
+      rosterByCommit.delete(key);
+    }
+  }
+  return loaded;
+}
+
+const GIT_COMMIT = /^[0-9a-f]{40}$/;
+/** Rosters kept by `memoByCommit`, least recently used first. One per workspace in use is the steady state. */
+const ROSTER_MEMO_MAX = 256;
+// replica-local: a roster derived from a manifest read at one commit, which never changes.
+const rosterByCommit = new Map<string, LoadedAgents>();
+
+function rosterOf(
+  read: ParsedManifest,
+  manifest: ParsedManifest | null,
+  runtimeManifest: (typeof import('../triggers'))['runtimeManifest'],
+): LoadedAgents {
+  const applied = runtimeManifest(read);
   return {
     ...extractAgents(applied),
     issues: applied.issues,
     // The file's own switch: no manifest committed yet turns nothing on.
     builtinAgents: projectBuiltinAgents(manifest?.raw ?? null),
-    manifest: { revision: applied.revision ?? null, commit: applied.commit ?? null },
+    // An imported agent can change while the root blob stays identical. Grant
+    // provenance must identify the merged policy, not only kortix.yaml.
+    manifest: {
+      revision: applied.imports
+        ? createHash('sha256').update(JSON.stringify(applied.raw)).digest('hex')
+        : applied.revision ?? null,
+      commit: applied.commit ?? null,
+    },
   };
 }
 
@@ -177,7 +258,7 @@ interface ParseErr { ok: false; error: AgentParseError }
  * the CR-merge gate (a raw git push) can't smuggle an ungrantable action into
  * a grant.
  */
-function parseAgentEntry(name: string, block: unknown, filename: string): ParseOk | ParseErr {
+function parseAgentEntry(name: string, block: unknown, filename: string, environments?: Record<string, unknown>, defaultEnvironment = ''): ParseOk | ParseErr {
   const err = (message: string): ParseErr => makeAgentError(name, message, filename);
 
   if (!SLUG_RE.test(name)) {
@@ -190,10 +271,20 @@ function parseAgentEntry(name: string, block: unknown, filename: string): ParseO
   // Only a literal `false` disables (the validator rejects any other value).
   const enabled = row.enabled !== false;
   const model = typeof row.model === 'string' ? row.model : null;
-  // `workspace.sandbox` is the same choice as `sandbox` (the validator refuses two different ones).
-  const workspaceSandbox = (row.workspace as { sandbox?: unknown } | undefined)?.sandbox;
-  const sandboxValue = typeof row.sandbox === 'string' && row.sandbox.trim() ? row.sandbox : workspaceSandbox;
-  const sandbox = typeof sandboxValue === 'string' && sandboxValue.trim() ? sandboxValue.trim() : null;
+  const run = agentRunCommand(row);
+  // The template slug of the agent's `environment`: the environment's name when it builds an
+  // image, else the platform image (`default`), which an environment of only network/repos/setup
+  // runs on. No `environment`: null, so `default_environment`'s image (the project default) applies.
+  const environment = typeof row.environment === 'string' && row.environment.trim() ? row.environment.trim() : null;
+  // A name `environments` does not declare is a template made in the dashboard (the validator warns).
+  const declared = environment !== null && environments !== undefined && environment in environments;
+  const sandbox = environment === null ? null : !declared || environmentBuildsImage(environments?.[environment]) ? environment : DEFAULT_SANDBOX_SLUG;
+  // The outbound network of the environment the agent runs in: its own, else `default_environment`'s.
+  // Null: open internet. The validator turned off an agent whose environment it dropped.
+  const runsIn = environment ?? (defaultEnvironment || null);
+  const environmentBlock = runsIn && runsIn !== DEFAULT_SANDBOX_SLUG ? environments?.[runsIn] : undefined;
+  const networkValue = environmentBlock && typeof environmentBlock === 'object' ? (environmentBlock as { network?: unknown }).network : undefined;
+  const network = networkValue && typeof networkValue === 'object' && !Array.isArray(networkValue) ? (networkValue as EnvironmentNetwork) : null;
 
   const connectorsResolved = resolveGrantSet(row.connectors, 'none');
   const connectorsRequired = Array.isArray(row.connectors_required)
@@ -211,7 +302,15 @@ function parseAgentEntry(name: string, block: unknown, filename: string): ParseO
   // the entry instead gave the agent an EMPTY grant on every dimension (a
   // prod `kortix` agent lost connectors and secrets over one bad string). The
   // validator still rejects it, so a CR or `kortix validate` names it.
-  const kortixRaw = resolveGrantSet(row.kortix_permissions, 'none');
+  // AD95: the permissions are the key `kortix_permissions`, or, with
+  // Drive-style access, rules of the agent's own set on `kortix`
+  // (`policy_sets.kortix`, `kortix-permission-rules.ts`). Every reader takes
+  // both; the key decides where a block holds it.
+  const ownKortixSet = isTable(row.policy_sets) ? (row.policy_sets as Record<string, unknown>)[KORTIX_PERMISSION_CONNECTOR] : undefined;
+  const kortixRaw =
+    row.kortix_permissions === undefined || row.kortix_permissions === null
+      ? kortixGrantOf(ownKortixSet)
+      : resolveGrantSet(row.kortix_permissions, 'none');
   const kortixResolved = Array.isArray(kortixRaw)
     ? kortixRaw.filter((action) => {
         const problem = validateKortixAction(action);
@@ -220,24 +319,29 @@ function parseAgentEntry(name: string, block: unknown, filename: string): ParseO
       })
     : kortixRaw;
 
-  const policySets = readAgentPolicySets(row.policy_sets);
+  const policySets = withoutPermissionOnlySet(readAgentPolicySets(row.policy_sets, name), row.kortix_permissions, ownKortixSet);
+  const policyDigests = readAgentPolicyDigests(row.policy_sets, row.accounts);
   return {
     ok: true,
     spec: {
       name,
       path: `${filename}#agents.${name}`,
       enabled,
-      ...(row.mode === 'subagent' ? { subagent: true as const } : {}),
+      ...(row.primary === true || row.mode === 'primary' ? { primary: true as const } : {}),
       connectors: toGrantSet(connectorsResolved),
       connectorsRequired,
       ...(policySets ? { policySets } : {}),
+      ...(policyDigests ? { policyDigests } : {}),
       permissions: toGrantSet(kortixResolved),
       // `secrets` maps onto AgentSpec's `env`, which secret scoping
       // (sessions.ts, `agentMayUseEnv`) consumes.
       env: toGrantSet(resolveGrantSet(row.secrets, 'none')),
       apps: toGrantSet(resolveGrantSet(row.apps, 'none')),
       model,
+      ...(run ? { run } : {}),
       sandbox,
+      environment: runsIn && runsIn !== DEFAULT_SANDBOX_SLUG ? runsIn : null,
+      network,
     },
   };
 }
@@ -255,8 +359,14 @@ export const ALL_CONNECTORS_POLICY_SET_KEY = '*';
  * A malformed value becomes the set name `''`, which no connector defines, so
  * the gateway blocks that connector for the agent. A malformed map blocks
  * every connector (`*`). `kortix validate` and the CR gate name the problem.
+ *
+ * The agent's own set written inline (a table, AD41) becomes `@<agent>`
+ * (`agentOwnPolicySetName`), the name the connector sync stores it under
+ * (`extractAgentOwnPolicySets`), so the gateway reads it as any set. A table
+ * that does not parse is still named `@<agent>`: the sync stores no row for
+ * it, and the gateway blocks the connector for the agent (fail closed).
  */
-export function readAgentPolicySets(raw: unknown): Record<string, string> | undefined {
+export function readAgentPolicySets(raw: unknown, agent: string): Record<string, string> | undefined {
   if (raw === undefined || raw === null) return undefined;
   const out: Record<string, string> = Object.create(null);
   if (typeof raw !== 'object' || Array.isArray(raw)) {
@@ -265,8 +375,70 @@ export function readAgentPolicySets(raw: unknown): Record<string, string> | unde
     return out;
   }
   for (const [slug, value] of Object.entries(raw as Record<string, unknown>)) {
-    out[slug.trim()] = typeof value === 'string' ? value.trim() : '';
+    out[slug.trim()] = typeof value === 'string' ? value.trim() : isTable(value) ? agentOwnPolicySetName(agent) : '';
   }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Canonical connector slug → a digest of what an agent's block says of its
+ * rules there beyond a set name: its own set written inline
+ * (`policy_sets.<slug>: { … }`, AD41) and its `accounts.<slug>` list (AD42).
+ * Both spellings of one connector (`email`, `kortix_email`) go into one
+ * digest, and a respelling is no change. A malformed `accounts` map is the
+ * key `*`. Undefined when the block has neither, so every other grant is
+ * unchanged.
+ *
+ * The grant ceiling compares it (`changedPolicySet`): an edit of an inline
+ * rule, its description or an account is a rule-set change, as a set swap
+ * is. A name alone (`@<agent>`) would hide it.
+ */
+export function readAgentPolicyDigests(policySets: unknown, accounts: unknown): Record<string, string> | undefined {
+  const parts = new Map<string, string[]>();
+  const add = (slug: string, kind: string, value: unknown) => parts.set(slug, [...(parts.get(slug) ?? []), canonicalJson([kind, value])]);
+  if (isTable(policySets)) {
+    for (const [key, value] of Object.entries(policySets)) {
+      if (!isTable(value)) continue;
+      const slug = canonicalConnectorAlias(key.trim());
+      // AD95: the permission rules on `kortix` are the agent's `permissions`, compared
+      // as a grant list (`grantAdditions`); only the set's other rules are a rule set.
+      const set = slug === KORTIX_PERMISSION_CONNECTOR ? kortixSetWithoutPermissionRules(value) : value;
+      if (set) add(slug, 'policy_set', set);
+    }
+  }
+  if (isTable(accounts)) {
+    for (const [key, value] of Object.entries(accounts)) add(canonicalConnectorAlias(key.trim()), 'accounts', value);
+  } else if (accounts !== undefined && accounts !== null) {
+    add(ALL_CONNECTORS_POLICY_SET_KEY, 'accounts', accounts);
+  }
+  if (parts.size === 0) return undefined;
+  const out: Record<string, string> = Object.create(null);
+  for (const [slug, values] of parts) out[slug] = createHash('sha256').update(values.sort().join('\n')).digest('hex');
+  return out;
+}
+
+/** The grant an agent's own `kortix` set gives (`kortixPermissionsFromPolicySet`): `all`, a list of workspace names, or Off (`'none'`). */
+function kortixGrantOf(set: unknown): GrantSetV2 {
+  const permissions = kortixPermissionsFromPolicySet(set);
+  // The workspace names, as the rules spell them; every reader resolves either name.
+  return permissions === 'all' ? 'all' : permissions.length === 0 ? 'none' : permissions.map(toWorkspaceAction);
+}
+
+/**
+ * The policy-set map without `kortix` when the agent's inline set there holds
+ * only permission rules (AD95, `kortixSetRunsAsRuleSet`): those rules are its
+ * `permissions`, and the gate reads no rule set for it, exactly as for the
+ * `kortix_permissions` list they replace (a list and no set). Every other set
+ * is named as before. An old key still in the block keeps today's naming.
+ */
+function withoutPermissionOnlySet(
+  sets: Record<string, string> | undefined,
+  kortixPermissions: unknown,
+  ownKortixSet: unknown,
+): Record<string, string> | undefined {
+  if (!sets || (kortixPermissions !== undefined && kortixPermissions !== null) || kortixSetRunsAsRuleSet(ownKortixSet)) return sets;
+  const out: Record<string, string> = Object.create(null);
+  for (const [slug, set] of Object.entries(sets)) if (slug !== KORTIX_PERMISSION_CONNECTOR) out[slug] = set;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -280,7 +452,7 @@ function toGrantSet(value: GrantSetV2): GrantSet {
 function validateKortixAction(raw: string): string | null {
   // Either name: `workspace.session.start` is `project.session.start`.
   const action = toLegacyAction(raw);
-  if (GRANTABLE_KORTIX_PERMISSIONS.has(action)) return null;
+  if (isKortixPermissionGroup(raw) || GRANTABLE_KORTIX_PERMISSIONS.has(action)) return null;
   // A RENAMED action still resolves — `canonicalizeGrantActions` rewrites it to
   // the live leaf. Accept it here: rejecting it would push the spec into
   // `loaded.errors`, and an agent whose manifest failed to parse is given an

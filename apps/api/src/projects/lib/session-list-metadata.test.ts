@@ -1,8 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  LIST_OMITTED_SESSION_METADATA_KEYS,
-  serializeSession,
-} from './serializers';
+import { serializeSession } from './serializers';
 
 /**
  * The inventory LIST drops the write-only heavy metadata keys; the
@@ -33,6 +30,7 @@ const CLIENT_READ_METADATA = {
 
 const HEAVY_METADATA = {
   initial_prompt: 'a very long operator prompt '.repeat(40),
+  title_source: 'a very long first message '.repeat(40),
   payload_summary: { cron: { schedule: '0 6 * * *' } },
   session_start_timeline: { totalMs: 698, marks: [{ label: 'kicked', atMs: 698 }] },
   audit_v2: { actor_type: 'system', delegation_depth: 0 },
@@ -70,7 +68,7 @@ describe('list metadata trimming', () => {
     const out = serializeSession(row(), { trimListMetadata: true }) as Record<string, unknown>;
     const metadata = out.metadata as Record<string, unknown>;
 
-    for (const key of LIST_OMITTED_SESSION_METADATA_KEYS) {
+    for (const key of Object.keys(HEAVY_METADATA)) {
       expect(metadata).not.toHaveProperty(key);
     }
   });

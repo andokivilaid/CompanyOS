@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import { GatewayResolutionError } from '@kortix/llm-gateway';
 
 let customProviders: unknown[] = [];
+// No account here has an EU data boundary (accounts/data-boundary-core.ts); its read would hit the mocked db.
+const boundaryCore = await import('../accounts/data-boundary-core');
+mock.module('../accounts/data-boundary-core', () => ({ ...boundaryCore, accountDataBoundary: async () => null, projectDataBoundary: async () => null }));
 mock.module('../repositories/project-model-access', () => ({
   getProjectModelAccess: async () => ({ disabledProviders: [], disabledModels: [] }),
   getProjectGatewayResolution: async () => ({
@@ -57,6 +60,13 @@ describe('custom provider definitions', () => {
     expect(CustomLlmProviderInputSchema.safeParse({ ...base, models: [] }).success).toBe(false);
   });
 
+  test('a malformed base URL is a validation issue, not a throw', () => {
+    const base = { name: 'X', models: [{ id: 'm', name: 'M' }] };
+    for (const base_url of ['//h.example', 'not a url', 'https//x']) {
+      expect(CustomLlmProviderInputSchema.safeParse({ ...base, base_url }).success).toBe(false);
+    }
+  });
+
   test('upsert replaces by id, strips the provider prefix and a trailing slash, and sorts', () => {
     const list = upsertCustomProvider([railway], 'acme', {
       name: 'Acme', base_url: 'http://acme.example/v1/', models: [{ id: 'acme/m1', name: 'M1' }, { id: 'm1', name: 'M1 again' }],
@@ -99,6 +109,39 @@ describe('custom provider definitions', () => {
     const [saved] = upsertCustomProvider([], 'p', { name: 'P', base_url: 'https://h.example/v1', models: [{ id: 'm', name: 'M', output: 8_000 }] }, detected);
     expect(saved!.models).toEqual([{ id: 'm', name: 'M', context: 1_048_576, output: 8_000 }]);
   });
+
+  test('a model serves the effort levels its endpoint listed, else the standard three', () => {
+    const five = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const catalog = customProviderCatalog([{ ...railway, models: [
+      { id: 'five', name: 'Five', reasoning: true, reasoning_efforts: five },
+      { id: 'stored-junk', name: 'Junk', reasoning: true, reasoning_efforts: ['has space', 7] as never },
+      { id: 'off', name: 'Off', reasoning_efforts: five },
+    ] }]);
+    expect(catalog['railway/five']?.reasoning_options).toEqual([{ type: 'effort', values: five }]);
+    expect(catalog['railway/stored-junk']?.reasoning_options).toEqual([{ type: 'effort', values: ['low', 'medium', 'high'] }]);
+    expect(catalog['railway/off']).not.toHaveProperty('reasoning_options');
+  });
+
+  test('upsert stores detected effort levels; a list in the input wins', () => {
+    const detected = new Map([['m', { reasoning: true, reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }], ['n', { reasoning: true, reasoning_efforts: ['low', 'high'] }]]);
+    const [saved] = upsertCustomProvider([], 'p', { name: 'P', base_url: 'https://h.example/v1', models: [
+      { id: 'm', name: 'M' }, { id: 'n', name: 'N', reasoning_efforts: ['minimal', 'low'] },
+    ] }, detected);
+    expect(saved?.models).toEqual([
+      { id: 'm', name: 'M', reasoning: true, reasoning_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { id: 'n', name: 'N', reasoning: true, reasoning_efforts: ['minimal', 'low'] },
+    ]);
+  });
+
+  test('input takes 1 to 10 effort labels without whitespace', () => {
+    const parse = (reasoning_efforts: unknown) => CustomLlmProviderInputSchema.safeParse({
+      name: 'P', base_url: 'https://h.example/v1', models: [{ id: 'm', name: 'M', reasoning_efforts }],
+    }).success;
+    expect(parse(['low', 'xhigh', 'max'])).toBe(true);
+    expect(parse([])).toBe(false);
+    expect(parse(['has space'])).toBe(false);
+    expect(parse(Array.from({ length: 11 }, (_, i) => `e${i}`))).toBe(false);
+  });
 });
 
 describe('probeCustomModels', () => {
@@ -114,12 +157,13 @@ describe('probeCustomModels', () => {
       { id: 'bare' },
     ] });
     const traits = await probeCustomModels('https://h.example/v1/', 'sk-1');
-    const none = { output: undefined, attachment: undefined, reasoning: undefined };
+    // Every listed id: `import_models` adds the whole list, `bare` with no traits.
     expect(Object.fromEntries(traits)).toEqual({
-      morph: { ...none, context: 1_048_576 },
-      vllm: { ...none, context: 262_144 },
+      morph: { context: 1_048_576 },
+      vllm: { context: 262_144 },
       or: { context: 200_000, output: 64_000, attachment: true, reasoning: true },
-      'text-only': { context: 32_000, output: undefined, attachment: false, reasoning: false },
+      'text-only': { context: 32_000, attachment: false, reasoning: false },
+      bare: {},
     });
     expect(safeEgressFetch.mock.calls.at(-1)![0]).toBe('https://h.example/v1/models');
     expect(safeEgressFetch.mock.calls.at(-1)![1]!.headers).toEqual({ authorization: 'Bearer sk-1' });
@@ -131,7 +175,8 @@ describe('probeCustomModels', () => {
       { id: 'valid', context_window: 128, max_output_tokens: 16 },
     ] });
     expect(Object.fromEntries(await probeCustomModels('https://h.example/v1', null))).toEqual({
-      valid: { context: 128, output: 16, attachment: undefined, reasoning: undefined },
+      m: {},
+      valid: { context: 128, output: 16 },
     });
   });
   test('array checks and positive fallbacks keep their precedence', async () => {
@@ -142,9 +187,35 @@ describe('probeCustomModels', () => {
         supported_parameters: [null, {}, 'reasoning_effort'] },
     ] });
     expect(Object.fromEntries(await probeCustomModels('https://h.example/v1', null))).toEqual({
-      m: { context: 64, output: 8, attachment: undefined, reasoning: true },
+      m: { context: 64, output: 8, reasoning: true },
     });
   });
+  test('an endpoint cannot make the save read an unbounded list', async () => {
+    // More ids than a provider holds: the probe keeps one past the cap, so the route answers too_many_models.
+    modelsResponse = () => Response.json({ data: Array.from({ length: 5_000 }, (_, i) => ({ id: `m-${i}` })) });
+    expect((await probeCustomModels('https://h.example/v1', null)).size).toBe(501);
+    // A body over 8 MB is not read at all.
+    modelsResponse = () => new Response(`{"data":[{"id":"${'x'.repeat(9 * 1024 * 1024)}"}]}`);
+    expect((await probeCustomModels('https://h.example/v1', null)).size).toBe(0);
+  });
+
+  test('reads effort levels from reasoning_efforts, reasoning_levels or supported_reasoning_levels', async () => {
+    const five = ['low', 'medium', 'high', 'xhigh', 'max'];
+    modelsResponse = () => Response.json({ data: [
+      { id: 'efforts', reasoning_efforts: ['low', 'high'], reasoning_levels: five },
+      { id: 'levels', reasoning_levels: five, supported_parameters: ['reasoning'] },
+      { id: 'objects', supported_reasoning_levels: five.map((effort) => ({ effort })) },
+      { id: 'mixed', reasoning_levels: ['low', 'low', { effort: 'max' }, null, 'BAD LABEL', 3] },
+      { id: 'empty', reasoning_levels: [], supported_reasoning_levels: [], context_length: 8_000 },
+    ] });
+    const traits = await probeCustomModels('https://h.example/v1', null);
+    expect(traits.get('efforts')?.reasoning_efforts).toEqual(['low', 'high']);
+    expect(traits.get('levels')).toMatchObject({ reasoning: true, reasoning_efforts: five });
+    expect(traits.get('objects')?.reasoning_efforts).toEqual(five);
+    expect(traits.get('mixed')?.reasoning_efforts).toEqual(['low', 'max']);
+    expect(traits.get('empty')?.reasoning_efforts).toBeUndefined();
+  });
+
   test('a refused, failing or malformed endpoint yields no limits', async () => {
     modelsResponse = () => new Response('no', { status: 401 });
     expect((await probeCustomModels('https://h.example/v1', null)).size).toBe(0);

@@ -186,8 +186,12 @@ which substitutes `KORTIX_API_KEY` upstream. The key never reaches the browser.
 KORTIX_API_KEY=kortix_pat_example \
 KORTIX_UPSTREAM=https://api.kortix.com/v1 \
 SESSION_SECRET=replace-with-a-long-random-value \
+DEMO_PASSWORD=replace-with-a-demo-login-password \
 pnpm --filter @kortix/white-label-reskin dev
 ```
+
+`SESSION_SECRET` and `DEMO_PASSWORD` are required in wrapper mode. Login is refused when
+`DEMO_PASSWORD` is unset.
 
 The policy blocks the account routes (IAM, billing, session oversight), so wrapper mode
 mounts `UiProvider` with `config.accountApiEnabled: false`: the UI sends none of those

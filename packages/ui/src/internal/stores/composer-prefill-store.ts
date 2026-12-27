@@ -13,9 +13,10 @@
  * composer: the desktop Quick Entry bar (`components/desktop/desktop-quick-entry.tsx`)
  * and the Kortix in Chrome side panel (`features/chrome/panel/chrome-panel-home.tsx`).
  * A URL (`?q=`) never
- * sends, because anyone can write a link. The onboarding hand-off that used to
- * auto-send its kickoff prompt now opens the first chat instead
- * (`first-chat-store.ts`).
+ * sends, because anyone can write a link. The signup trial's return, on the
+ * workspace's first visit, queues the onboarding kickoff with
+ * `submit: 'when-ready'` for the first chat it opens
+ * (`apps/web/src/features/billing/signup-trial-return.tsx`).
  */
 
 import type { AttachedFile } from '../../session/composer/types';

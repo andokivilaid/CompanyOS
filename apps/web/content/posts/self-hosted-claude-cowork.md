@@ -5,7 +5,7 @@ date: "2026-10-18"
 canonical: "https://kortix.com/blog/self-hosted-claude-cowork"
 author: "team"
 tags: ["Field notes"]
-updated: "2026-10-18"
+updated: "2026-12-06"
 slug: "/self-hosted-claude-cowork"
 ---
 Self-hosting Claude Cowork is not an option. [Anthropic's help center](https://support.claude.com/en/articles/13345190-get-started-with-claude-cowork) states where the work happens instead: "Claude's work runs on Anthropic's servers, in an isolated environment," with sessions and files saved to your Claude account. People search for a self-hosted Claude Cowork anyway, because what they want is the working style behind it: hand a task to an agent, let it run for hours, and review what comes back on terms your team sets. That working style is buildable, and open source is how a team ends up owning the result. Before picking software, work out what a Cowork-class system has to carry; that list decides whether hosting it yourself pays off.
@@ -49,7 +49,7 @@ Agents, skills, memory, and tools sit beside the code, versioned the same way. A
 
 ## The setup path from the docs
 
-The docs define the target first ([self-hosting docs](https://kortix.com/docs/host)): the whole platform running on a server you operate as a single Compose stack, with the `kortix self-host` command line handling installation, changes, and upgrades. The prerequisites read like a runbook: one Linux box with a public address, DNS pointing both the main domain and its api subdomain at it ahead of the first launch, ports 80 and 443 open inbound, plus a wildcard record so sandbox previews resolve. You also need a key for a sandbox provider, picking among Daytona, Platinum, and E2B, since sessions cannot start without one.
+The docs define the target first ([self-hosting docs](https://kortix.com/docs/host)): the whole platform running on a server you operate as a single Compose stack, with the `kortix self-host` command line handling installation, changes, and upgrades. The prerequisites read like a runbook: one Linux box with a public address, DNS pointing both the main domain and its api subdomain at it ahead of the first launch, ports 80 and 443 open inbound, plus a wildcard record so sandbox previews resolve. You also need a key for the sandbox provider, [Platinum](https://www.platinum.dev), since sessions cannot start without one.
 
 One expectation before the commands: agent sessions execute on the sandbox provider's infrastructure, not on your box, so the instance needs a public address for those remote machines to call back into. Your server carries the company's side: the repo, the shared memory, the review gate, the credential broker. The per-session machines come from the provider you pick, which also keeps your server from becoming the company's compute floor.
 

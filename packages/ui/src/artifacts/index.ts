@@ -8,5 +8,13 @@ export {
   parseArtifactUrl,
   printArtifact,
 } from './frame-policy';
-export { ArtifactFrame, ensureArtifactFrame } from './artifact-frame';
+export { ArtifactFrame, SLIDE_STAGE, ensureArtifactFrame } from './artifact-frame';
+export {
+  ArtifactFileThumbnail,
+  ArtifactFileView,
+  ArtifactPptxView,
+  downloadArtifactFile,
+  type ArtifactPptxPresenter,
+} from './artifact-file-view';
+export { artifactDownloads, downloadArtifactZip, offersZip, type ArtifactDownload, type ArtifactDownloadFormat } from './artifact-downloads';
 export { ArtifactPanelPreview, ShowArtifactCard } from './artifact-session';

@@ -67,10 +67,10 @@ export async function settleTriggerAlerts(): Promise<void> {
 const triggerName = sql<string | null>`${projectTriggerRuntime.scheduleSpec} ->> 'name'`;
 const isReminder = sql<boolean>`${projectTriggerRuntime.scheduleSpec} ->> 'reminder' is not null`;
 
-/** The alert's subject: the trigger's name. An unnamed reminder (a loop) is titled "Loop": its id says nothing. */
+/** The alert's subject: the trigger's name. An unnamed session trigger is titled "Trigger": its id says nothing. */
 function alertTitle(slug: string, row: { name: string | null; reminder: boolean }): string {
   const name = row.name?.trim();
-  if (row.reminder && (!name || name === slug)) return 'Loop';
+  if (row.reminder && (!name || name === slug)) return 'Trigger';
   return name || slug;
 }
 

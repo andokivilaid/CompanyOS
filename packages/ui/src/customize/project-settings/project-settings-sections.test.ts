@@ -14,7 +14,7 @@ const keys = () => projectSettingsSections().map((s) => s.key);
 const sectionOf = (key: string) => ALL_PROJECT_SETTINGS_SECTIONS.find((s) => s.key === key);
 
 /**
- * The sections of `/workspaces/[id]/admin/general` — the Customize bar's Settings
+ * The sections of `/workspaces/[id]/settings/general` — the Customize bar's Settings
  * tab. None is flag-gated. They arrived here from the settings
  * overlay's `Workspace` and `Agent` rail groups, plus its `experimental`
  * row; `rail.test.ts` pins that they left there.
@@ -27,7 +27,7 @@ const sectionOf = (key: string) => ALL_PROJECT_SETTINGS_SECTIONS.find((s) => s.k
  */
 describe('projectSettingsSections', () => {
   test('it holds every section, in order', () => {
-    expect(keys()).toEqual(['general', 'danger-zone', 'git', 'sandbox', 'feature-flags']);
+    expect(keys()).toEqual(['general', 'danger-zone', 'git', 'versions', 'sandbox', 'feature-flags']);
   });
 
   test('Review is not a section — it is a capability tab', () => {
@@ -106,14 +106,14 @@ describe('parseProjectSettingsSection', () => {
 describe('projectSettingsSectionHref', () => {
   test('the default section carries no query, so /config is a stable link', () => {
     expect(projectSettingsSectionHref('p1', DEFAULT_PROJECT_SETTINGS_SECTION)).toBe(
-      '/workspaces/p1/admin/general',
+      '/workspaces/p1/settings/general',
     );
   });
 
   test('every other section names itself in the query', () => {
-    expect(projectSettingsSectionHref('p1', 'sandbox')).toBe('/workspaces/p1/admin/sandbox');
+    expect(projectSettingsSectionHref('p1', 'sandbox')).toBe('/workspaces/p1/settings/sandbox');
     expect(projectSettingsSectionHref('p1', 'feature-flags')).toBe(
-      '/workspaces/p1/admin/feature-flags',
+      '/workspaces/p1/settings/feature-flags',
     );
   });
 
@@ -146,7 +146,7 @@ describe('the sub-nav is flat', () => {
   });
 
   test('the list order IS the rail order — one pass, nothing re-sorted', () => {
-    expect(projectSettingsSections().map((s) => s.key)).toEqual(['general', 'danger-zone', 'git', 'sandbox',
+    expect(projectSettingsSections().map((s) => s.key)).toEqual(['general', 'danger-zone', 'git', 'versions', 'sandbox',
       'feature-flags',
     ]);
   });

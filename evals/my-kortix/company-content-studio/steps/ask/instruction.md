@@ -1,0 +1,1 @@
+Set up our content studio: a writer agent that drafts blog posts and an editor agent that reviews them. When the writer finishes a draft, it hands it to the editor. Make the Drive folders Content/Drafts and Content/Published. And every Monday at 10:00 Berlin time, have the writer plan the week's content calendar.

@@ -50,7 +50,7 @@ const asLauncher = async () => human({});
 const asManager = async () => human({ isManager: true, callerUserId: OTHER });
 const asMember = async () => human({ callerUserId: OTHER });
 // The manager read view (`projectReadView`): no row filter.
-const FULL_VIEW = { where: () => undefined, allows: async () => true };
+const FULL_VIEW = { where: () => undefined, allows: async () => true, refsWhere: () => undefined, refsVisible: async () => true };
 
 const NATIVE_PENDING: string[] = [];
 let tiedIds: string[] = [];
@@ -213,16 +213,17 @@ describe('reviewSummary', () => {
   test('counts what needs the caller, by session, in under 2 KB', async () => {
     const summary = await reviewSummary(PROJECT, asLauncher, FULL_VIEW);
     // 2 native + 1 open CR + 1 call the launcher may resolve.
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       needs_you_total: 4,
       needs_you_by_session: { [USER_SESSION]: 3 },
     });
+    expect(Object.keys(summary.segment_totals)).toEqual(['waiting', 'done']);
     expect(JSON.stringify(summary).length).toBeLessThan(2_048);
   });
 
   test('a call the caller may not resolve is Waiting and counts nowhere', async () => {
     expect((await reviewSummary(PROJECT, asMember, FULL_VIEW)).needs_you_total).toBe(3);
-    expect(await reviewSummary(PROJECT, asManager, FULL_VIEW)).toEqual({
+    expect(await reviewSummary(PROJECT, asManager, FULL_VIEW)).toMatchObject({
       needs_you_total: 5,
       needs_you_by_session: { [USER_SESSION]: 3, [BACKEND_SESSION]: 1 },
     });

@@ -61,7 +61,7 @@ const INLINE_CODE_SIZE = 'text-[0.8rem] [:is(h1,h2,h3,h4,h5,h6)_&]:text-[0.9em]'
  * content, so there is nothing for it to centre.
  */
 export const INLINE_CODE = cn(
-  'rounded-[5px] bg-card px-1.5 py-[0.08rem] font-mono text-foreground/95 [overflow-wrap:anywhere] border border-border tracking-tight font-medium',
+  'rounded-md bg-card px-1.5 py-[0.08rem] font-mono text-foreground/95 [overflow-wrap:anywhere] border border-border tracking-tight font-medium',
   INLINE_CODE_SIZE,
 );
 
@@ -136,7 +136,7 @@ export function HexColorCode({ hex, children }: { hex: string; children: React.R
           `mr-1` replaces the flex `gap`. */}
       <span
         aria-hidden
-        className="text-muted-foreground/30 ring-foreground/15 relative mr-1 inline-block size-[0.8em] overflow-hidden rounded-[3px] align-baseline ring-1 ring-inset"
+        className="text-muted-foreground/30 ring-foreground/15 relative mr-1 inline-block size-[0.8em] overflow-hidden rounded-sm align-baseline ring-1 ring-inset"
         style={{
           backgroundImage: CHECKER,
           backgroundSize: "10px 10px",

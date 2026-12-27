@@ -231,7 +231,7 @@ describe('deleteAccountModelPreference', () => {
 
 // The join that lets a caller resolve the 'default' agent-name sentinel to
 // the owning project's declared default agent (see default-model.ts's
-// cachedSessionAgent) — the fix for agent-scope model pins silently never
+// agentNameOfSession) — the fix for agent-scope model pins silently never
 // applying to sessions whose agent_name never resolved past 'default'.
 describe('getSessionAgentContext', () => {
   test('no row for sessionId → null', async () => {

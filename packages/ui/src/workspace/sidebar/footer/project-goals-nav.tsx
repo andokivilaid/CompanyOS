@@ -1,40 +1,53 @@
 'use client';
 
+import { useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { listWorkspaceGoals } from '@kortix/sdk';
+import { contract, qk, useFeatureFlag } from '@kortix/sdk/react';
+import { TargetIcon } from '@phosphor-icons/react';
+
 import { uiRoutes } from '../../../lib/routes';
 import { ProjectNavRow } from '../../../internal/layout/project-nav-row';
-import { CountBadge } from '../../../primitives/count-badge';
 import { useTranslations } from '../../../i18n';
-import { useFeatureFlag, useProjectGoals } from '@kortix/sdk/react';
-import { TargetIcon } from '@phosphor-icons/react';
-import { useUiPathname } from '../../../providers/ui-provider';
-import { goalNeedsYou } from '../../../internal/goals/goal-meta';
+import { useUiHostConfig, useUiPathname } from '../../../providers/ui-provider';
 
-/** The Goals row shows only with the `goals` flag on. */
-export function useGoalsRowVisible(projectId: string | undefined): boolean {
-  return useFeatureFlag(projectId, 'goals').enabled;
+/** The standalone UI is separate from the goal engine and goal detail links. */
+export function useStandaloneGoals(projectId: string | undefined): boolean {
+  const { standaloneGoalsEnabled } = useUiHostConfig();
+  const goals = useFeatureFlag(standaloneGoalsEnabled ? projectId : null, 'goals');
+  return standaloneGoalsEnabled === true && goals.enabled;
 }
 
-/** The Goals row, with the count of goals that wait on a person or need attention. */
+/** The Goals row. No count: only Review shows a count in the sidebar. */
 export function ProjectGoalsNavItem({ projectId }: { projectId: string }) {
   const t = useTranslations('sidebar');
   const pathname = useUiPathname();
-  const visible = useGoalsRowVisible(projectId);
-  const goals = useProjectGoals(visible ? projectId : null);
-  const needsYou = (goals.data ?? []).filter(goalNeedsYou).length;
+  const queryClient = useQueryClient();
+  const visible = useStandaloneGoals(projectId);
+
+  const prefetchGoals = useCallback(() => {
+    if (!projectId) return;
+    void queryClient.prefetchQuery({
+      queryKey: qk.project.goals(projectId),
+      queryFn: () => listWorkspaceGoals(projectId),
+      ...contract('inventory'),
+    });
+  }, [projectId, queryClient]);
 
   const href = projectId ? uiRoutes().goals(projectId) : null;
   if (!href || !visible) return null;
   return (
-    <ProjectNavRow active={pathname?.startsWith(href) === true} label={t('goals')} href={href} prefetch>
+    <ProjectNavRow
+      active={pathname?.startsWith(href) === true}
+      label={t('goals')}
+      href={href}
+      prefetch
+      onIntent={prefetchGoals}
+    >
       <span className="shrink-0">
         <TargetIcon />
       </span>
       {t('goals')}
-      {needsYou > 0 ? (
-        <span className="ml-auto flex shrink-0 items-center gap-1">
-          <CountBadge count={needsYou} tone="waiting" />
-        </span>
-      ) : null}
     </ProjectNavRow>
   );
 }

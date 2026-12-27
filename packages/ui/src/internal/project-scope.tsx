@@ -4,6 +4,7 @@ import { KortixProjectProvider } from '@kortix/sdk/react';
 import type { ReactNode } from 'react';
 
 import { SessionIdsProvider, type UiSessionIds } from '../providers/session-ids';
+import { SandboxProxyScope } from './hooks/sandbox-proxy-scope';
 
 /**
  * `SessionIdsProvider` plus the SDK's project scope (`KortixProjectProvider`:
@@ -12,10 +13,10 @@ import { SessionIdsProvider, type UiSessionIds } from '../providers/session-ids'
  * It lives here, not in `providers/`, because the root entry must load without
  * the optional `@kortix/sdk` peer.
  */
-export function ProjectScope({ projectId, sessionId, children }: UiSessionIds & { children: ReactNode }) {
+export function ProjectScope({ projectId, sessionId, embedded, children }: UiSessionIds & { children: ReactNode }) {
   const ids = (
-    <SessionIdsProvider projectId={projectId} sessionId={sessionId}>
-      {children}
+    <SessionIdsProvider projectId={projectId} sessionId={sessionId} embedded={embedded}>
+      {embedded && projectId && sessionId ? <SandboxProxyScope projectId={projectId} sessionId={sessionId}>{children}</SandboxProxyScope> : children}
     </SessionIdsProvider>
   );
   return projectId ? <KortixProjectProvider projectId={projectId}>{ids}</KortixProjectProvider> : ids;

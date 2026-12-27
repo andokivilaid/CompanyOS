@@ -1,9 +1,10 @@
+import type { RuntimeQuestionFile, RuntimeQuestionOption } from '../../runtime/transcript-types';
 import { backendApi } from '../../http/api-client';
 import { querySuffix } from '../../http/url';
 import { unwrap } from './shared';
 
 /** What an ask waits on a person for. */
-export type SessionAskKind = 'question' | 'permission' | 'approval' | 'access';
+export type SessionAskKind = 'question' | 'permission' | 'approval' | 'access' | 'grant';
 
 /**
  * One open ask: an agent question, a tool call the permission policy sent to a
@@ -22,8 +23,12 @@ export interface SessionAsk {
   surface_session_id: string;
   /** The title of `surface_session_id`, when it has one. */
   session_title: string | null;
+  /** The agent of `surface_session_id`: the agent that asks. Null when unknown; absent from an older API. */
+  agent_name?: string | null;
   /** The runtime's request id; for an approval, the execution id `resolveApproval` takes. */
   request_id: string;
+  /** Its page in Review, to pass to whoever decides. It grants nothing. Absent from an older API. */
+  review_url?: string;
   /** One line: the question, the command, the connector action. */
   title: string;
   asked_at: string;
@@ -33,9 +38,13 @@ export interface SessionAsk {
     questions: Array<{
       question: string;
       header: string;
-      options: Array<{ label: string; description?: string }>;
+      options: Array<{ label: string; description?: string; preview?: RuntimeQuestionOption['preview'] }>;
+      /** What the question is about, shown above its options. */
+      files?: RuntimeQuestionFile[];
       multiple?: boolean;
       custom?: boolean;
+      /** People who must pick the same option before it resolves (2-20). Absent: the first answer. */
+      quorum?: number;
     }>;
   };
   permission?: { tool: string; permission: string; patterns: string[]; args: unknown };
@@ -47,6 +56,19 @@ export interface SessionAsk {
    * agent already has; anything else needs a workspace manager (403).
    */
   access?: { colleague: string; connectors: string[]; secrets: string[] };
+  /**
+   * `kind: 'grant'`: standing access a person or an agent asked for (see
+   * `requestAccess`). Decided with `{ decision: 'allow' | 'deny' }`; an allow
+   * grants it with the decider's own authority.
+   */
+  grant?: {
+    requester_type: 'agent' | 'user';
+    agent_name: string | null;
+    resource_type: string;
+    resource_id: string;
+    level: string;
+    reason: string | null;
+  };
 }
 
 export interface SessionAsksResponse {

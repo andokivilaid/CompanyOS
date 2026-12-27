@@ -1,4 +1,5 @@
 // Expand the aggregate ECS secret before any module reads process.env.
+// Keep it the first import: unit-logger-environment-secret.test.ts enforces it.
 import './environment-secret';
 // zod 4 gives `.openapi()` only to schemas built after this import, and
 // `@kortix/api-contract` builds its schemas at load. Load it before any of them.
@@ -8,13 +9,14 @@ import '@hono/zod-openapi';
 import './lib/sentry';
 
 import { config } from './config';
+import { phoneAudioWsHandlers, phoneMediaWsHandlers } from './channels/phone/media';
 import { ensureAbsoluteRequestUrl, getRequestUrl } from './lib/request-url';
 import { runInboundAudit } from './shared/audit-edge';
 import { beginWork, captureServer, finishRequest } from './shared/drain';
 import { describeEmailChain } from './lib/email/transport';
 import { ensureSchema } from './ensure-schema';
 import { dispatchInbound } from './inbound-dispatch';
-import { bootServices, markSchemaReady, prepareProcess, shutdown } from './bootstrap';
+import { bootServices, markSchemaReady, markServicesBooted, prepareProcess, shutdown } from './bootstrap';
 import { appWsHandlers } from './apps/ws-proxy';
 import { wsHandlers as tunnelWsHandlers } from './tunnel';
 import { chromeWsHandlers } from './chrome/ws';
@@ -73,12 +75,13 @@ if (import.meta.main) {
       // boot-time system-role seed + membership-policy backfill from V1
       // are no longer needed. Permissions resolve directly from
       // account_members.account_role and project_members.project_role.
-      await bootServices('api');
+      // Ready once boot ends, failed or not: a failed step serves as before.
+      await bootServices('api').finally(markServicesBooted);
     })
     .catch(async (err) => {
       console.error('[startup] ensureSchema failed, starting services anyway:', err);
       markSchemaReady();
-      await bootServices('api');
+      await bootServices('api').finally(markServicesBooted);
     });
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -156,6 +159,14 @@ export default {
         appWsHandlers.open(ws as any);
         return;
       }
+      if (ws.data?.type === 'phone-media') {
+        phoneMediaWsHandlers.open(ws as any);
+        return;
+      }
+      if (ws.data?.type === 'phone-audio') {
+        phoneAudioWsHandlers.open(ws as any);
+        return;
+      }
       // No other WS upgrades are accepted.
       try {
         ws.close(1011, 'unsupported websocket upgrade');
@@ -182,6 +193,14 @@ export default {
         appWsHandlers.message(ws as any, message);
         return;
       }
+      if (ws.data?.type === 'phone-media') {
+        phoneMediaWsHandlers.message(ws as any, message);
+        return;
+      }
+      if (ws.data?.type === 'phone-audio') {
+        phoneAudioWsHandlers.message(ws as any, message);
+        return;
+      }
     },
 
     close(ws: { data: any }) {
@@ -199,6 +218,14 @@ export default {
       }
       if (ws.data?.type === 'app-ws') {
         appWsHandlers.close(ws as any);
+        return;
+      }
+      if (ws.data?.type === 'phone-media') {
+        phoneMediaWsHandlers.close(ws as any);
+        return;
+      }
+      if (ws.data?.type === 'phone-audio') {
+        phoneAudioWsHandlers.close(ws as any);
         return;
       }
     },

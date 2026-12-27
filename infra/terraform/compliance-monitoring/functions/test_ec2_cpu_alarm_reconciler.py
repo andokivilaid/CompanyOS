@@ -1,6 +1,10 @@
+import os
+import sys
+import types
 import unittest
+from unittest.mock import Mock, call, patch
 
-from ec2_cpu_alarm_reconciler import reconcile
+from ec2_cpu_alarm_reconciler import lambda_handler, reconcile
 
 
 class FakePaginator:
@@ -51,6 +55,36 @@ def instance_page(*instance_ids):
 
 class ReconcilerTest(unittest.TestCase):
     topic = "arn:aws:sns:us-west-2:935064898258:suna-api-alerts"
+
+    def test_handler_uses_regional_clients_and_topic_for_both_callers(self):
+        for region, event, instances in [
+            ("eu-west-2", {"detail": {"state": "running"}}, ("i-london",)),
+            ("eu-central-1", {"source": "aws.events"}, ("i-frankfurt", "i-replacement")),
+        ]:
+            with self.subTest(region=region):
+                topic = f"arn:aws:sns:{region}:123456789012:synthetic-alerts"
+                clients = {
+                    "ec2": FakeEc2([instance_page(*instances)]),
+                    "cloudwatch": FakeCloudWatch(),
+                }
+                client = Mock(side_effect=[clients["ec2"], clients["cloudwatch"]])
+
+                with (
+                    patch.dict(os.environ, AWS_REGION=region, ALERT_TOPIC_ARN=topic),
+                    patch.dict(sys.modules, boto3=types.SimpleNamespace(client=client)),
+                ):
+                    result = lambda_handler(event, None)
+
+                self.assertEqual(
+                    client.call_args_list,
+                    [call("ec2", region_name=region), call("cloudwatch", region_name=region)],
+                )
+                self.assertEqual(result["covered_instances"], len(instances))
+                self.assertEqual(result["updated_instances"], sorted(instances))
+                for alarm in clients["cloudwatch"].put_calls:
+                    self.assertEqual(alarm["AlarmActions"], [topic])
+                    self.assertTrue(alarm["ActionsEnabled"])
+                    self.assertEqual(alarm["MetricName"], "CPUUtilization")
 
     def test_creates_a_drata_compatible_alarm_for_every_running_instance(self):
         ec2 = FakeEc2([instance_page("i-b", "i-a"), instance_page("i-a")])

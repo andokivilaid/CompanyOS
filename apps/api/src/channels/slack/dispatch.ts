@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import { recordChannelMessage } from '../core/channel-event';
 import { db } from '../../shared/db';
 import {
   loadSlackBotIdForProject,
@@ -25,6 +26,7 @@ import { postIdentityPrompt } from './identity';
 import { QUESTION_EARLIER, answeredQuestionBlocks, buildQuestionBlocks, earlierQuestionBlocks } from './questions';
 import type { QuestionPress } from '../core/questions';
 import { chatUser } from '../core/identity';
+import { PROJECT_ACTIONS } from '../../iam/actions';
 import { resolveSlackActor } from './auto-link';
 import { dropChatThread, findChatThreadSession, touchChatThread } from '../core/threads';
 import { resolveProjectAutomationActor } from '../../projects/session-lifecycle';
@@ -42,6 +44,8 @@ import {
   inboundMessageKey,
 } from './dedup';
 import { holdsSlackWorkspace, linkedSlackProject, recordSlackChannel } from './link';
+import { deliverSlackMessage } from '../../projects/surface';
+import { logger } from '../../lib/logger';
 import { closeWaitingTurn } from './waiting-turn';
 import { escapeMrkdwn, mentionsUser, respondViaUrl, sessionWebUrl, stripMentions } from './util';
 import { config } from '../../config';
@@ -57,7 +61,18 @@ import type {
 } from './types';
 import { projectsView, accountKeyOfWorkspace } from '../../workspaces/rows';
 
-type SlackTurnOpts = { ownThreadsOnly?: boolean; authorizedResume?: boolean; press?: SlackQuestionPress };
+type SlackTurnOpts = {
+  ownThreadsOnly?: boolean;
+  authorizedResume?: boolean;
+  press?: SlackQuestionPress;
+  /**
+   * Runs once the sender is admitted (this workspace holds the Slack link, the
+   * sender's identity when it is required, the thread's join policy), before the
+   * message reaches a session: the message becomes an event then. `userId` is
+   * the linked person, or null when identity is not required.
+   */
+  onAdmitted?: (userId: string | null) => Promise<unknown>;
+};
 
 
 /**
@@ -317,6 +332,34 @@ export async function dispatchSlackEvent(
   envelope: SlackEnvelope,
   opts: { ownThreadsOnly?: boolean } = {},
 ): Promise<void> {
+  await Promise.all([deliverSlackMessageTriggers(projectId, envelope), dispatchChatEvent(projectId, envelope, opts)]);
+}
+
+/**
+ * A person's channel message fires the project's `slack.message` event
+ * triggers (trigger-events/channel-source.ts). Both webhook routes reach here
+ * only for the Kortix workspace that holds this Slack workspace (routes.ts).
+ * It runs beside the chat path, so a slow fire never holds an @-mention's
+ * reply. A failed fire is recorded on its trigger run; it never fails the chat path.
+ */
+async function deliverSlackMessageTriggers(projectId: string, envelope: SlackEnvelope): Promise<void> {
+  const event = envelope.event;
+  if (event?.type !== 'message') return;
+  try {
+    await deliverSlackMessage(projectId, event, await loadSlackBotUserIdForProject(projectId));
+  } catch (err) {
+    logger.warn('[slack-webhook] slack.message trigger delivery failed', {
+      projectId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+async function dispatchChatEvent(
+  projectId: string,
+  envelope: SlackEnvelope,
+  opts: { ownThreadsOnly?: boolean },
+): Promise<void> {
   const event = envelope.event;
   if (!event) return;
 
@@ -338,6 +381,12 @@ export async function dispatchSlackEvent(
   }
 
   if (isOwnBotEvent(event, botUserId, botId)) return;
+  // A reaction answers a posted question or does nothing. A removed one does
+  // nothing: an answer stays answered.
+  if (event.type === 'reaction_added') {
+    await answerSlackReaction(projectId, teamId, event, opts);
+    return;
+  }
 
   let eventClass = await classifyEvent(teamId, event, botUserId);
   if (eventClass === 'ignore' && (await isStarterReplyInOwnThread(projectId, teamId, event))) eventClass = 'mention';
@@ -356,6 +405,20 @@ export async function dispatchSlackEvent(
   // intentionally NOT gated here, so re-clicking an option still works.)
   const msgKey = inboundMessageKey(projectId, teamId, event);
   if (msgKey && !(await claimInboundMessage(msgKey))) return;
+
+  // The message is an event once the bot admits its sender (spawnAgentTurn), before it reaches a
+  // session. A sender the bot refuses is never an event, so it starts no handler.
+  const slackThread = event.thread_ts ?? event.ts ?? '';
+  const onAdmitted = (userId: string | null) =>
+    slackThread
+      ? recordChannelMessage(
+          { platform: 'slack', workspaceId: teamId, threadId: `${event.channel ?? ''}:${slackThread}`, projectId, messageId: event.ts },
+          { sender: event.user ?? event.bot_id ?? 'unknown', where: event.channel ?? '', text: event.text ?? '' },
+          msgKey ?? `slack:${projectId}:${teamId}:${event.channel ?? ''}:${event.ts ?? ''}`,
+          { channel: event.channel ?? null, kind: eventClass, files: event.files?.length ?? 0 },
+          userId,
+        )
+      : Promise.resolve(null);
 
   // A bare @mention with no text is a "what now?" prompt — post help text.
   // But if the user attached files (e.g. an audio message), the files are the
@@ -394,7 +457,7 @@ export async function dispatchSlackEvent(
     return;
   }
 
-  await spawnAgentTurn(projectId, envelope, event, opts);
+  await spawnAgentTurn(projectId, envelope, event, { ...opts, onAdmitted });
 }
 
 const FOREIGN_THREAD_NOTICE =
@@ -483,6 +546,13 @@ async function routeSlackThread(
   threadId: string,
 ): Promise<void> {
   let revived = false;
+  // The admitted message becomes an event once, whichever path routes it.
+  let recorded = false;
+  const admitted = async () => {
+    if (recorded || opts.press) return;
+    recorded = true;
+    await opts.onAdmitted?.(config.SLACK_REQUIRE_USER_IDENTITY ? actorUserId : null);
+  };
   if (teamId && threadId) {
     const thread = { platform: 'slack', workspaceId: teamId, threadId };
     let existing = await findChatThreadSession(thread);
@@ -505,6 +575,7 @@ async function routeSlackThread(
     }
     if (existing) {
       if (!(await mayJoinSlackThread(projectId, event, opts, actorUserId, teamId, threadId, existing))) return;
+      await admitted();
       const { press } = opts;
       const deliver = (e: SlackEvent, opened?: LiveTurn | null) =>
         deliverToExistingThread(projectId, envelope, e, project, actorUserId, teamId, threadId, thread, existing, press?.key, opened);
@@ -545,6 +616,7 @@ async function routeSlackThread(
     await showQuestionEarlier(projectId, event, opts.press, []);
     return;
   }
+  await admitted();
   // No live mapping for this thread → create the session, or JOIN one that a
   // concurrent handler is creating this very moment. Single atomic create path.
   await createOrJoinThreadSession({ projectId, teamId, threadId, envelope, event, revived, actorUserId });
@@ -587,6 +659,10 @@ async function answerSlackQuestion(
     p,
     answer,
     async (a) => {
+      if (opened) {
+        opened.promptKey = press.key;
+        await saveTurn(opened);
+      }
       const delivery = await deliver({ ...event, text: a.prompt }, opened);
       if (delivery.handled) return 'handled';
       await dropPressTurn(sessionId, delivery.handle);
@@ -599,6 +675,52 @@ async function answerSlackQuestion(
     throw err;
   });
   if (settled === 'gone') await showQuestionEarlier(projectId, event, press, answer.questions);
+}
+
+/**
+ * A ✅/👍 or ❌/👎 reaction on a question message the agent posted
+ * (`postQuestion` keeps it): the press of the one option whose label reads the
+ * same way (`reactionAnswerOption`). The reactor must be a linked Kortix user
+ * who may decide the question, as on the web: the session's launcher or a
+ * project manager. A quorum question is never answered from Slack, which
+ * cannot count each voter once. It takes the button's path from there
+ * (`spawnAgentTurn` → `answerSlackQuestion`): the same sender checks, the same
+ * edit of the message, the same answer. Any other reaction, or one on another
+ * message, does nothing.
+ */
+async function answerSlackReaction(
+  projectId: string,
+  teamId: string,
+  event: SlackEvent,
+  opts: { ownThreadsOnly?: boolean },
+): Promise<void> {
+  const { item, reaction, user } = event;
+  if (!teamId || !user || !reaction || item?.type !== 'message' || !item.channel || !item.ts) return;
+  const { reactionAnswerOption } = await import('./reactions');
+  const { getPendingQuestion } = await import('../../projects/surface');
+  const { rememberedQuestionAt } = await import('../core/questions');
+  const kept = await rememberedQuestionAt({ platform: 'slack', projectId, workspaceId: teamId }, `${item.channel}:${item.ts}`);
+  if (!kept) return;
+  const asked = await getPendingQuestion(projectId, kept.pendingId);
+  if (!asked || asked.answeredAt) return;
+  const index = reactionAnswerOption(reaction, asked.questions);
+  if (index === null) return;
+  const accountId = await accountKeyOfWorkspace(projectId);
+  if (!accountId) return;
+  const reactor = chatUser('slack', teamId, user);
+  const actor = await resolveSlackActor(reactor, { projectId, accountId });
+  if ('reason' in actor) return;
+  const manager = await resolveSlackActor(reactor, { projectId, accountId }, PROJECT_ACTIONS.PROJECT_MEMBERS_MANAGE);
+  const { chatReactionMayAnswer } = await import('../../projects/surface');
+  if (!(await chatReactionMayAnswer({ projectId, question: asked, userId: actor.userId, isManager: !('reason' in manager) }))) return;
+  const pressed: SlackEvent = { type: 'message', user, channel: item.channel, text: '', ts: item.ts, thread_ts: kept.threadId, team: teamId };
+  await spawnAgentTurn(projectId, { type: 'event_callback', team_id: teamId, event: pressed }, pressed, {
+    ...(opts.ownThreadsOnly ? { ownThreadsOnly: true } : {}),
+    press: {
+      key: `slack:react:${teamId}:${item.channel}:${item.ts}:${user}:${reaction}`,
+      button: { pendingId: kept.pendingId, question: 0, index },
+    },
+  });
 }
 
 /**
@@ -628,12 +750,13 @@ const showQuestionEarlier = (projectId: string, event: SlackEvent, press: SlackQ
   editQuestionMessage(projectId, event, press, questions, QUESTION_EARLIER, earlierQuestionBlocks);
 
 /** A turn on `event` for the session: ⏳ on it, steps and reply into it. Null when one is in flight: its answer covers `event` too. */
-async function openThreadTurn(projectId: string, teamId: string, event: SlackEvent, sessionId: string): Promise<LiveTurn | null> {
+async function openThreadTurn(projectId: string, teamId: string, event: SlackEvent, sessionId: string, promptKey?: string): Promise<LiveTurn | null> {
   const inflight = await loadTurn(sessionId);
   if (inflight && !inflight.finalized) return null;
   const handle = await startTurn(projectId, teamId, event, 'On it');
   if (handle) {
     handle.sessionId = sessionId;
+    handle.promptKey = promptKey;
     await saveTurn(handle);
   }
   return handle;
@@ -687,7 +810,7 @@ async function deliverToExistingThread(
   // The turn the caller already opened for `event` (openThreadTurn).
   opened?: LiveTurn | null,
 ) {
-  const handle = opened === undefined ? await openThreadTurn(projectId, teamId, event, existing.sessionId) : opened;
+  const handle = opened === undefined ? await openThreadTurn(projectId, teamId, event, existing.sessionId, idempotencyKey) : opened;
   const plan = await slackFollowUpModel({
     project: { projectId, accountId: project.accountId, metadata: project.metadata },
     userId: actorUserId,

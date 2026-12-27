@@ -105,13 +105,17 @@ function installBlock(target: SetupTarget): string {
   ].join('\n');
 }
 
-/** Step 8 of the guide: register this deployment's MCP server with the local coding agents and link the skills. */
+/**
+ * Step 8 of the guide: register this deployment's MCP server with the local
+ * coding agents and link the skills. A server that is registered already is
+ * left alone (rule 11): `mcp add` refuses a name that exists.
+ */
 function agentBlock(target: SetupTarget): string {
   const url = `${target.apiBase}/v1/mcp`;
   return [
     '```bash',
-    `command -v claude >/dev/null && claude mcp add --transport http kortix ${url}`,
-    `command -v codex >/dev/null && codex mcp add kortix --url ${url} && codex mcp login kortix`,
+    `command -v claude >/dev/null && { claude mcp get kortix >/dev/null 2>&1 || claude mcp add --transport http kortix ${url}; }`,
+    `command -v codex >/dev/null && { codex mcp get kortix >/dev/null 2>&1 || { codex mcp add kortix --url ${url} && codex mcp login kortix; }; }`,
     'kortix init --force',
     '```',
   ].join('\n');
@@ -143,16 +147,65 @@ Read ${url} (curl -fsSL ${url}) and follow it step by step. The template is ${lo
 Ask all your questions in one message. Never print a secret value.`;
 }
 
-/** What a person copies. Short on purpose: the guide it points to is versioned and served. */
+/**
+ * What a person copies: the one prompt of the general-purpose setup (KRTX-5433).
+ * The homepage's "Set up with your coding agent" dialog, the docs quickstart,
+ * the workspace home and Loopmaxxing's "Any trigger you describe" all render this
+ * function, never a copy of its text. The guide it points to does the work; the
+ * prompt states only what the person can expect.
+ */
 export function setupPromptFor(target: SetupTarget = PROD_TARGET): string {
   const url = guideUrl(target);
-  return `Set up Kortix cloud agents on this repository with me.
+  return `Set up a Kortix workspace for this project with me.
 Read ${url} (curl -fsSL ${url}) and follow it step by step.
-Ask all your questions in one message. Never print a secret value.`;
+Inspect this project and recommend what it needs. Do not assume a software factory or a template.
+Ask all your questions in one message, then do the agreed setup end to end.
+Stop only for a sign-in, a permission or a decision that needs me.
+Never print a secret value. Prove the setup with one useful task, then report what is ready and what is blocked.`;
 }
 
 /** The production prompt. */
 export const SETUP_PROMPT = setupPromptFor();
+
+/** FNV-1a, 32 bits, as 8 hex digits: a stable fingerprint of a text, the same in the browser and on the server. */
+function fingerprint(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+/**
+ * The `prompt_version` of the agent-setup analytics events: a fingerprint of
+ * the production prompt's words. It changes by itself when the words change,
+ * so nobody bumps it by hand; every deployment reports the same version,
+ * because a deployment changes only the guide URL inside the prompt.
+ */
+export const SETUP_PROMPT_VERSION = fingerprint(SETUP_PROMPT);
+
+/** Where a person met the setup prompt: the `source` of the agent-setup analytics events. */
+export type AgentSetupSource = 'homepage' | 'docs';
+
+/**
+ * The two browser events of the agent-setup entry points, in the web app's
+ * closed list (`apps/web/src/lib/track.ts`) and sent by the docs page's
+ * prompt (`apps/web/blume-components/SetupPrompt.astro`). Properties:
+ * `source`, `page_path`, `prompt_version`. Never the prompt, a project or a
+ * secret.
+ */
+export const AGENT_SETUP_EVENTS = {
+  /** The homepage call to action opened the setup dialog: once per click. */
+  ctaClicked: 'agent_setup_cta_clicked',
+  /** The setup prompt reached the clipboard: only after the write succeeded. */
+  promptCopied: 'agent_setup_prompt_copied',
+} as const;
+
+/** The properties of an agent-setup event. `pagePath` is the page's path, without a query or a hash. */
+export function agentSetupEventProperties(source: AgentSetupSource, pagePath: string): Record<string, string> {
+  return { source, page_path: pagePath, prompt_version: SETUP_PROMPT_VERSION };
+}
 
 /** The prompt for one template: the same as the landing page's (\`loopPrompt\`). */
 export function templatePrompt(template: { id: string; name: string }, target: SetupTarget = PROD_TARGET): string {
@@ -189,23 +242,27 @@ export function sandboxHourlyUsd(cpu: number, memoryGb: number): number {
 
 /** The guide for one deployment, served at \`<origin>/setup.md\`. */
 export function setupGuide(target: SetupTarget = PROD_TARGET): string {
-  return `# Set up Kortix on this repository
+  return `# Set up a Kortix workspace for this project
 
 The person pasted the setup prompt. You are the coding agent on their
-computer. You install the Kortix CLI, sign them in, read their repositories and
-the software they use, and offer the Kortix template that fits. After their one
-reply you set it up, run it once for real, and show them what it made. Their
-part is one reply and the clicks only a person can make.
+computer. You install the Kortix CLI, sign them in, read this project, their
+other repositories and the software they use, and recommend the workspace it
+needs. After their one reply you set it up, prove it with one useful task, and
+report what is ready and what is blocked. Their part is one reply and the
+clicks only a person can make: the sign-ins and the approvals.
 
-What they get: agents that run in Kortix cloud sandboxes on a copy of their dev
-environment, on their Claude or ChatGPT plan or an API key. A signal starts
-each run: a new issue, a failing test, a production error, a signup, a
-schedule. The agent ships the work for a person to approve: a pull request, a
-ticket, a draft.
+What they get: agents that run in Kortix cloud sandboxes, on their Claude or
+ChatGPT plan or an API key, and reach the team's software through connectors.
+People give them work in the web app, in Slack, or from this coding agent.
 
-There are five templates: Software Factory, Marketing Factory, Sales Factory,
-Recruiting Factory and Support Factory (\`kortix templates ls --json\`). Each
-one is an agent, its skills and its triggers, ready to fit to a repository.
+The default is a **general-purpose workspace**: My Kortix, the \`worker\`
+agent, the team's own skills and a connector for every app the team uses. A
+template adds triggers on top of it: a signal starts each run (a new issue, a
+failing test, a production error, a signup, a schedule), and the agent ships
+the work for a person to approve: a pull request, a ticket, a draft. There are
+five templates: Software Factory, Marketing Factory, Sales Factory, Recruiting
+Factory and Support Factory (\`kortix templates ls --json\`). Recommend one
+only when the evidence fits it. Never assume one.
 
 \`kortix\` is your only tool for the platform. Use \`--json\` for everything you
 parse.
@@ -227,8 +284,9 @@ parse.
 3. **Never point agents at a shared backend.** A name classed \`remote\` or
    \`prod\` is not uploaded. The agents' dev environment runs locally and
    throwaway in the sandbox.
-4. **Install, then adapt.** \`kortix templates add\` installs a template. You
-   then fit it to this repository: its tracker, its commands, its channels.
+4. **Install, then adapt.** \`kortix init\` installs the general-purpose
+   starter, \`kortix templates add\` a template. You then fit it to this
+   project: its tracker, its commands, its channels.
    The public reference repositories in the plan are finished examples to
    read. Never copy files from them.
 5. **Verify, don't assume.** A step is done when \`kortix doctor --loops\` or a
@@ -246,7 +304,7 @@ parse.
    person only as one line of the step 3 message or of the final report. The
    step 3 message has at most 40 lines, the final report at most 15.
 8. **A connector for every app.** Every app you found gets a Kortix connector
-   when the catalog has one, whether a loop calls it or not: the agents then
+   when the catalog has one, whether a trigger uses it or not: the agents then
    reach all of the team's software. The person signs in once on the setup
    page and copies no key. Ask for an API token only for an app no connector
    serves, or for a token the template's steps name (the GitHub token).
@@ -256,7 +314,15 @@ parse.
 10. **The setup page is the person's.** Every sign-in (the model plan, a
     connector, Slack, the GitHub App) and every pasted token happen there, in
     the page \`onboard\` opens. Never sign in, connect or click for the person,
-    in the terminal or in a browser.
+    in the terminal or in a browser. A sign-in needs the person at their
+    browser: say in the step 3 message which stops are theirs (the
+    \`kortix login\` approval, then the setup page), and never promise a setup
+    that finishes while they are away.
+11. **Find what exists. Make nothing twice.** Before you create anything, read
+    what is there (step 1). Reuse the workspace that serves this project;
+    never create a second one. Never add a connector, secret, webhook, skill,
+    rule or MCP server that exists already. A second run of this guide
+    finishes what the first left open and changes nothing it finished.
 
 ## 0. Install
 
@@ -265,9 +331,10 @@ ${installBlock(target)}
 ## 1. Sign in and see the plan
 
 \`\`\`bash
-kortix whoami          # signed in? if not:
-kortix login           # opens the browser: "click Authorize in the browser tab it opened"
-kortix plan --json     # the deterministic baseline, names only
+kortix whoami            # signed in? if not:
+kortix login             # opens the browser: "click Authorize in the browser tab it opened"
+kortix plan --json       # the deterministic baseline, names only
+kortix workspaces ls --json   # every workspace this person belongs to
 \`\`\`
 
 \`kortix plan\` reports the repository (GitHub origin, default branch, monorepo
@@ -278,7 +345,22 @@ products are known), the credentials it could not name
 (\`unrecognized_services\`: a key prefix each), the MCP servers the repository's
 coding tools already use (\`mcp_servers\`, names only), the Kortix state
 (workspace, connectors, Slack, models), a dev-environment proposal and the
-reference repositories.
+reference repositories. A folder that is not a git repository works too: the
+plan then reads the folder.
+
+**What exists already (rule 11).** Settle it before step 2:
+
+- \`kortix.workspace.source\` is \`link\` when this folder is linked to a
+  workspace: that is this project's workspace. Reuse it.
+- \`host default\` is only the CLI's default workspace. It may serve another
+  project: never reuse it without the person's yes (step 3).
+- A workspace in \`kortix workspaces ls\` whose name or repository matches this
+  project, or a folder \`../<repo>-kortix\` with a \`kortix.yaml\` (an earlier
+  run of this guide; \`<repo>\` is the repository's name, else this folder's
+  name): offer to continue it in step 3, recommended yes.
+- The plan's \`connectors\`, \`slack\` and \`models\` of that workspace are done:
+  never add them again. \`claude mcp get kortix\` and \`codex mcp get kortix\`
+  show whether this computer's coding agents have the Kortix MCP server.
 
 ## 2. Investigate, without asking
 
@@ -298,10 +380,8 @@ message of step 3.
 2. **The other repositories.** \`gh repo list <owner> --limit 100 --json name,description,pushedAt,isArchived\`
    for the owner of this repository's origin, plus the repositories this one
    names (submodules, workflow \`uses:\` of the same owner, links in the docs).
-   Note the ones pushed in the last 90 days and what each one is. Then name
-   the shape: one repository (a monorepo is one: several apps, one
-   repository), or one product over several repositories (a web app, an API,
-   services, each in its own). The shape decides where Kortix lives (step 3).
+   Note the ones pushed in the last 90 days and what each one is, and which
+   ones hold the product's code: the agents reach each of them on GitHub.
    Check the person's rights on each code repository:
    \`gh api repos/<owner>/<repo> --jq .permissions\`. \`onboard\` creates the
    GitHub webhooks with their \`gh\`, which needs \`admin\`. Without it, say so on
@@ -317,25 +397,30 @@ message of step 3.
    runbooks, the tracker and its labels, the changelog, and what the
    repository links to outside itself (Notion, Google Drive, Confluence,
    Figma).
-5. **The template that fits.** \`kortix templates ls --json\` lists the
-   templates and what each one does. Match them to what you found. A code
-   repository with tests and a tracker fits the Software Factory. A website,
-   docs or a changelog fits the Marketing Factory. Signups and a CRM fit the
-   Sales Factory. An ATS fits the Recruiting Factory. A help desk fits the
-   Support Factory. Recommend the one with the most evidence and offer at most
-   one more. When the prompt or the steps above this guide name a template,
-   that one is chosen.
-6. **Its steps and questions.** \`kortix templates onboard <id> --steps\`
-   prints the recommended template's own steps. They mark questions with
-   **Ask**. Collect each one now, with your recommended answer: it goes into
-   the step 3 message. Never ask it where it appears.
-7. **What it runs here.** From the template's sources, pick the 2 to 4 that
-   fit the evidence, most valuable first. Each one is a signal, what the agent
-   ships, who approves it, and the evidence ("42 open issues labeled bug and a
-   test suite: each bug becomes a pull request with test output"). Keep the
-   other ideas for the final report, under "later". No template fits: offer 2
-   to 4 loops of your own in the same form.
-8. **What it needs to run.** The sandbox runs the dev stack and its tests,
+5. **General-purpose or a template.** The general-purpose workspace is the
+   default. \`kortix templates ls --json\` lists the templates and what each
+   one does. Match them to what you found. A code repository with tests and a
+   tracker fits the Software Factory. A website, docs or a changelog fits the
+   Marketing Factory. Signups and a CRM fit the Sales Factory. An ATS fits the
+   Recruiting Factory. A help desk fits the Support Factory. Recommend a
+   template only when its evidence is clear, and offer at most one more.
+   Without clear evidence, recommend the general-purpose workspace. When the
+   prompt or the steps above this guide name a template, that one is chosen.
+6. **Its steps and questions.** With a template, \`kortix templates onboard
+   <id> --steps\` prints its own steps. They mark questions with **Ask**.
+   Collect each one now, with your recommended answer: it goes into the step 3
+   message. Never ask it where it appears.
+7. **What it runs here.** With a template, pick the 2 to 4 of its sources
+   that fit the evidence, most valuable first. Each one is a signal, what the
+   agent ships, who approves it, and the evidence ("42 open issues labeled bug
+   and a test suite: each bug becomes a pull request with test output").
+   General-purpose: pick the 2 to 4 most useful tasks a person could hand the
+   agents here, each with its evidence ("summarize the 12 open Linear issues
+   labeled bug"); the first one is the proof task of step 7. Keep the other
+   ideas for the final report, under "later".
+8. **What it needs to run.** Only when the project has code to run (the plan
+   lists an install, start or test command); else the starter's default
+   sandbox serves it. The sandbox runs the dev stack and its tests,
    never production traffic: size it for the heaviest command, usually the
    build or the test suite. Start from the plan's \`dev_environment.resources\`
    (memory first: 4 GB, more for browser tests, Docker, each service and a
@@ -357,32 +442,40 @@ Kortix setup for <owner>/<repo>
  test output and a recording. Sentry errors become tickets first. You merge.">
 
 Found: <the stack, and how it runs and tests>
-       <the software the template will use>
+       <the software the agents will use>
+       <what exists already: a workspace, connectors, the MCP server>
        <anything that needs their eye: a production value in an env file,
         a rule that conflicts with the agents>
 
-1. Template:
-   a) <name> (recommended): <signal> -> <what it ships>, <who approves>
-   b) <name>: <signal> -> <what it ships>, <who approves>
-   c) none: my own loops
+1. Setup:
+   a) General-purpose workspace (recommended): My Kortix and the worker
+      agent, <the apps> connected, no triggers; you hand the agents work
+   b) <template>: <signal> -> <what it ships>, <who approves>
 2. Start with (pick any):
-   a) <source>: <signal> -> <output>, <approver> (recommended)
-   b) <source>: <signal> -> <output>, <approver>
+   a) <a source or a task>: <signal> -> <output>, <approver> (recommended)
+   b) <a source or a task>: <signal> -> <output>, <approver>
 3. <question>?
    a) <answer> (recommended)  b) <answer>  c) <answer>
 ...
 Defaults: <every other decision, with the answer you will use>.
+You: <the stops that need you: approve the CLI sign-in, then the setup
+     page (model, each app, Slack)>.
 
 Reply "go" to take every recommended answer, or "go" with changes:
 "go, 1b, 2ac, 5: Linear".
 \`\`\`
 
-The opening sentence and \`Found:\`:
+The opening sentence, \`Found:\` and \`You:\`:
 
-- The opening says what the agents will do in this repository, from signal to
-  result, with the real names. It is the first thing the person reads.
+- The opening says what the agents will do in this project, from signal or
+  task to result, with the real names. It is the first thing the person reads.
 - \`Found:\` has at most 4 lines, each one a fact that changes a decision or
   needs their eye. Everything else stays out.
+- \`You:\` names every stop that needs the person (rule 10). Nothing past it
+  happens while they are away.
+- Question 1: when step 2 found clear evidence for a template, that template
+  is a) and recommended, and the general-purpose workspace is b). With a
+  workspace to reuse, question 1 asks that first.
 
 The questions:
 
@@ -391,12 +484,14 @@ The questions:
   gets your draft as its recommended answer; the person corrects it.
 - **Only decisions the person owns.** Pick from this list, in this order,
   and leave out a question the evidence settles:
-  1. the template (settled when the prompt named one);
-  2. what it starts with: its sources, each with its signal, output and
-     approver;
+  1. the setup: the workspace to reuse when step 1 found one that is not this
+     folder's own link (recommended: continue it), then general-purpose or a
+     template (settled when the prompt named a template);
+  2. what it starts with: a template's sources, each with its signal, output
+     and approver, or the general-purpose workspace's first tasks;
   3. where work lands: the tracker or the system of record;
   4. the software to connect as Kortix connectors: every app you found that
-     the catalog has, whether a loop calls it or not (rule 8). One line that
+     the catalog has, whether a trigger uses it or not (rule 8). One line that
      names them, recommended: all, and ends with "Anything missing?" so the
      reply can add one. When the plan shows a workspace, check each app first
      with \`kortix connectors catalog <name> --json\` and leave out an app
@@ -411,24 +506,13 @@ The questions:
      already runs another, adding it here moves it. Say so in the question;
   6. the models: the person's Claude plan, their ChatGPT plan, or an API
      key; the reviewer on the strongest model;
-  7. where Kortix lives, from the shape you named in step 2, with the
-     workspace name:
-     a) this repository (recommended for one repository or a monorepo):
-        \`kortix.yaml\`, \`agents/\` and \`skills/\` go next to the code, the
-        workspace runs on this GitHub repository, and the team's own skills
-        and agents are reused where they are. Ask how the files land: a
-        commit on the default branch (recommended when the team pushes
-        there) or a pull request they merge;
-     b) a new repository Kortix hosts (recommended for a product over
-        several repositories): the agents reach each code repository on
-        GitHub;
-  8. the template's questions from step 2;
-  9. a repository rule that conflicts with the agents: which one wins;
-  10. the task for the real run in step 7, from what you found.
+  7. the template's questions from step 2;
+  8. a repository rule that conflicts with the agents: which one wins;
+  9. the useful task that proves the setup in step 7, from what you found.
 - **More than 8:** keep the 8 with the largest effect. Put every other
   decision, with the answer you will use, on the \`Defaults:\` line: the env
   names to upload (every \`local\` name the app reads; never a \`remote\` or
-  \`prod\` one), the sandbox size with its cost ("4 vCPU, 8 GB, 30 GB disk:
+  \`prod\` one), the workspace name, the sandbox size with its cost ("4 vCPU, 8 GB, 30 GB disk:
   about $${sandboxHourlyUsd(4, 8).toFixed(2)} an hour while a session runs"), the Kortix
   rule in \`AGENTS.md\` (default: add it).
 - **A gap is a question only when a chosen source needs it.** An
@@ -447,7 +531,7 @@ After the reply:
 - The reply picks another template: read its steps
   (\`kortix templates onboard <id> --steps\`) and go on. Its questions take
   your recommended answers; name them in one line. No second round.
-- A new thing in the reply (a custom loop in their words, another tool): add
+- A new thing in the reply (a custom trigger in their words, another tool): add
   it when it fits, else put it in the final report under "later".
 - From here the person only acts: a sign-in, an Authorize click, a token
   pasted into an intake link. Give each link once. Give the links that are
@@ -455,15 +539,32 @@ After the reply:
 
 ## 4. Write the configuration
 
-Where you work follows the step 3 answer "where Kortix lives".
+Kortix lives in a new repository that Kortix hosts, never in the person's
+GitHub repository. A workspace on their repository needs the Kortix GitHub App
+installed on its owner, and only an owner of that organization can install
+it. The code stays where it is; the agents reach each code repository on
+GitHub.
 
-**In this repository** (one repository or a monorepo). The configuration goes
-next to the code, at the repository root (a monorepo's root, never one app's
-folder), and the workspace runs on this GitHub repository: every session
-starts from it. Work in this repository on its default branch. When the person
-has uncommitted work here, never commit, stash or discard it: work in
-\`git worktree add ../<repo>-kortix <default branch>\` instead. Reuse what the
-repository has, where it is, and never copy or move it:
+Work in a folder beside this one, \`../<repo>-kortix\`. When it exists from an
+earlier run, continue there. When the reply chose an existing workspace, get
+it with \`kortix workspaces clone <workspace_id> ../<repo>-kortix\`. Else create
+the folder from the general-purpose starter: \`kortix init <repo>-kortix --yes\`,
+run in the parent folder, writes \`kortix.yaml\` with My Kortix, the \`worker\`
+agent and the built-in skills, and runs \`git init\` with no \`origin\` remote:
+\`onboard\` creates the Kortix-hosted repository from it (step 6). Run every
+later \`kortix\` command there. Copy the skills you found in step 2 into
+\`skills/<name>/\` there, so the agents have them too; skip a skill the folder
+has already. A template on top: \`kortix templates add <id> --repo
+<owner/repo> --branch <default branch> --json\`, with the main code repository
+named.
+
+**The one exception: the workspace exists already.** When the prompt says
+the workspace reads \`kortix.yaml\` from a repository on a branch, it runs on
+that repository: push the setup there and create no other. Work in that
+repository on that branch. When the person has uncommitted work there, never
+commit, stash or discard it: work in \`git worktree add ../<repo>-kortix
+<branch>\` instead. Reuse what the repository has, where it is, and never copy
+or move it:
 
 - each skill folder you found in step 2, by its path:
   \`skills: { <name>: .claude/skills/<name> }\`. The folder's last segment is
@@ -473,30 +574,22 @@ repository has, where it is, and never copy or move it:
   ignored, so give the agent its own \`tools\` and \`model\`);
 - the root \`AGENTS.md\` (else \`CLAUDE.md\`): every session reads it as it is.
 
-A template: \`kortix templates add <id> --json\` (the repository and branch come
-from \`origin\`). It refuses a file that exists and differs: rename the
-template's file, never overwrite the team's.
+A template there: \`kortix templates add <id> --json\` (the repository and
+branch come from \`origin\`). It refuses a file that exists and differs: rename
+the template's file, never overwrite the team's.
 
-**In a new repository** (a product over several repositories). Work in a
-folder beside this one: \`kortix workspaces clone <workspace_id>
-../<repo>-kortix\` when the plan shows the workspace, else a new folder with
-\`git init\`. Run every later \`kortix\` command there. The code stays where it
-is; the agents reach each code repository on GitHub. Copy the skills you found
-into \`skills/<name>/\` there, so the agents have them too. A template:
-\`kortix templates add <id> --repo <owner/repo> --branch <default branch>
---json\`, with the main code repository named.
-
-Both use the layout of every workspace repository: \`kortix.yaml\` at the root,
-each agent's prompt in \`agents/<name>.md\` (or the file it already has), each
+Either way, use the layout of every workspace repository: \`kortix.yaml\` at
+the root, each agent's prompt in \`agents/<name>.md\` (or the file it already has), each
 skill in \`skills/<name>/\` (or the folder it already has). A template adds
 \`<id>.yaml\` (which \`kortix.yaml\` imports) and its settings JSON at the root.
 Never write a \`.kortix/\` folder: it holds only the CLI's local state.
 
 Then follow the template's steps: write its settings
 JSON from the reply, turn on the triggers of the chosen sources and turn off
-the rest. No template: write the agents and triggers yourself, in the same
-layout. Declare every app you found under \`connectors:\` (rule 8), whether a
-loop calls it or not, with the entry the template's steps give, else the
+the rest. General-purpose: keep the starter's agents, and write a trigger
+only when the reply asked for one, in the same layout. Declare every app you
+found under \`connectors:\` (rule 8), whether a
+trigger uses it or not, with the entry the template's steps give, else the
 catalog's: \`onboard\` turns each one into a sign-in row on the setup page. An
 app reached only through a secret gets no row. Slack, when the reply says yes, is this entry in \`kortix.yaml\`, the one
 Kortix writes itself when Slack connects; \`onboard\` turns it into the "Add to
@@ -511,7 +604,7 @@ connectors:
 \`\`\`
 
 Then write \`kortix.yaml\` with \`env.required\` and \`env.optional\` listing every
-secret the loops use and every env name the app reads to install, start and
+secret the agents and triggers use and every env name the app reads to install, start and
 test (the plan's \`env\` names classed \`local\`; step 7 proves none is missing),
 the sandbox \`Dockerfile\` at the root (a Debian-family base, the code
 repository's runtimes at their pinned versions, git and gh, no \`COPY\` from
@@ -520,14 +613,17 @@ whole numbers, memory and disk in GB (cpu 1–32, memory 1–128, disk 1–500).
 A running sandbox costs $${SANDBOX_RATES.vcpuHour} per vCPU-hour plus $${SANDBOX_RATES.memoryGbHour} per GB-hour of
 memory, billed per second; a stopped one costs only its disk ($${SANDBOX_RATES.diskGbMonth} per
 GB-month). Too small crashes the tests; too large bills every session for
-room it never uses. Step 7 measures the real need.
+room it never uses. Step 7 measures the real need. A project with no code to
+run gets neither the \`Dockerfile\` nor the \`dev-environment\` skill: skip to
+\`kortix validate\`.
 
 Write the \`dev-environment\` skill in \`skills/dev-environment/\` (or the folder
 the team's own has). It starts with how a session gets the code, because a
-session's \`/workspace\` starts empty: in this repository, \`kortix workspaces
-clone\` (the workspace repository is the code); in a new repository, the
-GitHub clone with the token the template names. Then the install, start and
-test commands. A loop that works on the code clones it from GitHub with the
+session's \`/workspace\` starts empty: the GitHub clone of each code
+repository with the token the template names (on a workspace that exists
+already on the code repository, \`kortix workspaces clone\`: the workspace
+repository is the code). Then the install, start and
+test commands. An agent that works on the code clones it from GitHub with the
 GitHub token its template names (\`FACTORY_GITHUB_TOKEN\` for the Software
 Factory), so that token is a required secret. Then:
 
@@ -545,18 +641,16 @@ Fix every error and warning in the files you wrote. Two rules save a round:
   labels there, and an event from any other repository never starts a run.
 
 Commit the Kortix files before step 6: \`onboard\` refuses any other
-uncommitted change, and the workspace reads the default branch. In this
-repository, the step 3 answer decides how they land:
+uncommitted change, and the workspace reads the default branch. Commit only
+the Kortix files on the default branch; \`onboard\` pushes it.
 
-- **A commit:** commit only the Kortix files on the default branch. \`onboard\`
-  pushes it. A protected branch refuses the push: say so in one line and
-  open a pull request instead.
-- **A pull request:** \`git switch -c kortix/setup\`, commit, push,
-  \`gh pr create\`. When the person has merged it, switch to the default
-  branch, pull, and go on. Never point the workspace at \`kortix/setup\` to
-  start before the merge: many repositories delete a merged branch
-  (\`delete_branch_on_merge\`), and the workspace would then read a branch
-  that no longer exists.
+On a workspace that exists already, a protected branch can refuse the push:
+say so in one line and open a pull request instead: \`git switch -c
+kortix/setup\`, commit, push, \`gh pr create\`. When the person has merged it,
+switch to the default branch, pull, and go on. Never point the workspace at
+\`kortix/setup\` to start before the merge: many repositories delete a merged
+branch (\`delete_branch_on_merge\`), and the workspace would then read a
+branch that no longer exists.
 
 ## 5. Connect the models
 
@@ -570,14 +664,16 @@ the person picks their Claude or ChatGPT plan, or adds a key, there (rule
 kortix onboard --yes --json --wait \\
   [--env-file <file> --only <A,B>]... \\
   [--channels <a,b>] \\
-  --repo <owner/repo> [--name "<workspace name>"]
+  [--repo <owner/repo>] [--name "<workspace name>"]
 \`\`\`
 
-The first run creates the workspace. \`--name\` is its display name (default:
+The first run creates the workspace; a later run reuses it and skips every
+phase that is done. \`--name\` is its display name (default:
 \`project.name\` in \`kortix.yaml\`, else the folder name): use the name from
-step 3, for example "Acme Loops". \`--repo\` is the code repository on GitHub:
-always pass it. \`--channels\` takes the Slack channels the reply named; leave
-it out when it named none.
+step 3, for example "Acme Engineering". \`--repo\` is the code repository on GitHub:
+pass it whenever the project has one.
+\`--channels\` takes the Slack channels the reply named; leave it out when it
+named none.
 
 **The icon.** Once \`ship\` has linked the folder, give
 the workspace an icon that says what the product is: \`kortix workspaces set
@@ -621,8 +717,10 @@ other hook with the command \`kortix doctor --loops\` prints.
 A source that is off needs nothing: a disabled Slack trigger asks for no Slack
 connection.
 
-In this repository, \`ship\` links the workspace to it through the Kortix GitHub
-App. The first run asks for the App's install on this repository: a
+\`ship\` creates the workspace and its Kortix-hosted repository from the folder
+of step 4 and pushes it there: no GitHub App install. On a workspace that
+exists already on the person's repository, \`ship\` reaches it through the
+Kortix GitHub App, and a run can ask for the App's install: a
 \`github_app_install\` action with its link.
 
 Exit 0 is done and green. Exit 4: steps are left. A \`user_action\` the page
@@ -644,7 +742,8 @@ Pass the same \`--repo <owner/repo>\` you gave \`onboard\`, if any.
 Loop until \`ready: true\`. A green doctor proves the configuration, not the
 dev environment: the image is built, but nothing has run the app in it yet.
 
-**Prove the dev environment.** Start a session on the agent that works on the
+**Prove the dev environment** (only when step 4 wrote a \`dev-environment\`
+skill). Start a session on the agent that works on the
 code, so it runs on that agent's \`sandbox\` (else \`sandbox.default\`): the
 image the \`Dockerfile\` built. A session without \`--agent\` runs My Kortix on
 another image and proves nothing.
@@ -697,16 +796,26 @@ the image), and run the check in a new session. Loop until it passes. When your
 harness has subagents, give this loop to one: the logs are long, and your
 thread keeps the person's context.
 
-Then one real run, the cheapest one the factory has:
-for the Software Factory, file the task the person approved in step 3 and
-label it. The label starts the run: follow it with \`kortix triggers runs\`,
-fire a trigger by hand only when the template's steps say so, and wait for the
-pull request. Show it to the person: the summary, the commands with their real
-output, the demo when the change is visible. Nobody merges it but them.
+**Then one useful task, for real.** It is the proof the person sees.
+
+- General-purpose: start a session with the task the person approved in
+  step 3: \`kortix sessions new --json --prompt "<the task>"\`, then
+  \`wait-for\` and \`log\` as above. Judge it from the log, not from the
+  agent's summary.
+- A template: its cheapest real run. For the Software Factory, file the task
+  the person approved in step 3 and label it. The label starts the run:
+  follow it with \`kortix triggers runs\`, fire a trigger by hand only when the
+  template's steps say so, and wait for the pull request.
+
+Show the result to the person: the summary, the commands with their real
+output, the link, the demo when the change is visible. Nobody merges a pull
+request but them. A task that fails for a reason only the person can fix (a
+sign-in left open, a permission) is blocked, not failed: name the step that
+unblocks it.
 
 ## 8. Wire this computer's coding agents
 
-So the person can run, change and add loops by talking to the agent they
+So the person can run, change and add triggers by talking to the agent they
 already use. Tell them each thing you add.
 
 ${agentBlock(target)}
@@ -715,42 +824,51 @@ ${agentBlock(target)}
   progress, run commands in a session's sandbox and call the workspace's
   connectors, as the person, with their permissions. The first call opens a
   consent page in the browser. A coding agent loads a new MCP server at its
-  next start: say so.
+  next start: say so. A \`kortix\` server registered already is kept; when
+  \`mcp get\` shows it on another URL, say so in one line and change it only
+  with the person's yes.
 - \`kortix init --force\` runs in the repository that holds \`kortix.yaml\`. It
   links every skill \`kortix.yaml\` registers where each local tool reads
   skills (never committed). An \`AGENTS.md\` the repository already has is
   kept: it gets one marked Kortix section at the end. A code repository
   without \`kortix.yaml\` gets the MCP server and the rule below, nothing else.
-- Unless the person said no in step 3, add this rule to the repository's \`AGENTS.md\` (and
-  \`CLAUDE.md\` when it exists): "This repository runs Kortix loops, defined
-  in \`kortix.yaml\`. To reach an outside tool, use the Kortix connectors
-  (\`kortix connectors\` or the Kortix MCP server) before any local
-  credential. To add or change a loop, edit \`kortix.yaml\`, run \`kortix
-  validate\`, then \`kortix ship\`."
+- Unless the person said no in step 3, add this rule to the code repository's \`AGENTS.md\` (and
+  \`CLAUDE.md\` when it exists), once: skip a file that has it. "Kortix
+  agents work on this repository. They are defined in \`kortix.yaml\` in the
+  Kortix workspace repository
+  (\`kortix workspaces clone <workspace_id>\`). To reach an outside tool, use
+  the Kortix connectors (\`kortix connectors\` or the Kortix MCP server)
+  before any local credential. To add or change an agent or a trigger, edit that
+  \`kortix.yaml\`, run \`kortix validate\`, then \`kortix ship\` there."
 - Use the CLI for setup and scripts, the MCP server in conversation. Both
   reach the same workspace.
 
 ## 9. Hand over
 
-Show the result first, then how to use it. At most 15 lines:
+Show the result first, then what is ready, what is blocked and how to use it.
+At most 15 lines:
 
-1. What the real run made: the pull request, ticket or draft, its link, the
-   signal that started it, and how long it took. Then what the dev-environment
-   check proved: install, the tests (passed of total) and the app in the
-   browser, and the sandbox size with its peaks and its cost per hour.
-2. What runs now: one line per trigger (what starts it, what it ships, who
-   approves) and where work lands.
+1. What the useful task made: the answer, pull request, ticket or draft, its
+   link, what started it, and how long it took. Then what the dev-environment
+   check proved, when there was one: install, the tests (passed of total) and
+   the app in the browser, and the sandbox size with its peaks and its cost
+   per hour.
+2. Ready: the workspace link, the connectors signed in, the models, Slack.
+   Then what runs now: one line per trigger (what starts it, what it ships,
+   who approves) and where work lands; a general-purpose workspace without
+   triggers says how people give the agents work.
 3. How to start work by hand: the label to add, or
    \`kortix triggers fire <slug>\`. With Slack connected, first one task to send
    in Slack, a sentence the person can paste into a direct message to @Kortix
    or a channel it joined ("@Kortix why did the last deploy fail?").
 4. Three things to ask this agent next, each one sentence the person can
-   paste, from what you found ("add a loop that turns Sentry errors into
+   paste, from what you found ("add a trigger that turns Sentry errors into
    tickets").
-5. Where to watch (the workspace link) and what you wired on this computer
-   (the MCP server, the skills).
-6. The answers you took by default, the ideas kept for later, and anything
-   still open.
+5. What you wired on this computer (the MCP server, the skills).
+6. Blocked: each item left open, with the one step that unblocks it and who
+   takes it ("Linear: sign in on the setup page"). Never write "done" for a
+   step that waits on the person. Then the answers you took by default and
+   the ideas kept for later.
 `;
 }
 

@@ -9,13 +9,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { errorToast, loadingToast } from '../../../primitives/toast';
 import { createScopedSession } from '../../../session/scope/create-scoped-session';
 import type { SessionScopeCommit } from '../../../session/scope/session-scope-model';
-import {
-  confirmCommitted,
-  errorCode,
-  getRequiredConnectorConnections,
-  isAmbiguousCreateFailure,
-  resolveCreateFailure,
-} from './new-session-failure';
+import { getRequiredConnectorConnections, resolveCreateFailure } from './new-session-failure';
 import {
   NEW_SESSION_GUARD_MAX_MS,
   hasLandedOnNewSession,
@@ -32,10 +26,10 @@ import {
   markSessionFresh,
   setProjectSessionScope,
   type PendingSessionPrompt,
-  type ProjectSession,
   type SessionConnectorBindingsInput,
   platformConfig,
 } from '@kortix/sdk';
+import { createSessionCommitted, forgetSessionCreate } from '@kortix/shared';
 import { prefetchSessionStart, qk, upsertCachedProjectSession } from '@kortix/sdk/react';
 import { randomUUID } from '../../lib/utils/random-uuid';
 
@@ -47,8 +41,9 @@ import { randomUUID } from '../../lib/utils/random-uuid';
  * and `/start` are prefetched before navigation.
  *
  * The session id is minted client-side, so a create that times out can ask the
- * server whether it committed instead of creating a second session. The create
- * path is the authority on billing and connector requirements.
+ * server whether it committed, and the same create sent again after a lost
+ * answer reuses its id, instead of creating a second session. The create path
+ * is the authority on billing and connector requirements.
  *
  * `onNavigate(sessionId)` runs synchronously right before the push — use it
  * for entry-point-specific side effects (open a tab, close a drawer, timing
@@ -102,6 +97,8 @@ export type NewProjectSessionOpts = {
     pending_prompt?: PendingSessionPrompt;
     connector_bindings?: SessionConnectorBindingsInput;
     inherit_unbound?: boolean;
+    /** Which of the person's own files the session sees (`path_access`); absent: their default. */
+    file_scope?: string[] | null;
   };
 };
 
@@ -111,38 +108,32 @@ function makeCreateSession(
   router: UiRouter,
   queryClient: ReturnType<typeof useQueryClient>,
 ) {
-  return async function createSessionRow() {
-    const sessionId = randomUUID();
-    markSessionFresh(sessionId);
-    opts.onCreating?.(sessionId);
-    if (!opts.create?.space_id) router.prefetch(uiRoutes().session(projectId, sessionId));
-    let created: ProjectSession | undefined;
-    try {
-      created = await createProjectSession(projectId, {
-        session_id: sessionId,
-        ...opts?.create,
-      });
-    } catch (error) {
-      // A timeout is not a refusal: the server keeps running the create and
-      // commits the session WITH its first prompt. Rejecting here left the
-      // user on the page they sent from, composer unlocked with a prompt the
-      // agent was already answering. The id is ours, so ask for it.
-      const committed =
-        isAmbiguousCreateFailure(errorCode(error)) &&
-        (await confirmCommitted(async () =>
-          Boolean(await getProjectSession(projectId, sessionId, { showErrors: false })),
-        ));
-      if (!committed) throw error;
-    }
-    // Into every cached list the moment the server has the row, so the
-    // sidebar shows it before the navigation and the reconciling refetch.
-    // A 202 ("accepted, poll the session") carries no row and inserts
-    // nothing; neither does the timeout path above.
-    if (created?.project_id === projectId) {
-      upsertCachedProjectSession(queryClient, projectId, created);
-    }
-    return sessionId;
-  };
+  return () =>
+    createSessionCommitted(
+      projectId,
+      {
+        create: async (input) => {
+          const created = await createProjectSession(projectId, input);
+          // Into every cached list the moment the server has the row, so the
+          // sidebar shows it before the navigation and the reconciling refetch.
+          // A 202 ("accepted, poll the session") carries no row and inserts
+          // nothing; neither does a create that is only read back.
+          if (created?.project_id === projectId) {
+            upsertCachedProjectSession(queryClient, projectId, created);
+          }
+        },
+        read: (id, options) => getProjectSession(projectId, id, options),
+        onId: (id) => {
+          markSessionFresh(id);
+          opts.onCreating?.(id);
+          if (!opts.create?.space_id) router.prefetch(uiRoutes().session(projectId, id));
+        },
+        mintId: randomUUID,
+        // The session's scope is written after the create; `onReady` forgets the id.
+        keepId: true,
+      },
+      { session_id: randomUUID(), ...opts.create },
+    );
 }
 
 export function useNewProjectSession(projectId: string | undefined) {
@@ -229,7 +220,7 @@ export function useNewProjectSession(projectId: string | undefined) {
       }
 
       if (platformConfig().billingEnabled && !canRunNow) {
-        openUpgradeDialog({ reason: 'subscription_required', accountId });
+        openUpgradeDialog({ reason: 'subscription_required', accountId, trigger: 'new_session' });
         opts?.onError?.();
         return;
       }
@@ -263,6 +254,7 @@ export function useNewProjectSession(projectId: string | undefined) {
         replaceScope: (sessionId, replacement) =>
           setProjectSessionScope(projectId, sessionId, replacement),
         onReady: (sessionId) => {
+          forgetSessionCreate(projectId);
           // Keep the claim engaged through the navigation: the effect above
           // releases it once the browser is actually showing this session.
           useNewSessionGuardStore.getState().target(projectId, sessionId);
@@ -287,7 +279,7 @@ export function useNewProjectSession(projectId: string | undefined) {
         const action = resolveCreateFailure(code, err instanceof ApiError);
         const failed = inSpace ? tSpaces('sendFailed') : t('failedToStartSession');
         if (action === 'upgrade') {
-          openUpgradeDialog({ reason: 'subscription_required', accountId });
+          openUpgradeDialog({ reason: 'subscription_required', accountId, trigger: 'new_session_refused' });
         } else if (action === 'connect') {
           const connectorConnections = getRequiredConnectorConnections(err);
           if (projectId && connectorConnections) {
