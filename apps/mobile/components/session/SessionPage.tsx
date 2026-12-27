@@ -343,10 +343,9 @@ const TRANSCRIPT_RENDER_INTERVAL_MS = 64;
 const PULL_REFRESH_SPINNER_MS = 800;
 
 /**
- * Keeps the first visible turn in place while older turns prepend (COR-144).
- * Never always on: iOS anchors the first cell whose top is on screen, so a
- * fold opened in a taller turn above it ("Worked for", a burst) moved the
- * whole thread on every tap (2026-10-20).
+ * Keeps the first visible turn in place while older turns prepend, and while
+ * the reader scrolls up into them (COR-144, KRTX-6207). Off for a thread that
+ * follows its end: it would move the list under the auto-scroll physics.
  */
 const MAINTAIN_FIRST_VISIBLE = { minIndexForVisible: 0 } as const;
 const VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 1 } as const;
@@ -1676,12 +1675,17 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     [setScrollButton],
   );
 
+  // Native position hold (`MAINTAIN_FIRST_VISIBLE`): on from an older page's
+  // load until the thread follows its end again.
+  const [holdPosition, setHoldPosition] = useState(false);
+
   const setFollow = useCallback(
     (next: boolean) => {
       followRef.current = next;
       if (next) {
         releasedByTouchRef.current = false;
         setScrollButton(false);
+        setHoldPosition(false);
       }
     },
     [setScrollButton],
@@ -1844,6 +1848,7 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     if (firstOpen) {
       releasedByTouchRef.current = false;
       settledAtEndRef.current = false;
+      setHoldPosition(false);
       cancelGlide();
       if (savedScrollOffset > 0) {
         followRef.current = false;
@@ -1971,15 +1976,21 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
     [endGlide, handleScrollRest],
   );
 
-  // A drag is reader intent: follow off, any glide or armed glide dropped.
-  const handleScrollBeginDrag = useCallback(() => {
-    draggingRef.current = true;
+  // Reader intent: follow off, any glide or armed glide dropped, and no turn
+  // that arrives before the next rest at the end pulls the reader back to it.
+  const leaveEnd = useCallback(() => {
     setFollow(nextFollow(followRef.current, { type: 'drag-begin' }));
     releasedByTouchRef.current = false;
+    settledAtEndRef.current = false;
     sendGlideUntilRef.current = 0;
     cancelGlide();
-    ownScrollUntilRef.current = 0;
   }, [setFollow, cancelGlide]);
+
+  const handleScrollBeginDrag = useCallback(() => {
+    draggingRef.current = true;
+    leaveEnd();
+    ownScrollUntilRef.current = 0;
+  }, [leaveEnd]);
 
   // A touch on an idle thread releases follow, so a card the reader expands
   // opens in place. While busy, touches keep following the stream.
@@ -2386,33 +2397,22 @@ function SessionPageImpl({ sessionId, projectId, projectSessionId, onBack, onOpe
   ]);
 
   // ── Older history (COR-144) ─────────────────────────────────────────────
-  // "Show 100 earlier messages" above the first turn. While a page loads and
-  // lays out, `maintainVisibleContentPosition` keeps the turn the reader sees
-  // in place as older turns prepend above it. It is on only for that window:
-  // always on, it would move the list under the auto-scroll physics above.
-  const [holdPosition, setHoldPosition] = useState(false);
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-  }, []);
+  // "Show 100 earlier messages" above the first turn. The older turns prepend
+  // above the reader, and most of them mount only as the reader scrolls up: the
+  // list holds a guess of their height until then. `holdPosition` keeps the turn
+  // the reader sees in place through both.
   const handleLoadOlder = useCallback(() => {
     haptics.tap();
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    leaveEnd();
     setHoldPosition(true);
     void loadOlderRef.current()
       .catch((error: unknown) => {
         log.warn('[SessionPage] Loading older messages failed:', error instanceof Error ? error.message : error);
         toast.error('Could not load earlier messages');
       })
-      .finally(() => {
-        // The native position fix scrolls the list: not the reader's scroll.
-        markOwnScroll(OLDER_HOLD_POSITION_MS);
-        holdTimerRef.current = setTimeout(() => {
-          holdTimerRef.current = null;
-          setHoldPosition(false);
-        }, OLDER_HOLD_POSITION_MS);
-      });
-  }, [markOwnScroll, toast]);
+      // The native position fix scrolls the list: not the reader's scroll.
+      .finally(() => markOwnScroll(OLDER_HOLD_POSITION_MS));
+  }, [leaveEnd, markOwnScroll, toast]);
   const olderControl = olderHistoryControl({ hasOlder, isLoadingOlder, turnCount: turns.length });
   const olderHistoryHeader = useMemo(
     () =>

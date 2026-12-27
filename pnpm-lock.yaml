@@ -131,6 +131,9 @@ patchedDependencies:
   '@extend-ai/react-xlsx@0.24.4':
     hash: fyccb4gtuigtm6lt43y5xfkoie
     path: patches/@extend-ai__react-xlsx@0.24.4.patch
+  '@react-native/virtualized-lists@0.88.1':
+    hash: 6u77wvme6jko4sf5bufuymisna
+    path: patches/@react-native__virtualized-lists@0.88.1.patch
   blume@1.5.3:
     hash: it2pabpg2lgtvij6y2zaubcyqq
     path: patches/blume@1.5.3.patch
@@ -11595,7 +11598,7 @@ packages:
   /@react-native/normalize-colors@0.88.1:
     resolution: {integrity: sha512-2SAKiLyZRf+peBLkhhJWGY5vC26w1Uj9QBgUZvjAnOxjgeEKUGBE5riPS0R7+YoqSrRL0w8ucwZB4M+vvy9HMg==}
 
-  /@react-native/virtualized-lists@0.88.1(@types/react@19.2.18)(react-native@0.88.1)(react@19.3.0):
+  /@react-native/virtualized-lists@0.88.1(patch_hash=6u77wvme6jko4sf5bufuymisna)(@types/react@19.2.18)(react-native@0.88.1)(react@19.3.0):
     resolution: {integrity: sha512-Zt+OGvJE6VgmzgemZL8TSA0VomNWpHMNcG0OvLkkBQEGrzY8OdDHRfjJh7S+f+UFJF77kicRC6o6mt3A7ER9lQ==}
     engines: {node: ^22.13.0 || ^24.3.0 || >= 26.0.0}
     peerDependencies:
@@ -11611,6 +11614,7 @@ packages:
       nullthrows: 1.1.1
       react: 19.3.0
       react-native: 0.88.1(@babel/core@7.29.7)(@react-native/metro-config@0.89.0)(@types/react@19.2.18)(react@19.3.0)
+    patched: true
 
   /@react-three/fiber@9.7.0(@types/react@19.2.18)(react-dom@19.3.0)(react@19.3.0)(three@0.185.1):
     resolution: {integrity: sha512-EWm9FwcaOZQu/ExFW5rggoCMM1NJet5YbxVxKaOE+KSncrjU0Wx7017qSyGFvupviK89nMYGCWU3BIK4dI1clw==}
@@ -29028,7 +29032,7 @@ packages:
       '@react-native/community-cli-plugin': 0.88.1(@react-native/metro-config@0.89.0)
       '@react-native/gradle-plugin': 0.88.1
       '@react-native/normalize-colors': 0.88.1
-      '@react-native/virtualized-lists': 0.88.1(@types/react@19.2.18)(react-native@0.88.1)(react@19.3.0)
+      '@react-native/virtualized-lists': 0.88.1(patch_hash=6u77wvme6jko4sf5bufuymisna)(@types/react@19.2.18)(react-native@0.88.1)(react@19.3.0)
       '@types/react': 19.2.18
       anser: 1.4.10
       ansi-regex: 5.0.1

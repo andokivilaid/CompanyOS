@@ -203,7 +203,8 @@
       "streamdown@1.6.11": "patches/streamdown@1.6.11.patch",
       "next@16.5.3": "patches/next@16.5.3.patch",
       "@extend-ai/react-xlsx@0.24.4": "patches/@extend-ai__react-xlsx@0.24.4.patch",
-      "e2b@2.37.0": "patches/e2b@2.37.0.patch"
+      "e2b@2.37.0": "patches/e2b@2.37.0.patch",
+      "@react-native/virtualized-lists@0.88.1": "patches/@react-native__virtualized-lists@0.88.1.patch"
     }
   },
   "version": "1.0.0",
