@@ -40,7 +40,8 @@ mock.module('@kortix/sdk/react', () => ({
   useTakeOverSessionBrowser: () => ({ mutateAsync: takeOver, isPending: false }),
   useReleaseSessionBrowser: () => ({ mutateAsync: release, isPending: false }),
 }));
-mock.module('../../primitives/hint', () => ({ default: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
+const PlainHint = ({ children }: { children: React.ReactNode }) => <>{children}</>;
+mock.module('../../primitives/hint', () => ({ default: PlainHint, Hint: PlainHint }));
 const { SessionCloudBrowser } = await import('./session-cloud-browser');
 const { useSessionBrowserStore } = await import('../../internal/stores/session-browser-store');
 const { TestUiHost } = await import('../../test-utils/ui-host');

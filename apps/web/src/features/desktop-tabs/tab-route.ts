@@ -13,6 +13,8 @@ export type TabRoute =
   | { kind: 'artifact'; artifactId: string }
   | { kind: 'artifacts' }
   | { kind: 'agent'; name: string }
+  /** The Agents page with one agent's chat open. */
+  | { kind: 'bot'; botId: string }
   | { kind: 'admin'; section: string | null }
   | { kind: 'customize'; section: string | null }
   | { kind: 'goal'; goalId: string }
@@ -126,9 +128,10 @@ export function tabRoute(path: string, projectId: string): TabRoute | null {
     // A shared change-request link redirects into Review.
     case 'change-requests':
       return { kind: 'page', page: 'review' };
-    // A Bot, the template library and the old Tasks page open in the one Bots tab, as an App opens in Apps.
+    // One agent, the template library and the old Tasks page share the one Agents tab, as an App shares Apps.
     case 'agent':
     case 'bot':
+      return b ? { kind: 'bot', botId: decode(b) } : { kind: 'page', page: 'bots' };
     case 'bot-templates':
     case 'tasks':
       return { kind: 'page', page: 'bots' };
@@ -183,6 +186,8 @@ function tabGroup(route: TabRoute): string {
     // The Apps tab shows the grid or one open App; both are that one tab.
     case 'app':
       return 'apps';
+    case 'bot':
+      return 'bots';
     case 'page':
       return route.page;
     case 'section':

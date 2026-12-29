@@ -1,17 +1,16 @@
 'use client';
 
 import { listProjectSessions, PROJECT_SESSION_NAME_LOOKUP_LIMIT } from '@kortix/sdk';
-import { contract, qk, useSession } from '@kortix/sdk/react';
+import { contract, qk } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { create } from 'zustand';
 
 import { useLocale, useTranslations } from '../../i18n';
 import { relativeTime } from '../../internal/lib/relative-time';
-import { ProjectScope } from '../../internal/project-scope';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../primitives/select';
-import { SessionTerminalPanel } from '../../terminal/session-terminal-panel';
 import { useAgentPanel } from './agent-panel-context';
+import { SessionTerminal } from './agent-panel-session-tools';
 import { PANEL_TOOLBAR } from './agent-panel-toolbar';
 import { PanelEmpty } from './bot-panel-empty';
 import { terminalSessions } from './terminal-sessions';
@@ -75,16 +74,7 @@ function Terminal({ projectId, sessionId, sessions, choose }: { projectId: strin
           <p className="text-muted-foreground min-w-0 truncate py-1 text-sm">{name(shown)}</p>
         )}
       </div>
-      <SessionShell key={sessionId} projectId={projectId} sessionId={sessionId} />
+      <SessionTerminal key={sessionId} projectId={projectId} sessionId={sessionId} />
     </div>
-  );
-}
-
-function SessionShell({ projectId, sessionId }: { projectId: string; sessionId: string }) {
-  const session = useSession(projectId, sessionId);
-  return (
-    <ProjectScope projectId={projectId} sessionId={sessionId}>
-      <SessionTerminalPanel sessionId={session.runtimeSessionId ?? sessionId} projectId={projectId} projectSessionId={sessionId} />
-    </ProjectScope>
   );
 }

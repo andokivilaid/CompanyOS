@@ -85,12 +85,12 @@ describe('menu registry feature-flag gating', () => {
   });
 
   test('kortix_v2_ux hides the pages it moves onto each Agent', () => {
-    // Six pages leave the palette with the flag on: Agents, Skills, Triggers
-    // and Connectors (with its Channels and Policies rows) live on an Agent's
-    // own pages. The sidebar layout has nothing to customize: a seventh row.
+    // Five pages leave the palette with the flag on: Agents, Triggers and
+    // Connectors (with its Channels and Policies rows) live on an Agent's own
+    // pages. Skills stays a workspace settings page, so its row stays.
     const hidden = menuRegistry.filter((item) => item.hiddenWhenFlag === 'kortix_v2_ux').map((item) => item.id);
     expect(hidden.sort()).toEqual(
-      ['customize-sidebar', 'proj-agents', 'proj-channels', 'proj-connectors', 'proj-connectors-policies', 'proj-skills', 'proj-triggers'],
+      ['proj-agents', 'proj-channels', 'proj-connectors', 'proj-connectors-policies', 'proj-triggers'],
     );
     expect(paletteSource).toContain('if (item.hiddenWhenFlag && projectFlags[item.hiddenWhenFlag]) continue;');
   });

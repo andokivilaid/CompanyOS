@@ -1750,10 +1750,12 @@ async function runConnectorAction(
     ) {
       // These runners take provider-native file inputs. Forwarding the
       // reference would deliver the message without its file.
-      throw new Error(
-        `connector_attachments_unsupported: ${connector.provider} connectors do not accept Kortix attachments` +
-          (connector.provider === 'composio' ? '; pass a public https URL in the file field instead' : ''),
-      );
+      const message =
+        `connector_attachments_unsupported: ${connector.provider} connectors do not accept Kortix attachments. ` +
+        'Use a connector that supports Kortix attachments, or supply an already-public HTTPS URL in a supported file field. ' +
+        'Do not make a private file public or send the message without its file.';
+      await audit(deps, input, connector, 'denied', action.risk, { reason: INVALID_ARGS, message });
+      return { status: 'denied', reason: INVALID_ARGS, message };
     }
 
     // Computers (Agent Computer Tunnel): the generic resolver chose the

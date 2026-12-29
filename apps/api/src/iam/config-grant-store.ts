@@ -189,6 +189,19 @@ export async function loadConfigPrincipal(actor: Actor, projectId: string, opts:
 }
 
 /**
+ * Whether a person shared the config tree path with the agent of `actor` at
+ * write or manage: a stored `manual` grant on the path or a folder over it. A
+ * level the switch derived (`seed`, `system`) is no person's decision about
+ * the path, so it does not count; nor does any grant for another kind of
+ * caller. The agent boundary asks it (AD100); the save checks the level itself.
+ */
+export async function agentWriteShares(actor: Actor, projectId: string): Promise<(tree: string) => boolean> {
+  const { kind, grants } = await loadConfigPrincipal(actor, projectId);
+  const shares = kind === 'agent' ? grants.filter((g) => g.source === 'manual') : [];
+  return (tree) => pathLevelAtLeast(grantLevel(shares, tree), 'write');
+}
+
+/**
  * Whether a borrowed principal acts for no one person: the session it acts in
  * is not its person's alone (drives/session-reach.ts `sessionIsPersonsAlone`):
  * its token may still name its creator while another member drives it (a

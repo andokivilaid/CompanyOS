@@ -40,6 +40,7 @@
 
 import { useTranslations } from '../../i18n';
 import { Button } from '../../primitives/button';
+import { Hint } from '../../primitives/hint';
 import { ButtonGroup } from '../../primitives/button-group';
 import Loading from '../../primitives/loading';
 import { useIsMobile } from '../../internal/hooks';
@@ -86,6 +87,7 @@ export function SessionCloudBrowser({
   onClose?: () => void;
 }) {
   const t = useTranslations('sessionCloudBrowser');
+  const tWhy = useTranslations('fileActions.why');
   const isMobile = useIsMobile();
   const visible = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
   const status = useSessionBrowser(projectId, projectSessionId, { enabled: visible });
@@ -239,6 +241,7 @@ export function SessionCloudBrowser({
         {subtitle && <span className={cn('text-muted-foreground truncate text-xs', onClose ? 'hidden @md/cloudbrowser:inline' : 'px-1')}>{subtitle}</span>}
         <div className="flex-1" />
         <ButtonGroup className="shrink-0">
+          <Hint side="bottom" label={t('openTab')} disabledReason={frame ? null : tWhy('nothingToOpen')}>
           <Button
             variant="secondary"
             size="icon"
@@ -249,6 +252,7 @@ export function SessionCloudBrowser({
           >
             <ArrowSquareOutIcon className="size-3.5" />
           </Button>
+          </Hint>
           {onClose ? (
             <>
               <PanelWidthButton isMobile={isMobile} />

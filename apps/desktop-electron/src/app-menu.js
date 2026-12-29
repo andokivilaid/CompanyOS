@@ -18,6 +18,7 @@
  *   quickEntry: {
  *     accelerator: string | null,
  *     registered: boolean | null,
+ *     wayland?: boolean,
  *     choices: { accelerator: string, label: string }[],
  *   },
  *   on: {
@@ -32,6 +33,7 @@
  *     forward: () => void,
  *     home: () => void,
  *     copyUrl: () => void,
+ *     keepOnTop: (on: boolean, focusedWindow?: object) => void,
  *   },
  * }} opts
  * @returns {object[]} an Electron menu template
@@ -50,6 +52,11 @@ function buildAppMenuTemplate({ platform, appName, shortcuts, frontendMenu, quic
     label: 'Check for Updates…',
     click: () => on.checkForUpdates(),
   };
+
+  /** One row that acts on the open file. */
+  const fileItem = (id, label, command, accelerator) => [
+    { id, label, enabled: false, ...(accelerator ? { accelerator } : {}), click: () => on.command(command) },
+  ];
 
   const appMenu = isMac
     ? {
@@ -124,7 +131,8 @@ function buildAppMenuTemplate({ platform, appName, shortcuts, frontendMenu, quic
           ...(quickEntry.accelerator ? { accelerator: quickEntry.accelerator, registerAccelerator: false } : {}),
           click: () => on.showQuickEntry(),
         },
-        {
+        // On Wayland no app can have a key everywhere, so there is none to choose.
+        ...(quickEntry.wayland ? [] : [{
           label: 'Quick Entry Shortcut',
           submenu: [
             ...quickEntry.choices.map(({ accelerator, label }) => ({
@@ -142,7 +150,15 @@ function buildAppMenuTemplate({ platform, appName, shortcuts, frontendMenu, quic
               click: () => on.chooseQuickEntryShortcut(null),
             },
           ],
-        },
+        }]),
+        { type: 'separator' },
+        // The file open in the window. Off until the page reports one
+        // (`set_open_file`), so the keys stay the page's own without a file.
+        ...fileItem('kx-file-download', 'Download', 'file-download', 'CommandOrControl+Shift+S'),
+        ...fileItem('kx-file-download-as', 'Download As…', 'file-download-as'),
+        ...fileItem('kx-file-copy-link', 'Copy Link', 'file-copy-link'),
+        ...fileItem('kx-file-copy-path', 'Copy Absolute Path', 'file-copy-path', 'CommandOrControl+Alt+C'),
+        ...fileItem('kx-file-print', 'Print…', 'file-print', 'CommandOrControl+P'),
         { type: 'separator' },
         {
           id: 'kx-file-close-tab',
@@ -155,11 +171,52 @@ function buildAppMenuTemplate({ platform, appName, shortcuts, frontendMenu, quic
           id: 'kx-file-close-window',
           label: 'Close Window',
           accelerator: 'CommandOrControl+Shift+W',
-          click: () => on.closeWindow(),
+          click: (_item, window) => on.closeWindow(window),
         },
       ],
     },
-    { role: 'editMenu' },
+    {
+      // Electron's own Edit menu has no Find, so its rows are written out.
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'pasteAndMatchStyle' },
+        { role: 'delete' },
+        { role: 'selectAll' },
+        { type: 'separator' },
+        // A page with its own find (a document, a sheet) takes the key first:
+        // an accelerator runs only when the page did not handle it.
+        { id: 'kx-edit-find', label: 'Find…', accelerator: 'CommandOrControl+F', click: () => on.command('find') },
+        { id: 'kx-edit-find-next', label: 'Find Next', accelerator: 'CommandOrControl+G', click: () => on.command('find-next') },
+        {
+          id: 'kx-edit-find-previous',
+          label: 'Find Previous',
+          accelerator: 'CommandOrControl+Shift+G',
+          click: () => on.command('find-previous'),
+        },
+        ...(isMac
+          ? [
+              { type: 'separator' },
+              {
+                label: 'Substitutions',
+                submenu: [
+                  { role: 'showSubstitutions' },
+                  { type: 'separator' },
+                  { role: 'toggleSmartQuotes' },
+                  { role: 'toggleSmartDashes' },
+                  { role: 'toggleTextReplacement' },
+                ],
+              },
+              { label: 'Speech', submenu: [{ role: 'startSpeaking' }, { role: 'stopSpeaking' }] },
+            ]
+          : []),
+      ],
+    },
     {
       label: 'View',
       submenu: [
@@ -186,6 +243,7 @@ function buildAppMenuTemplate({ platform, appName, shortcuts, frontendMenu, quic
           click: () => on.command('zoom-out'),
         },
         { type: 'separator' },
+        ...fileItem('kx-view-file-full-screen', 'Show File Full Screen', 'file-full-screen', 'CommandOrControl+Shift+F'),
         { role: 'togglefullscreen' },
       ],
     },
@@ -255,10 +313,53 @@ function buildAppMenuTemplate({ platform, appName, shortcuts, frontendMenu, quic
       submenu: [
         { role: 'minimize' },
         { role: 'zoom' },
+        { type: 'separator' },
+        {
+          // The window in front: watch an Agent above another app.
+          id: 'kx-window-keep-on-top',
+          label: 'Keep on Top',
+          type: 'checkbox',
+          checked: false,
+          click: (item, window) => on.keepOnTop(item.checked, window),
+        },
         ...(isMac ? [{ type: 'separator' }, { role: 'front' }] : []),
+      ],
+    },
+    {
+      role: 'help',
+      submenu: [
+        {
+          id: 'kx-help-shortcuts',
+          label: 'Keyboard Shortcuts',
+          accelerator: 'CommandOrControl+/',
+          click: () => on.command('open-shortcuts'),
+        },
       ],
     },
   ];
 }
 
-module.exports = { buildAppMenuTemplate };
+/** The rows a file open in the window turns on. */
+const FILE_MENU_IDS = [
+  'kx-file-download',
+  'kx-file-download-as',
+  'kx-file-copy-link',
+  'kx-file-copy-path',
+  'kx-file-print',
+  'kx-view-file-full-screen',
+];
+
+/** Which file rows the page's open file takes. `file` null: no file is open. Pure. */
+function fileMenuState(file) {
+  const on = Boolean(file);
+  return {
+    'kx-file-download': on,
+    'kx-file-download-as': on,
+    'kx-file-copy-link': on && file.link === true,
+    'kx-file-copy-path': on,
+    'kx-file-print': on && file.print === true,
+    'kx-view-file-full-screen': on,
+  };
+}
+
+module.exports = { FILE_MENU_IDS, buildAppMenuTemplate, fileMenuState };

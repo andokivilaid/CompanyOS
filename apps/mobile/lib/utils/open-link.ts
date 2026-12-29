@@ -16,12 +16,24 @@ import { isSafeExternalLink } from '@/lib/markdown/safe-link';
 import { IN_APP_BROWSER_OPTIONS, linkTarget } from './link-target';
 
 /**
+ * An artifact's root-relative app path, matched from its first character:
+ * `parseArtifactUrl` ignores the scheme and the host, so without this
+ * `//host/…` and `scheme://…` would pass as app paths.
+ */
+const ARTIFACT_PATH = /^\/(?:workspaces|projects)\/[\da-f-]+\/artifacts\/[\da-f-]+\/?(?:[?#]|$)/i;
+
+/**
  * Opens a link from message markdown when its scheme is http(s) or mailto.
  * Any other scheme is ignored, and a failed open never becomes an unhandled
  * rejection. An app link to an artifact of the project on screen opens in
- * the artifact viewer instead of the browser (`openArtifactLink`).
+ * the artifact viewer instead of the browser (`openArtifactLink`). Its
+ * root-relative form opens there too, and never reaches the browser.
  */
 export function openExternalLink(href: unknown) {
+  if (typeof href === 'string' && ARTIFACT_PATH.test(href)) {
+    openArtifactLink(href);
+    return;
+  }
   if (!isSafeExternalLink(href)) return;
   if (openArtifactLink(href)) return;
   openLink(href).catch(() => {});

@@ -10,7 +10,7 @@ import { Button } from '../../primitives/button';
 import { errorToast } from '../../primitives/toast';
 import { useSteerSession } from '../../session/agents/steer-session';
 import type { AttachmentSubmission } from '../../session/composer/attachment-submission';
-import { COMPOSER_RAISED_CARD_CLASS } from '../../session/composer/composer';
+import { CHAT_BOX_CARD_CLASS } from '../../session/composer/chat-box-class';
 import { SessionChatInput, type AttachedFile, type TrackedMention } from '../../session/composer/session-chat-input';
 import { COMPOSER_EDITOR_SELECTOR } from '../../session/composer/esc-to-stop';
 import { promptFileParts } from '../../session/composer/uploaded-file-refs';
@@ -265,8 +265,7 @@ function isEmptyField(target: EventTarget): boolean {
  * buttons beside it: three `size-8` circles with `size-4` glyphs on one line.
  * The raised look is the one every main chat input shares.
  */
-export const BOT_CARD_CLASS =
-  `${COMPOSER_RAISED_CARD_CLASS} data-[composer-collapsed]:rounded-full [&_.kortix-composer-underbar_button]:rounded-full`;
+export const BOT_CARD_CLASS = CHAT_BOX_CARD_CLASS;
 
 /**
  * A composer with the message its next send answers over it (`ReplyChip`), for

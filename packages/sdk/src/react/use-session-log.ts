@@ -285,7 +285,8 @@ export function useSessionLogOlder(
  * A session with no log is also read 6 s after each turn starts (pi journals mid-turn every
  * 5 s): a new session's first prompt can run before this tab's runtime connection, which is
  * live-only, so the user message frame was never seen.
- * Unmounting drops the log and cancels a pending retry.
+ * Unmounting drops the log and cancels a pending retry. The newest finished messages stay in
+ * memory and paint first when the session opens again (KRTX-6064).
  */
 export function useSessionLogSync(
   projectId: string,

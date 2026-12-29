@@ -217,7 +217,10 @@ async function typeInto(el: HTMLTextAreaElement | HTMLInputElement, value: strin
 
 /** Reply in the pill: grows it into the composer. */
 const openReply = () =>
-  act(() => (document.querySelector('[data-testid="pill-reply"]') as HTMLButtonElement).click());
+  act(async () => {
+    (document.querySelector('[data-testid="pill-reply"]') as HTMLButtonElement).click();
+    await import('./review-composer');
+  });
 const pillPrimary = () => document.querySelector('[data-testid="pill-primary"]') as HTMLButtonElement;
 const composerMode = () => document.querySelector('[data-pane-part="composer"]')!.getAttribute('data-mode');
 /** Opens the mode menu in the input row and picks a mode. Picking never sends. */
@@ -232,14 +235,14 @@ const pickMode = (mode: 'ask' | 'changes') => {
 };
 
 describe('the composer', () => {
-  test('the pill holds the one verb; Reply grows it into the composer with two modes and no key caps', () => {
+  test('the pill holds the one verb; Reply grows it into the composer with two modes and no key caps', async () => {
     mount();
     expect(pillPrimary().textContent).toBe('Merge');
     expect(pillPrimary().getAttribute('aria-keyshortcuts')).toBe('M');
     // The conflict check is still loading: Merge does not wait for it.
     expect(pillPrimary().disabled).toBe(false);
     expect(box()).toBeNull();
-    openReply();
+    await openReply();
     // One quiet menu in the input row says the mode; no tabs, no key caps.
     expect(document.querySelector('[data-testid="composer-mode"]')!.textContent).toBe('Ask');
     expect(document.querySelector('[data-pane-part="composer"] kbd')).toBeNull();
@@ -264,7 +267,7 @@ describe('the composer', () => {
         return pending.promise;
       },
     });
-    openReply();
+    await openReply();
     await typeInto(box(), 'Which sheet holds the milestones?');
     // Picking a mode only picks it: nothing is sent yet.
     pickMode('ask');
@@ -292,7 +295,7 @@ describe('the composer', () => {
         return pending.promise;
       },
     });
-    openReply();
+    await openReply();
     await typeInto(box(), 'Please split the PDF');
     pickMode('changes');
     act(() => (document.querySelector('[data-testid="composer-send"]') as HTMLButtonElement).click());

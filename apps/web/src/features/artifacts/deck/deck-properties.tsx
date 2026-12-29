@@ -55,6 +55,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ChangeEvent,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 
@@ -374,6 +376,46 @@ const shownOf = (values: readonly (number | null)[]) =>
   merge(values.map((v) => (v === null ? '' : formatNumber(v))));
 
 /**
+ * The text of a field while a person edits it; `shown` until then. Enter and leaving the field call
+ * `commit`, which owns the field's value rules. When it gives back false, Enter keeps the text and
+ * marks it `invalid`; leaving the field, like Esc, always puts the shown value back.
+ */
+function useDraft(shown: string, commit: (text: string) => boolean | void) {
+  // The typed text while the field is being edited; null shows the value.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState(false);
+  const text = draft ?? shown;
+  const setText = (v: string) => {
+    setDraft(v);
+    setInvalid(false);
+  };
+  const reset = () => {
+    setDraft(null);
+    setInvalid(false);
+  };
+  const inputProps = {
+    value: text,
+    onChange: (e: ChangeEvent<HTMLInputElement>) => setText(e.target.value),
+    onBlur: () => {
+      commit(text);
+      reset();
+    },
+    onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (commit(text) === false) setInvalid(true);
+        else reset();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        reset();
+      }
+    },
+  };
+  return { inputProps, invalid, setText, reset };
+}
+
+/**
  * A numeric field: drag its label to scrub (⇧ ×10, ⌥ ×0.1), ↑/↓ step (⇧ ±10), Enter commits,
  * Esc reverts. With a mixed selection it shows "Mixed", and a step or a scrub moves each element
  * from its own value. A typed value in another unit than the field's is refused, not read as px.
@@ -404,20 +446,14 @@ function NumberField({
   const value = shownOf(values);
   const mixed = value === MIXED;
   const shown = mixed ? '' : value;
-  // The typed text while the field is being edited; null shows the value.
-  const [draft, setDraft] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
-  const text = draft ?? shown;
-  const setText = (v: string) => {
-    setDraft(v);
-    setInvalid(false);
-  };
-  const reset = () => {
-    setDraft(null);
-    setInvalid(false);
-  };
   const range = { min, max };
   const anchors = () => values.map((v) => v ?? 0);
+  const { inputProps, invalid, setText, reset } = useDraft(shown, (text) => {
+    if (text === shown) return;
+    const n = fieldNumber(text, unit);
+    if (n === null) return false;
+    onChange(nextValues(anchors(), { kind: 'set', n }, range), 'commit', 0);
+  });
   const drag = useRef<{ x: number; anchors: number[]; seq: number; moved: boolean } | null>(null);
   // A scrub writes at most once a frame: the newest pointer position wins.
   const frame = useRef<{ id: number; run: () => void } | null>(null);
@@ -432,20 +468,6 @@ function NumberField({
     if (frame.current) cancelAnimationFrame(frame.current.id);
   }, []);
   const input = useRef<HTMLInputElement>(null);
-
-  const commit = () => {
-    if (text === shown) {
-      reset();
-      return;
-    }
-    const n = fieldNumber(text, unit);
-    if (n === null) {
-      setInvalid(true);
-      return;
-    }
-    onChange(nextValues(anchors(), { kind: 'set', n }, range), 'commit', 0);
-    reset();
-  };
   return (
     <InputGroup data-testid={testId} aria-invalid={invalid}>
       <InputGroupAddon
@@ -496,7 +518,7 @@ function NumberField({
       </InputGroupAddon>
       <InputGroupInput
         ref={input}
-        value={text}
+        {...inputProps}
         placeholder={mixed ? t('props.mixed') : undefined}
         aria-label={name}
         aria-invalid={invalid}
@@ -506,25 +528,13 @@ function NumberField({
         onFocus={(e) => {
           e.currentTarget.select();
         }}
-        onBlur={() => {
-          commit();
-          reset();
-        }}
-        onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            commit();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            reset();
-          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault();
             const dir = e.key === 'ArrowUp' ? 1 : -1;
             onChange(nextValues(anchors(), { kind: 'step', dir, mods: { shift: e.shiftKey, alt: e.altKey } }, range), 'step', 0);
             reset();
-          }
+          } else inputProps.onKeyDown(e);
         }}
       />
       {unit ? (
@@ -553,53 +563,20 @@ function TextField({
   const t = useTranslations('artifacts.deck');
   const mixed = value === MIXED;
   const shown = mixed ? '' : value;
-  // The typed text while the field is being edited; null shows the value.
-  const [draft, setDraft] = useState<string | null>(null);
-  const text = draft ?? shown;
-  const setText = (v: string) => setDraft(v);
-  const [invalid, setInvalid] = useState(false);
-  const reset = () => {
-    setDraft(null);
-    setInvalid(false);
-  };
-  const commit = () => {
-    if (text !== shown) {
-      if (text.trim() && !isSafeCssValue(text.trim())) {
-        setInvalid(true);
-        return;
-      }
-      onCommit(text.trim());
-    }
-    reset();
-  };
+  const { inputProps, invalid } = useDraft(shown, (text) => {
+    if (text === shown) return;
+    if (text.trim() && !isSafeCssValue(text.trim())) return false;
+    onCommit(text.trim());
+  });
   return (
     <Input
-      value={text}
+      {...inputProps}
       aria-label={name}
       aria-invalid={invalid}
       placeholder={mixed ? t('props.mixed') : placeholder}
       spellCheck={false}
       className="min-w-0 font-mono text-xs"
       data-testid={testId}
-      onBlur={() => {
-        commit();
-        reset();
-      }}
-      onChange={(e) => {
-        setText(e.target.value);
-        setInvalid(false);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          commit();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          reset();
-          setInvalid(false);
-        }
-      }}
     />
   );
 }
@@ -636,25 +613,11 @@ function ColorField({
   const [colors, setColors] = useState<ThemeColor[]>([]);
   const mixed = value === MIXED;
   const shown = mixed ? '' : value;
-  // The typed text while the field is being edited; null shows the value.
-  const [draft, setDraft] = useState<string | null>(null);
-  const text = draft ?? shown;
-  const setText = (v: string) => setDraft(v);
-  const [invalid, setInvalid] = useState(false);
-  const reset = () => {
-    setDraft(null);
-    setInvalid(false);
-  };
-  const commit = () => {
-    if (text !== shown) {
-      const v = text.trim() ? normalizeColorInput(text) : null;
-      if ((text.trim() && !v) || (onChange(v) === false && v !== normalizeColorInput(shown))) {
-        setInvalid(true);
-        return;
-      }
-    }
-    reset();
-  };
+  const { inputProps, invalid } = useDraft(shown, (text) => {
+    if (text === shown) return;
+    const v = text.trim() ? normalizeColorInput(text) : null;
+    if ((text.trim() && !v) || (onChange(v) === false && v !== normalizeColorInput(shown))) return false;
+  });
   const stageDoc = useStageDoc();
   // A theme variable paints as the stage resolves it: the panel's own page has no deck theme.
   const resolve = (v: string) => {
@@ -702,31 +665,12 @@ function ColorField({
         </Popover>
       </InputGroupAddon>
       <InputGroupInput
-        value={text}
+        {...inputProps}
         aria-label={name}
         aria-invalid={invalid}
         placeholder={mixed ? t('props.mixed') : placeholder}
         spellCheck={false}
         className="min-w-0 font-mono text-xs"
-        onBlur={() => {
-          commit();
-          reset();
-        }}
-        onChange={(e) => {
-          setText(e.target.value);
-          setInvalid(false);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            commit();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            reset();
-            setInvalid(false);
-          }
-        }}
       />
     </InputGroup>
   );
@@ -1416,43 +1360,21 @@ function CellInput({
   numeric?: boolean;
   onCommit: (value: string) => void;
 }) {
-  // The typed text while the field is being edited; null shows the value.
-  const [draft, setDraft] = useState<string | null>(null);
-  const text = draft ?? value;
-  const setText = (v: string) => setDraft(v);
-  const reset = () => setDraft(null);
-  const commit = () => {
-    if (text !== value) {
-      const n = Number(text.replace(/[\s,]/g, ''));
-      if (!numeric) onCommit(text.slice(0, 80));
-      else if (text.trim() && Number.isFinite(n)) onCommit(String(n));
-    }
-    reset();
-  };
+  const { inputProps } = useDraft(value, (text) => {
+    if (text === value) return;
+    const n = Number(text.replace(/[\s,]/g, ''));
+    if (!numeric) onCommit(text.slice(0, 80));
+    else if (text.trim() && Number.isFinite(n)) onCommit(String(n));
+  });
   return (
     <Input
-      value={text}
+      {...inputProps}
       aria-label={name}
       inputMode={numeric ? 'decimal' : undefined}
       spellCheck={false}
       className={cn('min-w-0 flex-1 text-xs md:text-xs', numeric && 'text-right tabular-nums')}
       onFocus={(e) => {
         e.currentTarget.select();
-      }}
-      onBlur={() => {
-        commit();
-        reset();
-      }}
-      onChange={(e) => setText(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          commit();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          reset();
-        }
       }}
     />
   );
@@ -2083,37 +2005,17 @@ function SlideName({
   placeholder: string;
   onCommit: (value: string) => void;
 }) {
-  // The typed text while the field is being edited; null shows the value.
-  const [draft, setDraft] = useState<string | null>(null);
-  const text = draft ?? value;
-  const setText = (v: string) => setDraft(v);
-  const reset = () => setDraft(null);
-  const commit = () => {
+  const { inputProps, setText } = useDraft(value, (text) => {
     if (text.trim() !== value) onCommit(text);
-    reset();
-  };
+  });
   return (
     <Input
       id={id}
-      value={text}
+      {...inputProps}
       placeholder={placeholder}
       className="min-w-0 text-xs"
       data-testid="deck-props-slide-name"
-      onBlur={() => {
-        commit();
-        reset();
-      }}
       onChange={(e) => setText(e.target.value.slice(0, 120))}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          commit();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          reset();
-        }
-      }}
     />
   );
 }

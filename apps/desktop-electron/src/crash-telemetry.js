@@ -35,6 +35,8 @@ function setupCrashTelemetry({ app, channel, dsn, sentry }) {
     // The names the web app reports. A local build has no baked channel.
     environment: channel === 'stable' ? 'prod' : channel || 'dev',
     sendDefaultPii: false,
+    // The integrations that name the system are off (below), and an exit code depends on it.
+    initialScope: { tags: { platform: process.platform, arch: process.arch } },
     // Do not upload native minidumps, screenshots, breadcrumbs or user paths:
     // NormalizePaths strips the install path (a user name on Windows) from stack frames.
     integrations: (defaults) => defaults.filter(({ name }) => ['FunctionToString', 'LinkedErrors', 'NormalizePaths'].includes(name)),

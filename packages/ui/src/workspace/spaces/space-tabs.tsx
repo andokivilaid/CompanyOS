@@ -19,7 +19,7 @@ import {
   PlusIcon,
   XIcon,
 } from '@phosphor-icons/react';
-import { type FormEvent, type ReactNode, useState } from 'react';
+import { type FormEvent, lazy, type ReactNode, Suspense, useState } from 'react';
 
 import { framePolicy } from '../../files/viewer/preview-policy';
 import { useProjectDrive } from '../../files/drives/use-drives';
@@ -45,7 +45,6 @@ import { Input } from '../../primitives/input';
 import { Modal, ModalBody, ModalContent, ModalDescription, ModalFooter, ModalHeader, ModalTitle } from '../../primitives/modal';
 import { TabsTrigger } from '../../primitives/tabs';
 import { errorToast, successToast } from '../../primitives/toast';
-import { AppTab, ArtifactTab } from '../space/space-tab-panels';
 import {
   SPACE_TABS_MAX,
   appendTab,
@@ -475,6 +474,9 @@ export interface SpaceFile {
   missing: ReactNode;
 }
 
+const AppTab = lazy(() => import('../space/space-tab-panels').then((m) => ({ default: m.AppTab })));
+const ArtifactTab = lazy(() => import('../space/space-tab-panels').then((m) => ({ default: m.ArtifactTab })));
+
 /**
  * What a stored tab shows, by kind, with the views that already exist:
  * `file` the host's Drive file view (any file; an `.html` page as the page),
@@ -550,9 +552,9 @@ export function StoredTabBody({
     case 'file':
       return ref && file ? <>{file(ref, tab.title, missing)}</> : missing;
     case 'artifact':
-      return <ArtifactTab projectId={projectId} artifactId={ref} missingAction={removeAction} />;
+      return <Suspense fallback={null}><ArtifactTab projectId={projectId} artifactId={ref} missingAction={removeAction} /></Suspense>;
     case 'app':
-      return <AppTab projectId={projectId} slug={ref} missingAction={removeAction} />;
+      return <Suspense fallback={null}><AppTab projectId={projectId} slug={ref} missingAction={removeAction} /></Suspense>;
     case 'folder':
       return ref && folder ? <>{folder(ref, missing)}</> : missing;
     case 'link':

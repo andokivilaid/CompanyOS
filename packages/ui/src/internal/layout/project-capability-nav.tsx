@@ -16,6 +16,19 @@ export function useOpenNewAgent(): (() => void) | null {
   return useContext(NewAgentContext);
 }
 
+const NEW_AGENT_EVENT = 'kortix:new-agent';
+
+/** Opens the same modal from outside the provider: the command palette mounts above the project layout. */
+export function requestNewAgent(): void {
+  window.dispatchEvent(new Event(NEW_AGENT_EVENT));
+}
+
+/** Runs `open` on every `requestNewAgent()`. */
+export function onNewAgentRequest(open: () => void): () => void {
+  window.addEventListener(NEW_AGENT_EVENT, open);
+  return () => window.removeEventListener(NEW_AGENT_EVENT, open);
+}
+
 /** Whether the pathname is a Project admin (Settings) page. The locale prefix
  *  the host may not strip is tolerated. */
 export function isProjectAdminPath(pathname: string | null | undefined): boolean {

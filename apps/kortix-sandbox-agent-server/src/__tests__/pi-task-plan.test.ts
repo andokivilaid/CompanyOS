@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { PAUSED_NOTE, PLAN_FIRST_REFUSALS, SCHEDULE_RULE, planFirstGate, planSteps, scheduleBody, scheduleReminder, taskPlan, updatePlan } from '@/harness/pi/extensions/task-plan'
+import { PAUSED_NOTE, PLAN_FIRST_REFUSALS, SCHEDULE_RULE, directPlan, planFirstGate, planSteps, scheduleBody, scheduleReminder, taskPlan, updatePlan } from '@/harness/pi/extensions/task-plan'
 import { setWakeUp } from '@/harness/pi/extensions/follow-through'
 import { subagentContextFrom } from '@/harness/pi/cloud-subagent'
 
@@ -172,5 +172,38 @@ describe('schedule', () => {
     const call = { role: 'assistant', content: [{ type: 'toolCall', id: 't1', name: 'schedule', arguments: { note: 'x', in: '30s' } }] }
     expect(setWakeUp([{ role: 'user', content: 'remind me in 30 sec' }, call])).toBe(true)
     expect(setWakeUp([{ role: 'user', content: 'remind me in 30 sec' }, call, { role: 'toolResult', toolCallId: 't1', isError: true }])).toBe(false)
+  })
+})
+
+describe('directPlan', () => {
+  const plane = (status: number) => {
+    const server = Bun.serve({ port: 0, fetch: () => Response.json(status === 200 ? {} : { code: 'bot_not_found' }, { status }) })
+    return { server, plane: { apiUrl: `http://127.0.0.1:${server.port}/v1`, projectId: 'p', token: 't', sessionId: 's' } }
+  }
+  const steps = [{ title: 'Read the notes', status: 'in_progress' }, { title: 'Write the brief', status: 'pending' }]
+
+  test('asks for a plan for long work only, and never blocks another call', () => {
+    const handlers = new Map<string, (event: never) => unknown>()
+    const pi = { on: (name: string, fn: (event: never) => unknown) => handlers.set(name, fn), registerTool: () => {} }
+    ;(directPlan({ controlPlane: () => null }) as unknown as { factory: (api: unknown) => void }).factory(pi)
+    const prompt = handlers.get('before_agent_start')!({ systemPrompt: 'base' } as never) as { systemPrompt: string }
+    expect(prompt.systemPrompt).toContain('write no plan')
+    expect(handlers.has('tool_call')).toBe(false)
+  })
+
+  test('a session with no run to hold a plan is no failure; a task still says so', async () => {
+    const missing = plane(404)
+    try {
+      expect((await updatePlan(missing.plane, steps, undefined, { stored: false })).ok).toBe(true)
+      expect((await updatePlan(missing.plane, steps)).ok).toBe(false)
+    } finally {
+      await missing.server.stop(true)
+    }
+    const down = plane(500)
+    try {
+      expect((await updatePlan(down.plane, steps, undefined, { stored: false })).ok).toBe(false)
+    } finally {
+      await down.server.stop(true)
+    }
   })
 })

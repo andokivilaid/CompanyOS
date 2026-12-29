@@ -11,6 +11,11 @@ function openableLink(url) {
   return /^(https?|mailto):/i.test(url);
 }
 
+/** An image the window can download again: from the web, or made by the page. */
+function savableImage(url) {
+  return /^(https?|blob|data):/i.test(url);
+}
+
 /**
  * The menu for one right-click, from Electron's `context-menu` params, in the
  * order a browser shows it: spelling, link, image, then the edit menu (or
@@ -40,6 +45,7 @@ function contextMenuTemplate(params, actions) {
   if (params.mediaType === 'image' && params.srcURL) {
     sections.push([
       { label: 'Copy Image', click: () => actions.copyImageAt(params.x, params.y) },
+      ...(savableImage(params.srcURL) ? [{ label: 'Save Image As…', click: () => actions.saveImageAs(params.srcURL) }] : []),
       { label: 'Copy Image Address', click: () => actions.copyText(params.srcURL) },
     ]);
   }
@@ -64,7 +70,7 @@ function contextMenuTemplate(params, actions) {
 }
 
 /** Show `contextMenuTemplate` on every right-click in `webContents`. */
-function attachContextMenu(webContents, { Menu, shell, clipboard, getWindow }) {
+function attachContextMenu(webContents, { Menu, shell, clipboard, getWindow, saveAs }) {
   webContents.on('context-menu', (_event, params) => {
     const template = contextMenuTemplate(params, {
       replaceMisspelling: (word) => webContents.replaceMisspelling(word),
@@ -72,6 +78,10 @@ function attachContextMenu(webContents, { Menu, shell, clipboard, getWindow }) {
       openExternal: (url) => shell.openExternal(url),
       copyText: (text) => clipboard.writeText(text),
       copyImageAt: (x, y) => webContents.copyImageAt(x, y),
+      saveImageAs: (url) => {
+        saveAs?.();
+        webContents.downloadURL(url);
+      },
     });
     if (template.length === 0) return;
     Menu.buildFromTemplate(template).popup({ window: getWindow() ?? undefined });

@@ -9,6 +9,7 @@
  * above it, and whenever the origin is not certain. Never a guess.
  */
 import type { BotMessageOrigin } from '@kortix/api-contract';
+import { parseChannelMessage, parseReminderPrompt } from '@kortix/shared';
 import { sessionLifecycleCommands, sessionTurns } from '@kortix/db';
 import { agentChatMessages, agentChatRuns, agentChatTasks } from '@kortix/db/schema';
 import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
@@ -42,6 +43,8 @@ export interface OriginCommand {
   triggerSlug: string | null;
   /** The number in a change request's notice. */
   changeRequest: string | null;
+  /** The start of a reminder's or a channel message's prompt; null for every other source. */
+  text: string | null;
   createdAt: Date;
 }
 export interface OriginTask {
@@ -61,6 +64,11 @@ const SESSION_LINK_RE = new RegExp(`/sessions/(${UUID_IN_TEXT_PATTERN})(?![0-9a-
 const UUID_RE = new RegExp(UUID_IN_TEXT_PATTERN, 'i');
 const CHANNELS: ReadonlySet<string> = new Set(['slack', 'email', 'telegram', 'teams', 'discord', 'phone', 'imessage']);
 
+/** The marker of a goal's wake (`goals/rules.ts`). */
+const GOAL_WAKE = 'Goal wake: ';
+/** A place that is an id, or no place at all: the sender names the message better. */
+const PLACE_IS_NO_NAME = /^(?:direct message|unknown|[A-Z][A-Z0-9]{7,}|-?\d+|\d+:\S+)$/;
+
 const newest = <T>(rows: readonly T[], at: (row: T) => Date): T | undefined =>
   rows.reduce<T | undefined>((best, row) => (best === undefined || at(row) > at(best) ? row : best), undefined);
 
@@ -74,6 +82,29 @@ function commandOf(turn: OriginTurn, commands: readonly OriginCommand[]): Origin
   const own = commands.filter((row) => row.sessionId === turn.sessionId && !row.silent);
   const named = turn.messageId ? own.filter((row) => row.wireIds.includes(turn.messageId!)) : [];
   return newest(named, (row) => row.createdAt) ?? newest(own.filter((row) => row.wireIds.length === 0 && row.createdAt <= turn.startedAt), (row) => row.createdAt);
+}
+
+const LABEL_MAX = 120;
+
+/** `text` on one line, at most `LABEL_MAX` characters, the last one "…" when it is cut; null when empty. */
+function labelOf(text: string | undefined): string | null {
+  const chars = Array.from((text ?? '').replace(/\s+/g, ' ').trim());
+  if (chars.length <= LABEL_MAX) return chars.join('') || null;
+  return `${chars.slice(0, LABEL_MAX - 1).join('').trimEnd()}…`;
+}
+
+/** What the reminder says. The goal engine's own wake names nothing a person wrote. */
+function reminderLabel(text: string | null): string | null {
+  const prompt = parseReminderPrompt(text)?.prompt;
+  return prompt?.includes(GOAL_WAKE) ? null : labelOf(prompt);
+}
+
+/** Where a channel message was written (an email's subject, `#general`), else who wrote it. */
+function channelLabel(text: string | null): string | null {
+  const message = parseChannelMessage(text);
+  if (!message) return null;
+  const place = PLACE_IS_NO_NAME.test(message.context) ? '' : message.context;
+  return labelOf(place) ?? (message.userName === 'unknown' ? null : labelOf(message.userName));
 }
 
 /** Pure. */
@@ -97,9 +128,9 @@ export function originOf(post: OriginPost, facts: OriginFacts): BotMessageOrigin
     return ids.size === 1 ? taskOrigin(facts, [...ids][0]!) : null;
   }
   if (key?.startsWith('agent-suggest:')) return { kind: 'suggestions', id: null, label: null };
-  if (source === 'trigger:reminder') return { kind: 'reminder', id: null, label: null };
-  if (source.startsWith('trigger:')) return { kind: 'trigger', id: command.triggerSlug, label: command.triggerSlug };
-  if (CHANNELS.has(source)) return { kind: 'channel', id: source, label: null };
+  if (source === 'trigger:reminder') return { kind: 'reminder', id: null, label: reminderLabel(command.text) };
+  if (source.startsWith('trigger:')) return { kind: 'trigger', id: command.triggerSlug, label: command.triggerSlug, trigger_type: source.slice('trigger:'.length) };
+  if (CHANNELS.has(source)) return { kind: 'channel', id: source, label: channelLabel(command.text) };
   if ((source === 'system:cr-merged' || source === 'system:cr-expired') && command.noticeKeys.length <= 1) {
     return { kind: 'change_request', id: (key && UUID_RE.exec(key)?.[0].toLowerCase()) || null, label: command.changeRequest };
   }
@@ -109,6 +140,8 @@ export function originOf(post: OriginPost, facts: OriginFacts): BotMessageOrigin
 /** How long before its turn a row may have been queued. */
 const QUEUED_MAX_MS = 24 * 60 * 60_000;
 const ROWS_MAX = 1_000;
+/** Enough of a prompt to hold its header and the label (`LABEL_MAX`). */
+const TEXT_READ = 1_000;
 
 /**
  * The origins of `posts` (the agent messages of one page), in order. One
@@ -144,6 +177,7 @@ export async function readMessageOrigins(chatId: string, posts: readonly OriginP
           silent: sql<boolean>`coalesce(${payload}->>'noReply', 'false') = 'true'`,
           triggerSlug: sql<string | null>`${payload}->>'triggerSlug'`,
           changeRequest: sql<string | null>`case when ${sessionLifecycleCommands.source} like 'system:cr-%' then substring(${payload}->>'text' from 'CR #([0-9]+)') end`,
+          text: sql<string | null>`case when ${sessionLifecycleCommands.source} = 'trigger:reminder' or ${inArray(sessionLifecycleCommands.source, [...CHANNELS])} then left(${payload}->>'text', ${TEXT_READ}) end`,
         })
         .from(sessionLifecycleCommands)
         .where(

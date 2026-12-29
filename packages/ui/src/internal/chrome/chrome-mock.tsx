@@ -1,6 +1,7 @@
 'use client';
 
-import { ArrowUpIcon, CheckIcon, DownloadSimpleIcon, FilePdfIcon } from '@phosphor-icons/react';
+import { ArrowUpIcon, CheckIcon, FilePdfIcon } from '@phosphor-icons/react';
+import { DownloadIcon } from '../../icons/download';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { useLocale, useTranslations } from '../../i18n';
@@ -138,7 +139,7 @@ export function ChromeMock({ className }: { className?: string }) {
                 className="justify-center"
                 before={
                   <>
-                    <DownloadSimpleIcon className="size-3.5 shrink-0" />
+                    <DownloadIcon className="size-3.5 shrink-0" />
                     {t('download')}
                   </>
                 }

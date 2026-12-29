@@ -1,6 +1,6 @@
 'use client';
 
-import { Copy } from '@kortix/ui/icons';
+import { Copy, DownloadIcon } from '@kortix/ui/icons';
 import { SolidCheckIcon as Check } from '@kortix/ui/internal/icons/solid-check-icon';
 import { ClockIcon } from '@phosphor-icons/react';
 
@@ -128,7 +128,6 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@korti
 import { UserAvatar } from '@kortix/ui/user-avatar';
 import { CloudIcon, GithubLogoIcon } from '@phosphor-icons/react';
 
-import { Download } from '@kortix/ui/internal/icons/download';
 import { CardSection } from './card-section';
 import { ConfettiSection } from './confetti-section';
 import { IconsSection } from './icons-section';
@@ -608,7 +607,7 @@ function LogoCard({ asset, fmt }: { asset: LogoAsset; fmt: LogoFormat }) {
           className="bg-hover absolute inset-0 flex cursor-pointer items-center justify-center rounded-lg opacity-0 transition-opacity group-hover:opacity-100"
         >
           <span className="bg-background ring-border flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium shadow-sm ring-1">
-            <Download className="size-3" /> {downloadFmt.toUpperCase()}
+            <DownloadIcon className="size-3" /> {downloadFmt.toUpperCase()}
           </span>
         </a>
       </div>
@@ -641,7 +640,7 @@ function SocialCard({ asset }: { asset: SocialAsset }) {
           className="bg-hover absolute inset-0 flex cursor-pointer items-center justify-center rounded-lg opacity-0 transition-opacity group-hover:opacity-100"
         >
           <span className="bg-background ring-border flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium shadow-sm ring-1">
-            <Download className="size-3" /> PNG
+            <DownloadIcon className="size-3" /> PNG
           </span>
         </a>
       </div>
@@ -710,7 +709,7 @@ function WallpaperCard({ wallpaper }: { wallpaper: WallpaperDownload }) {
             title={`${f.width}×${f.height} · ${formatBytes(f.bytes)}`}
             className="text-muted-foreground hover:text-foreground hover:bg-foreground/[0.04] ring-border inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-mono text-xs ring-1 transition-colors"
           >
-            <Download className="size-2.5 shrink-0" />
+            <DownloadIcon className="size-2.5 shrink-0" />
             {f.label}
           </a>
         ))}

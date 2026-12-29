@@ -622,3 +622,6 @@ export { runReviewRemindersTick, runReviewStaleDismissTick } from './review-wait
 export { activeTurnAuthorityPredicate } from './reaping/box-queries';
 // Agent checks of submitted outputs that a restart cut off (consumed by worker/jobs/review-agent-checks).
 export { runReviewAgentChecksTick } from './review-automation';
+
+// Replica-local disk-cache coordination, used by request and background scopes.
+export { repoCachePath, ensureCommitTrees, ensureStoreObjects, ensureStoreObjectsRemembered, faultInFromGitError, runGitCapture, ensureTreeContents, runGit } from './git/mirror';

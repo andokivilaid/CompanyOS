@@ -201,12 +201,14 @@ export interface MentionRefLike {
   value?: string;
   /** A `file` mention that is an artifact. */
   artifact?: { id: string; title: string };
+  /** A `file` mention whose file reaches the agent somewhere else than `label` says. */
+  path?: string;
 }
 
 /** A `file` mention as its ref: an artifact by its title and id, any other file by its path. */
 export function mentionFileRef(mention: MentionRefLike): FileRefLike {
-  const { label, artifact } = mention;
-  return artifact ? { path: label, name: artifact.title, artifactId: artifact.id } : { path: label, name: label };
+  const { label, artifact, path = label } = mention;
+  return artifact ? { path: label, name: artifact.title, artifactId: artifact.id } : { path, name: label };
 }
 
 /**

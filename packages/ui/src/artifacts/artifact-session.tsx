@@ -13,7 +13,7 @@ import { KIND_GLYPH, artifactKindOf } from '../primitives/kind-glyphs';
 import { Skeleton } from '../primitives/skeleton';
 import { useUiComponents, useUiRouter } from '../providers/ui-provider';
 import { ChatOutcomeAction, ChatOutcomeCard, ChatOutcomeCopyAction } from '../internal/components/chat-outcome-card';
-import { Download } from '../internal/icons/download';
+import { DownloadIcon } from '../icons/download';
 import { pruneFrames, useFrameStatus } from '../apps/app-preview-pool';
 import { ArtifactFileThumbnail, ArtifactFileView, downloadArtifactFile } from './artifact-file-view';
 import { ArtifactFrame, SLIDE_STAGE } from './artifact-frame';
@@ -184,7 +184,7 @@ export function ArtifactChatCard({ url, shape, className }: { url: string; shape
       action={
         entry ? (
           <ChatOutcomeAction label={t('download')} onClick={() => downloadArtifactFile(artifact!.src, entry)}>
-            <Download />
+            <DownloadIcon />
           </ChatOutcomeAction>
         ) : (
           <ChatOutcomeCopyAction label={t('copyLink')} copiedLabel={t('copied')} text={() => new URL(url, window.location.href).href} />

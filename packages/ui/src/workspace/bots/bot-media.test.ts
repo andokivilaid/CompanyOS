@@ -1,7 +1,7 @@
 import { SESSION_LOG_MINOR, SESSION_LOG_SCHEMA, type BotInboxItem, type SessionLogBlock, type SessionLogMessage } from '@kortix/sdk';
 import { describe, expect, test } from 'bun:test';
 
-import { inertHtmlPage, resultPreview, shownResults } from './bot-media';
+import { FILE_CARDS_MAX, fileParts, inertHtmlPage, resultPreview, shownResults } from './bot-media';
 
 function assistant(id: string, completedAt: string, blocks: SessionLogBlock[]): SessionLogMessage {
   return {
@@ -66,10 +66,24 @@ describe('how a file the Agent made shows in the chat', () => {
     expect(resultPreview(at('logo.svg'))).toBe('svg');
   });
 
-  test('Markdown and every other file is one row with its icon and name, never a preview', () => {
-    const names = ['notes.md', 'log.txt', 'app.ts', 'data.json', 'brief.docx', 'budget.xlsx', 'leads.csv', 'deck.pptx', 'export.zip', 'demo.mp4', 'call.mp3', 'README'];
-    expect(names.map((name) => resultPreview(at(name)))).toEqual(names.map(() => 'tile'));
+  test('Markdown, text, code, a sheet and slides show their first page', () => {
+    const names = ['notes.md', 'log.txt', 'app.ts', 'data.json', 'brief.docx', 'budget.xlsx', 'leads.csv', 'deck.pptx'];
+    expect(names.map((name) => resultPreview(at(name)))).toEqual(names.map(() => 'page'));
   });
+
+  test('a file with nothing to read shows its glyph', () => {
+    const names = ['export.zip', 'demo.mp4', 'call.mp3', 'README'];
+    expect(names.map((name) => resultPreview(at(name)))).toEqual(names.map(() => 'glyph'));
+  });
+});
+
+test('the pictures of a message are one block and its files another; many files are a block each', () => {
+  expect(fileParts(['/w/a.png', '/w/b.svg', '/w/a.png', '/w/notes.md', '/w/plan.pdf'])).toBe(2);
+  const many = Array.from({ length: FILE_CARDS_MAX + 1 }, (_, index) => `/w/${index}.md`);
+  expect(fileParts(many.slice(1))).toBe(1);
+  expect(fileParts(many)).toBe(FILE_CARDS_MAX + 1);
+  expect(fileParts(['/w/notes.md'])).toBe(1);
+  expect(fileParts([])).toBe(0);
 });
 
 describe('an HTML page drawn from its text in the chat', () => {

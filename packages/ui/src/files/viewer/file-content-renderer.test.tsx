@@ -53,15 +53,15 @@ function view(path: string, targetLine?: number) {
 describe('file content renderer dispatch', () => {
   test('JSON exposes the tree toggle and starts in source mode', () => {
     const html = view('/workspace/data.json');
-    expect(html).toContain('aria-pressed="false"');
-    expect(html).toContain('aria-label="Tree view"');
+    expect(html).toContain('aria-checked="false" aria-label="Tree view"');
+    expect(html).toContain('aria-checked="true" aria-label="Source"');
   });
   test('image, PDF, code, markdown, and unknown files retain their initial render states', () => {
     const states = ['/workspace/a.png', '/workspace/a.pdf', '/workspace/a.ts', '/workspace/a.md', '/workspace/a.unknown'].map(view);
     expect(states.map((html) => html.includes('animate-spinner-orbit'))).toEqual([false, true, false, false, false]);
-    expect(states[3]).toContain('aria-pressed="true"');
-    expect(states[2]).not.toContain('aria-pressed="true"');
-    expect(states[4]).not.toContain('aria-pressed="true"');
+    expect(states[3]).toContain('aria-checked="true" aria-label="Preview"');
+    expect(states[2]).not.toContain('role="radiogroup"');
+    expect(states[4]).not.toContain('role="radiogroup"');
   });
 });
 
@@ -69,10 +69,10 @@ describe('file content renderer dispatch', () => {
 // rendered HTML page and the CSV table have no lines to scroll to.
 describe('file content renderer at a target line', () => {
   test('HTML opens as source, not the rendered page', () => {
-    expect(view('/workspace/a.html')).toContain('aria-label="View source" aria-pressed="true"');
+    expect(view('/workspace/a.html')).toContain('aria-checked="true" aria-label="Preview"');
     const atLine = view('/workspace/a.html', 3);
-    expect(atLine).toContain('aria-label="Preview" aria-pressed="false"');
-    expect(atLine).not.toContain('aria-label="View source"');
+    expect(atLine).toContain('aria-checked="false" aria-label="Preview"');
+    expect(atLine).toContain('aria-checked="true" aria-label="Source"');
   });
   test('CSV opens in the code editor, not the table', () => {
     // The table is a lazy renderer: a first paint shows its loading fallback.

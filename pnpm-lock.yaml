@@ -38,7 +38,7 @@ overrides:
   icu-minify@>=4.0.0 <4.9.2: 4.9.2
   zod@>=4.0.0 <4.6.6: 4.6.7
   nodemailer@>=10.0.0 <10.1.4: 10.2.1
-  node-forge@<1.4.4: 1.4.4
+  node-forge@<1.5.0: 1.5.0
   body-parser@>=2.0.0 <2.4.0: 2.4.0
   qs@>=6.7.0 <6.16.1: 6.16.1
   uuid@>=7.0.0 <11.1.1: 11.1.1
@@ -557,8 +557,8 @@ importers:
         specifier: 4.13.26
         version: 4.13.26
       node-forge:
-        specifier: ^1.4.4
-        version: 1.4.4
+        specifier: ^1.5.0
+        version: 1.5.0
       quickjs-wasi:
         specifier: 3.6.2
         version: 3.6.2
@@ -7409,7 +7409,7 @@ packages:
       glob: 14.0.6
       lan-network: 0.2.1
       multitars: 1.0.2
-      node-forge: 1.4.4
+      node-forge: 1.5.0
       npm-package-arg: 11.0.3
       ora: 3.4.0
       picomatch: 4.0.7
@@ -7445,7 +7445,7 @@ packages:
     resolution: {integrity: sha512-zP0tnfqrFFRL8INtOaQ6XwEYfdIpIH9vrEo7y0bHQGQa50z4/QWXE5CI4nRUHxqFW4MVWOwXFg1hom1aAZHNkQ==}
     engines: {node: '>=22.13.0'}
     dependencies:
-      node-forge: 1.4.4
+      node-forge: 1.5.0
 
   /@expo/config-plugins@58.0.12(typescript@6.0.3):
     resolution: {integrity: sha512-nqnoPBARpKdKLY8+c+N2mizJgiWjlQGWeDhEOqMOZnQcpMmU79H1Svc9QOzcE1yX7obzw0Hf2YVlfW67g58Ucg==}
@@ -26866,8 +26866,8 @@ packages:
       formdata-polyfill: 4.0.10
     dev: false
 
-  /node-forge@1.4.4:
-    resolution: {integrity: sha512-T6VRRpF3+czIGcXW/LOeoD7Ej28d8CF1UMEAbJyJRUtYMvyXAgxUPW2kbUibumvV9LiUQAznJOFyeYclzSJMMg==}
+  /node-forge@1.5.0:
+    resolution: {integrity: sha512-tgu4P1sZf7VLoFb6MYApMTG1R2wEItBN7GFtY180fgwO7ePGH7yIzRK97YsRiRJJZZTwEFOHnz+naCvz8DJgMQ==}
     engines: {node: '>= 6.13.0'}
 
   /node-gyp-build@4.8.4:

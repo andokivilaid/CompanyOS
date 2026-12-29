@@ -27,13 +27,17 @@ for (const [key, value] of Object.entries({
   Object.defineProperty(globalThis, key, { configurable: true, value });
 }
 
+// The fake browser throws when a running animation is cancelled, so every motion ends at once here.
+const { MotionGlobalConfig } = await import('motion/react');
+MotionGlobalConfig.skipAnimations = true;
+
 const { PromoStack } = await import('./promo-stack');
 const { IntlTestProvider } = await import('../../../test-utils/intl');
 const host = document.createElement('div');
 document.body.append(host);
 const root = createRoot(host);
 
-let closed = 0;
+let closed: string[] = [];
 const card = (id: PromoCard['id']): PromoCard => ({
   id,
   title: `${id} title`,
@@ -45,7 +49,7 @@ const show = (...ids: PromoCard['id'][]) =>
   act(async () =>
     root.render(
       <IntlTestProvider>
-        <PromoStack cards={ids.map(card)} onClose={() => closed++} />
+        <PromoStack cards={ids.map(card)} onClose={(id) => closed.push(id)} />
       </IntlTestProvider>,
     ),
   );
@@ -54,7 +58,7 @@ const press = (name: string) => act(async () => button(name)!.click());
 const front = () => host.querySelector('[data-promo]:not([inert])')?.getAttribute('data-promo');
 
 afterEach(async () => {
-  closed = 0;
+  closed = [];
   await act(async () => root.render(null));
 });
 
@@ -74,19 +78,41 @@ test('the arrow turns the stack and comes round to the first card', async () => 
   await press('Next');
   await press('Next');
   expect(front()).toBe('desktop');
-  expect(closed).toBe(0);
+  expect(closed).toEqual([]);
 });
 
-test('the X puts the whole stack away with one press', async () => {
-  await show('desktop', 'phone');
+test('the X closes the front card alone, and the one behind it comes forward', async () => {
+  await show('desktop', 'phone', 'mcp');
   await press('Put away');
-  expect(closed).toBe(1);
+  expect(closed).toEqual(['desktop']);
+  await show('phone', 'mcp');
+  expect(front()).toBe('phone');
+});
+
+test('after the arrow, the X closes the card in front and the next in turn follows', async () => {
+  await show('desktop', 'phone', 'mcp');
+  await press('Next');
+  await press('Put away');
+  expect(closed).toEqual(['phone']);
+  await show('desktop', 'mcp');
+  expect(front()).toBe('mcp');
+});
+
+test('two quick closes put away two cards, one each', async () => {
+  await show('desktop', 'phone', 'mcp');
+  await press('Put away');
+  await show('phone', 'mcp');
+  await press('Put away');
+  expect(closed).toEqual(['desktop', 'phone']);
+  await show('mcp');
+  expect(front()).toBe('mcp');
 });
 
 test('one card has no arrow, and no card draws nothing', async () => {
   await show('mcp');
   expect(button('Next')).toBeNull();
   await show();
+  await act(async () => void (await Bun.sleep(50)));
   expect(host.childElementCount).toBe(0);
 });
 

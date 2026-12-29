@@ -1,9 +1,11 @@
 'use client';
 
-import type { Bot } from '@kortix/sdk';
+import type { Bot, NeedsYouItem } from '@kortix/sdk';
+import { useMarkBotUnread, useNeedsYou } from '@kortix/sdk/react';
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  CircleIcon,
   DotsThreeIcon,
   FolderSimpleIcon,
   PencilSimpleIcon,
@@ -15,6 +17,9 @@ import {
 import { lazy, Suspense, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
 
 import { useMountAfterOpen } from '../../hooks/use-lazy-dialog';
+import { hasOpenFloatingLayer } from '../../lib/z-stack';
+import { errorToast } from '../../primitives/toast';
+import { inHeldOrder, isQuiet, needsVerb, useAgentDraft } from './agent-row-line';
 import { useLocale, useTranslations } from '../../i18n';
 import { BotMarkTile } from '../../internal/components/bot-mark';
 import { HoverPrefetchLink } from '../../internal/components/hover-prefetch-link';
@@ -54,11 +59,15 @@ import {
 } from './agent-groups';
 import { botRowSignal, type BotRowSignal } from './bot-nav-model';
 import { BotRailAgentFilter } from './bot-rail-panel';
-import { useBotRailView } from './bot-rail-state';
+import { setBotRailView, useBotRailView } from './bot-rail-state';
 import { BotRowMenu, plainPreview, useBotOpenIntent } from './bot-sidebar-list';
 import { FoldButton } from '../sidebar/fold-button';
 import { BOT_SIGNAL_TONE, useBotRowPreview } from './bot-status';
-import { MyKortixHoverCard } from './my-kortix-hover-card';
+import { AgentHoverCard } from './agent-hover-card';
+import { useAgentFileDrop } from './use-agent-file-drop';
+import { MyKortixSidebarCard } from './my-kortix-hover-card';
+import { SessionBriefCardHost } from '../sidebar/session-brief-hover-card';
+import { NameField } from './name-field';
 
 const QuickAgentDialog = lazy(() =>
   import('../../customize/agents/quick-agent-dialog').then((m) => ({ default: m.QuickAgentDialog })),
@@ -116,6 +125,7 @@ function AgentRow({
   open,
   entry,
   groups,
+  need,
   onNewGroup,
 }: {
   projectId: string;
@@ -124,6 +134,8 @@ function AgentRow({
   /** Where it stands: an entry's id, or `NO_GROUP`. */
   entry: string;
   groups: readonly AgentGroup[];
+  /** The newest thing of this Agent that waits on the person. */
+  need?: NeedsYouItem;
   onNewGroup: (botId: string) => void;
 }) {
   const t = useTranslations('botPage.sidebar');
@@ -132,10 +144,17 @@ function AgentRow({
   const sidebar = useOptionalSidebar();
   const intent = useBotOpenIntent(projectId, bot.bot_id);
   const raw = useBotRowPreview(bot);
+  const fileDrop = useAgentFileDrop(projectId, bot.bot_id);
+  const draft = useAgentDraft(bot.bot_id, open);
+  const markUnread = useMarkBotUnread(projectId);
   const href = uiRoutes().bots?.(projectId, bot.bot_id);
   if (!href) return null;
   const signal = botRowSignal(bot);
   const words = signal ? signalWords(t, signal, [bot]) : null;
+  const work = bot.current_work ?? null;
+  // What matters most now, on one line: what it needs, the step it is on, a message left unsent, else the last message.
+  const step = work?.step ? (work.steps_total > 1 ? t('step', { title: work.step, number: work.step_number, total: work.steps_total }) : work.step) : null;
+  const line = need ? t(`needs.${needsVerb(need.kind)}`, { title: need.title }) : (step ?? (draft ? t('draft', { text: draft }) : raw ? plainPreview(raw) : t('noMessages')));
 
   const button = (
     <SidebarMenuButton
@@ -178,29 +197,29 @@ function AgentRow({
           <span className="truncate text-sm leading-tight">{bot.name}</span>
           {compact ? null : (
             <span className="text-muted-foreground truncate text-xs leading-tight font-normal">
-              {raw ? plainPreview(raw) : t('noMessages')}
+              {line}
             </span>
           )}
         </span>
         {/* The row's ⋯ takes the time's place on hover; on a phone it always shows, so the time stands beside it. */}
         <span className="text-muted-foreground flex min-w-4 shrink-0 justify-end text-xs max-md:mr-6 font-normal tabular-nums md:group-focus-within/menu-item:opacity-0 md:group-hover/menu-item:opacity-0 md:group-has-[[aria-expanded=true]]/menu-item:opacity-0">
-          {compact ? null : shortAge(bot.last_message?.at, locale)}
+          {/* While it works, the time says for how long. */}
+          {compact ? null : shortAge(work?.started_at ?? bot.last_message?.at, locale)}
         </span>
       </HoverPrefetchLink>
     </SidebarMenuButton>
   );
   return (
-    <SidebarMenuItem>
-      {isMyKortixBot(bot) ? (
-        <MyKortixHoverCard projectId={projectId} botId={bot.bot_id} side="right" align="start">
+    <SidebarMenuItem {...fileDrop.props} className={cn('rounded-lg', fileDrop.over && 'bg-sidebar-accent')}>
+      {/* My Kortix says what it is until it has said something. */}
+      {isMyKortixBot(bot) && !bot.last_message ? (
+        <MyKortixSidebarCard projectId={projectId} botId={bot.bot_id}>
           {button}
-        </MyKortixHoverCard>
-      ) : words ? (
-        <Hint label={words} side="right">
-          {button}
-        </Hint>
+        </MyKortixSidebarCard>
       ) : (
-        button
+        <AgentHoverCard projectId={projectId} bot={bot} state={words}>
+          {button}
+        </AgentHoverCard>
       )}
       <BotRowMenu
         projectId={projectId}
@@ -208,7 +227,15 @@ function AgentRow({
         href={href}
         compact
         extra={
-          // Dragging needs a mouse: the same move, for the keyboard and for touch.
+          <>
+          {/* The open chat reads itself, and an Agent that never wrote has nothing unread. */}
+          {!open && !bot.unread && bot.last_message ? (
+            <DropdownMenuItem onSelect={() => markUnread.mutate(bot.bot_id, { onError: () => errorToast(t('markUnreadFailed')) })}>
+              <CircleIcon />
+              {t('markUnread')}
+            </DropdownMenuItem>
+          ) : null}
+          {/* Dragging needs a mouse: the same move, for the keyboard and for touch. */}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               <FolderSimpleIcon />
@@ -240,45 +267,10 @@ function AgentRow({
               </DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+          </>
         }
       />
     </SidebarMenuItem>
-  );
-}
-
-/** The name field of a new or renamed section. Enter or leaving it keeps the name, Escape does not. */
-function GroupNameField({ name, onDone }: { name: string; onDone: (name: string | null) => void }) {
-  const t = useTranslations('botPage.sidebar');
-  const field = useRef<HTMLInputElement>(null);
-  const done = useRef(false);
-  // The menu that opened it hands its focus back first; the frame after belongs to the field, its name selected so typing replaces it.
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => field.current?.select());
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  const finish = (value: string | null) => {
-    if (done.current) return;
-    done.current = true;
-    onDone(value);
-  };
-  return (
-    <input
-      ref={field}
-      type="text"
-      defaultValue={name}
-      maxLength={NAME_MAX}
-      placeholder={t('sectionName')}
-      aria-label={t('sectionName')}
-      onBlur={(event) => finish(event.target.value.trim())}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key !== 'Enter' && event.key !== 'Escape') return;
-        // The key ends here: Chrome hangs when its default action outlives the field this removes.
-        event.preventDefault();
-        finish(event.key === 'Enter' ? event.currentTarget.value.trim() : null);
-      }}
-      className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 bg-transparent text-base outline-hidden md:text-xs"
-    />
   );
 }
 
@@ -426,7 +418,7 @@ function GroupHeading({
       {/* Only the name swaps. The menu stays mounted: Rename is chosen in it, and a menu removed while it closes keeps the page's focus. */}
       {naming ? (
         <span className="flex h-full min-w-0 flex-1 items-center px-2">
-          <GroupNameField name={group.name} onDone={onNamed} />
+          <NameField name={group.name} label={t('sectionName')} maxLength={NAME_MAX} onDone={onNamed} className="md:text-xs" />
         </span>
       ) : (
         <AgentsFoldButton
@@ -537,7 +529,7 @@ export function NewAgentButton({ projectId }: { projectId: string }) {
  */
 export function AgentsSection({
   projectId,
-  bots,
+  bots: listed,
   openBotId,
   base,
   pinned,
@@ -580,7 +572,56 @@ export function AgentsSection({
   };
   const groups = draft ? withDraft(saved, draft, '') : saved;
   const headings = headingsOf(groups);
-  const placed = placeAgents(bots, groups, pinned);
+  // The rows stay where they are while the pointer is over them: a new message never moves the row about to be clicked.
+  const heading = useRef<HTMLLIElement>(null);
+  const [held, setHeld] = useState<readonly string[] | null>(null);
+  const bots = inHeldOrder(listed, held, (bot) => bot.bot_id);
+  const order = useRef<readonly string[]>([]);
+  useEffect(() => {
+    order.current = listed.map((bot) => bot.bot_id);
+  });
+  useEffect(() => {
+    const list = heading.current?.parentElement;
+    if (!list) return;
+    const hold = () => setHeld(order.current);
+    const release = () => setHeld(null);
+    list.addEventListener('pointerenter', hold);
+    list.addEventListener('pointerleave', release);
+    return () => {
+      list.removeEventListener('pointerenter', hold);
+      list.removeEventListener('pointerleave', release);
+    };
+  }, []);
+  // Option+Up and Option+Down open the Agent above or below, from anywhere but a field with text in it.
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.defaultPrevented) return;
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      const field = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('input, textarea, select, [contenteditable="true"]') : null;
+      if (field && ((field as HTMLInputElement).value ?? field.textContent ?? '').trim()) return;
+      if (hasOpenFloatingLayer()) return;
+      const rows = [...(heading.current?.parentElement?.querySelectorAll<HTMLElement>('[data-bot-row]') ?? [])];
+      if (rows.length === 0) return;
+      event.preventDefault();
+      const at = rows.findIndex((row) => row.getAttribute('aria-current') === 'page');
+      const next = at < 0 ? 0 : at + (event.key === 'ArrowDown' ? 1 : -1);
+      rows[next]?.click();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  // The titles of what waits, read only while something does.
+  const feed = useNeedsYou(projectId, { enabled: listed.some((bot) => (bot.needs_you_count ?? 0) > 0) });
+  const needs = new Map<string, NeedsYouItem>();
+  for (const item of feed.data?.items ?? []) if (item.bot_id && !needs.has(item.bot_id)) needs.set(item.bot_id, item);
+  const placedAll = placeAgents(bots, groups, pinned);
+  // Agents nobody used for a month fold away under the rest; the open one and a pinned one never do.
+  const now = Date.now();
+  const quietRows = status === 'all' ? placedAll.rest.filter((bot) => bot.bot_id !== openBotId && !pinned.includes(bot.bot_id) && isQuiet(bot, now)) : [];
+  // All of them quiet: folding would leave an empty list.
+  const quiet = quietRows.length < placedAll.rest.length || placedAll.lead.length > 0 ? quietRows : [];
+  const placed = quiet.length > 0 ? { ...placedAll, rest: placedAll.rest.filter((bot) => !quiet.includes(bot)) } : placedAll;
+  const [quietFolded, setQuietFolded] = useState(true);
   /** Where the thing being dragged would land. */
   const [over, setOver] = useState<DropPlace | null>(null);
 
@@ -604,6 +645,7 @@ export function AgentsSection({
             open={bot.bot_id === openBotId}
             entry={entry}
             groups={headingsOf(saved)}
+            need={(bot.needs_you_count ?? 0) > 0 ? needs.get(bot.bot_id) : undefined}
             onNewGroup={addGroup}
           />
           {bot.bot_id === openBotId ? <AgentSectionRows projectId={projectId} bot={bot} /> : null}
@@ -617,6 +659,18 @@ export function AgentsSection({
     });
   const drop = { over, onOver: setOver, onDropped: dropped };
 
+  const quietGroup =
+    quiet.length > 0 ? (
+      <li>
+        <ul className="flex flex-col gap-0.5">
+          <li className="group/heading relative flex h-8 items-center select-none">
+            <AgentsFoldButton name={t('sidebar.quiet')} folded={quietFolded} hidden={quiet} openBotId={openBotId} onFold={setQuietFolded} />
+          </li>
+          {quietFolded ? null : rowsOf(quiet, NO_GROUP)}
+        </ul>
+      </li>
+    ) : null;
+
   let body: ReactNode;
   if (pendingRows > 0) body = <PendingRows count={pendingRows} compact={compact} />;
   else if (failed)
@@ -629,7 +683,13 @@ export function AgentsSection({
       </li>
     );
   else if (empty) body = <li className="text-muted-foreground flex h-8 items-center px-2 text-sm">{t('sidebar.noMatch')}</li>;
-  else if (headings.length === 0) body = rowsOf(placed.rest, NO_GROUP);
+  else if (headings.length === 0)
+    body = (
+      <>
+        {rowsOf(placed.rest, NO_GROUP)}
+        {quietGroup}
+      </>
+    );
   else
     body = (
       <>
@@ -681,12 +741,13 @@ export function AgentsSection({
             ) : null}
             {restFolded ? null : rowsOf(placed.rest, NO_GROUP)}
           </DropBlock>
+          {quietGroup}
       </>
     );
 
   return (
     <>
-      <li className="flex items-center gap-1 pr-1 pb-1">
+      <li ref={heading} className="flex items-center gap-1 pr-1 pb-1">
         <span className="text-foreground min-w-0 flex-1 truncate pl-2 text-sm font-medium">{t('title')}</span>
         {add ? <NewAgentButton projectId={projectId} /> : null}
         {pendingRows > 0 ? (
@@ -712,7 +773,17 @@ export function AgentsSection({
           />
         )}
       </li>
+      {/* A list that leaves Agents out says so, with the way back. */}
+      {status !== 'all' && pendingRows === 0 ? (
+        <li className="text-muted-foreground flex h-7 items-center gap-1 pr-1 pl-2 text-xs">
+          <span className="min-w-0 flex-1 truncate">{t(`sidebar.only.${status}`)}</span>
+          <Button variant="ghost" size="xs" onClick={() => setBotRailView({ status: 'all' })}>
+            {t('sidebar.clearFilter')}
+          </Button>
+        </li>
+      ) : null}
       {body}
+      <SessionBriefCardHost />
     </>
   );
 }

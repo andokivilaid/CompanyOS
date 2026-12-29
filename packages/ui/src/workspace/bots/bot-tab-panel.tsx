@@ -2,7 +2,7 @@
 
 import { getWorkspaceSession, type Bot } from '@kortix/sdk';
 import { qk, useArtifact, useProjectApps, useWorkspaceGoal } from '@kortix/sdk/react';
-import { ArrowUpRightIcon, ChatCircleIcon, FileTextIcon, PlusIcon, TargetIcon } from '@phosphor-icons/react';
+import { ArrowUpRightIcon, FileTextIcon, PlusIcon, PushPinIcon, PushPinSlashIcon, TargetIcon, XSquareIcon } from '@phosphor-icons/react';
 import { useQuery } from '@tanstack/react-query';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
@@ -17,28 +17,36 @@ import { UNTITLED_SESSION_LABEL, getSessionDisplayTitle } from '../../internal/l
 import { uiRoutes } from '../../lib/routes';
 import { cn } from '../../lib/utils';
 import { Button } from '../../primitives/button';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '../../primitives/context-menu';
 import { FadedScrollArea } from '../../primitives/faded-scroll-area';
 import Hint from '../../primitives/hint';
 import { Skeleton } from '../../primitives/skeleton';
+import { Tabs, TabsList, TabsTrigger } from '../../primitives/tabs';
 import { UiLink, useUiComponents, useUiHostConfig } from '../../providers/ui-provider';
 import { FilePreview } from '../../session/panel/easy/file-preview';
 import { AppsPanel } from './agent-panel-apps';
-import { AgentPanelProvider, type AgentPanel } from './agent-panel-context';
+import { AgentPanelProvider, useAgentPanel, type AgentPanel } from './agent-panel-context';
 import { GoalsPanel } from './agent-panel-goals';
-import { SECTION_ICON } from './agent-panel-icons';
+import { SECTION_ICON, SESSION_ICON } from './agent-panel-icons';
 import { NewTabPage } from './agent-panel-new-tab';
 import { PANEL_TOOLBAR, PinButton } from './agent-panel-toolbar';
-import { AppTabGlyph, ArtifactTabGlyph, appOf, BotAppFrame, pinOf, type AgentPins } from './agent-pins';
+import { StatusDot } from '../../primitives/status';
+import { askAboutFile, SelectionReply } from './chat-tools';
+import { movedOnto, useDragOrder } from './drag-order';
+import { AppTabGlyph, ArtifactTabGlyph, appOf, BotAppFrame, ChangedDot, pinOf, type AgentPins } from './agent-pins';
 import { BotBrowserPanel } from './bot-browser-panel';
 import { PanelEmpty } from './bot-panel-empty';
 import { BotPanelArtifacts } from './bot-panel-artifacts';
 import { BotPanelReview } from './bot-panel-review';
-import { closePanelTab, NEW_TAB, openPanelTab, panelKey, tabSection, usePanelTabs, type PanelItem, type PanelSection, type PanelTab } from './bot-panel-tabs';
+import { closePanelTab, itemTab, NEW_TAB, SESSION_VIEWS, type SessionView, openPanelTab, orderPanelTabs, panelKey, tabSection, usePanelTabs, type PanelItem, type PanelSection, type PanelTab } from './bot-panel-tabs';
+import { SessionSources } from './session-sources';
 import { TaskRowsSkeleton } from './tasks/task-row';
 import { TasksPanel } from './tasks/tasks-panel';
 import { browserSession, useBotBrowser, type BotChatSessionRef } from './use-bot-browser';
-import { WorkSessionTranscript } from './work-session-transcript';
 
+const SessionTerminal = lazy(() => import('./agent-panel-session-tools').then((m) => ({ default: m.SessionTerminal })));
+const SessionBrowser = lazy(() => import('./agent-panel-session-tools').then((m) => ({ default: m.SessionBrowser })));
+const PanelSession = lazy(() => import('./agent-panel-session').then((m) => ({ default: m.PanelSession })));
 const DrivePanel = lazy(() => import('./agent-panel-drive').then((m) => ({ default: m.DrivePanel })));
 const DriveFileTab = lazy(() => import('./agent-panel-drive').then((m) => ({ default: m.DriveFileTab })));
 const TriggersPanel = lazy(() => import('./agent-panel-triggers').then((m) => ({ default: m.TriggersPanel })));
@@ -49,7 +57,7 @@ const TerminalPanel = lazy(() => import('./agent-panel-terminal').then((m) => ({
 /**
  * The Agent page's right panel (⌘I, flag `kortix_v2_ux`): everything the Agent makes, does and holds,
  * in tabs. A tab is a section (Artifacts, Apps, Tasks, …), or one open thing: an artifact, an App, a
- * goal, a file. Whatever opens takes a tab beside the others, so the way to the rest never leaves. "+"
+ * goal, a file, a session, or that session's own terminal or browser. Whatever opens takes a tab beside the others, so the way to the rest never leaves. "+"
  * opens the new-tab page, which lists every section and finds anything by name. The pin keeps the tab
  * on show in the Agent's header, for every member.
  */
@@ -78,6 +86,7 @@ export function BotTabPanel({
   const { tabs, active } = usePanelTabs(key);
   const shown = tabs.find((tab) => tab.key === active) ?? tabs[0]!;
   const list = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const open = useCallback((tab: PanelTab) => openPanelTab(key, tab), [key]);
   const panel = useMemo<AgentPanel>(
     () => ({ projectId, bot, agentName: bot.agent_name ?? bot.bot_id, folder, sessions, open, pins, openSettings: onOpenSettings }),
@@ -86,7 +95,9 @@ export function BotTabPanel({
   // What the chat opened has no name until it is read.
   const artifact = useArtifact(projectId, shown.item?.kind === 'artifact' && !shown.item.url ? shown.item.id : null);
   const pin = pinOf(shown, (section) => t(`tab.${section}`));
-  const pinTarget = pin && artifact.data ? { ...pin, label: artifact.data.title } : pin;
+  const session = useOpenSession(projectId, shown.item);
+  const ownName = artifact.data?.title ?? sessionName(session.data);
+  const pinTarget = pin && ownName ? { ...pin, label: ownName } : pin;
 
   // A file's key is its path: encoded, so an id never holds a space.
   const tabId = (tab: PanelTab) => `agent-panel-tab-${encodeURIComponent(tab.key)}`;
@@ -110,6 +121,15 @@ export function BotTabPanel({
   }, [shownId, tabs.length]);
   // The new-tab page alone has nothing to go back to.
   const closable = tabs.length > 1 || shown.key !== NEW_TAB;
+  const order = useDragOrder(
+    TAB_DRAG,
+    tabs.map((tab) => tab.key),
+    (from, onto) => orderPanelTabs(key, (all) => movedOnto(all, from, onto, (tab) => tab.key)),
+  );
+  const closeOtherTabs = (kept: PanelTab) => {
+    open(kept);
+    for (const tab of tabs) if (tab.key !== kept.key) closePanelTab(key, tab.key);
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!(event.target as HTMLElement).matches('[role="tab"]')) return;
     const at = tabs.indexOf(shown);
@@ -162,10 +182,12 @@ export function BotTabPanel({
               {tabs.map((tab) => {
                 const on = tab === shown;
                 return (
+                  <ContextMenu key={tab.key}>
+                  <ContextMenuTrigger asChild>
                   <span
-                    key={tab.key}
                     role="presentation"
-                    className="group/tab relative flex shrink-0 items-center"
+                    {...order.props(tab.key)}
+                    className={cn('group/tab relative flex shrink-0 items-center', order.className(tab.key))}
                     onAuxClick={(event) => {
                       if (event.button === 1 && closable) closePanelTab(key, tab.key);
                     }}
@@ -194,6 +216,7 @@ export function BotTabPanel({
                       <span className="truncate">
                         <TabLabel projectId={projectId} tab={tab} />
                       </span>
+                      <TabDot projectId={projectId} tab={tab} shown={on} sessions={sessions} />
                     </button>
                     {/* Over the glyph's slot, as in the header: the tab keeps its width. */}
                     {closable ? (
@@ -209,6 +232,15 @@ export function BotTabPanel({
                       </Button>
                     ) : null}
                   </span>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <TabMenu
+                      tab={tab}
+                      onClose={closable ? () => closePanelTab(key, tab.key) : undefined}
+                      onCloseOthers={tabs.length > 1 ? () => closeOtherTabs(tab) : undefined}
+                    />
+                  </ContextMenuContent>
+                  </ContextMenu>
                 );
               })}
             </FadedScrollArea>
@@ -233,13 +265,79 @@ export function BotTabPanel({
             </Button>
           </Hint>
         </div>
-        <div id="agent-panel-body" role="tabpanel" aria-labelledby={tabId(shown)} className="flex min-h-0 flex-1 flex-col">
+        <div id="agent-panel-body" role="tabpanel" aria-labelledby={tabId(shown)} ref={body} className="relative flex min-h-0 flex-1 flex-col">
+          {/* Words picked in an open file go to the chat as a quote. */}
+          {shown.item?.kind === 'file' || shown.item?.kind === 'artifact' ? <SelectionReply areaRef={body} label={t('askAbout')} onReply={(name, text) => askAboutFile({ name, text })} /> : null}
           <Suspense key={shown.key} fallback={<SectionLoading />}>
-            {shown.item ? <ItemBody projectId={projectId} item={shown.item} onClose={() => closePanelTab(key, shown.key)} /> : <SectionBody section={tabSection(shown)} panel={panel} />}
+            {shown.item ? <ItemBody projectId={projectId} item={shown.item} onClose={() => closePanelTab(key, shown.key)} onChange={(item) => openPanelTab(key, itemTab(item))} /> : <SectionBody section={tabSection(shown)} panel={panel} />}
           </Suspense>
         </div>
       </aside>
     </AgentPanelProvider>
+  );
+}
+
+/** What a dragged tab carries. */
+const TAB_DRAG = 'application/x-kortix-panel-tab';
+
+/** The tab's news on its glyph: green while its session works, blue when its artifact changed since it was last on screen. */
+function TabDot({ projectId, tab, shown, sessions }: { projectId: string; tab: PanelTab; shown: boolean; sessions: readonly BotChatSessionRef[] }) {
+  const t = useTranslations('botPage');
+  const { item } = tab;
+  if (item?.kind === 'artifact' && !item.url) return <ChangedDot projectId={projectId} id={item.id} shown={shown} />;
+  if (item?.kind !== 'session' || !sessions.some((session) => session.session_id === item.id && session.status === 'running')) return null;
+  return (
+    <span role="img" aria-label={t('status.working')} className="absolute start-5 top-1 flex">
+      <StatusDot tone="success" className="size-1.5" />
+    </span>
+  );
+}
+
+/**
+ * What a right click on a tab offers, the same for every tab: the way to the session's own page, the
+ * pin and Close. What acts on a whole tab stands here, never as a button inside the tab's content.
+ */
+function TabMenu({ tab, onClose, onCloseOthers }: { tab: PanelTab; onClose?: () => void; onCloseOthers?: () => void }) {
+  const t = useTranslations('botPage.panel');
+  const tArtifacts = useTranslations('artifacts');
+  const tTabs = useTranslations('desktopTabs');
+  const { projectId, pins } = useAgentPanel();
+  const { item } = tab;
+  const artifact = useArtifact(projectId, item?.kind === 'artifact' && !item.url ? item.id : null);
+  const session = useOpenSession(projectId, item);
+  const target = pins.canEdit ? pinOf(tab, (section) => t(`tab.${section}`)) : null;
+  const pinned = target ? pins.find(target) : undefined;
+  const ofSession = item?.kind === 'session' || item?.kind === 'terminal' || item?.kind === 'browser' ? item.id : null;
+  return (
+    <>
+      {ofSession ? (
+        <ContextMenuItem asChild>
+          <UiLink href={uiRoutes().session(projectId, ofSession)}>
+            <ArrowUpRightIcon />
+            {tArtifacts('openSession')}
+          </UiLink>
+        </ContextMenuItem>
+      ) : null}
+      {target ? (
+        <ContextMenuItem onSelect={() => (pinned ? pins.remove(pinned) : pins.add({ ...target, label: artifact.data?.title ?? sessionName(session.data) ?? target.label }))}>
+          {pinned ? <PushPinSlashIcon /> : <PushPinIcon />}
+          {tArtifacts(pinned ? 'unpin' : 'pin')}
+        </ContextMenuItem>
+      ) : null}
+      {(ofSession || target) && (onClose || onCloseOthers) ? <ContextMenuSeparator /> : null}
+      {onClose ? (
+        <ContextMenuItem onSelect={onClose}>
+          <Close />
+          {t('close')}
+        </ContextMenuItem>
+      ) : null}
+      {onCloseOthers ? (
+        <ContextMenuItem onSelect={onCloseOthers}>
+          <XSquareIcon />
+          {tTabs('closeOthers')}
+        </ContextMenuItem>
+      ) : null}
+    </>
   );
 }
 
@@ -252,7 +350,7 @@ function TabLabel({ projectId, tab }: { projectId: string; tab: PanelTab }) {
   const artifact = useArtifact(projectId, item?.kind === 'artifact' && !item.url ? item.id : null);
   const goal = useWorkspaceGoal(projectId, item?.kind === 'goal' ? item.id : null);
   const apps = useProjectApps(item?.kind === 'app' ? projectId : null);
-  const session = useLinkedSession(projectId, item);
+  const session = useOpenSession(projectId, item);
   const name =
     item?.kind === 'artifact'
       ? artifact.data?.title
@@ -260,13 +358,19 @@ function TabLabel({ projectId, tab }: { projectId: string; tab: PanelTab }) {
         ? goal.data?.record.title
         : item?.kind === 'app'
           ? appOf(apps.data, item.id)?.name
-          : session.data && getSessionDisplayTitle(session.data);
-  return <>{(name !== UNTITLED_SESSION_LABEL && name) || labelOf(tab, t)}</>;
+          : sessionName(session.data);
+  return <>{name || labelOf(tab, t)}</>;
 }
 
-/** The session a link in the chat opened: the entry the link's own card read. A session the Agent started keeps the name of its work. */
-function useLinkedSession(projectId: string, item: PanelItem | undefined) {
-  const id = item?.kind === 'session' && item.page ? item.id : '';
+/** A session's own name; null while it has none. */
+function sessionName(session: Parameters<typeof getSessionDisplayTitle>[0] | undefined): string | null {
+  const name = session ? getSessionDisplayTitle(session) : null;
+  return name && name !== UNTITLED_SESSION_LABEL ? name : null;
+}
+
+/** The session a tab is of (its chat, its terminal or its browser), for its own name: the entry a link's card reads too. */
+function useOpenSession(projectId: string, item: PanelItem | undefined) {
+  const id = item?.kind === 'session' || item?.kind === 'terminal' || item?.kind === 'browser' ? item.id : '';
   return useQuery({
     queryKey: qk.project.session(projectId, id),
     queryFn: () => getWorkspaceSession(projectId, id, { showErrors: false }),
@@ -286,7 +390,10 @@ function TabGlyph({ projectId, tab }: { projectId: string; tab: PanelTab }) {
   if (!item) return <PlusIcon />;
   if (item.kind === 'artifact') return <ArtifactTabGlyph projectId={projectId} id={item.id} />;
   if (item.kind === 'app') return <AppTabGlyph projectId={projectId} id={item.id} />;
-  return item.kind === 'goal' ? <TargetIcon /> : item.kind === 'session' ? <ChatCircleIcon /> : <FileTextIcon />;
+  if (item.kind === 'goal') return <TargetIcon />;
+  if (item.kind === 'file') return <FileTextIcon />;
+  const Glyph = SESSION_ICON[item.kind];
+  return <Glyph />;
 }
 
 /** A section while its code loads: the toolbar and rows it draws next. */
@@ -334,39 +441,51 @@ function SectionBody({ section, panel }: { section: PanelSection | null; panel: 
 }
 
 /** One open thing, in its own viewer. The strip above has the way out and full screen, so the viewer draws neither. */
-function ItemBody({ projectId, item, onClose }: { projectId: string; item: PanelItem; onClose: () => void }) {
+function ItemBody({ projectId, item, onClose, onChange }: { projectId: string; item: PanelItem; onClose: () => void; onChange: (item: PanelItem) => void }) {
   const { GoalViewer } = useUiComponents();
   let body: ReactNode = null;
   if (item.kind === 'app') body = <BotAppFrame projectId={projectId} appId={item.id} />;
   else if (item.kind === 'artifact') body = <ArtifactPanelPreview url={item.url ?? `/workspaces/${projectId}/artifacts/${item.id}`} onClose={onClose} besideChat />;
   else if (item.kind === 'goal') body = GoalViewer ? <GoalViewer projectId={projectId} goalId={item.id} onClose={onClose} /> : <GoalLink projectId={projectId} item={item} />;
-  else if (item.kind === 'session') body = item.page ? <LinkedSession projectId={projectId} sessionId={item.id} /> : <WorkSessionTranscript sessionId={item.id} />;
+  else if (item.kind === 'session') body = <SessionWork key={item.id} projectId={projectId} item={item} onClose={onClose} onChange={onChange} />;
+  else if (item.kind === 'terminal') body = <SessionTerminal key={item.id} projectId={projectId} sessionId={item.id} />;
+  else if (item.kind === 'browser') body = <SessionBrowser key={item.id} projectId={projectId} sessionId={item.id} onClose={onClose} />;
   else if (item.owner) body = <FilePreview path={item.path} name={item.title} owner={item.owner} onClose={onClose} />;
   // A file of the Drive, opened from the Drive section or by a link in the chat.
   else body = <DriveFileTab projectId={projectId} path={item.path} title={item.title} onClose={onClose} />;
   return (
     <InPanelTabProvider>
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1">{body}</div>
+      <div data-item-key={item.title} className="flex min-h-0 flex-1 flex-col overflow-hidden [&>*]:min-h-0 [&>*]:flex-1">
+        {body}
+      </div>
     </InPanelTabProvider>
   );
 }
 
-/** A session a link opened: what was said in it, and the way to its own page, where it goes on. */
-function LinkedSession({ projectId, sessionId }: { projectId: string; sessionId: string }) {
-  const t = useTranslations('artifacts');
+/** A session in one tab: the session itself, its terminal, its browser and the pages it read. */
+function SessionWork({ projectId, item, onClose, onChange }: { projectId: string; item: PanelItem & { kind: 'session' }; onClose: () => void; onChange: (item: PanelItem) => void }) {
+  const t = useTranslations('botPage');
+  const view = item.view ?? 'session';
+  const labels: Record<SessionView, string> = { session: t('panel.session'), terminal: t('panel.terminal'), browser: t('panel.browser'), sources: t('chat.sources') };
+  const ids = { projectId, sessionId: item.id };
   return (
-    <div className="flex flex-col">
-      <div className={cn(PANEL_TOOLBAR, 'justify-end')}>
-        <Button asChild variant="outline">
-          <UiLink href={uiRoutes().session(projectId, sessionId)}>
-            <ArrowUpRightIcon />
-            {t('openSession')}
-          </UiLink>
-        </Button>
+    <div className="flex min-h-0 flex-col">
+      <div className={PANEL_TOOLBAR}>
+        <Tabs value={view} onValueChange={(next) => onChange({ ...item, view: next as SessionView })}>
+          <TabsList type="secondary" size="sm" aria-label={t('panel.sessionViews')}>
+            {SESSION_VIEWS.map((key) => (
+              <TabsTrigger key={key} value={key}>
+                {labels[key]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
       </div>
-      <div className="min-h-0 flex-1">
-        <WorkSessionTranscript key={sessionId} sessionId={sessionId} />
-      </div>
+      <Suspense key={view} fallback={<TaskRowsSkeleton />}>
+        <div className="flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1">
+          {view === 'terminal' ? <SessionTerminal {...ids} /> : view === 'browser' ? <SessionBrowser {...ids} onClose={onClose} /> : view === 'sources' ? <SessionSources {...ids} /> : <PanelSession {...ids} />}
+        </div>
+      </Suspense>
     </div>
   );
 }

@@ -213,6 +213,10 @@ export function nonLinguisticBindings(sourceText, fileName = 'source.tsx') {
     true,
     ts.ScriptKind.TSX,
   );
+  return bindingsInSourceFile(sourceFile);
+}
+
+export function bindingsInSourceFile(sourceFile) {
   const findings = [];
   const visit = (node) => {
     if (isTranslationCall(node)) {

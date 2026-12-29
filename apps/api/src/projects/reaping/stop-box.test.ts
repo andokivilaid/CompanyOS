@@ -366,6 +366,43 @@ describe('stopExpiredBox — pre-stop abort', () => {
     expect(stopClaimReleaseCalls).toEqual([{ sandboxId: 'sb-1', token: stopClaimCalls[0]?.token }]);
   });
 
+  test('a typed Platinum stop throttle releases the claim and retries on the next pass', async () => {
+    providerStopError = new PlatinumHttpError(
+      'platinum POST /v1/sandboxes/sbx_synthetic/stop -> 429 retry-after=2',
+      429,
+      '{"code":"rate_limited"}',
+    );
+    const errorSpy = mock(() => {});
+    const originalError = console.error;
+    console.error = errorSpy;
+    try {
+      expect(await stopExpiredBox(row, NOW, 'deadline_expired')).toBe('skipped');
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(applyStoppedCalls).toEqual([]);
+      expect(stopClaimReleaseCalls).toEqual([{ sandboxId: 'sb-1', token: stopClaimCalls[0]?.token }]);
+      providerStopError = null;
+      expect(await stopExpiredBox(row, NOW, 'deadline_expired')).toBe('stopped');
+      expect(applyStoppedCalls).toHaveLength(1);
+    } finally {
+      console.error = originalError;
+    }
+  });
+
+  test.each([403, 500])('a Platinum stop HTTP %i remains an error', async (status) => {
+    providerStopError = new PlatinumHttpError('stop refused', status, '{}');
+    const errorSpy = mock(() => {});
+    const originalError = console.error;
+    console.error = errorSpy;
+    try {
+      expect(await stopExpiredBox(row, NOW, 'deadline_expired')).toBe('errors');
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(applyStoppedCalls).toEqual([]);
+      expect(stopClaimReleaseCalls).toHaveLength(1);
+    } finally {
+      console.error = originalError;
+    }
+  });
+
   // KRTX-667: Platinum's own `stopping` transition outlasts stop()'s 10s
   // confirm bound. The stop was accepted and the VM is on its way down, so this
   // is the lifecycle transition, not a failure: release the claim, retry next

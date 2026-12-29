@@ -21,6 +21,7 @@
 
 import { Fragment, type ReactNode } from 'react';
 
+import { imagePathProps } from '../../lib/image-path';
 import { Badge } from '../../primitives/badge';
 import { Close } from '../../icons/close';
 import { cn } from '../../lib/utils';
@@ -101,6 +102,8 @@ export interface AttachmentTileProps {
   /** A resolved image source (`data:`, `blob:`, `https:`). When present the
    *  tile is the picture; the badge sits over its corner. */
   imageSrc?: string | null;
+  /** The picture's file on the agent's computer: its right-click menu copies the path. */
+  imagePath?: string;
   /** A status mark in the corner opposite the badge (the composer's upload ring). No tile draws a spinner. */
   corner?: ReactNode;
   /** Covers the tile inside its clipped box (the composer's failure scrim). Inert tiles only: never with `onOpen`. */
@@ -121,6 +124,7 @@ export function AttachmentTile({
   filename,
   mime,
   imageSrc,
+  imagePath,
   corner,
   overlay,
   onOpen,
@@ -160,7 +164,7 @@ export function AttachmentTile({
   const body = picture ? (
     <>
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={picture} alt={filename} className="size-full object-cover" draggable={false} />
+      <img src={picture} alt={filename} {...imagePathProps(imagePath)} className="size-full object-cover" draggable={false} />
       {corner && <span className="absolute right-2 bottom-2 flex">{corner}</span>}
     </>
   ) : cardName !== undefined ? (

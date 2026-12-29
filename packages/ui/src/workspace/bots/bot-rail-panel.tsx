@@ -1,7 +1,7 @@
 'use client';
 
-import type { Bot } from '@kortix/sdk';
-import { useBots, useFeatureFlag, useNeedsYou } from '@kortix/sdk/react';
+import { getProject, type Bot } from '@kortix/sdk';
+import { contract, qk, useBots, useFeatureFlag, useNeedsYou } from '@kortix/sdk/react';
 import {
   ArrowsDownUpIcon,
   CheckCircleIcon,
@@ -12,9 +12,12 @@ import {
   TextAaIcon,
 } from '@phosphor-icons/react';
 import { SessionStatusMark } from '../../session/list/session-status-mark';
+import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 
-import { useTranslations } from '../../i18n';
+import { ProjectFilesProvider } from '../../files/project/context';
+
+import { useLocale, useTranslations } from '../../i18n';
 import { AgentIcon } from '../../icons';
 import { cn } from '../../lib/utils';
 import { Button } from '../../primitives/button';
@@ -38,7 +41,12 @@ import { Skeleton } from '../../primitives/skeleton';
 import { Switch } from '../../primitives/switch';
 import { UiLink as Link, useUiPathname } from '../../providers/ui-provider';
 import { FoldButton } from '../sidebar/fold-button';
+import { SessionBriefCardHost } from '../sidebar/session-brief-hover-card';
+import { UndoMergeHost } from '../../session/prompts/session-change-request-prompt';
+import { NeedsYouHoverCard } from './needs-you-hover-card';
 import { needsYouHref } from './bot-needs-you-section';
+import { needsVerb } from './agent-row-line';
+import { relativeTime } from '../../internal/lib/relative-time';
 import {
   setBotRailAgentShown,
   setBotRailView,
@@ -331,8 +339,27 @@ function RowGlyph({ children }: { children: ReactNode }) {
  * none open. Drawn only while something waits, under a rule; a row opens the
  * place that answers it.
  */
-export function NeedsYouSection({ projectId, botId }: { projectId: string; botId: string | null }) {
+export function NeedsYouSection(props: { projectId: string; botId: string | null }) {
+  const { projectId } = props;
+  const project = useQuery({ queryKey: qk.project.summary(projectId), queryFn: () => getProject(projectId), ...contract('config') });
+  const branch = project.data?.default_branch;
+  return (
+    <ProjectFilesProvider value={{ projectId, ref: branch ?? 'main', defaultBranch: branch }}>
+      {/* Above the rows: Undo merge asks after the merged row, or the whole section, left. */}
+      <UndoMergeHost>
+        <NeedsYouRows {...props} />
+        <SessionBriefCardHost />
+      </UndoMergeHost>
+    </ProjectFilesProvider>
+  );
+}
+
+function NeedsYouRows({ projectId, botId }: { projectId: string; botId: string | null }) {
   const tText = useTranslations('hardcodedUi.i18nComplete');
+  const t = useTranslations('botPage.sidebar');
+  const locale = useLocale();
+  // With no Agent open, a row names its Agent by its mark.
+  const bots = useBots(botId ? null : projectId, { archived: true });
   const feed = useNeedsYou(projectId, botId ? { bot: botId } : undefined);
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState(true);
@@ -357,20 +384,25 @@ export function NeedsYouSection({ projectId, botId }: { projectId: string; botId
       <SidebarMenu data-agent-links="waits" className={cn('gap-px', !open && 'hidden')}>
         {shown.map((item) => {
           const href = needsYouHref(projectId, item);
+          const from = item.bot_id ? bots.data?.find((bot) => bot.bot_id === item.bot_id) : undefined;
           const body = (
             <>
               <RowGlyph>
-                <SessionStatusMark status="needs-you" waitingOn={/^(review|cr):/.test(item.id) ? 'review' : 'answer'} />
+                {from ? <BotMarkTile bot={from} tile={18} /> : <SessionStatusMark status="needs-you" waitingOn={/^(review|cr):/.test(item.id) ? 'review' : 'answer'} />}
               </RowGlyph>
-              <span className="min-w-0 flex-1 truncate">{item.title}</span>
+              {/* What to do first, then with what. */}
+              <span className="min-w-0 flex-1 truncate">{t(`needs.${needsVerb(item.kind)}`, { title: item.title })}</span>
+              <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{relativeTime(item.created_at, locale)}</span>
             </>
           );
           return (
             <SidebarMenuItem key={item.id}>
               {href ? (
-                <SidebarMenuButton asChild className="text-sidebar-foreground" title={item.title}>
-                  <Link href={href}>{body}</Link>
-                </SidebarMenuButton>
+                <NeedsYouHoverCard projectId={projectId} item={item} href={href}>
+                  <SidebarMenuButton asChild className="text-sidebar-foreground">
+                    <Link href={href}>{body}</Link>
+                  </SidebarMenuButton>
+                </NeedsYouHoverCard>
               ) : (
                 <div className="text-sidebar-foreground flex h-8 items-center gap-2 px-2 text-sm">{body}</div>
               )}

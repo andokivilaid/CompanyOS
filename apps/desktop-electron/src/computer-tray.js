@@ -449,7 +449,7 @@ function setupComputer(deps) {
   let lastTraySignature = null;
   let openAtLoginCache = null;
 
-  function trayStateSignature(s, openAtLogin) {
+  function trayStateSignature(s, openAtLogin, work) {
     const access = s?.access ?? null;
     const now = Date.now();
     const grantedActive = Boolean(
@@ -466,6 +466,7 @@ function setupComputer(deps) {
       Boolean(access?.keepAwakeSupported),
       s?.links ?? [],
       openAtLogin,
+      work.map((item) => item.label ?? item.type),
     ]);
   }
 
@@ -480,7 +481,9 @@ function setupComputer(deps) {
     if (!tray || forceLoginRead || openAtLoginCache === null) {
       openAtLoginCache = loginItemSupported ? app.getLoginItemSettings().openAtLogin : false;
     }
-    const signature = trayStateSignature(status, openAtLoginCache);
+    // What needs the person and what runs, above this computer's own rows.
+    const work = deps.activityItems?.() ?? [];
+    const signature = trayStateSignature(status, openAtLoginCache, work);
     if (tray && signature === lastTraySignature) return;
 
     if (!tray) {
@@ -491,8 +494,9 @@ function setupComputer(deps) {
     lastTraySignature = signature;
     tray.setToolTip(`Kortix — ${computer.statusLabel(status)}`);
     tray.setContextMenu(
-      Menu.buildFromTemplate(
-        computer.trayMenuTemplate(
+      Menu.buildFromTemplate([
+        ...(work.length ? [...work, { type: 'separator' }] : []),
+        ...computer.trayMenuTemplate(
           status,
           {
             openAtLogin: openAtLoginCache,
@@ -500,7 +504,7 @@ function setupComputer(deps) {
           },
           actions,
         ),
-      ),
+      ]),
     );
   }
 
@@ -954,6 +958,8 @@ function setupComputer(deps) {
     start,
     invoke,
     /** Closing the last window keeps the app in the tray while a computer is paired. */
+    /** The work list or the login setting changed. */
+    refreshTray: () => renderTraySafely({ forceLoginRead: true }),
     keepRunning: () => computer.keepRunningInTray(status),
   };
 }

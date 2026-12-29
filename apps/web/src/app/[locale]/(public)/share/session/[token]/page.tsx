@@ -19,7 +19,7 @@ import { Button } from '@kortix/ui/button';
 import { ButtonGroup } from '@kortix/ui/button-group';
 import { framePolicy } from '@kortix/ui/file-viewer';
 import Hint from '@kortix/ui/hint';
-import { Download } from '@kortix/ui/internal/icons/download';
+import { DownloadIcon } from '@kortix/ui/icons';
 import Loading from '@kortix/ui/loading';
 import { ShareChrome, ShareHeader, ShareUnavailable } from '../../share-chrome';
 import { PublicFileShareView } from './public-file-share-view';
@@ -277,7 +277,7 @@ export default function PublicSessionSharePage() {
                 )}
                 {isFileShare && !offline && fileSrc && (
                   <Button variant="secondary" onClick={handleDownload}>
-                    <Download />
+                    <DownloadIcon />
                     {tI18nHardcoded.raw('i18nComplete.textd6eafe823591')}
                   </Button>
                 )}

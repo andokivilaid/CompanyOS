@@ -1,4 +1,5 @@
 /** Who may read or write a database-stored setting of one agent (its model pin, its fallback chain). */
+import { BUILTIN_AGENTS } from '@kortix/shared';
 import type { loadProjectForUser } from './access';
 import { rethrowDatabaseError } from '../../shared/database-errors';
 import { agentNotDeclaredError } from '../agents';
@@ -31,8 +32,17 @@ export async function hiddenAgentsFor(
 /**
  * Why a setting of `agentName` cannot be stored, or null when it can. The agent must exist: a name the manifest does
  * not declare would store an orphan no gateway resolution ever reads (KRTX-2535).
+ *
+ * `builtinAllowed`: the setting also exists for a built-in agent the project runs. Its default model does: Kortix
+ * maintains its prompt and tools, the workspace picks its model. Only under its slug: a session never looks up a
+ * setting stored under the legacy alias (`meta`).
  */
-export async function agentSettingRefusal(loaded: LoadedProject, projectId: string, agentName: string) {
+export async function agentSettingRefusal(
+  loaded: LoadedProject,
+  projectId: string,
+  agentName: string,
+  { builtinAllowed = false }: { builtinAllowed?: boolean } = {},
+) {
   let manifest;
   try {
     manifest = await loadManifestForEdit(loaded.row);
@@ -50,6 +60,7 @@ export async function agentSettingRefusal(loaded: LoadedProject, projectId: stri
   const read = readAgentBlockV2(manifest, agentName);
   if (!read.ok) return { body: { error: read.error, code: 'manifest_malformed' }, status: 400 as const };
   const builtinKey = enabledBuiltinAgentKey(agentName, projectBuiltinAgents(manifest.raw));
+  if (builtinKey && builtinAllowed && agentName === BUILTIN_AGENTS[builtinKey].agent) return null;
   if (builtinKey) return { body: builtinAgentWriteRefusal(builtinKey), status: 409 as const };
   const notDeclared = agentNotDeclaredError(manifest, agentName, hiddenAgent);
   return notDeclared ? { body: notDeclared, status: 409 as const } : null;

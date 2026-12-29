@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import Stripe from 'stripe';
 import { createHostedCheckout } from './hosted-checkout';
+import { BillingError } from '../../errors';
 
 test.each(['payment', 'subscription'] as const)('hosted %s checkout disables Link without restricting other methods', async (mode) => {
   const requests: Array<{ body: string; version: string | null }> = [];
@@ -74,4 +75,42 @@ test("checkout return opens billing for the server-resolved account, not a stale
   } finally {
     server.stop(true);
   }
+});
+
+test.each([undefined, '', '   ', 'not-a-url', 'javascript:alert(1)'])(
+  'hosted checkout rejects invalid success_url %j before contacting Stripe',
+  async (success_url) => {
+    let requests = 0;
+    const server = Bun.serve({ port: 0, fetch: () => {
+      requests++;
+      return Response.json({ id: 'cs_test_synthetic' });
+    } });
+    try {
+      const stripe = new Stripe('sk_test_synthetic', {
+        apiVersion: '2023-10-16', host: '127.0.0.1', port: server.port, protocol: 'http',
+      });
+      const checkout = () => createHostedCheckout(stripe, { mode: 'subscription', success_url });
+      expect(checkout).toThrow(BillingError);
+      expect(checkout).toThrow('success_url must be an absolute HTTP or HTTPS URL');
+      expect(requests).toBe(0);
+    } finally { server.stop(true); }
+  },
+);
+
+test('embedded checkout keeps return_url without requiring success_url', async () => {
+  let body = new URLSearchParams();
+  const server = Bun.serve({ port: 0, fetch: async (request) => {
+    body = new URLSearchParams(await request.text());
+    return Response.json({ id: 'cs_test_synthetic' });
+  } });
+  try {
+    const stripe = new Stripe('sk_test_synthetic', {
+      apiVersion: '2023-10-16', host: '127.0.0.1', port: server.port, protocol: 'http',
+    });
+    await createHostedCheckout(stripe, {
+      mode: 'subscription', ui_mode: 'embedded', return_url: 'https://example.test/return',
+    });
+    expect(body.get('return_url')).toBe('https://example.test/return');
+    expect(body.has('success_url')).toBe(false);
+  } finally { server.stop(true); }
 });

@@ -537,6 +537,7 @@
       "quickEntryDescription": "Пречица која отвара траку за упит из било које апликације.",
       "quickEntryOff": "Искључено",
       "quickEntryInUse": "Друга апликација користи ову пречицу, па она не отвара траку. Изаберите другу.",
+      "quickEntryWayland": "Ovo Linux okruženje (Wayland) ne dozvoljava aplikacijama globalne prečice. Otvorite traku iz menija File, Open Quick Entry.",
       "shortcuts": {
         "newTab": "Нова картица",
         "closeActiveTab": "Затвори активну картицу",
@@ -1730,18 +1731,6 @@
     }
   },
   "sidebar": {
-    "customizeSidebar": "Prilagodi bočnu traku",
-    "customizeSidebarDescription": "Prevuci stavke između dve grupe.",
-    "resetSidebar": "Vrati podrazumevano",
-    "reorderItem": "Promeni redosled: {name}",
-    "reorderHint": "Prevuci za promenu redosleda. Ili pritisni strelice gore i dole; prelazak preko „Više“ sakriva stavku iz bočne trake.",
-    "reorderAnnouncement": "{name}: {group}, pozicija {position} od {total}",
-    "more": "Više",
-    "inSidebar": "Bočna traka",
-    "underMore": "Više",
-    "sidebarEmpty": "Prevuci stavku ovde da bi se prikazala u bočnoj traci.",
-    "moreEmpty": "Prevuci stavku ovde da bi je premestio u Više.",
-    "moreCaption": "Stavke u Više otvaraju se iz menija Više, ispod navigacije.",
     "goals": "Ciljevi",
     "evals": "Evals",
     "referAndEarn": "Препоручи и заради",
@@ -2440,7 +2429,10 @@
       "uploadFiles": "Отпреми датотеке",
       "attachOrMention": "Приложи или помени",
       "catGoals": "Циљеви",
-      "catReview": "Преглед"
+      "catReview": "Преглед",
+      "agentWorking": "Radi",
+      "pastedAsFile": "Dugačak tekst nalepljen kao datoteka",
+      "keepAsText": "Zadrži kao tekst"
     },
     "history": {
       "restoreTitle": "Део ранијег садржаја није могао да се врати",
@@ -2537,7 +2529,16 @@
       "autoDismissed": "Аутоматски одбачено након {days, plural, one {# дана} few {# дана} other {# дана}}",
       "reopenFailed": "Захтев за промену није могуће вратити.",
       "approveAsk": "Одобрити ову измену?",
+      "hideCard": "Сакриј из ћаскања",
       "waitingOnOthers": "Чека се неко ко може да споји измене у овом радном простору."
+    },
+    "codeBlock": {
+      "wrap": "Prelomi redove",
+      "unwrap": "Ne prelamaj redove",
+      "showAll": "Prikaži svih {count} redova",
+      "showLess": "Prikaži manje",
+      "copyTable": "Kopiraj tabelu",
+      "tableCopied": "Kopirano"
     }
   },
   "agents": {
@@ -2662,6 +2663,7 @@
     "scrollToLatestAnswer": "{count, plural, =1 {Одговори на питање} one {Одговори на # питање} few {Одговори на # питања} other {Одговори на # питања}}",
     "scrollToLatestPermission": "Одобри радњу",
     "scrollToLatestAccess": "Дозволи приступ",
+    "scrollToLatestReview": "Спремно за преглед",
     "scrollToLatestWorking": "Иди на најновије. Агент ради",
     "newThread": "Нова тема",
     "sendMessage": "Пошаљи поруку",
@@ -2746,7 +2748,8 @@
     "expandQueue": "Прошири поруке на чекању",
     "chatInputReset": "Reset",
     "queuedDisconnected": "Ova sesija je izgubila vezu sa Kortixom. Pokreni novu sesiju da nastaviš.",
-    "chatReachTitle": "Чему овај чет има приступ"
+    "chatReachTitle": "Чему овај чет има приступ",
+    "sendWhileBusy": "Pošalji sada. Rad se nastavlja."
   },
   "billing": {
     "ledger": {
@@ -3949,6 +3952,17 @@
       "unmute": "Поново укључи обавештења",
       "muted": "Обавештења су утишана",
       "unmuted": "Обавештења су поново укључена"
+    },
+    "system": {
+      "needsOk": "{agent} traži vašu saglasnost",
+      "hasQuestion": "{agent} ima pitanje",
+      "finished": "{agent} je završio",
+      "stopped": "{agent} se zaustavio zbog greške",
+      "allow": "Dozvoli",
+      "deny": "Odbij",
+      "reply": "Odgovori",
+      "notSent": "Vaš odgovor nije poslat",
+      "notSentBody": "Otvorite ćaskanje i odgovorite tamo."
     }
   },
   "modes": {
@@ -9427,10 +9441,8 @@
     },
     "featuresProjectFilesComponentsDriveGridView": {
       "line209JsxTextOpenFolder": "Отворите фасциклу",
-      "line231JsxTextCopyPath": "Копирај путању",
       "line390JsxTextOpenInTab": "Отвори у таб",
       "line402JsxTextCheckpointHistory": "Историја верзија",
-      "line420JsxTextCopyPath": "Копирај путању",
       "line604JsxTextThisFolderIsEmpty": "Овај фолдер је празан",
       "line606JsxTextNoFilesOrSubfoldersAtThisPathIn": "Нема датотека или поддиректорија на овој путањи у тренутној верзији."
     },
@@ -13171,7 +13183,7 @@
       "text40e5d3da0f35": "cta + isIconHidden + дугачак текст",
       "text40e953f91129": "318,700",
       "text40f531d6cd85": "Пријавите се поново да бисте наставили.",
-      "texte3b9f31f9549": "конектори везе mcp openapi postman колекције конектор",
+      "texte3b9f31f9549": "конектори везе mcp openapi postman колекције конектор integrations gmail google calendar notion github",
       "text410083735735": "дозволи",
       "text41089bf34bc8": "Исти конектор видљив је једном агенту, а невидљив другом.",
       "text41112adcd22c": "Обезбеђивање",
@@ -13333,7 +13345,7 @@
       "text45989de49fb7": "Детаљи",
       "text459a23a5980f": "Удобно",
       "text459ff8f45278": "Аутоматски обезбеди групе",
-      "text45a12827a72e": "подршка помоћ faq контакт повраћај новца грешка пријава проблем питање",
+      "text45a12827a72e": "подршка помоћ faq контакт повраћај новца грешка пријава проблем питање feedback",
       "text45afe4152eb7": "Уклонити мапирање?",
       "text45b37f9e9c85": "PageShell",
       "text45b895cb8502": "Тачно поређење, уз разликовање великих и малих слова, са ставком у захтеву групе који шаље IdP.",
@@ -20916,7 +20928,6 @@
       "textffeb0c99532f": "Snimci se čuvaju {value0} dana",
       "text6f52b07880a0": "Napravi snimak sada",
       "text91dc861375bc": "Политика издања за мобилне уређаје прегледана",
-      "texta37dd5ef6ef2": "Prilagodi bočnu traku",
       "text8c712bd7c1ec": "bočna traka prilagodi redosled sakrij prikaži navigacija sidebar",
       "text2313fe21ea84": "Измени {name}",
       "text2b2c3ec032a6": "Радни простор је пренесен",
@@ -21757,7 +21768,7 @@
       "textba98740fde39": "Потрошња ChatGPT претплате",
       "text856bf8853b69": "Потрошња Claude претплате",
       "text116cd3982a9b": "Ciljevi",
-      "textb9956d5895ce": "agents agent all agents bots bot assistant teammate chat needs you sessions point of contact",
+      "textb9956d5895ce": "agents agent all agents bots bot assistant teammate chat needs you sessions point of contact tasks",
       "textb0571ad96905": "ciljevi cilj ishodi rezultati",
       "text20d55e8c3373": "Отказује се",
       "text3bd428ea044b": "Код за кредите је креиран",
@@ -21938,7 +21949,9 @@
       "textcee36c8326dc": "Креиран окидач сесије",
       "textbfe2a37f3dad": "Окидач сесије укључен или искључен",
       "textce08d1b39568": "Окидач сесије је одмах покренут",
-      "textf187e0cb213a": "Обрисан окидач сесије"
+      "textf187e0cb213a": "Обрисан окидач сесије",
+      "text98a23e6db343": "Нови агент",
+      "textab9963284132": "направи додај агента нови бот"
     },
     "publicShareConfirm": {
       "title": "Направити јавни линк?",
@@ -22766,7 +22779,10 @@
     "themesHeading": "Теме",
     "wallpapersHeading": "Позадине",
     "appearanceSettings": "Подешавања изгледа",
-    "searchWallpapers": "Претражи позадине..."
+    "searchWallpapers": "Претражи позадине...",
+    "autoReview": "Аутоматски преглед",
+    "agentSettings": "Подешавања агента",
+    "downloadApps": "Преузми апликације"
   },
   "personalWelcome": {
     "dismiss": "Затвори",
@@ -29086,6 +29102,15 @@
       "no": "Ne"
     }
   },
+  "imageMenu": {
+    "copyImage": "Копирај слику",
+    "saveImage": "Сачувај слику",
+    "copy": "Копирај",
+    "filename": "Назив датотеке",
+    "imageCopyFailed": "Копирање слике није успело",
+    "imageSaveFailed": "Чување слике није успело",
+    "attachAsContext": "Приложи као контекст"
+  },
   "mediaViewer": {
     "title": "Pregled",
     "close": "Zatvori pregled",
@@ -29095,7 +29120,11 @@
     "loading": "Učitavanje",
     "imageUnavailable": "Ova slika ne može da se prikaže ovde.",
     "videoUnavailable": "Ovaj video ne može da se pusti ovde.",
-    "download": "Preuzmi"
+    "download": "Preuzmi",
+    "open": "Otvori {name}",
+    "downloadName": "Preuzmi {name}",
+    "downloadAll": "Preuzmi sve",
+    "openInPanel": "Otvori u desnom panelu"
   },
   "imageGen": {
     "generating": "Generisanje slike",
@@ -31059,11 +31088,9 @@
       "modelLabel": "Модел",
       "modelDefault": "Подразумевано за радни простор",
       "accessLabel": "Приступ",
-      "addPeople": "Додај људе или групе",
       "searchPeople": "Претражи људе и групе",
       "loadingPeople": "Учитавање људи",
       "noPeople": "Нема пронађених људи ни група",
-      "owner": "Власник",
       "addPeopleFailed": "Агент је направљен, али ове особе нису могле да буду додате: {names}"
     },
     "chat": {
@@ -31099,7 +31126,6 @@
       "copy": "Kopiraj",
       "copied": "Kopirano",
       "moreActions": "Još radnji",
-      "copyMarkdown": "Kopiraj kao Markdown",
       "jumpToLatest": "Idi na najnovije",
       "unread": "Novo",
       "replyFailed": "Odgovor nije uspeo.",
@@ -31249,12 +31275,75 @@
         "task": "Zadatak",
         "reminder": "Podsetnik",
         "trigger": "Okidač",
+        "schedule": "Raspored",
+        "webhook": "Webhook",
+        "monitor": "Praćenje",
+        "event": "Događaj aplikacije",
         "channel": "Kanal",
         "email": "Imejl",
         "phone": "Poziv",
         "changeRequest": "Zahtev za izmenu #{number}",
         "changeRequestPlain": "Zahtev za izmenu"
-      }
+      },
+      "progress": {
+        "stillOnStep": "Još uvek na ovom koraku",
+        "place": "{number} od {total}",
+        "more": "{count, plural, other {još #}}"
+      },
+      "stepOn": {
+        "read": "Čita {name}",
+        "change": "Menja {name}",
+        "search": "Traži {name}"
+      },
+      "backToPlace": "Nazad gde ste bili",
+      "dayToday": "Danas",
+      "dayYesterday": "Juče",
+      "placeholderWorking": "Dodajte nešto, rad se nastavlja",
+      "placeholderAsk": "Odgovorite ili napišite nešto drugo",
+      "stopFailed": "Rad nije zaustavljen. Pokušajte ponovo.",
+      "notRightStart": "Ovo nije u redu:",
+      "aboutFile": "O {name}:",
+      "copyLink": "Kopiraj link",
+      "useAgain": "Koristi ponovo",
+      "askAgain": "Pitaj ponovo",
+      "notRight": "Nije u redu",
+      "sources": "Izvori",
+      "sourcesFailed": "Izvori nisu učitani",
+      "sourcesNone": "U ovoj sesiji nije pročitana nijedna stranica ni datoteka.",
+      "showMore": "Prikaži više",
+      "showLess": "Prikaži manje",
+      "find": {
+        "title": "Pronađi u razgovoru",
+        "placeholder": "Pronađi poruku",
+        "filesPlaceholder": "Pronađi datoteku",
+        "messages": "Poruke",
+        "files": "Datoteke",
+        "close": "Zatvori",
+        "none": "Nema poruka koje odgovaraju",
+        "noFiles": "Nema datoteka u ovom razgovoru",
+        "reading": "Čitanje starijih poruka"
+      },
+      "away": {
+        "done": "{count, plural, one {# zadatak završen} few {# zadatka završena} other {# zadataka završeno}}",
+        "needsYou": "{count, plural, one {# čeka vas} other {# čeka vas}}",
+        "line": "Dok vas nije bilo: {summary}"
+      },
+      "uploads": {
+        "sending": "{count, plural, one {Otprema se # datoteka, pa se šalje} few {Otpremaju se # datoteke, pa se šalje} other {Otprema se # datoteka, pa se šalje}}",
+        "cancel": "Otkaži"
+      },
+      "remindHow": "Unesite vreme na engleskom, npr. /remind tomorrow 9am pošalji račun",
+      "remindUnread": "U podsetniku nema vremena",
+      "remindNoChat": "Prvo pošaljite poruku, pa postavite podsetnik",
+      "remindThisChat": "ovaj razgovor",
+      "stopped": "Zaustavljeno pre odgovora",
+      "session": {
+        "versions": "{count, plural, one {# verzija} few {# verzije} other {# verzija}}",
+        "images": "{count, plural, one {# slika} few {# slike} other {# slika}}",
+        "files": "{count, plural, one {# datoteka} few {# datoteke} other {# datoteka}}",
+        "hide": "Sakrij {name}"
+      },
+      "sessionsBehind": "{count, plural, one {# sesija} few {# sesije} other {# sesija}}"
     },
     "add": {
       "tabsLabel": "Закачено",
@@ -31266,7 +31355,9 @@
       "unpin": "Откачи",
       "unpinned": "Откачено: {name}",
       "morePins": "Још {count} закачено",
-      "full": "Заглавље прима {count} ставки. Прво откачи једну."
+      "full": "Заглавље прима {count} ставки. Прво откачи једну.",
+      "changed": "Promenjeno od poslednjeg otvaranja",
+      "rename": "Preimenuj"
     },
     "panel": {
       "label": "Детаљи за {name}",
@@ -31284,6 +31375,7 @@
       "noArtifacts": "Još ništa nije objavljeno.",
       "artifactsFailed": "Artefakti nisu učitani",
       "noTerminal": "Terminal se otvara kada agent uradi nešto.",
+      "sessionFailed": "Ova sesija nije mogla da se otvori.",
       "tab": {
         "review": "Pregled",
         "artifacts": "Artefakti",
@@ -31344,7 +31436,10 @@
         "search": "Pretraži ili otvori…",
         "sections": "Odeljci",
         "recent": "Nedavno",
-        "matches": "Rezultati"
+        "matches": "Rezultati",
+        "working": "{count, plural, other {# u toku}}",
+        "open": "Otvoreno",
+        "closed": "Nedavno zatvoreno"
       },
       "editSkills": "Uredi veštine",
       "noSkills": "Još nema veština.",
@@ -31365,7 +31460,10 @@
         "access": "Pristup",
         "goal": "Cilj",
         "task": "Zadatak"
-      }
+      },
+      "askAbout": "Pitaj o ovome",
+      "session": "Sesija",
+      "sessionViews": "Šta prikazati iz ove sesije"
     },
     "tabs": {
       "work": "Задаци",
@@ -31514,7 +31612,23 @@
       "unpinTop": "Откачи са врха",
       "pinRail": "Закачи на леву траку",
       "unpinRail": "Откачи са леве траке",
-      "chatSettings": "Подешавања ћаскања"
+      "chatSettings": "Подешавања ћаскања",
+      "step": "{title} · {number} od {total}",
+      "draft": "Nacrt: {text}",
+      "needs": {
+        "answer": "Odgovorite: {title}",
+        "approve": "Odobrite: {title}",
+        "review": "Pregledajte: {title}"
+      },
+      "markUnread": "Označi kao nepročitano",
+      "markUnreadFailed": "Nije označeno kao nepročitano",
+      "quiet": "Bez aktivnosti",
+      "only": {
+        "needs_you": "Samo agenti koji vas čekaju",
+        "unread": "Samo nepročitani agenti",
+        "working": "Samo agenti koji rade"
+      },
+      "clearFilter": "Ukloni"
     },
     "home": {
       "templates": "Počni od šablona",
@@ -31532,7 +31646,10 @@
       "settings": "Podešavanja",
       "archived": "Arhivirano",
       "textFromPhone": "Piši sa telefona",
-      "workingOn": "Ради на {count, plural, one {# ствари} few {# ствари} other {# ствари}}"
+      "changeRequests": "{count, plural, one {# захтев за измену} few {# захтева за измену} other {# захтева за измену}}",
+      "workingOn": "Ради на {count, plural, one {# ствари} few {# ствари} other {# ствари}}",
+      "more": "Još",
+      "openAgent": "Otvori razgovor sa {name}"
     },
     "apps": {
       "search": "Pretraži aplikacije",
@@ -31553,7 +31670,9 @@
       "openFile": "Otvori {name}",
       "copyLink": "Kopiraj link",
       "copied": "Kopirano",
-      "download": "Preuzmi"
+      "download": "Preuzmi",
+      "openAll": "Otvori svih {count}",
+      "updated": "Ažurirano"
     },
     "media": {
       "empty": "{name} još ništa nije podelio",
@@ -31689,7 +31808,8 @@
       "open": "Отвори",
       "waiting": "Чека ваш одговор",
       "cancelReminder": "Cancel reminder",
-      "cancelReminderOf": "Cancel the reminder “{title}”"
+      "cancelReminderOf": "Cancel the reminder “{title}”",
+      "step": "{title} · {number} od {total}"
     },
     "add": {
       "label": "Додај задатак",
@@ -32423,7 +32543,8 @@
       "emptyTeamDescription": "Агенти подељени са радним простором појављују се овде.",
       "activityLoadFailed": "Активност агената није учитана",
       "tasksNeedYou": "{count, plural, one {# задатак те чека} few {# задатка те чекају} other {# задатака те чека}}",
-      "openTasks": "Отвори задатке"
+      "openTasks": "Отвори задатке",
+      "step": "{title} · {number} od {total}"
     },
     "create": {
       "nameTaken": "Други агент већ има ово име. Изаберите друго.",
@@ -32666,6 +32787,53 @@
         "description": "Овај одговор је дао резервни модел. Можете да изаберете који Kortix користи.",
         "cta": "Изабери резервни модел"
       }
+    }
+  },
+  "fileActions": {
+    "open": "Otvori",
+    "openInNewWindow": "Otvori u novom prozoru",
+    "openInDefaultApp": "Otvori u podrazumevanoj aplikaciji",
+    "quickLook": "Brzi pregled",
+    "copyLink": "Kopiraj link",
+    "copyAbsolutePath": "Apsolutna putanja",
+    "copyRelativePath": "Relativna putanja",
+    "copyFile": "Kopiraj fajl",
+    "download": "Preuzmi",
+    "downloadAs": "Preuzmi kao…",
+    "showInFinder": "Prikaži u Finderu",
+    "showInExplorer": "Prikaži u Exploreru",
+    "showInFolder": "Prikaži u folderu",
+    "share": "Podeli…",
+    "linkCopied": "Link je kopiran",
+    "pathCopied": "Putanja je kopirana",
+    "fileCopied": "Fajl je kopiran",
+    "failed": "To nije uspelo",
+    "downloaded": "{name} je preuzet",
+    "downloadFailed": "{name} nije preuzet",
+    "copied": "Kopirano",
+    "printInApp": "Odštampajte iz aplikacije koja se otvorila",
+    "why": {
+      "nothingToDownload": "Još nema ničega za preuzimanje",
+      "nothingToFilter": "Još nema ničega za filtriranje",
+      "nothingToOpen": "Još nema ničega za otvaranje",
+      "first": "Ovo je prvi",
+      "last": "Ovo je poslednji",
+      "empty": "Datoteka je prazna",
+      "loading": "Datoteka se još učitava"
+    }
+  },
+  "desktopApp": {
+    "restartToUpdate": "Ponovo pokreni radi ažuriranja",
+    "openAtLogin": "Otvori pri prijavi",
+    "openAtLoginDescription": "Kortix se pokreće kada se prijaviš na ovaj računar.",
+    "offline": "Nisi na mreži. Ono što napišeš ostaje sačuvano.",
+    "find": {
+      "placeholder": "Pronađi na ovoj stranici",
+      "none": "Nema rezultata",
+      "count": "{at} od {count}",
+      "previous": "Prethodni rezultat",
+      "next": "Sledeći rezultat",
+      "close": "Zatvori"
     }
   }
 }

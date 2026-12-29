@@ -37,6 +37,7 @@ import {
   setServerPushPreferences,
   showInAppNotification,
 } from '@kortix/ui/internal/lib/web-notifications';
+import { setDesktopNotificationCopy } from '@kortix/ui/internal/lib/desktop-notifications';
 import { canonicalAppPath } from '@kortix/ui/internal/lib/onboarding/landing-destination';
 import { useTurnAttentionStore } from '@kortix/ui/internal/stores/turn-attention-store';
 import { useWebNotificationStore } from '@kortix/ui/internal/stores/web-notification-store';
@@ -168,6 +169,22 @@ function SignedInNotificationHost({ userId }: { userId: string }) {
     if (preferences) setServerPushPreferences(preferences.kinds);
   }, [preferences]);
   useEffect(() => () => setServerPushPreferences(undefined), []);
+
+  // The desktop app's notifications say who needs what, in the person's language.
+  useEffect(() => {
+    setDesktopNotificationCopy({
+      needsOk: (agent) => t('system.needsOk', { agent }),
+      hasQuestion: (agent) => t('system.hasQuestion', { agent }),
+      finished: (agent) => t('system.finished', { agent }),
+      stopped: (agent) => t('system.stopped', { agent }),
+      allow: t('system.allow'),
+      deny: t('system.deny'),
+      reply: t('system.reply'),
+      notSent: t('system.notSent'),
+      notSentBody: t('system.notSentBody'),
+    });
+    return () => setDesktopNotificationCopy(null);
+  }, [t]);
 
   const seen = useRef<Set<string> | null>(null);
   const rows = inbox.data?.notifications;

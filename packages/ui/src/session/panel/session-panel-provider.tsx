@@ -38,6 +38,7 @@ import {
 } from '../../internal/stores/kortix-computer-store';
 import { usePresentationViewerStore } from '../../files/renderers/presentation/presentation-viewer-store';
 import { useSessionBrowserStore } from '../../internal/stores/session-browser-store';
+import { ImageMenuArea } from '../media/image-menu';
 import { useSessionComposerPrefillStore } from '../composer/stores/session-composer-prefill-store';
 import {
   panelToRestore,
@@ -961,7 +962,10 @@ export function SessionPanelProvider({
     <SessionPanelActionsContext.Provider value={actions}>
       <SessionPanelSlashFilesContext.Provider value={slashFiles}>
         <SessionPanelContext.Provider value={value}>
-          <OutputPathsContext.Provider value={outputPaths}>{children}</OutputPathsContext.Provider>
+          <OutputPathsContext.Provider value={outputPaths}>
+            {/* One right-click menu for every image of a session page and an agent page: chat, message box and panel. */}
+            <ImageMenuArea>{children}</ImageMenuArea>
+          </OutputPathsContext.Provider>
         </SessionPanelContext.Provider>
       </SessionPanelSlashFilesContext.Provider>
     </SessionPanelActionsContext.Provider>

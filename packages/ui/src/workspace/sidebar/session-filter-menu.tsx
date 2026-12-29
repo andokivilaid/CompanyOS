@@ -223,7 +223,8 @@ export function resolveStatusFacetOptions(
   );
 }
 
-/** The sidebar leaves Slack out until it is picked here, so its Slack option is always listed. */
+/** The sidebar lists every source, also one with no loaded session: Automated is one group there,
+ *  and this menu is where its sources are named. */
 export function resolveSourceFacetOptions(
   sessions: ProjectSession[],
   statusFilters: readonly SessionStatusFilter[],
@@ -236,7 +237,7 @@ export function resolveSourceFacetOptions(
     localizeUiCatalog(SESSION_SOURCE_FILTERS, tI18nComplete, REMAINING_UI_TRANSLATION_KEYS),
     passingStatus,
     (session, value) => matchesSourceFilters(session, [value], tI18nComplete),
-    sidebar ? [...sourceFilters, 'slack'] : sourceFilters,
+    sidebar ? SESSION_SOURCE_FILTERS.map((option) => option.value) : sourceFilters,
   );
 }
 
@@ -282,6 +283,9 @@ export interface SessionFilterMenuProps {
   };
   projectId: string;
   sessions: ProjectSession[];
+  /** Every row the surface can show, where that is more than `sessions` (the sidebar's Shared and
+   *  Automated lists): what Status and Source count. Defaults to `sessions`. */
+  facetSessions?: ProjectSession[];
   align?: 'start' | 'center' | 'end';
   /** Defaults to `right`, which is correct for the sidebar's triggers. A
    *  toolbar trigger at the top of a full-width page passes `bottom` so the
@@ -304,6 +308,7 @@ export function SessionFilterMenu({
   scope,
   projectId,
   sessions,
+  facetSessions = sessions,
   align = 'start',
   side = 'right',
   surface = 'sidebar',
@@ -420,14 +425,14 @@ export function SessionFilterMenu({
       matchesOwnerFilters(session, activeOwners) && matchesAccessFilters(session, activeAccess),
   );
   const statusOptions = resolveStatusFacetOptions(
-    passingOwnerAndAccess,
+    surface === 'sidebar' ? facetSessions : passingOwnerAndAccess,
     statusFilters,
     sourceFilters,
     tI18nComplete,
     surface === 'sidebar',
   );
   const sourceOptions = resolveSourceFacetOptions(
-    passingOwnerAndAccess,
+    surface === 'sidebar' ? facetSessions : passingOwnerAndAccess,
     statusFilters,
     sourceFilters,
     tI18nComplete,

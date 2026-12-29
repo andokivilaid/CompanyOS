@@ -10,7 +10,6 @@ import { useDriveAvailability } from '../../files/drives/use-drives';
 import { useLocale, useTranslations } from '../../i18n';
 import { goalIconState, GoalStatusIcon } from '../../internal/goals/goal-meta';
 import { relativeTime } from '../../internal/lib/relative-time';
-import { cn } from '../../lib/utils';
 import { InputGroupSearch, InputGroupSearchIcon, InputGroupSearchInput } from '../../primitives/input-group';
 import { artifactKindOf, KIND_GLYPH } from '../../primitives/kind-glyphs';
 import { useOptionalSessionPanel } from '../../session/panel/session-panel-provider';
@@ -19,7 +18,9 @@ import { useAgentPanel } from './agent-panel-context';
 import { agentGoals, useOpenGoal } from './agent-panel-goals';
 import { SECTION_ICON } from './agent-panel-icons';
 import { agentArtifacts } from './bot-panel-artifacts';
-import { itemTab, PANEL_SECTIONS, type PanelSection } from './bot-panel-tabs';
+import { itemTab, PANEL_SECTIONS, panelKey, useClosedTabs, usePanelTabs, type PanelSection } from './bot-panel-tabs';
+import { ClockCounterClockwiseIcon } from '@phosphor-icons/react';
+import { useBotBrowser } from './use-bot-browser';
 
 /** How many things the page lists: the newest with no search, the matches with one. */
 const RECENT = 5;
@@ -32,6 +33,7 @@ interface Choice {
   open: () => void;
   /** ISO 8601. Absent: a section. */
   at?: string;
+
 }
 
 /** The sections this Agent's panel can open here. */
@@ -50,7 +52,10 @@ export function usePanelSections(): PanelSection[] {
 export function NewTabPage() {
   const t = useTranslations('botPage.panel');
   const locale = useLocale();
-  const { projectId, agentName, sessions, open } = useAgentPanel();
+  const { projectId, bot, agentName, sessions, open } = useAgentPanel();
+  const key = panelKey(projectId, bot.bot_id);
+  const closed = useClosedTabs(key);
+  const openTabs = usePanelTabs(key).tabs;
   const sections = usePanelSections();
   // A chat on one mounted session has its computer's own terminal and files: they open in this panel's place.
   const computer = useOptionalSessionPanel();
@@ -60,6 +65,12 @@ export function NewTabPage() {
   const { apps, mine } = useAgentApps();
   const goals = useProjectGoals(sections.includes('goals') ? projectId : null).data;
   const openGoal = useOpenGoal();
+  const browsing = useBotBrowser(projectId, sessions, sections.includes('browser')) !== null;
+  const working = bot.working_count ?? 0;
+  const facts: Partial<Record<PanelSection, string | null>> = {
+    tasks: working > 0 ? t('newTab.working', { count: working }) : null,
+    browser: browsing ? t('newTab.open') : null,
+  };
 
   const cards = useMemo(
     () =>
@@ -95,7 +106,25 @@ export function NewTabPage() {
     .filter((item) => item.label.toLowerCase().includes(needle))
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
     .slice(0, needle ? MATCHES : RECENT);
-  const choices = [...cards, ...things];
+  // What was closed last, to open again. A search looks through everything already.
+  const reopen: Choice[] = needle
+    ? []
+    : closed
+        .filter((tab) => tab.item && !openTabs.some((shown) => shown.key === tab.key))
+        .map((tab) => ({ id: `closed-${encodeURIComponent(tab.key)}`, label: tab.item!.title, icon: <ClockCounterClockwiseIcon />, open: () => open(tab) }));
+  const choices = [...cards, ...things, ...reopen];
+  const rowOf = (item: Choice) => (
+    <button
+      key={item.id}
+      type="button"
+      {...option(item)}
+      className="hover:bg-hover aria-selected:bg-active duration-fast flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-3 text-left text-sm transition-colors outline-none select-none"
+    >
+      <span className="text-muted-foreground flex size-4 shrink-0 items-center justify-center [&_svg]:size-4">{item.icon}</span>
+      <span className="text-foreground min-w-0 flex-1 truncate">{item.label}</span>
+      {item.at ? <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{relativeTime(item.at, locale)}</span> : null}
+    </button>
+  );
 
   const listId = useId();
   const [at, setAt] = useState(-1);
@@ -167,7 +196,10 @@ export function NewTabPage() {
                   className="bg-card hover:bg-hover aria-selected:bg-active duration-fast flex min-w-0 flex-col items-start gap-3 rounded-xl border p-3 text-left text-sm transition-colors outline-none select-none [&_svg]:size-5"
                 >
                   <span className="text-muted-foreground flex">{card.icon}</span>
-                  <span className="text-foreground w-full truncate">{card.label}</span>
+                  <span className="text-foreground flex w-full min-w-0 items-baseline gap-1.5">
+                    <span className="truncate">{card.label}</span>
+                    {facts[card.id as PanelSection] ? <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{facts[card.id as PanelSection]}</span> : null}
+                  </span>
                 </button>
               ))}
             </div>
@@ -179,18 +211,15 @@ export function NewTabPage() {
                   {t('newTab.recent')}
                 </h3>
               )}
-              {things.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  {...option(item)}
-                  className={cn('hover:bg-hover aria-selected:bg-active duration-fast flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-3 text-left text-sm transition-colors outline-none select-none')}
-                >
-                  <span className="text-muted-foreground flex size-4 shrink-0 items-center justify-center [&_svg]:size-4">{item.icon}</span>
-                  <span className="text-foreground min-w-0 flex-1 truncate">{item.label}</span>
-                  {item.at ? <span className="text-muted-foreground shrink-0 text-xs tabular-nums">{relativeTime(item.at, locale)}</span> : null}
-                </button>
-              ))}
+              {things.map(rowOf)}
+            </div>
+          ) : null}
+          {reopen.length > 0 ? (
+            <div role="group" aria-labelledby={`${listId}-closed`}>
+              <h3 id={`${listId}-closed`} className="text-muted-foreground px-3 pb-1 text-xs">
+                {t('newTab.closed')}
+              </h3>
+              {reopen.map(rowOf)}
             </div>
           ) : null}
           {choices.length === 0 ? <p className="text-muted-foreground px-3 py-6 text-center text-sm">{t('noMatch')}</p> : null}

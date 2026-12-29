@@ -12047,7 +12047,7 @@ export const botRuns = kortixSchema.table(
      * The task's plan, as its session last wrote it (`PUT …/sessions/:id/plan`):
      * `[{ title, status }]`, `status` `pending`, `in_progress` or `completed`. Empty until it writes one.
      */
-    steps: jsonb('steps').$type<{ title: string; status: 'pending' | 'in_progress' | 'completed' }[]>().default(sql`'[]'::jsonb`).notNull(),
+    steps: jsonb('steps').$type<{ title: string; status: 'pending' | 'in_progress' | 'completed'; started_at?: string; finished_at?: string }[]>().default(sql`'[]'::jsonb`).notNull(),
   },
   (table) => [
     check('bot_runs_trigger_check', sql`${table.trigger} in ('chat', 'channel', 'child', 'schedule')`),
@@ -12262,7 +12262,7 @@ export const agentProfiles = kortixSchema.table(
     capabilities: jsonb('capabilities').$type<string[]>(),
     /**
      * The Agent page's tabs after Chat, in order (at most 20, `BotTabSchema` in
-     * api-contract bots.ts: kinds artifact|app|goal|page). The same for every
+     * api-contract bots.ts: kinds artifact|app|goal|session|terminal|browser|page). The same for every
      * member. Null: no tabs. A person who may configure the agent, or the
      * agent's own session, replaces the list (`PUT /bots/:botId/tabs`); a
      * stored tab the schema no longer accepts is dropped on read.
@@ -12359,7 +12359,7 @@ export const agentChatRuns = kortixSchema.table(
     /** `running`, `done` or `failed`. */
     status: text('status').default('running').notNull(),
     /** The task's plan, as its session last wrote it: `[{ title, status }]`. */
-    steps: jsonb('steps').$type<{ title: string; status: 'pending' | 'in_progress' | 'completed' }[]>().default(sql`'[]'::jsonb`).notNull(),
+    steps: jsonb('steps').$type<{ title: string; status: 'pending' | 'in_progress' | 'completed'; started_at?: string; finished_at?: string }[]>().default(sql`'[]'::jsonb`).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
     /** The last answer of the run's session (the subagent notice writes it), at most 2,000 characters. */

@@ -13,6 +13,7 @@ import * as realSsoSync from '../iam/sso-sync';
 import * as realAccountTokens from '../repositories/account-tokens';
 
 const loginFailures: string[] = [];
+const patReads: string[] = [];
 
 mock.module('../shared/crypto', () => ({
   ...realCrypto,
@@ -31,10 +32,12 @@ mock.module('../repositories/api-keys', () => ({
 }));
 mock.module('../repositories/account-tokens', () => ({
   ...realAccountTokens,
-  validateAccountToken: async (t: string) =>
-    t.endsWith('_down')
+  validateAccountToken: async (t: string) => {
+    patReads.push(t);
+    return t.endsWith('_down')
       ? { isValid: false, error: 'Validation error', unavailable: true }
-      : { isValid: false, error: 'PAT not found or revoked', credentialDead: true },
+      : { isValid: false, error: 'PAT not found or revoked', credentialDead: true };
+  },
 }));
 mock.module('../shared/jwt-verify', () => ({
   decodeSupabaseJwtPayload: () => null,
@@ -108,5 +111,17 @@ describe('a credential lookup that failed answers 503, not 401', () => {
     const res = await call(apiKeyAuth as typeof combinedAuth, 'kortix_key_down');
     expect(res.status).toBe(503);
     expect((await call(apiKeyAuth as typeof combinedAuth, 'kortix_key_bad')).status).toBe(401);
+  });
+});
+
+test('only overlapping GETs with the same PAT in one request share a lookup', async () => {
+  patReads.length = 0;
+  const down = () => call(combinedAuth, 'kortix_pat_down');
+  await realRequestContext.runWithContext('GET', '/list', async () => {
+    const responses = await Promise.all([down(), down(), call(combinedAuth, 'kortix_pat_revoked')]);
+    expect(responses.map((response) => response.status)).toEqual([503, 503, 401]);
+    expect(patReads).toEqual(['kortix_pat_down', 'kortix_pat_revoked']);
+    expect((await down()).status).toBe(503);
+    expect(patReads).toHaveLength(3);
   });
 });

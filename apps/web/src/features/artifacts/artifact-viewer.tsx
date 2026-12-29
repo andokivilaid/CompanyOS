@@ -67,7 +67,7 @@ import {
   XCircleIcon,
   XIcon,
 } from '@phosphor-icons/react';
-import { DetailSidebarToggle, useInPanelTab } from '@kortix/ui/file-viewer';
+import { DetailSidebarToggle, PanelWidthButton, useInPanelTab, useOverPage } from '@kortix/ui/file-viewer';
 import { useKortixComputerStore } from '@kortix/ui/internal/stores/kortix-computer-store';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -220,7 +220,10 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
 function ArtifactViewerContent({ projectId, artifactId, onClose, sessionId, besideChat = false, expandable = false }: ArtifactViewerProps) {
   const embedded = !!onClose;
   // In a tabbed panel, the tab strip closes the artifact and fills the window.
-  const inTab = useInPanelTab();
+  const inTabStrip = useInPanelTab();
+  // Over the page, beside its chat: the chat closes it, and full screen moves it to the right panel.
+  const overPage = useOverPage();
+  const inTab = inTabStrip || !!overPage;
   // The session panel's full screen: the chat column folds away and the artifact fills the window.
   const panelExpanded = useKortixComputerStore((s) => s.isExpanded);
   const togglePanelExpanded = useKortixComputerStore((s) => s.toggleExpanded);
@@ -368,7 +371,7 @@ function ArtifactViewerContent({ projectId, artifactId, onClose, sessionId, besi
   const inMakingSession = embedded && !!sessionId && artifact?.created_by_session_id === sessionId;
   // That session works now: the deck follows its writes (merged with the person's edits) until it stops.
   const sessionPanel = useOptionalSessionPanel();
-  const makingRunLive = inMakingSession && sessionPanel?.isSessionBusy === true;
+  const makingRunLive = inMakingSession && (sessionPanel?.isSessionBusy === true || overPage?.working === true);
   // Ask Kortix (and Make editable) start a session, and a session writes only what Files lets it:
   // a person who edits only through the artifact's share (`can_edit_files` false) gets neither.
   const canAsk = canEdit && artifact?.can_edit_files !== false && !inMakingSession && !besideChat;
@@ -471,6 +474,18 @@ function ArtifactViewerContent({ projectId, artifactId, onClose, sessionId, besi
     choice.kind === 'file' ? choice.path : choice.kind === 'deck' ? `deck-${choice.format}` : choice.kind;
   const downloadDisabled = (choice: DownloadChoice) =>
     (choice.kind === 'zip' && zipping) || (choice.kind === 'deck' && !!deckExport?.busy);
+  const downloadItems = downloads.map((choice) => {
+    const Glyph = DownloadGlyph(choice);
+    return (
+      <DropdownMenuItem
+        key={downloadKey(choice)}
+        disabled={downloadDisabled(choice)}
+        onSelect={() => runDownload(choice)}
+      >
+        <Glyph /> {downloadLabel(choice)}
+      </DropdownMenuItem>
+    );
+  });
   // A read-only doc opens a new editor per file version: an editable one takes new text in place.
   const docKey = artifact
     ? `${artifact.artifact_id}:${artifact.version.id ?? 'now'}:${reloads}${canEdit || viewingOld ? '' : `:${artifact.entry_version}`}`
@@ -690,18 +705,7 @@ function ArtifactViewerContent({ projectId, artifactId, onClose, sessionId, besi
                   <DownloadIcon /> {t('download')}
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent>
-                  {downloads.map((choice) => {
-                    const Glyph = DownloadGlyph(choice);
-                    return (
-                      <DropdownMenuItem
-                        key={downloadKey(choice)}
-                        disabled={downloadDisabled(choice)}
-                        onSelect={() => runDownload(choice)}
-                      >
-                        <Glyph /> {downloadLabel(choice)}
-                      </DropdownMenuItem>
-                    );
-                  })}
+                  {downloadItems}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
             ) : null}
@@ -1024,18 +1028,7 @@ function ArtifactViewerContent({ projectId, artifactId, onClose, sessionId, besi
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    {downloads.map((choice) => {
-                      const Glyph = DownloadGlyph(choice);
-                      return (
-                        <DropdownMenuItem
-                          key={downloadKey(choice)}
-                          disabled={downloadDisabled(choice)}
-                          onSelect={() => runDownload(choice)}
-                        >
-                          <Glyph /> {downloadLabel(choice)}
-                        </DropdownMenuItem>
-                      );
-                    })}
+                    {downloadItems}
                   </DropdownMenuContent>
                 </DropdownMenu>
               ) : null}
@@ -1064,6 +1057,7 @@ function ArtifactViewerContent({ projectId, artifactId, onClose, sessionId, besi
             </ButtonGroup>
           </div>
         ) : null}
+        {overPage ? <PanelWidthButton isMobile={false} variant="ghost" /> : null}
         {embedded && !inTab ? (
           // Two separate ghost controls, not a group: full screen (or the full page) and close.
           <div className="flex shrink-0 items-center gap-0.5">

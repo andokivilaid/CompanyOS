@@ -65,6 +65,7 @@ export function PanelToolbar({
   children?: ReactNode;
 }) {
   const view = usePanelView(section);
+  const tWhy = useTranslations('fileActions.why');
   return (
     <div className={cn(PANEL_TOOLBAR, 'flex-wrap')}>
       {typeof search !== 'string' ? (
@@ -94,11 +95,17 @@ export function PanelToolbar({
       {scope === true ? <ScopeToggle section={section} /> : scope}
       {filter || children ? (
         <div className={cn('flex items-center gap-1', !search && 'ml-auto')}>
-          {filter ? (
+          {filter && filter.options.length === 0 ? (
+            <Hint side="bottom" label={filter.label} disabledReason={tWhy('nothingToFilter')}>
+              <Button variant="ghost" size="icon" aria-label={filter.label} className="text-muted-foreground">
+                <FunnelSimpleIcon />
+              </Button>
+            </Hint>
+          ) : filter ? (
             <DropdownMenu>
               <Hint side="bottom" label={filter.label}>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label={filter.label} disabled={filter.options.length === 0} className={cn('text-muted-foreground hover:text-foreground', view.filter !== 'all' && 'bg-active text-foreground')}>
+                  <Button variant="ghost" size="icon" aria-label={filter.label} className={cn('text-muted-foreground hover:text-foreground', view.filter !== 'all' && 'bg-active text-foreground')}>
                     <FunnelSimpleIcon />
                   </Button>
                 </DropdownMenuTrigger>

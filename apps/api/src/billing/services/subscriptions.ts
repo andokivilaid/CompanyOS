@@ -518,6 +518,29 @@ function assertApprovedSubscription(current: string | null | undefined, approved
   }
 }
 
+/**
+ * Every write of `cancel_at_period_end`. A subscription can still carry a
+ * Stripe subscription schedule from the retired "schedule downgrade" control;
+ * Stripe refuses a cancelation change until that schedule is released. A
+ * release keeps the current price and drops the scheduled change.
+ */
+async function updateCancelation(
+  subscriptionId: string,
+  params: Pick<Stripe.SubscriptionUpdateParams, 'cancel_at_period_end' | 'metadata'>,
+) {
+  const stripe = getStripe();
+  const { schedule } = await stripe.subscriptions.retrieve(subscriptionId);
+  if (schedule) {
+    const scheduleId = typeof schedule === 'string' ? schedule : schedule.id;
+    await stripe.subscriptionSchedules.release(scheduleId).catch(async (err: unknown) => {
+      // Stripe refuses a second release: a concurrent call may have been first.
+      const latest = await stripe.subscriptions.retrieve(subscriptionId);
+      if (latest.schedule) throw err;
+    });
+  }
+  return stripe.subscriptions.update(subscriptionId, params);
+}
+
 export async function cancelSubscription(accountId: string, feedback?: string, approvedSubscriptionId?: string) {
   const account = await getCreditAccount(accountId);
   assertApprovedSubscription(account?.stripeSubscriptionId, approvedSubscriptionId);
@@ -530,8 +553,7 @@ export async function cancelSubscription(accountId: string, feedback?: string, a
     }
   }
 
-  const stripe = getStripe();
-  const subscription = await stripe.subscriptions.update(account.stripeSubscriptionId, {
+  const subscription = await updateCancelation(account.stripeSubscriptionId, {
     cancel_at_period_end: true,
     metadata: { cancellation_feedback: feedback ?? '' },
   });
@@ -558,8 +580,7 @@ export async function reactivateSubscription(accountId: string, approvedSubscrip
   assertApprovedSubscription(account?.stripeSubscriptionId, approvedSubscriptionId);
   if (!account?.stripeSubscriptionId) throw new SubscriptionError('No subscription to reactivate');
 
-  const stripe = getStripe();
-  const subscription = await stripe.subscriptions.update(account.stripeSubscriptionId, {
+  const subscription = await updateCancelation(account.stripeSubscriptionId, {
     cancel_at_period_end: false,
   });
 

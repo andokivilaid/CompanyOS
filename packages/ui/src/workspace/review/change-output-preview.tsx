@@ -11,12 +11,12 @@
  * XLSX and CSV sheets, Markdown, images, HTML in an opaque-origin frame).
  */
 
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useTranslations } from '../../i18n';
 import { ProjectFilesProvider } from '../../files/project/context';
 import { useProjectFileSource } from '../../files/project/file-source';
 import { getFileIcon } from '../../files/project/components/file-icon';
-import { FilePreviewModal } from '../../files/viewer/file-preview-modal';
+import { hasViewSwitch } from '../../files/viewer/view-switch';
 import type { FileSource } from '../../files/viewer/file-source';
 import {
   CommentModeButton,
@@ -25,6 +25,8 @@ import {
   useCommentClicks,
   type OutputCommentsState,
 } from './output-comments';
+
+const FilePreviewModal = lazy(() => import('../../files/viewer/file-preview-modal').then((m) => ({ default: m.FilePreviewModal })));
 
 /** Comments on the outputs: the drafts, and how to send them. Absent: no Comment mode. */
 export interface ChangeOutputComments {
@@ -67,13 +69,15 @@ export function ChangeOutputPreview({
     // A provider of its own: the page's provider reads the default branch, the
     // preview reads the change's head.
     <ProjectFilesProvider value={{ projectId, ref: headRef }}>
-      <OutputPreviewModal
-        paths={paths}
-        index={index}
-        onIndexChange={onIndexChange}
-        onClose={onClose}
-        comments={comments}
-      />
+      <Suspense fallback={null}>
+        <OutputPreviewModal
+          paths={paths}
+          index={index}
+          onIndexChange={onIndexChange}
+          onClose={onClose}
+          comments={comments}
+        />
+      </Suspense>
     </ProjectFilesProvider>
   );
 }
@@ -117,7 +121,7 @@ function OutputPreviewModal({
       source={source}
       positionLabel={paths.length > 1 ? tOutcome('position', { index: index + 1, total: paths.length }) : undefined}
       statusSlot={
-        type ? (
+        type && !hasViewSwitch(path) ? (
           <span data-file-type={type} className="text-muted-foreground shrink-0 text-xs font-medium">
             {type}
           </span>

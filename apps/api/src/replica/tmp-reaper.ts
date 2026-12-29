@@ -1,6 +1,6 @@
 import { runTmpReaperSweep } from '../snapshots/tmp-reaper';
 
-const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+const SWEEP_INTERVAL_MS = 60 * 1000;
 
 let timer: ReturnType<typeof setInterval> | null = null;
 

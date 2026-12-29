@@ -87,6 +87,16 @@ export async function sessionModelUsage(session: {
   projectId: string;
 }): Promise<SessionModelUsage> {
   const ofSession = and(eq(logs.projectId, session.projectId), eq(logs.sessionId, session.sessionId));
+  // Attribute by half-open turn intervals once, rather than looking up a turn
+  // for every request in a ledger that can contain hundreds of thousands of rows.
+  const turnIntervals = sql`turns as not materialized (
+    select ${sessionTurns.messageId} as message_id, ${sessionTurns.startedAt} as started_at,
+           lead(${sessionTurns.startedAt}) over (order by ${sessionTurns.startedAt}) as next_start
+    from ${sessionTurns}
+    where ${sessionTurns.sessionId} = ${session.sessionId} and ${sessionTurns.messageId} is not null
+  )`;
+  const inTurn = sql`${logs.createdAt} >= turn.started_at
+    and ${logs.createdAt} < coalesce(turn.next_start, 'infinity'::timestamptz)`;
   const [[latest], [total], perTurn, fallbackRequests] = await Promise.all([
     // Include canceled requests so latest cannot stay pinned to an older answer.
     db
@@ -99,47 +109,39 @@ export async function sessionModelUsage(session: {
     // A request belongs to the last turn that started before it was logged. A
     // trace is written when its request ends, which can be after the turn's own
     // end was recorded, so the turn's end time is not a bound.
-    // `desc nulls last` is the order of the turn indexes, so each lookup reads one
-    // index entry. Plain `desc` (nulls first) read and sorted every earlier turn:
-    // 7.8 s for a 13k-request session. started_at is never null.
     db.execute<{ message_id: string; served: string; fallback_from: string | null; answered: number; cost: number }>(sql`
-      select turn.message_id,
-             ${servedModelSql} as served,
-             min(${fallbackFromSql}) as fallback_from,
-             count(*) filter (where ${logs.ok})::int as answered,
-             ${kortixBilledSpendSql} as cost
-      from ${logs}
+      with ${turnIntervals}
+      select turn.message_id, usage.served, min(usage.fallback_from) as fallback_from,
+             sum(usage.answered)::int as answered, sum(usage.cost)::float8 as cost
+      from turns turn
       cross join lateral (
-        select ${sessionTurns.messageId} as message_id
-        from ${sessionTurns}
-        where ${sessionTurns.sessionId} = ${logs.sessionId}
-          and ${sessionTurns.messageId} is not null
-          and ${sessionTurns.startedAt} <= ${logs.createdAt}
-        order by ${sessionTurns.startedAt} desc nulls last
-        limit 1
-      ) turn
-      where ${ofSession}
-      group by turn.message_id, served
+        select ${servedModelSql} as served,
+               min(${fallbackFromSql}) as fallback_from,
+               count(*) filter (where ${logs.ok})::int as answered,
+               ${kortixBilledSpendSql} as cost
+        from ${logs}
+        where ${ofSession} and ${inTurn}
+        group by served
+      ) usage
+      group by turn.message_id, usage.served
       order by answered desc
     `),
     // Keep route pairs on the same successful request, not on independent
     // aggregates. Use the same turn attribution as spend, including late logs.
     db.execute<{ message_id: string; requested: string; served: string; failures: unknown }>(sql`
-      select turn.message_id, ${fallbackFromSql} as requested,
-             ${servedModelSql} as served, ${logs.metadata}->'attemptFailures' as failures
-      from ${logs}
+      with ${turnIntervals}
+      select turn.message_id, usage.requested, usage.served, usage.failures
+      from turns turn
       cross join lateral (
-        select ${sessionTurns.messageId} as message_id
-        from ${sessionTurns}
-        where ${sessionTurns.sessionId} = ${logs.sessionId}
-          and ${sessionTurns.messageId} is not null
-          and ${sessionTurns.startedAt} <= ${logs.createdAt}
-        order by ${sessionTurns.startedAt} desc nulls last
-        limit 1
-      ) turn
-      where ${ofSession} and ${logs.ok}
-        and ${fallbackFromSql} is not null
-      order by ${logs.createdAt}, ${logs.requestId}
+        select ${fallbackFromSql} as requested, ${servedModelSql} as served,
+               ${logs.metadata}->'attemptFailures' as failures,
+               ${logs.createdAt} as at, ${logs.requestId} as request_id
+        from ${logs}
+        where ${ofSession} and ${inTurn} and ${logs.ok}
+          and ${fallbackFromSql} is not null
+        offset 0
+      ) usage
+      order by usage.at, usage.request_id
     `),
   ]);
 

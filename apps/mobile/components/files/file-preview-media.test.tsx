@@ -18,8 +18,9 @@ const host =
 const none = () => null;
 const SANDBOX = 'https://sandbox.example/v1/p/synthetic/8000';
 
+const platform = { OS: 'ios' };
 mock.module('react-native', () => ({
-  Platform: { OS: 'ios' },
+  Platform: platform,
   View: host('view'),
   Image: host('image'),
   ScrollView: host('scroll'),
@@ -109,25 +110,36 @@ const reads: (string | undefined)[] = [];
 let downloadFails: number | undefined;
 /** The bytes a blob read returns, base64; undefined: the read is still loading. */
 let blobBase64: string | undefined;
+/** The size a read reports. */
+let fileSize = 4096;
 mock.module('@/lib/files/hooks', () => ({
   useSandboxFileContent: (_url: string | undefined, path: string | undefined) => {
     reads.push(path && `text:${path}`);
     return { data: undefined, isLoading: false, error: null, refetch: none };
   },
-  useSandboxFileBlob: (_url: string | undefined, path: string | undefined) => {
+  useSandboxFileDataUrl: (
+    _url: string | undefined,
+    path: string | undefined,
+    name: string,
+    tooLarge: (size: number | undefined) => boolean,
+  ) => {
     reads.push(path && `blob:${path}`);
-    if (path && blobBase64)
-      return { data: { size: 4 }, isLoading: false, error: null, refetch: none };
-    return { data: undefined, isLoading: !!path, error: null, refetch: none };
+    if (!path || !blobBase64) return { data: undefined, isLoading: !!path, error: null, refetch: none };
+    // A file with no known type: an empty media type, as React Native's reader writes it.
+    const dataUrl = `data:${name.endsWith('.pdf') ? 'application/pdf' : ''};base64,${blobBase64}`;
+    return {
+      data: tooLarge(fileSize) ? { size: fileSize } : { size: fileSize, dataUrl },
+      isLoading: false,
+      error: null,
+      refetch: none,
+    };
   },
-  // A file with no known type: an empty media type, as React Native's reader writes it.
-  blobToDataURL: async () => `data:;base64,${blobBase64 ?? ''}`,
   downloadSandboxFileToCache: async () => 'file:///cache/download',
   downloadSandboxFileForPreview: async (_url: string, path: string) => {
     reads.push(`file:${path}`);
     // The real helper's error for a non-200 answer (`lib/files/hooks.ts`).
     if (downloadFails) throw new Error(`Failed to download file: ${downloadFails}`);
-    return { uri: `file:///cache/preview-${path.split('/').pop()}`, size: 4096 };
+    return { uri: `file:///cache/preview-${path.split('/').pop()}`, size: fileSize };
   },
 }));
 mock.module('@/components/kortix/pinned-bar', () => ({
@@ -181,6 +193,8 @@ afterEach(async () => {
   deleted.length = 0;
   downloadFails = undefined;
   blobBase64 = undefined;
+  fileSize = 4096;
+  platform.OS = 'ios';
   toasts.length = 0;
   saveAnswers.length = 0;
   saves.length = 0;
@@ -358,6 +372,26 @@ test('a PDF and a DOCX open in their renderers instead of the file card', async 
   expect([...new Set(reads.filter(Boolean))]).toEqual(['blob:/workspace/out/brief.docx']);
   expect(all('loader')).toHaveLength(1);
   expect(texts()).not.toContain('brief.docx');
+});
+
+test.each([
+  // Android's WebView stays blank, with no error, on a page that carries more than about 10 MB.
+  ['android', 9, 'report.pdf', 'draws'],
+  ['android', 12, 'report.pdf', 'too large'],
+  ['android', 12, 'brief.docx', 'too large'],
+  ['android', 12, 'forecast.xlsx', 'too large'],
+  ['ios', 12, 'report.pdf', 'draws'],
+  ['ios', 12, 'forecast.xlsx', 'draws'],
+  ['ios', 16, 'report.pdf', 'too large'],
+])('%s: a %d MB %s %s', async (os, megabytes, name, outcome) => {
+  platform.OS = os;
+  fileSize = megabytes * 1024 * 1024;
+  blobBase64 = 'UEsDBBQAAAA=';
+  await open(`/workspace/out/${name}`);
+  expect(all('webview')).toHaveLength(outcome === 'draws' ? 1 : 0);
+  const refusal = 'This file is too large to preview. Download it instead.';
+  expect(texts().includes(refusal)).toBe(outcome === 'too large');
+  expect(button('Download').props.disabled).toBe(false);
 });
 
 test('a caller with no media file (the repo Files page reads text only) gets the fallback, not a loader', async () => {

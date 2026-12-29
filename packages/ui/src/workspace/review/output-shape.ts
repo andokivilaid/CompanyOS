@@ -49,8 +49,36 @@ export function outputKind(path: string): OutputKind {
   return 'code';
 }
 
-/** The output the page shows large: a document first, then a page, an image, a video. */
-const MAIN_ORDER: OutputKind[] = ['document', 'page', 'image', 'video'];
+/** A video a page or an app carries, not one the change was made for. */
+const PAGE_ASSET = /(^|\/)(assets|public|static)\//i;
+const MARKDOWN = /\.(md|markdown)$/i;
+
+/**
+ * Which output the page shows large, lowest first: a video, a document, a web
+ * page, an image, sound, a page's own video, and Markdown last. Notes and a
+ * README describe the work; they lead only when nothing else can.
+ */
+function mainRank(path: string): number {
+  if (VIDEO.test(path)) return PAGE_ASSET.test(path) ? 5 : 0;
+  if (MARKDOWN.test(path)) return 6;
+  if (AUDIO.test(path)) return 4;
+  return { document: 1, page: 2, image: 3, video: 0, code: 7 }[outputKind(path)];
+}
+
+/** True for an output that opens as itself: a player, a document, a page or an image. Code opens as its diff. */
+export function opensAsItself(path: string): boolean {
+  const kind = outputKind(path);
+  return kind === 'video' || (kind !== 'code' && isPreviewableOutput(path));
+}
+
+/**
+ * True when a change is read by what it made, not by its diff: it leaves
+ * something to look at that is not only notes beside code.
+ */
+export function leadsWithOutputs(paths: string[]): boolean {
+  const shown = paths.filter((p) => outputKind(p) !== 'code');
+  return shown.length > 0 && (shown.length === paths.length || shown.some((p) => !MARKDOWN.test(p)));
+}
 
 export interface ShapeFile {
   path: string;
@@ -83,8 +111,8 @@ export function outputShape(files: ShapeFile[]): OutputShape {
     return { kind: 'video', main: videos[0], rest: paths.filter((p) => p !== videos[0]) };
   }
   if (paths.length === 1) return { kind: 'single', main: paths[0] };
-  const main =
-    MAIN_ORDER.map((kind) => paths.find((_, i) => kinds[i] === kind)).find((p): p is string => !!p) ?? paths[0];
+  // The first of the best rank: the agent's own order breaks a tie.
+  const main = paths.reduce((best, p) => (mainRank(p) < mainRank(best) ? p : best));
   return { kind: 'mixed', main, rest: paths.filter((p) => p !== main) };
 }
 

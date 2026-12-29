@@ -46,6 +46,25 @@ export function AppOverview({
   const { calledBy, startsOn } = appTriggers(app, triggers);
   const isStatic = app.hosting_type === 'static';
   const activity = app.last_request_at ? t('text08f59056870d', { value0: relativeTime(app.last_request_at, locale) }) : null;
+  const triggerFacts = (
+    <>
+      {calledBy.length ? (
+        <Fact label={t.raw('textcb0a5f32744d')}>
+          <TriggerList t={t} rows={calledBy} detail={(row) => (row.target?.path ? `→ ${row.target.path}` : null)} />
+        </Fact>
+      ) : null}
+      {startsOn.length ? (
+        <Fact label={t.raw('text5265247cedb4')}>
+          <TriggerList t={t} rows={startsOn} detail={() => null} />
+        </Fact>
+      ) : null}
+      {startsOn.length ? (
+        <Fact label={t.raw('texta76d8716b0ff')}>
+          <LastEventFact app={app} triggers={triggers} />
+        </Fact>
+      ) : null}
+    </>
+  );
 
   return (
     <div className="absolute inset-0 overflow-y-auto" data-testid="app-overview">
@@ -70,21 +89,7 @@ export function AppOverview({
                   : t('textfaca381ebe87', { value0: Math.round(app.idle_timeout_seconds / 60) })}
               </Fact>
             )}
-            {calledBy.length ? (
-              <Fact label={t.raw('textcb0a5f32744d')}>
-                <TriggerList t={t} rows={calledBy} detail={(row) => (row.target?.path ? `→ ${row.target.path}` : null)} />
-              </Fact>
-            ) : null}
-            {startsOn.length ? (
-              <Fact label={t.raw('text5265247cedb4')}>
-                <TriggerList t={t} rows={startsOn} detail={() => null} />
-              </Fact>
-            ) : null}
-            {startsOn.length ? (
-              <Fact label={t.raw('texta76d8716b0ff')}>
-                <LastEventFact app={app} triggers={triggers} />
-              </Fact>
-            ) : null}
+            {triggerFacts}
             {isStatic ? null : <Fact label={t.raw('text1af851907331')}>{appSizeLabel(app, t)}</Fact>}
             <Fact label={t.raw('texte7a241debad5')}>
               <span className="flex min-w-0 items-center gap-1.5">
@@ -112,21 +117,7 @@ export function AppOverview({
             seeing before its first version as much as after. */}
         {!status.deployed && (calledBy.length || startsOn.length) ? (
           <dl className="bg-background overflow-hidden rounded-lg border">
-            {calledBy.length ? (
-              <Fact label={t.raw('textcb0a5f32744d')}>
-                <TriggerList t={t} rows={calledBy} detail={(row) => (row.target?.path ? `→ ${row.target.path}` : null)} />
-              </Fact>
-            ) : null}
-            {startsOn.length ? (
-              <Fact label={t.raw('text5265247cedb4')}>
-                <TriggerList t={t} rows={startsOn} detail={() => null} />
-              </Fact>
-            ) : null}
-            {startsOn.length ? (
-              <Fact label={t.raw('texta76d8716b0ff')}>
-                <LastEventFact app={app} triggers={triggers} />
-              </Fact>
-            ) : null}
+            {triggerFacts}
           </dl>
         ) : null}
 

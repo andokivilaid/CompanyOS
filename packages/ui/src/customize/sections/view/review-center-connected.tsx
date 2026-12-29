@@ -516,13 +516,13 @@ export function ReviewCenterConnected({ projectName }: { projectName: string }) 
       )}
       needsYouDeck={
         projectId && askUsed
-          ? ({ paused, keysOff, visibleAskIds, selectedAskId, onClearSelection }) => (
+          ? ({ paused, keysOff, visibleAskIds, selectedAskId, onClearSelection, onOpenSession }) => (
               // `empty={null}`: in the 5 s Undo window after the last card the
               // deck draws nothing; the page shows its own empty state.
               <Suspense fallback={null}>
                 <AskDeck
                   projectId={projectId}
-                  onOpenSession={openSession}
+                  onOpenSession={onOpenSession}
                   empty={null}
                   paused={paused}
                   keysOff={keysOff}

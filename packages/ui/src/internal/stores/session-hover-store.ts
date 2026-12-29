@@ -3,7 +3,8 @@
 import { create } from 'zustand';
 
 /**
- * Which session row's brief is showing, for the whole sidebar at once.
+ * Which sidebar row's card is showing (a session, an Agent, an item that waits),
+ * for the whole sidebar at once.
  *
  * `HoverCard` has no group concept — each instance owns its own delays and
  * knows nothing about its siblings — so moving between two rows played out as
@@ -55,6 +56,33 @@ export function clearIfActive(current: string | null, sessionId: string): string
   return current === sessionId ? null : current;
 }
 
+interface Point {
+  x: number;
+  y: number;
+}
+
+/** Slack above and below the card for a pointer that aims at one of its corners. */
+const AIM_SLACK_PX = 12;
+
+/**
+ * Is a pointer that went from `from` to `to` on its way to the card at its
+ * right? The line it draws, carried on to the card's left edge, meets the card.
+ * A card holds buttons (Merge, Dismiss), and the way to them crosses the rows
+ * below: those rows must not swap the card, or the press lands on another item.
+ */
+export function headingToCard(from: Point, to: Point, card: { left: number; top: number; bottom: number }): boolean {
+  const dx = to.x - from.x;
+  if (dx < 3 || to.x >= card.left) return false;
+  const y = from.y + ((to.y - from.y) * (card.left - from.x)) / dx;
+  return y >= card.top - AIM_SLACK_PX && y <= card.bottom + AIM_SLACK_PX;
+}
+
+/** Answered by the card's host, which sees the pointer; asked when a move or a close is due. */
+let isAiming: () => boolean = () => false;
+export function setAimCheck(check: (() => boolean) | null): void {
+  isAiming = check ?? (() => false);
+}
+
 interface SessionHoverState {
   activeSessionId: string | null;
   /** The active row's element: the card lines up with it. */
@@ -64,6 +92,13 @@ interface SessionHoverState {
   /** The shared card's content slot, from `SessionBriefCardHost`. */
   slot: HTMLElement | null;
   setSlot: (slot: HTMLElement | null) => void;
+  /** The mounted hosts. Two lists can each bring one; only the first draws the card. */
+  hosts: readonly string[];
+  addHost: (id: string) => () => void;
+  /** The row whose card holds a text being written: it stays, whatever the pointer does. */
+  heldId: string | null;
+  /** Holds the row's card, or lets it go. Let go with the pointer elsewhere, it closes. */
+  hold: (sessionId: string, held: boolean) => void;
   /** Deliberately unselected by any component — see the note above. */
   warm: boolean;
   openSession: (sessionId: string, anchor?: HTMLElement, via?: 'pointer' | 'focus') => void;
@@ -85,6 +120,8 @@ let closeTimer: ReturnType<typeof setTimeout> | null = null;
 let warmTimer: ReturnType<typeof setTimeout> | null = null;
 /** The row a pending open will show; its close must also close the card still showing. */
 let pendingId: string | null = null;
+/** The pointer left a held card. */
+let leftHeld = false;
 
 function cancel(timer: ReturnType<typeof setTimeout> | null): null {
   if (timer) clearTimeout(timer);
@@ -101,12 +138,39 @@ export const useSessionHoverStore = create<SessionHoverState>((set, get) => ({
 
   setSlot: (slot) => set({ slot }),
 
+  hosts: [],
+  addHost: (id) => {
+    set((state) => ({ hosts: [...state.hosts, id] }));
+    return () => set((state) => ({ hosts: state.hosts.filter((host) => host !== id) }));
+  },
+
+  heldId: null,
+  hold: (sessionId, held) => {
+    if (held) {
+      if (get().activeSessionId !== sessionId) return;
+      openTimer = cancel(openTimer);
+      closeTimer = cancel(closeTimer);
+      leftHeld = false;
+      set({ heldId: sessionId });
+    } else if (get().heldId === sessionId) {
+      set({ heldId: null });
+      if (leftHeld) get().dismiss();
+    }
+  },
+
   openSession: (sessionId, anchor, via = 'pointer') => {
     if (get().suppressedSessionId === sessionId) return;
     closeTimer = cancel(closeTimer);
     warmTimer = cancel(warmTimer);
     // A pending open belongs to whichever row the pointer has just left.
     openTimer = cancel(openTimer);
+    pendingId = null;
+
+    const { heldId } = get();
+    if (heldId) {
+      if (heldId === sessionId) leftHeld = false;
+      return;
+    }
 
     // Re-entering the row that is already showing must not restart anything,
     // or crossing the gap back from the card would flicker it.
@@ -114,28 +178,42 @@ export const useSessionHoverStore = create<SessionHoverState>((set, get) => ({
 
     const show = { activeSessionId: sessionId, anchor: anchor ?? null, via, warm: true };
     pendingId = sessionId;
-    openTimer = setTimeout(() => {
+    const land = () => {
+      if (via === 'pointer' && get().activeSessionId && isAiming()) {
+        openTimer = setTimeout(land, HOVER_MOVE_DEBOUNCE_MS);
+        return;
+      }
       openTimer = null;
       pendingId = null;
       set(show);
-    }, hoverOpenDelayMs(get().warm));
+    };
+    openTimer = setTimeout(land, hoverOpenDelayMs(get().warm));
   },
 
   closeSession: (sessionId) => {
     openTimer = cancel(openTimer);
     closeTimer = cancel(closeTimer);
+    if (get().heldId) {
+      leftHeld = true;
+      return;
+    }
     // Leaving a row whose move had not landed yet: the card still shows the
     // previous row, and that card is the one to close.
     const target = pendingId === sessionId ? get().activeSessionId : sessionId;
     pendingId = null;
-    closeTimer = setTimeout(() => {
+    const close = () => {
+      if (isAiming()) {
+        closeTimer = setTimeout(close, HOVER_MOVE_DEBOUNCE_MS);
+        return;
+      }
       closeTimer = null;
       set((state) => ({ activeSessionId: target ? clearIfActive(state.activeSessionId, target) : state.activeSessionId }));
       warmTimer = setTimeout(() => {
         warmTimer = null;
         set({ warm: false });
       }, HOVER_WARM_GRACE_MS);
-    }, HOVER_CLOSE_DELAY_MS);
+    };
+    closeTimer = setTimeout(close, HOVER_CLOSE_DELAY_MS);
   },
 
   dismiss: () => {
@@ -143,7 +221,7 @@ export const useSessionHoverStore = create<SessionHoverState>((set, get) => ({
     openTimer = cancel(openTimer);
     closeTimer = cancel(closeTimer);
     warmTimer = cancel(warmTimer);
-    set({ activeSessionId: null, warm: false });
+    set({ activeSessionId: null, warm: false, heldId: null });
   },
 
   suppress: (sessionId) => {
@@ -178,6 +256,8 @@ export function sessionRowHoverHandlers(id: string) {
     onFocus: (event: { currentTarget: RowTarget }) => store().openSession(id, event.currentTarget as HTMLElement, 'focus'),
     onBlur: (event: { currentTarget: RowTarget }) => {
       if (!event.currentTarget.matches?.(':hover')) store().release(id);
+      // A press inside the card takes the focus from the row: the card stays.
+      if (store().slot?.matches(':hover')) return;
       store().closeSession(id);
     },
     onClick: () => store().suppress(id),

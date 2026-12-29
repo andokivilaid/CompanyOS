@@ -11,9 +11,12 @@
 //   2. If a newer version exists it downloads in the BACKGROUND — the app stays
 //      fully usable; we never block the window on a ~100 MB download. While the
 //      splash is still up we surface "Checking…/Downloading… N%" on it.
-//   3. Once the update is staged we show a native "Restart to update" dialog.
-//      Declining keeps the staged update; it installs automatically on the next
-//      quit (autoInstallOnAppQuit). A periodic re-check covers long sessions.
+//   3. Once the update is staged, the web app shows a quiet "Restart to update"
+//      row in its sidebar (`pageUpdateState`, `installUpdate`). A page that
+//      never asked for the state (an older web build, a signed-out window) gets
+//      the native "Restart to update" dialog. Either way a staged update
+//      installs on the next quit (autoInstallOnAppQuit). A periodic re-check
+//      covers long sessions.
 //   4. A "Check for Updates…" menu item runs the same flow on demand, this time
 //      with explicit feedback ("You're up to date" / errors).
 //
@@ -48,6 +51,11 @@ let getMainWindow = () => null;
 let listenersAttached = false;
 let initialized = false;
 let updateReady = false; // an update finished downloading and is staged
+let readyVersion = null;
+/** Tells the page the staged version. Set by main.js. */
+let notifyPage = () => {};
+/** The page on screen shows the sidebar row, so no dialog interrupts the person. */
+let pageShowsUpdate = false;
 // Whether the in-flight check was user-initiated (menu) — drives "up to
 // date"/error dialogs that we suppress for the silent boot check.
 let interactive = false;
@@ -56,9 +64,28 @@ let interactive = false;
  * Wire window getters synchronously during startup without requiring
  * `electron-updater` on the cold-start critical path.
  */
-function configureAutoUpdater({ getSplashWindow: gs, getMainWindow: gm } = {}) {
+function configureAutoUpdater({ getSplashWindow: gs, getMainWindow: gm, notifyPage: np } = {}) {
   if (typeof gs === 'function') getSplashWindow = gs;
   if (typeof gm === 'function') getMainWindow = gm;
+  if (typeof np === 'function') notifyPage = np;
+}
+
+/** `update_state`: the page shows the staged update itself from now on. */
+function pageUpdateState() {
+  pageShowsUpdate = true;
+  return { ready: updateReady, version: readyVersion };
+}
+
+/** A new document has not asked yet; it may be a page with no sidebar. */
+function pageGone() {
+  pageShowsUpdate = false;
+}
+
+/** `update_install`: the person pressed "Restart to update". */
+function installUpdate() {
+  if (!updateReady) return false;
+  setImmediate(() => getAutoUpdater().quitAndInstall());
+  return true;
 }
 
 function channel() {
@@ -137,9 +164,13 @@ function registerHandlers(autoUpdater) {
   autoUpdater.on('update-downloaded', (info) => {
     console.log('[kortix-updater] update downloaded:', info && info.version);
     updateReady = true;
+    readyVersion = (info && info.version) || null;
+    // A check the person asked for answers with the dialog, as before.
+    const asked = interactive;
     interactive = false;
     setSplashStatus('');
-    void promptRestart(info);
+    if (pageShowsUpdate && !asked) notifyPage({ ready: true, version: readyVersion });
+    else void promptRestart(info);
   });
 
   autoUpdater.on('error', (err) => {
@@ -221,7 +252,7 @@ function checkForUpdatesInteractive() {
     return;
   }
   if (updateReady) {
-    void promptRestart({ version: undefined });
+    void promptRestart({ version: readyVersion });
     return;
   }
   const autoUpdater = ensureUpdaterListeners();
@@ -236,6 +267,9 @@ function checkForUpdatesInteractive() {
 
 module.exports = {
   configureAutoUpdater,
+  installUpdate,
+  pageGone,
+  pageUpdateState,
   setupAutoUpdates,
   checkForUpdatesInteractive,
 };

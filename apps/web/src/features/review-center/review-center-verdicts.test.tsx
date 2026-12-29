@@ -243,10 +243,15 @@ describe('the review page of one item', () => {
   /** The pane's reply composer, or null while the pill is closed. */
   const composer = () => document.querySelector<HTMLElement>('article [data-pane-part="composer"]');
   /** Reply in the pane's action pill: grows it into the composer. */
-  function openReply() {
+  async function openReply() {
     const reply = document.querySelector<HTMLButtonElement>('article [data-testid="pill-reply"]');
     if (!reply) throw new Error('no Reply in the action pill');
-    act(() => reply.click());
+    await act(async () => reply.click());
+    await composerLoaded();
+  }
+  /** The composer is its own chunk: it loads when the reply opens. */
+  async function composerLoaded() {
+    for (let turn = 0; turn < 200 && !composer(); turn++) await act(() => new Promise<void>((done) => setTimeout(done, 5)));
   }
   /** Opens the composer's mode menu and returns its rows. No menu: Ask only, no rows. */
   function openModeMenu(): HTMLElement[] {
@@ -260,7 +265,7 @@ describe('the review page of one item', () => {
     return [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
   }
 
-  test('a merge-only role gets Merge and no Ask for changes on a change request', () => {
+  test('a merge-only role gets Merge and no Ask for changes on a change request', async () => {
     search = `id=${PROPOSED.id}`;
     mount([PROPOSED], MERGER);
     expect(buttons()).toContain('Merge');
@@ -269,16 +274,17 @@ describe('the review page of one item', () => {
     expect(composer()).toBeNull();
     expect(calls).toEqual([]);
     // Reply asks a question only: no mode menu.
-    openReply();
+    await openReply();
     expect(composer()?.getAttribute('data-mode')).toBe('ask');
     expect(openModeMenu()).toEqual([]);
   });
 
-  test('a reviewer gets Ask for changes and no Merge on a change request', () => {
+  test('a reviewer gets Ask for changes and no Merge on a change request', async () => {
     search = `id=${PROPOSED.id}`;
     mount([PROPOSED], REVIEWER);
     expect(buttons()).not.toContain('Merge');
     press('e');
+    await composerLoaded();
     expect(composer()?.getAttribute('data-mode')).toBe('changes');
     const changes = openModeMenu().find((row) => row.dataset.testid === 'composer-changes');
     expect(changes?.textContent).toStartWith('Ask for changes');
@@ -325,11 +331,11 @@ describe('the review page of one item', () => {
     expect(openPaneMenu().some((row) => row.textContent?.startsWith('Dismiss'))).toBe(false);
   });
 
-  test('a built-in member gets neither on a change request', () => {
+  test('a built-in member gets neither on a change request', async () => {
     search = `id=${PROPOSED.id}`;
     mount([PROPOSED], MEMBER);
     expect(buttons()).not.toContain('Merge');
-    openReply();
+    await openReply();
     expect(composer()?.getAttribute('data-mode')).toBe('ask');
     expect(openModeMenu()).toEqual([]);
   });

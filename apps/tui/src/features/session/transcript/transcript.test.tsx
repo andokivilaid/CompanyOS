@@ -4,7 +4,7 @@ import { act } from 'react';
 import type { MessageWithParts } from '@kortix/sdk';
 import { useSessionStateStore } from '@kortix/sdk/react';
 import { type Renderable, ScrollBoxRenderable } from '@opentui/core';
-import { testRender } from '@opentui/react/test-utils';
+import { renderWithHighlights } from '../../../test-render.ts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import {
@@ -24,34 +24,11 @@ import { type SessionState, Transcript, isAtBottom } from './transcript.tsx';
 
 const SIZE = { width: 72, height: 24 };
 
-/**
- * `<markdown>` paints nothing on its first frame — its parse/highlight pass is
- * async, so a `flush()` alone captures an empty content area. Every assertion
- * on rendered text has to settle first. Verified: the same content renders
- * blank at 0ms and correctly at 600ms.
- */
-const MARKDOWN_SETTLE_MS = 600;
-
-async function settle(flush: () => Promise<unknown>): Promise<void> {
-  await flush();
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, MARKDOWN_SETTLE_MS));
-  });
-  await flush();
-}
-
-/** Settle until the frame shows `text`: a loaded CI runner can need more than one settle. */
-async function settleUntil(flush: () => Promise<unknown>, frame: () => string, text: string): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  await settle(flush);
-  while (!frame().includes(text) && Date.now() < deadline) await settle(flush);
-}
-
 function render(session: SessionState) {
   seedSessionStore(session);
   // The app always has a query client: a `show` card reads its artifact record through one.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  return testRender(
+  return renderWithHighlights(
     <QueryClientProvider client={queryClient}>
       <Transcript session={session} focused width={70} height={22} />
     </QueryClientProvider>,
@@ -71,7 +48,7 @@ describe('<Transcript/> turns', () => {
       ],
     });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('❯ you');
     expect(frame).toContain('run ls for me');
@@ -89,7 +66,7 @@ describe('<Transcript/> turns', () => {
       ],
     });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame.split('❯ you').length - 1).toBe(1);
     expect(frame).not.toContain('[harness]');
@@ -113,7 +90,7 @@ describe('<Transcript/> turns', () => {
       ],
     });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('◆ compaction');
     expect(frame).toContain('context compacted (manual)');
@@ -134,7 +111,7 @@ describe('<Transcript/> turns', () => {
     });
     const { captureCharFrame, flush, renderer } = await render(session);
     try {
-      await settleUntil(flush, captureCharFrame, 'visible user request');
+      await flush();
       const frame = captureCharFrame();
       expect(frame).toContain('visible user request');
       expect(frame).not.toContain('hidden synthetic instruction');
@@ -145,7 +122,7 @@ describe('<Transcript/> turns', () => {
 
   test('an empty transcript says so', async () => {
     const { captureCharFrame, flush, renderer } = await render(fakeSession({ messages: [] }));
-    await settle(flush);
+    await flush();
     expect(captureCharFrame()).toContain('No messages yet.');
     renderer.destroy();
   });
@@ -177,7 +154,7 @@ describe('<Transcript/> step collapsing', () => {
 
   test('three consecutive tool parts collapse to one row', async () => {
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settleUntil(flush, captureCharFrame, 'FINISHED');
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('▸ Completed 3 steps');
     expect(frame).not.toContain('ls -la /workspace');
@@ -187,9 +164,9 @@ describe('<Transcript/> step collapsing', () => {
 
   test('Enter expands the row and shows every command', async () => {
     const { captureCharFrame, flush, mockInput, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     await act(async () => mockInput.pressEnter());
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('▾ Completed 3 steps');
     // Each call is its own closed row inside the open run.
@@ -198,20 +175,20 @@ describe('<Transcript/> step collapsing', () => {
     expect(frame).not.toContain('$ ');
 
     await act(async () => mockInput.pressEnter());
-    await settle(flush);
+    await flush();
     expect(captureCharFrame()).toContain('▸ Completed 3 steps');
     renderer.destroy();
   });
 
   test('J moves into an open run and Enter opens one call, not its neighbours', async () => {
     const { captureCharFrame, flush, mockInput, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     await act(async () => mockInput.pressEnter());
-    await settle(flush);
+    await flush();
     await act(async () => mockInput.pressKey('J'));
-    await settle(flush);
+    await flush();
     await act(async () => mockInput.pressEnter());
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('▌▾ ✓ Shell · ls -la /workspace');
     expect(frame).toContain('$ ls -la /workspace');
@@ -243,7 +220,7 @@ describe('<Transcript/> step collapsing', () => {
       ],
     });
     const { captureCharFrame, flush, renderer } = await render(single);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).not.toContain('Completed 1 step');
     expect(frame).toContain('▸ ✓ Shell · ls -la /workspace');
@@ -252,13 +229,13 @@ describe('<Transcript/> step collapsing', () => {
 
   test('an unfocused transcript ignores Enter', async () => {
     seedSessionStore(session);
-    const { captureCharFrame, flush, mockInput, renderer } = await testRender(
+    const { captureCharFrame, flush, mockInput, renderer } = await renderWithHighlights(
       <Transcript session={session} focused={false} width={70} height={22} />,
       SIZE,
     );
-    await settle(flush);
+    await flush();
     await act(async () => mockInput.pressEnter());
-    await settle(flush);
+    await flush();
     expect(captureCharFrame()).toContain('▸ Completed 3 steps');
     renderer.destroy();
   });
@@ -281,7 +258,7 @@ describe('<Transcript/> step collapsing', () => {
       working: { state: 'working', since: Date.now() - 12_000, source: 'stream' },
     });
     const { captureCharFrame, flush, renderer } = await render(running);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('Working · step 2: Shell');
     expect(frame).not.toContain('failed');
@@ -313,7 +290,8 @@ describe('<Transcript/> shell rows', () => {
 
   test('a shell call starts closed: one row with its status, command and output size', async () => {
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settleUntil(flush, captureCharFrame, 'AFTER');
+    await flush();
+    expect(captureCharFrame()).toContain('AFTER');
     const frame = captureCharFrame();
     expect(frame).toContain('▸ ✓ Shell · make build · 40 lines');
     expect(frame).not.toContain('$ make build');
@@ -324,9 +302,10 @@ describe('<Transcript/> shell rows', () => {
 
   test('Enter opens the call with its whole output; Enter again closes it and keeps the text around it', async () => {
     const { captureCharFrame, flush, mockInput, renderer } = await render(session);
-    await settleUntil(flush, captureCharFrame, 'AFTER');
+    await flush();
+    expect(captureCharFrame()).toContain('AFTER');
     await act(async () => mockInput.pressEnter());
-    await settle(flush);
+    await flush();
     // Opening pins the view to the bottom: the end of the output, then the reply.
     let frame = captureCharFrame();
     expect(frame).toContain('line-40');
@@ -335,14 +314,14 @@ describe('<Transcript/> shell rows', () => {
     expect(frame).not.toContain('more line');
     // The start of a long output is there too: nothing is cut to a tail.
     await act(async () => mockInput.pressKey('g'));
-    await settle(flush);
+    await flush();
     frame = captureCharFrame();
     expect(frame).toContain('▌▾ ✓ Shell · make build');
     expect(frame).toContain('$ make build');
     expect(frame).toContain('line-01');
 
     await act(async () => mockInput.pressEnter());
-    await settle(flush);
+    await flush();
     frame = captureCharFrame();
     expect(frame).toContain('▌▸ ✓ Shell · make build · 40 lines');
     expect(frame).not.toContain('line-01');
@@ -354,11 +333,12 @@ describe('<Transcript/> shell rows', () => {
   test('a click on the row opens it where the transcript has no focus; a second click closes it', async () => {
     seedSessionStore(session);
     // Tall enough that the open call and its header share the screen.
-    const { captureCharFrame, flush, mockMouse, renderer } = await testRender(
+    const { captureCharFrame, flush, mockMouse, renderer } = await renderWithHighlights(
       <Transcript session={session} focused={false} width={70} height={62} />,
       { width: 72, height: 64 },
     );
-    await settleUntil(flush, captureCharFrame, 'AFTER');
+    await flush();
+    expect(captureCharFrame()).toContain('AFTER');
     const header = () => {
       const rows = captureCharFrame().split('\n');
       const y = rows.findIndex((row) => row.includes('Shell · make build'));
@@ -366,14 +346,14 @@ describe('<Transcript/> shell rows', () => {
     };
     const closed = header();
     await act(async () => mockMouse.click(closed.x, closed.y));
-    await settle(flush);
+    await flush();
     expect(captureCharFrame()).toContain('line-40');
     expect(captureCharFrame()).not.toContain('▌');
 
     const open = header();
     expect(open.y).toBeGreaterThanOrEqual(0);
     await act(async () => mockMouse.click(open.x, open.y));
-    await settle(flush);
+    await flush();
     expect(captureCharFrame()).toContain('▸ ✓ Shell · make build · 40 lines');
     expect(captureCharFrame()).not.toContain('line-40');
     renderer.destroy();
@@ -416,7 +396,8 @@ describe('<Transcript/> shell rows', () => {
       working: { state: 'working', since: Date.now() - 3_000, source: 'stream' },
     });
     const { captureCharFrame, flush, renderer } = await render(mixed);
-    await settleUntil(flush, captureCharFrame, 'retrying');
+    await flush();
+    expect(captureCharFrame()).toContain('retrying');
     const frame = captureCharFrame();
     expect(frame).toContain('▸ ✗ Shell · npm test · exit 1');
     expect(frame).not.toContain('1 failing');
@@ -444,7 +425,8 @@ describe('<Transcript/> shell rows', () => {
       ],
     });
     const { captureCharFrame, flush, renderer } = await render(long);
-    await settleUntil(flush, captureCharFrame, 'done');
+    await flush();
+    expect(captureCharFrame()).toContain('done');
     const frame = captureCharFrame();
     expect(frame).toMatch(/✗ Shell · echo x+… · exit 3 · 3 lines/);
     expect(frame).toMatch(/✓ Shell · echo x+… · 2 lines/);
@@ -469,7 +451,7 @@ describe('<Transcript/> error banner', () => {
       },
     });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('Send failed');
     expect(frame).toContain('Upstream model refused the request');
@@ -491,7 +473,7 @@ describe('<Transcript/> error banner', () => {
       },
     });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('Out of credits');
     expect(frame).toContain('Upgrade plan');
@@ -511,7 +493,7 @@ describe('<Transcript/> error banner', () => {
       ],
     });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     expect(captureCharFrame()).toContain('ProviderAuthError');
     renderer.destroy();
   });
@@ -532,7 +514,7 @@ describe('<Transcript/> paging and prompts', () => {
       },
     });
     const { flush, mockInput, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     await act(async () => mockInput.pressKey(PAGE_UP));
     await flush();
     expect(calls).toBe(1);
@@ -549,7 +531,7 @@ describe('<Transcript/> paging and prompts', () => {
       },
     });
     const { flush, mockInput, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     await act(async () => mockInput.pressKey(PAGE_UP));
     await flush();
     expect(calls).toBe(0);
@@ -581,7 +563,7 @@ describe('<Transcript/> paging and prompts', () => {
       },
     });
     const { captureCharFrame, flush, mockInput, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('bash needs permission');
     expect(frame).toContain('"command": "rm -rf tmp"');
@@ -606,11 +588,11 @@ describe('<Transcript/> paging and prompts', () => {
         },
       ],
     });
-    const { captureCharFrame, flush, renderer } = await testRender(
+    const { captureCharFrame, flush, renderer } = await renderWithHighlights(
       <Transcript session={session} focused width={70} height={22} renderPrompts={false} />,
       SIZE,
     );
-    await settle(flush);
+    await flush();
     expect(captureCharFrame()).not.toContain('needs permission');
     renderer.destroy();
   });
@@ -669,11 +651,11 @@ describe('<Transcript/> inbox prompts', () => {
       prompts: [queued],
       sent: [{ message_id: 'msg_firstprompt0000000001', prompt_id: null, text: 'yo', attachments: [], author_user_id: null, created_at: at }],
     };
-    const { captureCharFrame, flush } = await testRender(
+    const { captureCharFrame, flush } = await renderWithHighlights(
       <Transcript session={session} focused width={70} height={22} inbox={inbox} />,
       SIZE,
     );
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).not.toContain('No messages yet');
     expect(frame).toContain('yo');
@@ -695,7 +677,7 @@ describe('<Transcript/> messages from other agents', () => {
     });
     const session = fakeSession({ messages: [message('m1', 'user', [textPart('p1', text)])] });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('✉ @reviewer · Found 2 issues');
     expect(frame).toContain('The retry loop never backs off.');
@@ -727,7 +709,7 @@ describe('<Transcript/> platform notices and tool result cards', () => {
     ].join('\n');
     const session = fakeSession({ messages: [message('m1', 'user', [textPart('p1', text)])] });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('◇ Draft the launch post finished · The draft is in docs/launch');
     expect(frame).not.toContain('❯ you');
@@ -750,7 +732,7 @@ describe('<Transcript/> platform notices and tool result cards', () => {
       ],
     });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('✓ Sent to @reviewer · delivered');
     expect(frame).toContain('reviewer');
@@ -781,7 +763,7 @@ describe('<Transcript/> scroll follow', () => {
   test('a reader who scrolled up stays put while the turn streams and the clock ticks', async () => {
     const session = fakeSession({ messages: longThread(), isBusy: true });
     const { flush, mockMouse, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const box = () => findScrollBox(renderer.root);
     const bottom = box().scrollTop;
     expect(bottom).toBeGreaterThan(5);
@@ -810,7 +792,7 @@ describe('<Transcript/> scroll follow', () => {
         message('m12', 'assistant', [textPart('p12', 'a new reply\nwith\nseveral\nrows')]),
       ] as unknown as MessageWithParts[]);
     });
-    await settle(flush);
+    await flush();
     expect(isAtBottom(box())).toBe(true);
     renderer.destroy();
   }, 15_000);
@@ -824,7 +806,7 @@ describe('<Transcript/> scroll follow, one line up', () => {
       );
     const session = fakeSession({ messages: thread(), isBusy: true });
     const { flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const box = () => findScrollBox(renderer.root);
     await act(async () => box().scrollBy(-1));
     await flush();
@@ -835,7 +817,7 @@ describe('<Transcript/> scroll follow, one line up', () => {
         message('m12', 'assistant', [textPart('p12', 'a streamed\nreply')]),
       ] as unknown as MessageWithParts[]);
     });
-    await settle(flush);
+    await flush();
     expect(box().scrollTop).toBe(reading);
     renderer.destroy();
   }, 15_000);
@@ -855,7 +837,7 @@ describe('<Transcript/> show card', () => {
       ],
     });
     const { captureCharFrame, flush, renderer } = await render(session);
-    await settle(flush);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('Completed 2 steps');
     expect(frame).toContain('▣ Q3 churn report');
@@ -883,11 +865,11 @@ describe('<Transcript/> working line', () => {
         ],
       });
       const { captureCharFrame, flush, mockInput, renderer } = await render(session);
-      await settle(flush);
+      await flush();
       await act(async () => mockInput.pressEnter());
-      await settle(flush);
+      await flush();
       await act(async () => mockInput.pressKey('g'));
-      await settle(flush);
+      await flush();
       const rows = captureCharFrame().split('\n');
       expect(rows[WORKING_ROW - 1]).toContain('thought-');
       expect(rows[WORKING_ROW]?.trim()).toBe('idle');

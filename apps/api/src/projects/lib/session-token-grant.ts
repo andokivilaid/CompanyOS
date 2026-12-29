@@ -245,8 +245,8 @@ export function remintDecisionFor(
 
 /**
  * Is `older` an ancestor of `newer` in this project's mirror? Answers `false`
- * when either commit is unknown to the mirror or the mirror is absent, so an
- * unanswerable question never blocks a genuine change.
+ * only for a verified negative. An unavailable mirror or failed git check
+ * preserves the stored grant instead of trusting an unverified change.
  *
  * Answers `false` with no git call when either id is a config volume version
  * id (`vc_…`): a grant read from the config volume carries one, and the
@@ -256,7 +256,7 @@ async function isAncestorInMirror(
   projectId: string,
   older: string,
   newer: string,
-): Promise<boolean> {
+): Promise<boolean | null> {
   if (VOLUME_VERSION_ID.test(older) || VOLUME_VERSION_ID.test(newer)) return false;
   const repoPath = existingProjectMirrorPath({
     projectId,
@@ -264,12 +264,12 @@ async function isAncestorInMirror(
     defaultBranch: '',
     manifestPath: '',
   });
-  if (!repoPath) return false;
+  if (!repoPath) return null;
   try {
     const result = await runGitCapture(['merge-base', '--is-ancestor', older, newer], repoPath);
-    return result.exitCode === 0;
+    return result.exitCode === 0 ? true : result.exitCode === 1 ? false : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -287,7 +287,8 @@ async function resolvedFromStaleCommit(
   const storedCommit = stored?.manifestCommit ?? null;
   const runningCommit = running?.manifestCommit ?? null;
   if (!storedCommit || !runningCommit || storedCommit === runningCommit) return false;
-  return isAncestor(projectId, runningCommit, storedCommit);
+  // Unknown ancestry is suspect too: never replace a grant on a failed check.
+  return (await isAncestor(projectId, runningCommit, storedCommit)) !== false;
 }
 
 async function loadStoredSessionGrant(sessionId: string): Promise<AgentGrant | null> {

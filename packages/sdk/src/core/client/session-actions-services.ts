@@ -1,4 +1,6 @@
+import { authenticatedFetch } from '../http/auth';
 import { getClientForUrl } from '../runtime/client';
+import { runtimeActionPaths } from '../session/runtime-actions';
 
 
 import { type EventStreamHandle, type RuntimeEvent, openEventStream } from '../stream/event-stream';
@@ -6,11 +8,13 @@ import { type EventStreamHandle, type RuntimeEvent, openEventStream } from '../s
 import type { SessionBindingContext } from './session-context';
 export function bindSessionActionsServices(ctx: SessionBindingContext) {
   return {
-    abort: async () => {
+    /** Stop the running turn. A refusal answers in `error`; a request that never reached the box throws. */
+    abort: async (): Promise<Awaited<ReturnType<ReturnType<typeof getClientForUrl>['session']['abort']>>> => {
       const { runtimeSessionId, runtimeUrl } = await ctx.ensureReady();
-      return getClientForUrl(runtimeUrl).session.abort({
-        sessionID: runtimeSessionId,
-      });
+      const request = new Request(`${runtimeUrl.replace(/\/$/, '')}${runtimeActionPaths.abort(runtimeSessionId)}`, { method: 'POST' });
+      const response = await authenticatedFetch(request);
+      if (response.ok) return { data: true, error: undefined, request, response };
+      return { data: undefined, error: await response.json().catch(() => ({ error: `HTTP ${response.status}` })), request, response };
     },
     /**
      * Stage a reversible rollback at one user message on this same canonical

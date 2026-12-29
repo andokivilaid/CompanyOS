@@ -9,18 +9,20 @@
  * the "Needs your input" line, a header band, the body, then the decisions. It
  * never shares a box with the chat input. The transcript keeps the turn's own
  * card as the record; this one is the ask, and it leaves once the item is
- * decided, here or anywhere else. Opening an item shows it over the page, so
+ * decided, here or anywhere else, once the person closes it, or once they send
+ * their next message (`review-card-store.ts`). Opening an item shows it over the page, so
  * nobody leaves the chat to look at the work.
  */
 
 import type { ApiReviewItem } from '@kortix/sdk';
-import { CaretDownIcon, CaretLeftIcon, CaretRightIcon } from '@phosphor-icons/react';
+import { CaretDownIcon, CaretLeftIcon, CaretRightIcon, XIcon } from '@phosphor-icons/react';
 import { lazy, Suspense, useId, useMemo, useState } from 'react';
 
 import { useTranslations } from '../../i18n';
 import { openReviewItemHere } from '../../internal/stores/review-item-store';
 import { cn } from '../../lib/utils';
 import { Button } from '../../primitives/button';
+import { Hint } from '../../primitives/hint';
 import { InlineMeta } from '../../primitives/inline-meta';
 import { Skeleton } from '../../primitives/skeleton';
 import { Textarea } from '../../primitives/textarea';
@@ -52,6 +54,7 @@ export function SessionReviewPrompt({
   outputs,
   requests,
   onOpenChange,
+  onHide,
 }: {
   projectId: string;
   /** Submitted outputs that wait on this person. */
@@ -60,6 +63,8 @@ export function SessionReviewPrompt({
   requests: readonly WaitingChangeRequest[];
   /** Opens a request's full diff over the page. */
   onOpenChange: (crId: string) => void;
+  /** Closes the card. What it asked about still waits in Needs you and Review. */
+  onHide: () => void;
 }) {
   const t = useTranslations('sessionUi.changeRequest');
   const tWork = useTranslations('hardcodedUi.reviewWork');
@@ -100,7 +105,7 @@ export function SessionReviewPrompt({
       data-review-id={isOutput ? current.output.id : undefined}
       className="w-full"
     >
-      <NeedsInputStatus />
+      <NeedsInputStatus ask="review" />
       <div className="bg-background w-full overflow-hidden rounded-xl border wrap-anywhere">
         <div className={cn('bg-muted/50 pt-1.5 pr-1.5 pb-3 pl-4', !collapsed && 'border-b')}>
           <div className="text-muted-foreground flex items-center gap-2 text-xs">
@@ -133,7 +138,8 @@ export function SessionReviewPrompt({
             <Button
               variant="ghost"
               size="icon"
-              className="ml-auto"
+              // Open is its resting state: no pressed fill beside the ×.
+              className="ml-auto not-hover:aria-expanded:bg-transparent"
               aria-label={collapsed ? tQuestion('expand') : tQuestion('minimize')}
               aria-expanded={!collapsed}
               aria-controls={panelId}
@@ -143,6 +149,11 @@ export function SessionReviewPrompt({
                 className={cn('duration-normal transition-transform ease-out motion-reduce:transition-none', collapsed && '-rotate-90')}
               />
             </Button>
+            <Hint side="top" label={t('hideCard')}>
+              <Button variant="ghost" size="icon" className="-ml-2" aria-label={t('hideCard')} onClick={onHide}>
+                <XIcon />
+              </Button>
+            </Hint>
           </div>
           <button
             type="button"
@@ -174,7 +185,7 @@ export function SessionReviewPrompt({
  * verdict. One file is approved from here. Several files, or a high risk one,
  * open first: a person approves a version they looked at.
  */
-function OutputAsk({ projectId, output, onOpen }: { projectId: string; output: WaitingOutput; onOpen: () => void }) {
+export function OutputAsk({ projectId, output, onOpen }: { projectId: string; output: WaitingOutput; onOpen: () => void }) {
   const t = useTranslations('hardcodedUi.reviewWork');
   const tChange = useTranslations('sessionUi.changeRequest');
   const tDeck = useTranslations('hardcodedUi.reviewDeck');

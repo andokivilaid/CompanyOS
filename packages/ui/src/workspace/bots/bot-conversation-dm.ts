@@ -36,6 +36,8 @@ export const DM_CLOCK_SLACK_MS = 2_000;
 
 /** The key of a stored message's row. */
 export const dmKey = (messageId: string) => `dm:${messageId}`;
+/** The stored message behind a row: named by the row, or by its key. Null: a row of the live log. Pure. */
+export const storedIdOf = (item: { key: string; messageId?: string }): string | null => item.messageId ?? (item.key.startsWith('dm:') ? item.key.slice(3) : null);
 /** The key of the live reply's row: the assistant message the reply text comes from. */
 export const liveKey = (messageId: string) => `live:${messageId}`;
 

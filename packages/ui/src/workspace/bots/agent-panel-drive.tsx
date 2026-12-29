@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useRef } from 'react';
 import { DriveActionRow } from '../../files/project/components/drive-toolbar';
 import { getFileIcon } from '../../files/project/components/file-icon';
 import { saveDriveFile, useProjectDrive } from '../../files/drives/use-drives';
-import { ViewerDownloadAction, ViewerPathPill } from '../../files/viewer/viewer-actions';
+import { PanelWidthButton, ViewerDownloadAction, ViewerPathPill } from '../../files/viewer/viewer-actions';
 import { useTranslations } from '../../i18n';
 import { sessionDriveMountPath } from '../../internal/files/session-drive-files';
 import { SESSION_BAR_CLASS } from '../../internal/layout/panel-chrome';
@@ -103,6 +103,7 @@ export function DriveFileTab({ projectId, path, title, onClose }: { projectId: s
       <div className={cn(SESSION_BAR_CLASS, 'gap-1 px-2.5')}>
         <ViewerPathPill icon={getFileIcon(title, { className: 'size-4', variant: 'monochrome' })} path={path} fileName={title} />
         <ViewerDownloadAction download={driveId ? { path, fileName: title, run: (file, name) => saveDriveFile(driveId, file, name) } : undefined} />
+        <PanelWidthButton isMobile={false} variant="ghost" />
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">
         <DriveFileView

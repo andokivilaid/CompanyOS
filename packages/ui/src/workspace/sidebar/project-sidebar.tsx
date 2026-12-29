@@ -29,7 +29,6 @@ import { NewAgentButton } from '../bots/agents-section';
 import { KortixLogo } from '../../primitives/kortix-logo';
 import { ALL_SIDEBAR_BOTS, ProjectBotsNavItem } from './footer/project-bots-nav';
 import { botIdForAgentChat, chatSidebarLayout } from '../bots/bot-nav-model';
-import { CustomizeSidebarModal } from './customize-sidebar-modal';
 import { ProjectSessionList } from './project-session-list';
 import { ProjectSpacesNav } from './project-spaces-nav';
 import { AgentSwitcher } from './agent-switcher';
@@ -81,7 +80,9 @@ const ConnectMcpModal = lazy(() =>
 const SpaceFormModal = lazy(() =>
   import('../session-spaces/space-form-modal').then((m) => ({ default: m.SpaceFormModal })),
 );
+import { SidebarArtifactsButton, useArtifactsRowVisible } from './footer/project-apps-nav';
 import { SidebarReviewButton } from './footer/project-review-nav';
+import { DesktopUpdateRow } from './footer/desktop-update-row';
 import { SidebarBalanceWarning } from './footer/project-balance-warning';
 import { SidebarUpgradeButton } from './footer/project-upgrade-button';
 import { AgentIcon } from '../../icons/agent';
@@ -163,6 +164,7 @@ const ProjectSidebarFooter = memo(function ProjectSidebarFooter({
             left the sidebar: it stays in Settings → Connected. */}
         <ProjectRepositoryDisconnectedAlert projectId={projectId} />
         <SidebarBalanceWarning accountId={accountId} />
+        <DesktopUpdateRow />
         {chat ? null : (
           <ProjectSidebarConnectRows
             projectId={projectId}
@@ -272,7 +274,6 @@ export function ProjectSidebar({
           sidebar mode, so opening Customize draws its rows at once instead of a
           skeleton that only the settings page could end. */}
       {settingsHost ? <WorkspaceSettingsRailPublisher projectId={projectId} host={settingsHost} /> : null}
-      <CustomizeSidebarModal projectId={projectId} />
       {railed ? (
         <RailedProjectSidebar
           projectId={projectId}
@@ -389,6 +390,12 @@ function StandardProjectSidebar({
       </Button>
     </Hint>
   ) : null;
+
+  // The sidebar of Agents has no Artifacts row either: its icon stands in the bottom bar where search was.
+  // Search is ⌘K and a row of the workspace menu. A workspace without artifacts keeps the search icon.
+  const artifactsHref = useArtifactsRowVisible(projectId) ? uiRoutes().artifacts(projectId) : null;
+  const searchOrArtifacts =
+    agentsOnly && artifactsHref ? <SidebarArtifactsButton projectId={projectId} href={artifactsHref} onNavigate={handleDrilledNavigate} /> : search;
 
   // The sidebar of Agents has no Review row, so Review is an icon in the bottom bar.
   // On the Review page the review list stands where the Agents do. The Agents button brings them back over it,
@@ -721,20 +728,20 @@ function StandardProjectSidebar({
           {menu ? <div className="min-w-0">{menu}</div> : null}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
             {review}
-            {search}
+            {searchOrArtifacts}
             {help}
             {alerts}
             {gear}
           </div>
         </SidebarFooter>
       ) : menuInFooter ? (
-        // The agent switcher, Spaces or the Agents: the workspace switcher is here, then Review, search, Help and the gear.
+        // The agent switcher, Spaces or the Agents: the workspace switcher is here, then Review, Artifacts, Help and the gear.
         <SidebarFooter className="flex-row items-center gap-1 pt-0">
           <div className="min-w-0">{menu}</div>
           {help || gear ? (
             <div className="ml-auto flex shrink-0 items-center gap-0.5">
               {review}
-              {agentsHeader ? search : null}
+              {agentsHeader ? searchOrArtifacts : null}
               {help}
               {alerts}
               {gear}

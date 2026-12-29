@@ -28,6 +28,11 @@ export function boxPathOf(
   return null;
 }
 
+/** A picture of the chat that already lies in the sender's or the Agent's folder is sent from there, with no second copy. Pure. */
+export function sentWhereItIs(path: string | undefined): path is string {
+  return !!path && [ME_MOUNT, AGENT_MOUNT].some((mount) => under(path, mount) !== null);
+}
+
 /** The folder of one send's device uploads: `<personalFolder>/Uploads/<stamp>`. Pure. */
 export function uploadFolderOf(personalFolder: string, now: Date): string {
   const stamp = now.toISOString().replace(/[:.]/g, '-');

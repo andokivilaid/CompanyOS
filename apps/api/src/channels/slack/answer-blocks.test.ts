@@ -811,11 +811,14 @@ describe('adversarial input', () => {
     'blank lines': `${'\n'.repeat(big)}x`,
     'pipes': `| ${'a | '.repeat(big / 4)}`,
   };
+  // The lexer reads at most SOURCE_MAX characters: about 0.15 s for the slowest case on a
+  // laptop, 1.3 s on a busy CI runner. Without that cut the same input takes over 10 s.
+  const LIMIT_MS = 5_000;
   for (const [name, input] of Object.entries(cases)) {
-    test(`200 KB of ${name} renders in under 1 s within budget`, () => {
+    test(`200 KB of ${name} renders within budget: the source is cut before it is parsed`, () => {
       const started = performance.now();
       const out = render(input);
-      expect(performance.now() - started).toBeLessThan(1000);
+      expect(performance.now() - started).toBeLessThan(LIMIT_MS);
       expect(out.blocks.length).toBeLessThanOrEqual(SLACK_LIMITS.messageBlocks);
     });
   }

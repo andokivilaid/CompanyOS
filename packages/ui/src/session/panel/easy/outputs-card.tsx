@@ -19,6 +19,11 @@ import Hint from '../../../primitives/hint';
 import Loading from '../../../primitives/loading';
 import { readRuntimeFileWithRetry } from '../../../internal/files/runtime-file-read';
 import { downloadFilesAsZip, readFileAsBlob } from '../../../internal/files/runtime-files';
+import { FileContextMenu } from '../../../files/actions/file-menu';
+import type { FileTarget } from '../../../files/actions/file-operations';
+import { sessionFileLink } from '../../../files/actions/file-paths';
+import { workspaceFileSource } from '../../../files/runtime/file-source';
+import { useSessionIds } from '../../../providers/session-ids';
 import { getFileIcon } from '../../../files/project/components/file-icon';
 import { KIND_GLYPH } from '../../../primitives/kind-glyphs';
 import { ObjectUrlCache } from '../../../internal/lib/object-url-cache';
@@ -37,7 +42,7 @@ import type { OutputItem } from '../shared/derive-panels';
 import { deliverableKindLabel, isScaffoldingOutput } from '../shared/output-priority';
 import { groupOutputsByKind, outputKey } from './easy-panel-logic';
 import { PANEL_ROW, PANEL_ROW_ICON, PanelCard } from './panel-card';
-import { Download } from '../../../internal/icons/download';
+import { DownloadIcon } from '../../../icons/download';
 
 const KIND_ICON = {
   file: FileText,
@@ -167,19 +172,30 @@ function OutputRow({
   onOpenOutput: (output: OutputItem) => void;
 }) {
   const t = useTranslations('sessionUi.panel');
-  return (
+  const ids = useSessionIds();
+  const target: FileTarget | null = output.path
+    ? {
+        path: output.path,
+        name: output.path.split('/').pop() || output.name,
+        source: workspaceFileSource,
+        link: ids.projectId && ids.sessionId ? sessionFileLink({ projectId: ids.projectId, sessionId: ids.sessionId }, output.path) : null,
+      }
+    : null;
+  const open = isOpenable(output) ? () => onOpenOutput(output) : undefined;
+  const row = (
     <li className="flex">
+      <Hint side="left" label={`${output.title ?? output.name} · ${deliverableKindLabel(output)}`}>
       <button
         type="button"
         disabled={!isOpenable(output)}
-        onClick={() => isOpenable(output) && onOpenOutput(output)}
-        title={`${output.title ?? output.name} · ${deliverableKindLabel(output)}`}
+        onClick={open}
         className={PANEL_ROW}
       >
         <span className={PANEL_ROW_ICON}>
           <OutputIcon output={output} />
         </span>
         <span className="text-foreground min-w-0 flex-1 truncate">{output.title ?? output.name}</span>
+        <span className="sr-only">{deliverableKindLabel(output)}</span>
         {output.fresh === 'new' && (
           <span className="text-muted-foreground shrink-0 text-xs">{t('outputNew')}</span>
         )}
@@ -187,7 +203,15 @@ function OutputRow({
           <span className="text-muted-foreground shrink-0 text-xs">{t('outputUpdated')}</span>
         )}
       </button>
+      </Hint>
     </li>
+  );
+  return target ? (
+    <FileContextMenu target={target} onOpen={open}>
+      {row}
+    </FileContextMenu>
+  ) : (
+    row
   );
 }
 
@@ -333,7 +357,7 @@ function DownloadAllAction({ outputs }: { outputs: OutputItem[] }) {
         {busy ? (
           <Loading className="text-muted-foreground size-3.5 motion-reduce:animate-none" />
         ) : (
-          <Download className="size-3.5" />
+          <DownloadIcon className="size-3.5" />
         )}
       </Button>
     </Hint>

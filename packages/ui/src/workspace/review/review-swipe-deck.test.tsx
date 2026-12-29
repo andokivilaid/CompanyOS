@@ -266,11 +266,12 @@ test('a change swiped before its diff was read names no revision: the server dec
   expect(decided).toEqual([{ expectedRevision: undefined }]);
 });
 
-test('a change that made a document shows the document; a drag and a click still belong to the card', () => {
+test('a change that made a document shows the document; a drag and a click still belong to the card', async () => {
   const client = pairedAt(1, 'notes/cup-sizes.md');
   // The file as the change proposes it: the card reads it there, not at the change's `held:person`.
   client.setQueryData(fileContentKeys.file('p1', FILES_REF, 'notes/cup-sizes.md'), { type: 'text', content: 'Proposed cups' });
   const host = mount([change], () => {}, { client, projectId: 'p1' });
+  await act(async () => { await import('../../markdown/markdown-frontmatter'); });
   const output = host.querySelector('[data-output-hero="notes/cup-sizes.md"]');
   expect(output).not.toBeNull();
   expect(output!.textContent).toContain('Proposed cups');

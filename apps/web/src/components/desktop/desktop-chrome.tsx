@@ -26,9 +26,18 @@ import { useSettingsPanelStore } from '@kortix/ui/internal/stores/settings-panel
 import { useUserPreferencesStore } from '@kortix/ui/internal/stores/user-preferences-store';
 import { useTheme } from 'next-themes';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 import { cn } from '@kortix/ui';
+import { keepReopenScroll } from '@kortix/ui/internal/lib/reopen-scroll';
+import dynamic from 'next/dynamic';
+
+// The root layout mounts this on every page: a browser never downloads what only the desktop app shows.
+const DesktopDownloads = dynamic(
+  () => import('@kortix/ui/files/actions/desktop-downloads').then((m) => m.DesktopDownloads),
+  { ssr: false },
+);
+const DesktopFindBar = dynamic(() => import('./desktop-find-bar').then((m) => m.DesktopFindBar), { ssr: false });
 
 /**
  * Invisible top-of-window drag region. The web app's own UI extends to the
@@ -99,6 +108,11 @@ export function DesktopChrome() {
         } else {
           routerRef.current.push('/settings');
         }
+      } else if (command === 'open-shortcuts') {
+        useSettingsPanelStore.getState().openSettings('preferences');
+      } else if (command.startsWith('open:/')) {
+        // A row of the Dock menu, the jump list or the tray: an app path the shell checked.
+        routerRef.current.push(command.slice('open:'.length));
       }
     };
     // Capture phase so we see the keystroke before any inner element (or
@@ -118,8 +132,24 @@ export function DesktopChrome() {
         <div className="kx-desktop-drag" data-tauri-drag-region />
       </div>
       <DesktopAppMenuButton />
+      <DesktopWindowTools />
     </>
   );
+}
+
+const noChange = () => () => {};
+
+/** The desktop app's find bar and its download toasts. Nothing in a browser. */
+function DesktopWindowTools() {
+  const desktop = useSyncExternalStore(noChange, isDesktop, () => false);
+  // A chat or a file reopened after a restart stands at the line the person left.
+  useEffect(() => (desktop ? keepReopenScroll(window.localStorage) : undefined), [desktop]);
+  return desktop ? (
+    <>
+      <DesktopFindBar />
+      <DesktopDownloads />
+    </>
+  ) : null;
 }
 
 /**
@@ -136,7 +166,6 @@ function DesktopAppMenuButton() {
       type="button"
       variant="ghost"
       aria-label={t('openMenu')}
-      title={t('openMenu')}
       onClick={(event) => {
         const rect = event.currentTarget.getBoundingClientRect();
         void showDesktopAppMenu(rect.left, rect.bottom);

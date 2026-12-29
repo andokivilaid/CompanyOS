@@ -5,7 +5,7 @@ import { binaryBlobKeys, useRuntimeStore } from '@kortix/sdk/react';
 import type { QueryFilters } from '@tanstack/react-query';
 import type { FileSource } from '../viewer';
 import { clearMissingFileReadsUnder } from '../../internal/files/file-read-retry';
-import { downloadFile, saveFile, uploadFile } from '../../internal/files/runtime-files';
+import { downloadFile, readFileAsBlob, saveFile, uploadFile } from '../../internal/files/runtime-files';
 import { sessionFilesScope } from '../../internal/files/session-drive-files';
 import { volumeBlobVersion } from '../../internal/files/session-workspace-volume';
 import { useFileContent } from './hooks';
@@ -28,6 +28,7 @@ export const workspaceFileSource: FileSource = {
   useFileContent,
   useBinaryBlob,
   download: downloadFile,
+  read: readFileAsBlob,
   upload: uploadFile,
   Breadcrumbs: FilePathBreadcrumbs,
   useRefresh: useFileRefresh,

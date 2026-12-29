@@ -22,7 +22,7 @@ const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query
 const { IntlTestProvider } = await import('../../test-utils/intl');
 const { TestUiHost } = await import('../../test-utils/ui-host');
 const { ReviewItemOverPage } = await import('./review-item-over-page');
-const { reviewContext } = await import('./review-chat');
+const { reviewContext } = await import('./review-context');
 
 const item = {
   review_item_id: 'work-1', project_id: 'p1', kind: 'output', status: 'needs_you', risk: 'none',
@@ -207,8 +207,10 @@ test('an output from a session opens beside its conversation; the activity takes
     expect(document.querySelector('[data-testid="review-bar"]')?.textContent).toContain('Monthly report');
     expect(body.querySelector('header')).toBeNull();
     expect(chat.querySelector(':scope > header')).not.toBeNull();
-    // What the reply is about, and the review's own verdicts, stay on screen together.
-    expect(document.querySelector('[data-testid="review-chat-about"]')?.textContent).toBe('Monthly report');
+    // The work names itself beside the chat: no chip repeats it over the reply box, and no button stands for the
+    // session's page. The bar's menu opens it.
+    expect(document.querySelector('[data-testid="review-chat-about"]')).toBeNull();
+    expect(chat.querySelector('a[aria-label="Open page"]')).toBeNull();
     expect(button('Request changes')).toBeDefined();
     expect(chat.textContent).toContain('Make it blue');
     expect(chat.textContent).toContain('Not sent');

@@ -69,7 +69,7 @@ import {
 import { AgGridReact } from 'ag-grid-react';
 import { useIsDark } from '../../hooks/use-is-dark';
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download } from '../../internal/icons/download';
+import { DownloadIcon } from '../../icons/download';
 import { Copy } from '../../icons';
 
 // Register AG Grid modules once
@@ -1110,7 +1110,7 @@ export function SqliteRenderer({
                       'componentsFileRenderersSqliteRenderer.line979JsxAttrTitleExportAsCsv',
                     )}
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <DownloadIcon className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>

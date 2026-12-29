@@ -40,6 +40,7 @@ let resolveCalls = 0;
 let resolveError: Error | null = null;
 let writtenGrant: AgentGrant | null | undefined;
 let ancestorAnswer = false;
+let ancestorFailure: false | number = false;
 let ancestorCalls: string[][] = [];
 let selectCount = 0;
 let storedForTest: AgentGrant | null = storedGrant;
@@ -98,7 +99,7 @@ mock.module('../git/mirror', () => ({
   existingProjectMirrorPath: () => '/tmp/mirror.git',
   runGitCapture: async (args: string[]) => {
     ancestorCalls.push(args);
-    return { stdout: '', stderr: '', exitCode: ancestorAnswer ? 0 : 1 };
+    return { stdout: '', stderr: ancestorFailure ? 'No space left on device' : '', exitCode: ancestorFailure !== false ? ancestorFailure : ancestorAnswer ? 0 : 1 };
   },
   // projects/config-volume/project-folder-import.ts imports these; never called here.
   ensureCommitTrees: async () => {},
@@ -158,6 +159,7 @@ beforeEach(() => {
   resolveError = null;
   writtenGrant = undefined;
   ancestorAnswer = false;
+  ancestorFailure = false;
   ancestorCalls = [];
   selectCount = 0;
   storedForTest = storedGrant;
@@ -198,6 +200,7 @@ test('manifest read at a NEW commit that narrows the agent → applied and writt
   const narrowedSource = { connectors: ['kortix_slack'] as string[] | 'all', permissions: [] as string[] | 'all', env: [] as string[] | 'all' };
   loadedAgents = loadedOf(narrowedSource, 'e'.repeat(40), 'f'.repeat(40));
   ancestorAnswer = false;
+  ancestorFailure = false;
   const grant = await reconcileStoredSessionAgentGrant({ projectId: 'p1', sessionId: 's1' });
   expect(grant).toEqual(derivedRunning('kortix', loadedAgents));
   expect(grant && 'connectors' in grant ? grant.connectors : null).toEqual(['kortix_slack']);
@@ -269,4 +272,23 @@ test('pure policy: same blob → keep; stale read → keep; new commit → write
   // A different AGENT on the same blob is a real switch, not drift.
   const other = denyAll({ agent: 'release-bot', manifestRevision: BLOB_NEW, manifestCommit: COMMIT_NEW });
   expect(remintDecisionFor(stored, other)).toEqual({ action: 'write', grant: other });
+});
+
+
+test('persistent disk failure while verifying ancestry keeps the stored grant', async () => {
+  loadedAgents = loadedOf(denyAll({}), BLOB_OLD, COMMIT_OLD);
+  ancestorFailure = 128;
+  const grant = await reconcileStoredSessionAgentGrant({ projectId: 'p1', sessionId: 's1' });
+  expect(grant).toEqual(storedGrant);
+  expect(writtenGrant).toBeUndefined();
+  expect(ancestorCalls).toHaveLength(1);
+});
+
+test('git execution failure while verifying ancestry keeps the stored grant', async () => {
+  loadedAgents = loadedOf(denyAll({}), BLOB_OLD, COMMIT_OLD);
+  ancestorFailure = -1;
+  const grant = await reconcileStoredSessionAgentGrant({ projectId: 'p1', sessionId: 's1' });
+  expect(grant).toEqual(storedGrant);
+  expect(writtenGrant).toBeUndefined();
+  expect(ancestorCalls).toHaveLength(1);
 });

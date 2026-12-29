@@ -45,6 +45,7 @@ import {
 import { runGit } from '../git-run.ts';
 import { HeldChangeError } from '../held-change.ts';
 import { pulledFolderTarget, recordPull } from '../config-folders.ts';
+import { configReadPacer } from '../config-read-pacer.ts';
 import { terminalName, terminalText } from '../terminal-text.ts';
 import { C, help, status } from '../style.ts';
 import { pulledAt, sessionTreeRoot, treeDiff, treePull, treePush, treeStatus, type TreeCtx } from './config-tree.ts';
@@ -175,27 +176,8 @@ const PROGRESS_EVERY_MS = 5_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** A token bucket of `burst` starts, refilled at `perSecond`: each call waits for its start, in call order. */
-function pacer(perSecond: number, burst: number): () => Promise<void> {
-  let tokens = burst;
-  let at = Date.now();
-  let chain: Promise<void> = Promise.resolve();
-  const take = async () => {
-    const now = Date.now();
-    tokens = Math.min(burst, tokens + ((now - at) / 1000) * perSecond);
-    at = now;
-    if (tokens < 1) {
-      await sleep(Math.ceil(((1 - tokens) / perSecond) * 1000));
-      tokens = 1;
-      at = Date.now();
-    }
-    tokens -= 1;
-  };
-  return () => (chain = chain.then(take, take));
-}
-
 /** One pacer for every config read of this process. */
-const paceRead = pacer(READS_PER_SECOND, READ_BURST);
+const paceRead = configReadPacer(READS_PER_SECOND, READ_BURST);
 
 /**
  * How long to wait before another try of a read the API answered 429, or null

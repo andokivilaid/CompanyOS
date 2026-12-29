@@ -18,7 +18,7 @@ import { Modal, ModalContent, ModalDescription, ModalTitle } from '../../primiti
 import { BeamsShader } from '../../primitives/paper-wallpaper-shaders';
 import { Switch } from '../../primitives/switch';
 import { errorToast, successToast } from '../../primitives/toast';
-import { Download } from '../icons/download';
+import { DownloadIcon } from '../../icons/download';
 import { SolidCheckIcon } from '../icons/solid-check-icon';
 import { useUiViewerId } from '../../providers/ui-provider';
 import { tunnelKeys, useTunnelConnections, type TunnelConnection } from '@kortix/sdk/react';
@@ -674,7 +674,7 @@ function ComputerConnectOptions({
         ) : null}
         {inBrowser ? (
           <Button size="lg" className="w-full" onClick={() => startDownload(desktopDownloadUrl())}>
-            <Download className="shrink-0" />
+            <DownloadIcon className="shrink-0" />
             {t('downloadDesktop')}
           </Button>
         ) : null}

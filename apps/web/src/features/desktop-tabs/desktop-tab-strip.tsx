@@ -8,8 +8,10 @@ import { Button } from '@kortix/ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from '@kortix/ui/context-menu';
 import { Kbd, KbdGroup } from '@kortix/ui/kbd';
 import { useSessionNeedsYouCounts, useSessionsAwaitingAnswer } from '@kortix/ui/internal/hooks/use-review-session-summary';
+import { desktopHasFiles, openDesktopWindow } from '@kortix/ui/internal/lib/desktop';
 import { useSidebar } from '@kortix/ui/sidebar';
-import { CardsThreeIcon, PlusIcon, PushPinIcon, PushPinSlashIcon, XIcon } from '@phosphor-icons/react';
+import { CopyMenuItem } from '@kortix/ui/internal/components/copy-menu-item';
+import { AppWindowIcon, CardsThreeIcon, LinkSimpleIcon, PlusIcon, PushPinIcon, PushPinSlashIcon, XIcon } from '@phosphor-icons/react';
 import { Reorder } from 'motion/react';
 import { usePathname } from 'next/navigation';
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -253,6 +255,7 @@ const TabItem = memo(function TabItem({
 }: TabItemProps) {
   const route = tabRoute(tab.path, projectId);
   const pinned = !!tab.pinned;
+  const tFile = useTranslations('fileActions');
   // Mount the context menu items only while this tab's menu is open.
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -354,7 +357,7 @@ const TabItem = memo(function TabItem({
           </div>
         </ContextMenuTrigger>
         {menuOpen && (
-          <ContextMenuContent className="w-64">
+          <ContextMenuContent className="w-72">
             <ContextMenuItem onClick={() => onNewToRight(tab.id)}>
               <PlusIcon />
               {t('newTabToRight')}
@@ -367,6 +370,19 @@ const TabItem = memo(function TabItem({
               {pinned ? <PushPinSlashIcon /> : <PushPinIcon />}
               {pinned ? t('unpin') : t('pin')}
             </ContextMenuItem>
+            <CopyMenuItem
+              Item={ContextMenuItem}
+              icon={<LinkSimpleIcon />}
+              copy={() => navigator.clipboard.writeText(new URL(tab.path, window.location.origin).href)}
+            >
+              {tFile('copyLink')}
+            </CopyMenuItem>
+            {desktopHasFiles() ? (
+              <ContextMenuItem onClick={() => void openDesktopWindow(tab.path)}>
+                <AppWindowIcon />
+                {tFile('openInNewWindow')}
+              </ContextMenuItem>
+            ) : null}
             <ContextMenuSeparator />
             <ContextMenuItem onClick={() => onClose(tab.id)}>
               <XIcon />

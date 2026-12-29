@@ -110,17 +110,22 @@ describe('a Markdown file in the Files viewer is the doc editor', () => {
     expect(writes).toEqual([]);
   });
 
-  test('View source stays on for this file, and the next file opens rendered', async () => {
-    await mount({});
-    const toggle = () => host.querySelector('button[aria-pressed]') as HTMLButtonElement;
-    expect(toggle().getAttribute('aria-pressed')).toBe('true');
-    await act(async () => toggle().click());
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(toggle().getAttribute('aria-pressed')).toBe('false');
-    expect(host.querySelector('.ProseMirror')).toBeNull();
+  test('Source stays selected for this file, and the next file opens in Preview', async () => {
+    const choice = (label: 'Preview' | 'Source') =>
+      host.querySelector<HTMLButtonElement>(`button[role="radio"][aria-label="${label}"]`);
+    expect(await mount({})).not.toBeNull();
+    expect(choice('Preview')?.getAttribute('aria-checked')).toBe('true');
+    const sourceChoice = choice('Source');
+    expect(sourceChoice?.getAttribute('aria-checked')).toBe('false');
+    await act(async () => sourceChoice?.click());
+
+    expect(await mount({})).toBeNull();
+    expect(choice('Source')?.getAttribute('aria-checked')).toBe('true');
+    expect(choice('Preview')?.getAttribute('aria-checked')).toBe('false');
 
     expect(await mount({ filePath: '/workspace/notes/next.md' })).not.toBeNull();
-    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    expect(choice('Preview')?.getAttribute('aria-checked')).toBe('true');
+    expect(choice('Source')?.getAttribute('aria-checked')).toBe('false');
   });
 
   test('an embedded render (no docMarkdown) keeps the light Markdown renderer', async () => {

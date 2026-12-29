@@ -9,8 +9,8 @@
  * instead of merging from here, and one with conflicts offers to resolve them.
  */
 
-import type { ChangeRequest } from '@kortix/sdk';
-import { createContext, useContext, useId, useState, type ReactNode } from 'react';
+import { replyToChangeRequest, type ChangeRequest } from '@kortix/sdk';
+import { createContext, useContext, useEffect, useId, useState, type ReactNode } from 'react';
 
 import { useTranslations } from '../../i18n';
 import { cn } from '../../lib/utils';
@@ -52,10 +52,16 @@ export type WaitingChangeRequest = Pick<ChangeRequest, 'cr_id' | 'title'> & Part
 export function ChangeRequestAsk({
   projectId,
   request,
+  reply = false,
+  onWriting,
   onOpen,
 }: {
   projectId: string;
   request: WaitingChangeRequest;
+  /** The note is a plain reply to the agent, not a recorded request for changes. */
+  reply?: boolean;
+  /** A note is being written, or no longer is. */
+  onWriting?: (writing: boolean) => void;
   onOpen: () => void;
 }) {
   const t = useTranslations('sessionUi.changeRequest');
@@ -71,12 +77,19 @@ export function ChangeRequestAsk({
     useChangeRequestDecision({ projectId, crId: request.cr_id, undoAction });
   const requestChanges = useRequestChangesOnChangeRequest();
   const [note, setNote] = useState<string | null>(null);
+  const writing = note !== null;
+  useEffect(() => onWriting?.(writing), [writing, onWriting]);
   const noteId = useId();
+  const tPage = useTranslations('hardcodedUi.reviewPage');
+  const tWork = useTranslations('hardcodedUi.reviewWork');
+  const [replying, setReplying] = useState(false);
+  const noteLabel = reply ? tPage('reply') : tReview('composer.changes');
+  const notePlaceholder = reply ? tWork('chatPlaceholder') : tDeck('whatShouldChange');
 
   const shown: WaitingChangeRequest = cr ?? request;
   const hasConflicts = conflicts.length > 0;
   // Settled here or elsewhere: the list drops it on its next read.
-  const locked = busy || requestChanges.isPending || (cr !== null && !open);
+  const locked = busy || requestChanges.isPending || replying || (cr !== null && !open);
   const summary = reportedSummary(shown);
   const facts = [
     shown.number != null ? t('number', { number: shown.number }) : null,
@@ -87,6 +100,17 @@ export function ChangeRequestAsk({
   const sendNote = () => {
     const feedback = note?.trim();
     if (!feedback) return;
+    if (reply) {
+      setReplying(true);
+      void replyToChangeRequest(projectId, request.cr_id, { mode: 'ask', text: feedback })
+        .then(() => {
+          setNote(null);
+          successToast(tWork('delivery.sent'));
+        })
+        .catch((error: Error) => errorToast(error.message))
+        .finally(() => setReplying(false));
+      return;
+    }
     requestChanges.mutate(
       { crId: shown.cr_id, feedback },
       {
@@ -131,14 +155,14 @@ export function ChangeRequestAsk({
           }}
         >
           <label htmlFor={noteId} className="sr-only">
-            {tDeck('whatShouldChange')}
+            {notePlaceholder}
           </label>
           <Textarea
             id={noteId}
             autoFocus
             value={note}
             disabled={locked}
-            placeholder={tDeck('whatShouldChange')}
+            placeholder={notePlaceholder}
             onChange={(event) => setNote(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Escape') setNote(null);
@@ -151,7 +175,7 @@ export function ChangeRequestAsk({
               {tCommon('cancel')}
             </Button>
             <Button type="submit" className={NEEDS_INPUT_PRIMARY_BUTTON} disabled={locked || !note.trim()}>
-              {tReview('composer.changes')}
+              {noteLabel}
             </Button>
           </div>
         </form>
@@ -162,9 +186,10 @@ export function ChangeRequestAsk({
               {t('close')}
             </Button>
           ) : null}
-          {controls.canRequestChanges ? (
+          {/* A reply goes to the session that made the change: with none there is nobody to answer. */}
+          {controls.canRequestChanges && !(reply && cr && !cr.origin_session_id) ? (
             <Button variant="ghost" disabled={locked} onClick={() => setNote('')}>
-              {tReview('composer.changes')}
+              {noteLabel}
             </Button>
           ) : null}
           {!controls.canMerge ? null : hasConflicts ? (

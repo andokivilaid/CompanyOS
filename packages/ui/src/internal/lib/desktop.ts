@@ -420,6 +420,8 @@ export const takeDesktopQuickEntryPrompt = () =>
     files?: { name: string; type: string; bytes: Uint8Array }[];
     projectId?: string;
     sessionId?: string;
+    /** Files dropped on the app icon: fill the composer, never send. */
+    draft?: boolean;
   }>('quick_entry_take');
 
 /**
@@ -445,6 +447,8 @@ export const setDesktopQuickEntryTarget = (
 export interface DesktopQuickEntryShortcut {
   shortcut: string | null;
   inUse: boolean;
+  /** Linux on Wayland: no app can have a shortcut everywhere. The File menu opens the bar. Absent from an older shell. */
+  unsupported?: boolean;
   choices: { value: string; label: string }[];
 }
 
@@ -454,6 +458,114 @@ export const getDesktopQuickEntryShortcut = () =>
 /** Save and register a shortcut (null = off), as File ▸ Quick Entry Shortcut does. */
 export const setDesktopQuickEntryShortcut = (shortcut: string | null) =>
   desktopCommand<DesktopQuickEntryShortcut>('quick_entry_set_shortcut', { shortcut });
+
+/* ─── Files and windows (desktop app) ─────────────────────────────────────
+   The shell names a file on this computer by an id, never by a path
+   (`apps/desktop-electron/src/native-files.js`). A shell that predates these
+   commands lacks `kortixDesktop.files`; `desktopHasFiles` is false there. */
+
+/** The shell reports its downloads and can act on a file of this computer. */
+export function desktopHasFiles(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (window as unknown as { kortixDesktop?: { files?: boolean } }).kortixDesktop?.files === true;
+}
+
+/** The shell can put a file itself on the clipboard here. An older one can on macOS only. */
+export function desktopCopiesFiles(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (window as unknown as { kortixDesktop?: { copyFile?: boolean } }).kortixDesktop?.copyFile === true;
+}
+
+/** The end of a download, in the `kortix-desktop-download` event's detail (JSON). */
+export interface DesktopDownload {
+  id: string;
+  /** What `expectDesktopDownload` named it; null for any other download. */
+  key: string | null;
+  name: string;
+  state: 'completed' | 'cancelled' | 'failed';
+  /** False for a program or a script: Kortix shows those in their folder and never opens them. */
+  canOpen: boolean;
+}
+
+/** Name the next download, and choose the system's save window with `saveAs`. */
+export const expectDesktopDownload = (input: { key?: string; saveAs?: boolean }) =>
+  desktopCommand<null>('file_expect_download', input);
+/** The app icon shows a busy bar while a download's bytes still come from Kortix. */
+export const setDesktopReading = (active: boolean) => desktopCommand<null>('file_reading', { active });
+/** Give the shell a private copy of a file, for the commands below. Rejects over 200 MB. */
+export const stageDesktopFile = (input: { name: string; bytes: Uint8Array }) =>
+  desktopAction<{ id: string; name: string; canOpen: boolean }>('file_stage', input);
+/** Open in the system's app. `opened: false`: a runnable type, shown in its folder instead. */
+export const openDesktopFile = (id: string) => desktopAction<{ opened: boolean }>('file_open', { id });
+export const revealDesktopFile = (id: string) => desktopAction<null>('file_reveal', { id });
+/** Put the file's path on this computer on the clipboard. */
+export const copyDesktopFilePath = (id: string) => desktopAction<null>('file_copy_path', { id });
+/** The file itself on the clipboard. An older shell rejects off macOS. */
+export const copyDesktopFile = (id: string) => desktopAction<null>('file_copy', { id });
+/** macOS: Quick Look. */
+export const quickLookDesktopFile = (id: string) => desktopAction<null>('file_quick_look', { id });
+/** macOS: the system's Share menu. */
+export const shareDesktopFile = (id: string) => desktopAction<null>('file_share', { id });
+/** Hand the pointer's drag to the system, with the file on it. */
+export const dragDesktopFile = (id: string) => desktopAction<null>('file_drag', { id });
+
+/** Tell the File menu which file is open in this window, and what it takes. */
+export const setDesktopOpenFile = (file: { link: boolean; print: boolean } | null) =>
+  desktopCommand<null>('set_open_file', { file });
+/** Open an app page (`/workspaces/…`) in a window of its own. False: not possible here. */
+export const openDesktopWindow = async (path: string) =>
+  (await desktopCommand<boolean>('open_window', { path })) === true;
+/** Bring this window to the front, after a click on a notification. */
+export const focusDesktopWindow = () => desktopCommand<null>('focus_window');
+
+/** What the person did with a system notification of this page, in the `kortix-desktop-notification` event's detail (JSON). */
+export type DesktopNotificationAnswer = { id: string } & (
+  | { type: 'click' }
+  | { type: 'action'; index: number }
+  | { type: 'reply'; text: string }
+);
+
+/** The shell shows system notifications with buttons and a reply field (`apps/desktop-electron/src/native-notifications.js`). */
+export function desktopNotifies(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (window as unknown as { kortixDesktop?: { notifications?: boolean } }).kortixDesktop?.notifications === true;
+}
+
+/** Show one. One with the same `id` replaces it. False: the system refused it. */
+export const showDesktopNotification = async (input: {
+  id: string;
+  title: string;
+  body: string;
+  /** Button labels, where the system has buttons (macOS, Windows). */
+  actions?: string[];
+  /** The placeholder of a reply field; absent: no reply. */
+  reply?: string;
+  silent?: boolean;
+}) => (await desktopCommand<{ shown: boolean }>('notify', input))?.shown === true;
+export const closeDesktopNotification = (id: string) => desktopCommand<null>('notify_close', { id });
+
+/** Rows of the Dock menu, the jump list and the tray. `path` is an app path. */
+export interface DesktopActivity {
+  newSession: string | null;
+  agents: { label: string; path: string }[];
+  working: { label: string; path: string }[];
+  needsYou: { label: string; path: string }[];
+}
+export const setDesktopActivity = (activity: DesktopActivity | null) =>
+  desktopCommand<null>('set_shell_activity', { activity });
+
+/** An update that is downloaded and waits for a restart. */
+export interface DesktopUpdate {
+  ready: boolean;
+  version: string | null;
+}
+/** Asking also tells the shell that this page shows the update, so it opens no dialog. */
+export const getDesktopUpdate = () => desktopCommand<DesktopUpdate>('update_state');
+export const installDesktopUpdate = () => desktopCommand<boolean>('update_install');
+
+/** Open Kortix at login. Null: this system has no such setting, or an older shell. */
+export const desktopLoginItem = (openAtLogin?: boolean) =>
+  desktopCommand<{ openAtLogin: boolean }>('login_item', openAtLogin === undefined ? {} : { openAtLogin });
 
 /**
  * Inline script run in <head> before hydration. Sets `data-desktop` and

@@ -26,6 +26,15 @@ import { isUuid } from '../../shared/validate';
 type Args = Record<string, unknown>;
 type Resolver = (args: Args, project: () => Promise<ProjectRow | null>, userId: string | null) => Promise<string[]>;
 
+/** Whether a person shared a config tree path with the calling agent at write (iam/config-grant-store.ts `agentWriteShares`); read on first use. */
+export type WriteShares = () => Promise<(tree: string) => boolean>;
+
+/** The agents a write reaches; `shared`: those it reaches only through skills a person shared with the caller at write (AD100). */
+export interface BoundaryReach {
+  targets: string[];
+  shared?: string[];
+}
+
 const named = (value: unknown): string[] => (typeof value === 'string' && value.trim() ? [value.trim()] : []);
 
 /** `agent` as a trigger names it; absent or `default` is the workspace's default agent. */
@@ -267,6 +276,25 @@ export interface ConfigPathChange {
  * cannot be read. An empty list configures none.
  */
 export async function configPathTargets(changes: readonly ConfigPathChange[], project: () => Promise<ProjectRow | null>): Promise<string[]> {
+  return (await configPathReach(changes, project)).targets;
+}
+
+/**
+ * {@link configPathTargets}, and which of them the change reaches only through
+ * Markdown files of skills a person shared with the calling agent at write
+ * (`shares`, AD100). A target another path of the change also names is not
+ * `shared`, and neither is every agent (`*`).
+ */
+export async function configPathReach(changes: readonly ConfigPathChange[], project: () => Promise<ProjectRow | null>, shares?: WriteShares): Promise<BoundaryReach> {
+  const viaShare = new Set<string>();
+  const targets = await pathTargets(changes, project, viaShare, shares);
+  if (targets.includes('*')) return { targets };
+  const shared = [...viaShare].filter((name) => !targets.includes(name));
+  return { targets: [...targets, ...shared], ...(shared.length ? { shared } : {}) };
+}
+
+/** The agents {@link configPathReach} names, without the holders of a skill shared with the caller: those go to `viaShare`. */
+async function pathTargets(changes: readonly ConfigPathChange[], project: () => Promise<ProjectRow | null>, viaShare: Set<string>, shares?: WriteShares): Promise<string[]> {
   if (changes.length === 0) return [];
   const manifest = await servedManifest(project);
   if (manifest === UNREADABLE || !manifest) return ['*'];
@@ -359,7 +387,8 @@ export async function configPathTargets(changes: readonly ConfigPathChange[], pr
       const folder = path.split('/').slice(0, -(skill.length - 1)).join('/');
       const refs = referencesOf();
       if (!refs || refs.some((ref) => !(ref.key === `skills.${skill[0]}` && ref.path === folder) && overlaps(path, ref.path))) return ['*'];
-      for (const holder of await skillHolders(skill[0], project)) targets.add(holder);
+      const into = shares && (await shares())(tree) ? viaShare : targets;
+      for (const holder of await skillHolders(skill[0], project)) into.add(holder);
       continue;
     }
     if (path.startsWith(triggersFolder) && /\.ya?ml$/i.test(path) && !path.slice(triggersFolder.length).includes('/') && change.content !== undefined) {
@@ -596,11 +625,8 @@ const RESOLVERS: Record<string, Resolver> = {
   'skills.remove': async (args, project) => skillHolders(skillOfFolder(args.folder), project),
   'files.content.set': fileTargets,
   // The config head is live at once and can hold any agent's config. In view mode its paths name the agents it changes.
-  'config.changes.create': async (args, project) => {
-    if (!(await configWritesByPath(project))) return ['*'];
-    const changes = changeOfBody(args);
-    return changes ? configPathTargets(changes, project) : ['*'];
-  },
+  // `agentBoundaryTargets` answers this one itself: it also needs the caller's shares.
+  'config.changes.create': async () => ['*'],
   'config.restore': async () => ['*'],
   'config.versions.revert': async () => ['*'],
   // A new repository replaces every agent's config at once.
@@ -792,10 +818,10 @@ function projectLoader(projectId: string): () => Promise<ProjectRow | null> {
  * {@link configPathTargets}, else every agent (`*`). `changes` null: the
  * write names a path no config path maps to, every agent.
  */
-export async function configWriteAgents(projectId: string | null, changes: readonly ConfigPathChange[] | null): Promise<string[]> {
-  if (!projectId || !changes) return ['*'];
+export async function configWriteAgents(projectId: string | null, changes: readonly ConfigPathChange[] | null, shares?: WriteShares): Promise<BoundaryReach> {
+  if (!projectId || !changes) return { targets: ['*'] };
   const project = projectLoader(projectId);
-  return (await configWritesByPath(project)) ? configPathTargets(changes, project) : ['*'];
+  return (await configWritesByPath(project)) ? configPathReach(changes, project, shares) : { targets: ['*'] };
 }
 
 /** The agents `operationId` configures or calls with these arguments, or null when it crosses no boundary. */
@@ -804,9 +830,12 @@ export async function agentBoundaryTargets(
   args: Args,
   projectId: string | null,
   userId: string | null = null,
-): Promise<{ kind: AgentBoundaryKind; targets: string[] } | null> {
+  shares?: WriteShares,
+): Promise<({ kind: AgentBoundaryKind } & BoundaryReach) | null> {
   const kind = agentBoundaryKind(operationId);
   if (!kind || !projectId) return null;
+  // `kortix config push`: decided as a save in Files is, by its paths and the caller's shares.
+  if (operationId === 'config.changes.create') return { kind, ...(await configWriteAgents(projectId, changeOfBody(args), shares)) };
   const resolve = (kind === 'configure' ? RESOLVERS : CALL_RESOLVERS)[operationId]!;
   return { kind, targets: await resolve(args, projectLoader(projectId), userId) };
 }

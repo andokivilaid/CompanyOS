@@ -5,7 +5,8 @@ import { fileTagBlocks, isBotHandoff, parseApprovalNotice, parseBotSender, parse
 
 import { stripKortixSystemTags, withoutReviewMark } from '../../internal/lib/utils/kortix-system-tags';
 import { separateGenuiClosers, splitGenui } from '../../markdown/code/genui-fence';
-import { shownResults } from './bot-media';
+import { fileParts, shownResults } from './bot-media';
+import type { ReplySession } from './reply-sessions';
 import { parseReplyContexts, serializeReplyContext, stripReplyContexts } from '../../session/thread/reply-context';
 
 /**
@@ -66,6 +67,8 @@ export type ConversationItem =
       artifacts?: readonly string[];
       /** A threaded 1:1: the message it answers, when that one is not right above (`chatTimeline`). */
       answers?: AnswersMessage;
+      /** The sessions this post brings together, two or more (`replySessions`). */
+      sessions?: readonly ReplySession[];
     }
   | { kind: 'result'; key: string; calls: ToolCallBlock[]; at: string }
   | {
@@ -87,7 +90,7 @@ export type ConversationItem =
    * the column; `failure`: the notice is why a thread has no answer, so it stands where the answer would, on the
    * Agent's side, behind the failure glyph.
    */
-  | { kind: 'notice'; key: string; at: string; text: string; failure?: true }
+  | { kind: 'notice'; key: string; at: string; text: string; failure?: true; /** Work ended with no answer, by Stop or by itself: the row has its own words. */ stopped?: true }
   /**
    * A threaded 1:1: the ONE row of what the Agent works on now, however many
    * things work (`chatTimeline` picks the one it describes). It shows what the
@@ -108,11 +111,24 @@ export type ConversationItem =
       slowStart?: true;
       /** No model works on the thread yet: it has no worker, or its worker's computer boots. */
       starting?: true;
-      /** The plan of the session the Agent started (`BotRun.steps`), drawn under the line. Absent: it wrote none. */
+      /** The plan of the work the line is about: the thread's worker, or the session the Agent started. Absent: it wrote none. */
       steps?: readonly BotRunStep[];
+      /** When that work began (ISO 8601): the person's last ask of the thread, or the start of the session. */
+      since?: string;
+      /** The other sessions the Agent started that run now, newest first: a line each (`OTHER_WORK_SHOWN`), then how many more. */
+      others?: readonly OtherWork[];
       /** The session the Agent started, when the line is about one (`about`): a click on the line can open it. */
       workSessionId?: string;
     };
+
+/** Work beside the one the working row describes. */
+export interface OtherWork {
+  runId: string;
+  title: string;
+  sessionId: string;
+  since: string;
+  steps: readonly BotRunStep[];
+}
 
 /** A step the person can picture, as the working row names it (`botPage.chat.step.<key>`). */
 export type WorkStep = keyof typeof WORK_STEPS;
@@ -765,9 +781,8 @@ export interface PostPart {
 }
 
 /**
- * A post cut where its ```openui blocks stand, in order: a block is drawn on
- * the page, between the bubbles that hold the words. A post without one is one
- * part. Pure.
+ * A post cut where its ```openui blocks stand, in order, so a quote can leave
+ * the blocks out. A post without one is one part. Pure.
  */
 export function postParts(text: string): PostPart[] {
   if (!text.trim()) return [];
@@ -850,48 +865,38 @@ export function bubbleCorners(index: number, count: number, edge: 'start' | 'end
 const UNJOINED_KINDS: ReadonlySet<ConversationItem['kind']> = new Set(['task', 'reminder', 'approval', 'remind', 'notice', 'working']);
 
 /**
- * The parts an item stacks in a run, in order: a post's bubbles, each card
- * under it (artifacts, then files), and the blocks between them; what the
- * Agent showed: one card each, under one for the calls with nothing to open. `false`: a
- * block, drawn on the page, which no bubble joins.
+ * How many parts an item stacks in a run: a post's bubble and each card under
+ * it (artifacts, then files); what the Agent showed: one card each (the pictures one gallery), under one
+ * for the calls with nothing to open.
  */
-function stackedParts(item: ConversationItem): boolean[] {
+function stackedParts(item: ConversationItem): number {
   if (item.kind === 'result') {
-    const shown = shownResults(item.calls, item.at).length;
+    const results = shownResults(item.calls, item.at);
+    const files = results.flatMap((result) => (result.kind === 'file' ? [result.path] : []));
+    const shown = fileParts(files) + results.length - files.length;
     const inline = shown === 0 || item.calls.some((call) => shownResults([call], item.at).length === 0);
-    return Array.from({ length: shown + (inline ? 1 : 0) }, () => true);
+    return shown + (inline ? 1 : 0);
   }
-  if (item.kind !== 'bot') return UNJOINED_KINDS.has(item.kind) ? [] : [true];
-  const cards = (item.artifacts?.length ?? 0) + new Set(item.files?.map((file) => file.path)).size;
-  return [...postParts(item.text).map((part) => part.kind === 'words'), ...Array.from({ length: cards }, () => true)];
-}
-
-/** The origin opens something, so it is drawn as a button: a reminder and a channel are a plain line. Pure. */
-export function originIsButton(origin: { kind: string; id: string | null }): boolean {
-  return origin.kind === 'trigger' || ((origin.kind === 'task' || origin.kind === 'change_request') && !!origin.id);
+  if (item.kind !== 'bot') return UNJOINED_KINDS.has(item.kind) ? 0 : 1;
+  const cards = (item.artifacts?.length ?? 0) + fileParts(item.files?.map((file) => file.path) ?? []);
+  return (item.text.trim() ? 1 : 0) + cards;
 }
 
 /**
  * The corners of every part of one run (`bubbleCorners` on
  * `edge`): the text bubbles and the cards under them join as one stack. An
- * item that names what it answers or came from (a line above its bubble) starts a new
- * stack, whose first part is the origin's button where it has one
- * (`originIsButton`). A new stack also starts at what follows a chip, a caption or a drawn block (which
- * has no corners: ''). One list per item. Pure.
+ * item that names what it answers (a line above its bubble) or came from (the
+ * first line in its bubble) starts a new stack. A new stack also starts at
+ * what follows a chip or a caption. One list per item. Pure.
  */
 export function runPartCorners(items: readonly ConversationItem[], edge: 'start' | 'end'): string[][] {
   const stacks: number[] = [];
   let open = false;
   const places = items.map((item) => {
     const parts = stackedParts(item);
-    if (parts.length === 0 || ((item.kind === 'bot' || item.kind === 'person') && item.answers) || (item.kind === 'bot' && item.origin)) open = false;
-    const place = parts.map((joins, index) => {
-      if (!joins) {
-        open = false;
-        return null;
-      }
-      // The origin's button is the stack's first part: the bubble under it joins it.
-      if (!open) stacks.push(index === 0 && item.kind === 'bot' && item.origin && originIsButton(item.origin) ? 1 : 0);
+    if (parts === 0 || ((item.kind === 'bot' || item.kind === 'person') && item.answers) || (item.kind === 'bot' && item.origin)) open = false;
+    const place = Array.from({ length: parts }, () => {
+      if (!open) stacks.push(0);
       open = true;
       const stack = stacks.length - 1;
       return { stack, at: stacks[stack]!++ };
@@ -900,10 +905,10 @@ export function runPartCorners(items: readonly ConversationItem[], edge: 'start'
     if (item.kind === 'person' && item.unsent !== undefined) open = false;
     return place;
   });
-  return places.map((place) => place.map((part) => (part ? bubbleCorners(part.at, stacks[part.stack]!, edge) : '')));
+  return places.map((place) => place.map((part) => bubbleCorners(part.at, stacks[part.stack]!, edge)));
 }
 
-/** `items` of one run with each origin named once: a post from the same origin as the one above it needs no second button. Pure. */
+/** `items` of one run with each origin named once: a post from the same origin as the one above it needs no second label. Pure. */
 export function originsOnce(items: readonly ConversationItem[]): ConversationItem[] {
   const originOf = (item: ConversationItem | undefined) => (item?.kind === 'bot' && item.origin ? `${item.origin.kind}:${item.origin.id ?? item.origin.label ?? ''}` : null);
   return items.map((item, index) => (item.kind === 'bot' && item.origin && originOf(item) === originOf(items[index - 1]) ? { ...item, origin: undefined } : item));

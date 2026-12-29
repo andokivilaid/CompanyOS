@@ -176,6 +176,87 @@ describe('reactivateSubscription', () => {
   });
 });
 
+// A subscription that got a Stripe schedule from the retired "schedule
+// downgrade" control keeps it. Stripe refuses every cancelation change until
+// the schedule is released, and refuses a second release.
+describe('a subscription managed by a Stripe subscription schedule', () => {
+  let schedule: string | null;
+  let cancelAtPeriodEnd: boolean;
+
+  beforeEach(() => {
+    schedule = 'sub_sched_test_123';
+    cancelAtPeriodEnd = false;
+    const { subscriptions, subscriptionSchedules } = mockRegistry.stripeClient;
+    const current = () => createMockStripeSubscription({ schedule, cancel_at_period_end: cancelAtPeriodEnd });
+    subscriptions.retrieve = async () => current();
+    subscriptions.update = async (_id: string, params: { cancel_at_period_end: boolean }) => {
+      if (schedule) {
+        throw new Error(
+          `The subscription is managed by the subscription schedule \`${schedule}\`, and updating any cancelation behavior directly is not allowed. Please update the schedule instead.`,
+        );
+      }
+      cancelAtPeriodEnd = params.cancel_at_period_end;
+      return current();
+    };
+    subscriptionSchedules.release = async (id: string) => {
+      if (id !== schedule) throw new Error('You cannot release a subscription schedule that is currently in the `released` status.');
+      schedule = null;
+      return { id, status: 'released' };
+    };
+  });
+
+  test('cancels at the period end', async () => {
+    const result = await cancelSubscription('acc_test_123');
+
+    expect(result.success).toBe(true);
+    expect(cancelAtPeriodEnd).toBe(true);
+    expect(updateCreditAccountCalls.at(-1)?.data.paymentStatus).toBe('cancelling');
+  });
+
+  test('reactivates', async () => {
+    cancelAtPeriodEnd = true;
+
+    const result = await reactivateSubscription('acc_test_123');
+
+    expect(result.success).toBe(true);
+    expect(cancelAtPeriodEnd).toBe(false);
+  });
+
+  test('two cancels at the same time both succeed', async () => {
+    const results = await Promise.all([cancelSubscription('acc_test_123'), cancelSubscription('acc_test_123')]);
+
+    expect(results.map((r) => r.success)).toEqual([true, true]);
+    expect(cancelAtPeriodEnd).toBe(true);
+  });
+
+  test('a failed release fails the cancel, leaves the account as it was, and the next cancel succeeds', async () => {
+    const { subscriptionSchedules } = mockRegistry.stripeClient;
+    const release = subscriptionSchedules.release;
+    subscriptionSchedules.release = async () => {
+      throw new Error('Stripe is down');
+    };
+
+    await expect(cancelSubscription('acc_test_123')).rejects.toThrow('Stripe is down');
+    expect(cancelAtPeriodEnd).toBe(false);
+    expect(updateCreditAccountCalls).toEqual([]);
+
+    subscriptionSchedules.release = release;
+    await cancelSubscription('acc_test_123');
+    expect(cancelAtPeriodEnd).toBe(true);
+  });
+
+  test('a cancel the commitment refuses keeps the schedule', async () => {
+    mockRegistry.getCreditAccount = async () =>
+      createMockCreditAccount({
+        commitmentType: 'yearly_commitment',
+        commitmentEndDate: new Date(Date.now() + 86400000).toISOString(),
+      });
+
+    await expect(cancelSubscription('acc_test_123')).rejects.toThrow('commitment');
+    expect(schedule).toBe('sub_sched_test_123');
+  });
+});
+
 describe('cancelFreeSubscriptionForUpgrade', () => {
   test('calls stripe.subscriptions.cancel', async () => {
     let cancelledId: string | null = null;

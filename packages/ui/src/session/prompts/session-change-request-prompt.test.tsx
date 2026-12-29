@@ -63,7 +63,7 @@ function render(
   probing = over.probing ?? false;
   return renderToStaticMarkup(
     <UndoMergeHost>
-      <SessionReviewPrompt projectId="proj-1" outputs={[]} requests={requests} onOpenChange={() => {}} />
+      <SessionReviewPrompt projectId="proj-1" outputs={[]} requests={requests} onOpenChange={() => {}} onHide={() => {}} />
     </UndoMergeHost>,
   );
 }
@@ -99,7 +99,7 @@ describe('the change request that waits', () => {
     const labels = buttons(markup);
     for (const label of ['Add notes file', 'Ask for changes', 'Merge']) expect(labels).toContain(label);
     expect(markup).not.toContain('1 of ');
-    expect(markup).toContain('Needs your input');
+    expect(markup).toContain('Ready for review');
   });
 
   test('several requests step one at a time', () => {
@@ -138,7 +138,7 @@ test('a newer request never takes the place of the one on screen; a settled one 
     act(async () =>
       root.render(
         <UndoMergeHost>
-          <SessionReviewPrompt projectId="proj-1" outputs={[]} requests={requests} onOpenChange={() => {}} />
+          <SessionReviewPrompt projectId="proj-1" outputs={[]} requests={requests} onOpenChange={() => {}} onHide={() => {}} />
         </UndoMergeHost>,
       ),
     );

@@ -11,14 +11,14 @@
  * company's papers fly to the far tower) runs on its own clock, `act2(t)`, so
  * the rewind replays it exactly backwards.
  */
-import { clamp, ease, lerp, mix, piecewise, ramp, seeded } from '../engine/motion';
+import type { Cam } from '../engine/motion';
+import { cameraAt, clamp, ease, lerp, mix, piecewise, ramp, seeded } from '../engine/motion';
 import type { Part, Parts, Scene, Timeline } from '../engine/scroll-story';
 
 type Pt = readonly [number, number];
 /** A camera key: when, and the world box to fit on a wide and on a narrow screen (center x, center y, width, height). */
 type Box = readonly [number, number, number, number];
 type Key = readonly [number, Box, Box];
-type Cam = { x: number; y: number; z: number };
 type Room = {
   x0: number;
   x1: number;
@@ -635,20 +635,6 @@ export function createOwnRoofScene(
     towerBars = new Path2D();
     for (let i = 1; i < COLS; i++)
       towerBars.rect(TX - TW + i * CW, TOWER_TOP + 40, 0.6, GY - TOWER_TOP - 40);
-  }
-
-  /** The camera between two keys. Zoom moves on a log scale and keeps the zoom target gliding to the center. */
-  function cam(t: number): Cam {
-    let i = 1;
-    while (i < cams.length - 1 && t > cams[i]![0]) i++;
-    const A = cams[i - 1]!,
-      B = cams[i]!;
-    const k = ease(clamp((t - A[0]) / (B[0] - A[0])));
-    const z = Math.exp(lerp(Math.log(A[3]), Math.log(B[3]), k));
-    const an = B[3] >= A[3] ? B : A;
-    const ox = lerp((an[1] - A[1]) * A[3], (an[1] - B[1]) * B[3], k);
-    const oy = lerp((an[2] - A[2]) * A[3], (an[2] - B[2]) * B[3], k);
-    return { x: an[1] - ox / z, y: an[2] - oy / z, z };
   }
 
   /** Set the transform for a depth layer (1 = the street, smaller = farther) and return what it sees. */
@@ -1792,7 +1778,7 @@ export function createOwnRoofScene(
   let shownClock = '';
 
   function draw({ t, reduced }: { t: number; reduced: boolean }) {
-    const c = cam(t);
+    const c = cameraAt(cams, t);
     const a = act2(t);
     const minutes = piecewise(MINUTES, t);
     const dusk = ramp(minutes, 10, 230);

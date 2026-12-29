@@ -183,6 +183,7 @@ describe('New agent with kortix_v2_ux on', () => {
     await settle();
   };
   const byText = (selector: string, text: string) => [...document.querySelectorAll(selector)].find((e) => e.textContent?.includes(text));
+  const accessControl = () => [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label')?.startsWith('Access: '));
   const grants = () => requests.filter((r) => r.startsWith('POST /accounts/account/iam/assignments'));
 
   test('without the right to share, Access is a plain word and no person can be added', async () => {
@@ -190,14 +191,14 @@ describe('New agent with kortix_v2_ux on', () => {
     await mount('quick');
     expect(document.querySelector('[role="combobox"][aria-label="Access"]')).toBeNull();
     expect(document.body.textContent).toContain('Only you');
-    expect(document.body.textContent).not.toContain('Add people or groups');
+    expect(accessControl()).toBeUndefined();
   });
 
   test('a person picked gets the agent once it exists', async () => {
     serve([{ status: 201, body: BOT }], undefined, ['project.members.manage']);
     await mount('quick');
     await typeName('Market Scan');
-    await press(byText('button', 'Add people or groups'));
+    await press(accessControl());
     await press(byText('[cmdk-item]', 'bo@example.test'));
     expect(grants()).toEqual([]);
     await submit();
@@ -208,12 +209,31 @@ describe('New agent with kortix_v2_ux on', () => {
     expect(pushes).toEqual([`/workspaces/${PROJECT}/agent/market-scan`]);
   });
 
+  test('the people search narrows the list, and a second pick takes the person off again', async () => {
+    serve([{ status: 201, body: BOT }], undefined, ['project.members.manage']);
+    await mount('quick');
+    await press(accessControl());
+    const search = document.querySelector<HTMLInputElement>('[cmdk-input]');
+    const type = (text: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search, text);
+        search?.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    await type('nobody');
+    expect(byText('[cmdk-item]', 'bo@example.test')).toBeUndefined();
+    await type('bo@');
+    await press(byText('[cmdk-item]', 'bo@example.test'));
+    expect(accessControl()?.getAttribute('aria-label')).toBe('Access: bo@example.test');
+    await press(byText('[cmdk-item]', 'bo@example.test'));
+    expect(accessControl()?.getAttribute('aria-label')).toBe('Access: Only you');
+  });
+
   test('a person who could not be added does not lose the agent: it opens, and is not created again', async () => {
     assignmentStatus = 500;
     serve([{ status: 201, body: BOT }], undefined, ['project.members.manage']);
     await mount('quick');
     await typeName('Market Scan');
-    await press(byText('button', 'Add people or groups'));
+    await press(accessControl());
     await press(byText('[cmdk-item]', 'bo@example.test'));
     await submit();
     expect(creates()).toHaveLength(1);

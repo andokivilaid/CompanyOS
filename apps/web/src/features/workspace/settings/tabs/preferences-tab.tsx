@@ -42,6 +42,7 @@ import { SettingsSubsectionHeader } from '@kortix/ui/settings-subsection-header'
 import { useLanguage } from '@/hooks/use-language';
 import { localeNames, locales, type Locale } from '@/i18n/config';
 import {
+  desktopLoginItem,
   getDesktopQuickEntryShortcut,
   isDesktop,
   setDesktopQuickEntryShortcut,
@@ -92,7 +93,7 @@ export interface PreferencesCopy {
 
 /** The desktop app's Quick Entry shortcut: the same choices as File ▸ Quick Entry Shortcut. */
 interface QuickEntryShortcutSetting {
-  copy: { title: string; description: string; off: string; inUse: string };
+  copy: { title: string; description: string; off: string; inUse: string; wayland: string };
   state: DesktopQuickEntryShortcut;
   onChange: (shortcut: string | null) => void;
 }
@@ -149,6 +150,9 @@ interface PreferencesTabViewProps {
   // Desktop tabs. Desktop app only; null hides the row.
   desktopTabs?: { enabled: boolean; onChange: (enabled: boolean) => void } | null;
 
+  /** Desktop app on macOS and Windows; null hides the row. */
+  openAtLogin?: { title: string; description: string; enabled: boolean; onChange: (enabled: boolean) => void } | null;
+
   // The context window ring next to the composer (on by default). null hides the row.
   contextRing?: { enabled: boolean; onChange: (enabled: boolean) => void } | null;
 
@@ -175,6 +179,7 @@ export function PreferencesTabView({
   reduceMotion = false,
   onReduceMotionChange = () => {},
   desktopTabs = null,
+  openAtLogin = null,
   contextRing = null,
   keyboardModifier = 'ctrl',
   onKeyboardModifierChange = () => {},
@@ -187,14 +192,16 @@ export function PreferencesTabView({
     <SettingsRow
       label={quickEntry.copy.title}
       description={
-        quickEntry.state.inUse ? (
+        quickEntry.state.unsupported ? (
+          quickEntry.copy.wayland
+        ) : quickEntry.state.inUse ? (
           <span className="text-destructive">{quickEntry.copy.inUse}</span>
         ) : (
           quickEntry.copy.description
         )
       }
     >
-      <Select
+      {quickEntry.state.unsupported ? null : <Select
         value={quickEntry.state.shortcut ?? QUICK_ENTRY_OFF}
         onValueChange={(value) => quickEntry.onChange(value === QUICK_ENTRY_OFF ? null : value)}
       >
@@ -216,7 +223,7 @@ export function PreferencesTabView({
           ))}
           <SelectItem value={QUICK_ENTRY_OFF}>{quickEntry.copy.off}</SelectItem>
         </SelectContent>
-      </Select>
+      </Select>}
     </SettingsRow>
   ) : null;
   const modifierRow = (
@@ -277,6 +284,16 @@ export function PreferencesTabView({
                 checked={desktopTabs.enabled}
                 onCheckedChange={desktopTabs.onChange}
                 aria-label={copy.tabsTitle}
+              />
+            </SettingsRow>
+          ) : null}
+          {openAtLogin ? (
+            <SettingsRow label={openAtLogin.title} description={openAtLogin.description}>
+              <Switch
+                id="preferences-open-at-login"
+                checked={openAtLogin.enabled}
+                onCheckedChange={openAtLogin.onChange}
+                aria-label={openAtLogin.title}
               />
             </SettingsRow>
           ) : null}
@@ -352,6 +369,19 @@ export function PreferencesTab({ embedded = false }: { embedded?: boolean } = {}
     };
   }, []);
 
+  const tDesktop = useTranslations('desktopApp');
+  const [loginItem, setLoginItem] = useState<{ openAtLogin: boolean } | null>(null);
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let live = true;
+    void desktopLoginItem().then((state) => {
+      if (live) setLoginItem(state);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
   const copy = useMemo<PreferencesCopy>(
     () => ({
       title: t('title'),
@@ -399,6 +429,7 @@ export function PreferencesTab({ embedded = false }: { embedded?: boolean } = {}
               description: t('quickEntryDescription'),
               off: t('quickEntryOff'),
               inUse: t('quickEntryInUse'),
+              wayland: t('quickEntryWayland'),
             },
             state: quickEntryState,
             onChange: (shortcut) =>
@@ -418,6 +449,16 @@ export function PreferencesTab({ embedded = false }: { embedded?: boolean } = {}
       onLocaleChange={(next) => void setLanguage(next)}
       reduceMotion={reduceMotion}
       onReduceMotionChange={setReduceMotion}
+      openAtLogin={
+        loginItem
+          ? {
+              title: tDesktop('openAtLogin'),
+              description: tDesktop('openAtLoginDescription'),
+              enabled: loginItem.openAtLogin,
+              onChange: (enabled) => void desktopLoginItem(enabled).then(setLoginItem),
+            }
+          : null
+      }
       desktopTabs={isDesktop() ? { enabled: desktopTabsOn, onChange: setDesktopTabs } : null}
       // Under Appearance only: `embedded` is the settings page.
       contextRing={embedded ? { enabled: showContextRing, onChange: setShowContextRing } : null}

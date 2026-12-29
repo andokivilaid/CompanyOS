@@ -1,3 +1,5 @@
+import { repoCachePath } from './mirror';
+import { withCacheLease } from '../../shared/cache-leases';
 // Branch diffing & merging (powers the change-request layer) + diffStat.
 
 import { timeStage } from '../../lib/server-timing';
@@ -50,9 +52,11 @@ export async function getMergeBase(
   baseRef: string,
   headRef: string,
 ): Promise<string | null> {
-  validateRef(baseRef);
-  validateRef(headRef);
-  return mergeBaseAt(await refreshMirror(project), baseRef, headRef);
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(baseRef);
+    validateRef(headRef);
+    return mergeBaseAt(await refreshMirror(project), baseRef, headRef);
+  });
 }
 
 /** The merge base of two commits, or null when they share none. */
@@ -88,39 +92,41 @@ export async function headRefsLandedIn(
   headRefs: readonly string[],
   options: { notIn?: string } = {},
 ): Promise<Map<string, string>> {
-  validateSha(tipSha);
-  if (options.notIn) validateSha(options.notIn);
-  const landed = new Map<string, string>();
-  if (headRefs.length === 0) return landed;
-  const repoPath = await refreshMirror(project);
-  // Git performs the ancestry walk once, rather than spawning two processes
-  // per open request (up to 200), after the merge has already been pushed.
-  // Both filters hold together (git 2.29+).
-  const result = await runGitCapture(
-    [
-      'for-each-ref',
-      `--merged=${tipSha}`,
-      ...(options.notIn ? [`--no-merged=${options.notIn}`] : []),
-      '--format=%(refname) %(objectname)',
-      'refs/heads/',
-    ],
-    repoPath,
-  );
-  if (result.exitCode !== 0) throw new Error('Could not classify carried change-request heads');
-  const merged = new Map(result.stdout.trim().split('\n').map((line) => {
-    const [ref, sha] = line.split(' ');
-    return [ref, sha];
-  }));
-  for (const ref of headRefs) {
-    try {
-      validateRef(ref);
-    } catch {
-      continue;
+  return withCacheLease(repoCachePath(project), async () => {
+    validateSha(tipSha);
+    if (options.notIn) validateSha(options.notIn);
+    const landed = new Map<string, string>();
+    if (headRefs.length === 0) return landed;
+    const repoPath = await refreshMirror(project);
+    // Git performs the ancestry walk once, rather than spawning two processes
+    // per open request (up to 200), after the merge has already been pushed.
+    // Both filters hold together (git 2.29+).
+    const result = await runGitCapture(
+      [
+        'for-each-ref',
+        `--merged=${tipSha}`,
+        ...(options.notIn ? [`--no-merged=${options.notIn}`] : []),
+        '--format=%(refname) %(objectname)',
+        'refs/heads/',
+      ],
+      repoPath,
+    );
+    if (result.exitCode !== 0) throw new Error('Could not classify carried change-request heads');
+    const merged = new Map(result.stdout.trim().split('\n').map((line) => {
+      const [ref, sha] = line.split(' ');
+      return [ref, sha];
+    }));
+    for (const ref of headRefs) {
+      try {
+        validateRef(ref);
+      } catch {
+        continue;
+      }
+      const sha = merged.get(`refs/heads/${ref}`);
+      if (sha && /^[0-9a-f]{40}$/.test(sha)) landed.set(ref, sha);
     }
-    const sha = merged.get(`refs/heads/${ref}`);
-    if (sha && /^[0-9a-f]{40}$/.test(sha)) landed.set(ref, sha);
-  }
-  return landed;
+    return landed;
+  });
 }
 
 export interface BranchAheadState {
@@ -145,9 +151,11 @@ export async function resolveLiveBranchTips(
   baseRef: string,
   headRef: string,
 ): Promise<{ baseSha: string; headSha: string }> {
-  const headSha = await resolveBranchTip(project, headRef, true);
-  const baseSha = await resolveBranchTip(project, baseRef, 'tip-proof');
-  return { baseSha, headSha };
+  return withCacheLease(repoCachePath(project), async () => {
+    const headSha = await resolveBranchTip(project, headRef, true);
+    const baseSha = await resolveBranchTip(project, baseRef, 'tip-proof');
+    return { baseSha, headSha };
+  });
 }
 
 /**
@@ -162,29 +170,31 @@ export async function resolveBranchAheadState(
   baseRef: string,
   headRef: string,
 ): Promise<BranchAheadState> {
-  validateRef(baseRef);
-  validateRef(headRef);
-  const resolve = async (): Promise<BranchAheadState> => {
-    const { baseSha, headSha } = await resolveLiveBranchTips(project, baseRef, headRef);
-    if (baseSha === headSha) return { ahead: false, baseSha, headSha };
-    const mergeBase = await getMergeBase(project, baseRef, headRef);
-    return { ahead: mergeBase !== headSha, baseSha, headSha };
-  };
-  let cached: BranchAheadState;
-  try {
-    cached = await resolve();
-  } catch {
-    // A session branch can be pushed while another caller owns the project's
-    // mirror-refresh lock. That refresh can finish before the push reaches the
-    // remote, which leaves the warm mirror without the new ref. Re-fetch once
-    // after the first lookup fails. Persistent missing refs and auth failures
-    // still fail on the second lookup.
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(baseRef);
+    validateRef(headRef);
+    const resolve = async (): Promise<BranchAheadState> => {
+      const { baseSha, headSha } = await resolveLiveBranchTips(project, baseRef, headRef);
+      if (baseSha === headSha) return { ahead: false, baseSha, headSha };
+      const mergeBase = await getMergeBase(project, baseRef, headRef);
+      return { ahead: mergeBase !== headSha, baseSha, headSha };
+    };
+    let cached: BranchAheadState;
+    try {
+      cached = await resolve();
+    } catch {
+      // A session branch can be pushed while another caller owns the project's
+      // mirror-refresh lock. That refresh can finish before the push reaches the
+      // remote, which leaves the warm mirror without the new ref. Re-fetch once
+      // after the first lookup fails. Persistent missing refs and auth failures
+      // still fail on the second lookup.
+      await refreshMirror(project, true);
+      return resolve();
+    }
+    if (cached.ahead) return cached;
     await refreshMirror(project, true);
     return resolve();
-  }
-  if (cached.ahead) return cached;
-  await refreshMirror(project, true);
-  return resolve();
+  });
 }
 
 /**
@@ -306,9 +316,11 @@ export async function getBranchDiff(
   headRef: string,
   hideAt?: DiffHideAt,
 ): Promise<BranchDiffSummary> {
-  validateRef(baseRef);
-  validateRef(headRef);
-  return computeDiffByRange(project, `refs/heads/${baseRef}`, `refs/heads/${headRef}`, hideAt);
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(baseRef);
+    validateRef(headRef);
+    return computeDiffByRange(project, `refs/heads/${baseRef}`, `refs/heads/${headRef}`, hideAt);
+  });
 }
 
 /**
@@ -323,9 +335,11 @@ export async function getDiffBetweenShas(
   headSha: string,
   hideAt?: DiffHideAt,
 ): Promise<BranchDiffSummary> {
-  validateSha(baseSha);
-  validateSha(headSha);
-  return computeDiffByRange(project, baseSha, headSha, hideAt, await mirrorHoldingRange(project, baseSha, headSha));
+  return withCacheLease(repoCachePath(project), async () => {
+    validateSha(baseSha);
+    validateSha(headSha);
+    return computeDiffByRange(project, baseSha, headSha, hideAt, await mirrorHoldingRange(project, baseSha, headSha));
+  });
 }
 
 /**
@@ -373,18 +387,20 @@ export async function wouldBeMergeCommit(
   baseSha: string,
   headSha: string,
 ): Promise<string | null> {
-  validateSha(baseSha);
-  validateSha(headSha);
-  const mergeBase = await mergeBaseOfCommits(repoPath, baseSha, headSha);
-  if (mergeBase === baseSha) return headSha;
-  await ensureMergeObjects(repoPath, mergeBase, baseSha, headSha);
-  const result = await runMergeTree(project, repoPath, baseSha, headSha);
-  if (result.exitCode !== 0) return null;
-  const treeSha = result.stdout.split('\n')[0]?.trim();
-  if (!treeSha || !/^[0-9a-f]{40}$/.test(treeSha)) throw new Error('merge-tree did not return a valid tree SHA');
-  const identity = { GIT_AUTHOR_NAME: 'Kortix', GIT_AUTHOR_EMAIL: 'noreply@kortix.ai', GIT_COMMITTER_NAME: 'Kortix', GIT_COMMITTER_EMAIL: 'noreply@kortix.ai' };
-  const commit = await runGit(['commit-tree', treeSha, '-p', baseSha, '-p', headSha, '-m', 'classify'], repoPath, false, null, identity);
-  return commit.stdout.trim();
+  return withCacheLease(repoCachePath(project), async () => {
+    validateSha(baseSha);
+    validateSha(headSha);
+    const mergeBase = await mergeBaseOfCommits(repoPath, baseSha, headSha);
+    if (mergeBase === baseSha) return headSha;
+    await ensureMergeObjects(repoPath, mergeBase, baseSha, headSha);
+    const result = await runMergeTree(project, repoPath, baseSha, headSha);
+    if (result.exitCode !== 0) return null;
+    const treeSha = result.stdout.split('\n')[0]?.trim();
+    if (!treeSha || !/^[0-9a-f]{40}$/.test(treeSha)) throw new Error('merge-tree did not return a valid tree SHA');
+    const identity = { GIT_AUTHOR_NAME: 'Kortix', GIT_AUTHOR_EMAIL: 'noreply@kortix.ai', GIT_COMMITTER_NAME: 'Kortix', GIT_COMMITTER_EMAIL: 'noreply@kortix.ai' };
+    const commit = await runGit(['commit-tree', treeSha, '-p', baseSha, '-p', headSha, '-m', 'classify'], repoPath, false, null, identity);
+    return commit.stdout.trim();
+  });
 }
 
 /** The head is already part of the base: merging it would land nothing. */
@@ -418,10 +434,12 @@ async function changesFromBase(repoPath: string, mergeBase: string, tip: string)
 
 /** The paths a merge of `headSha` changes: its changes since the merge base, or every path when there is none. */
 export async function mergedPaths(repoPath: string, mergeBase: string | null, headSha: string): Promise<string[]> {
-  await ensureCommitTrees(repoPath, mergeBase ? [mergeBase, headSha] : [headSha]);
-  if (mergeBase) return [...(await changesFromBase(repoPath, mergeBase, headSha)).keys()];
-  const listed = await runGit(['ls-tree', '-r', '-z', '--name-only', headSha], repoPath, false);
-  return listed.stdout.split('\0').filter(Boolean);
+  return withCacheLease(repoPath, async () => {
+    await ensureCommitTrees(repoPath, mergeBase ? [mergeBase, headSha] : [headSha]);
+    if (mergeBase) return [...(await changesFromBase(repoPath, mergeBase, headSha)).keys()];
+    const listed = await runGit(['ls-tree', '-r', '-z', '--name-only', headSha], repoPath, false);
+    return listed.stdout.split('\0').filter(Boolean);
+  });
 }
 
 /**
@@ -434,30 +452,32 @@ export async function mergedPaths(repoPath: string, mergeBase: string | null, he
  * DIFF_BLOB_FETCH_MAX_BYTES nothing is prefetched.
  */
 export async function ensureMergeObjects(repoPath: string, mergeBase: string | null, baseSha: string, headSha: string): Promise<void> {
-  if (!mergeBase) return;
-  await ensureCommitTrees(repoPath, [mergeBase, baseSha, headSha]);
-  const [ours, theirs] = await Promise.all([
-    changesFromBase(repoPath, mergeBase, baseSha),
-    changesFromBase(repoPath, mergeBase, headSha),
-  ]);
-  const wanted: RawChange[] = [];
-  let oursDeletedShared = false;
-  let theirsDeletedShared = false;
-  for (const [path, mine] of ours) {
-    const other = theirs.get(path);
-    if (!other) continue;
-    wanted.push(mine, other);
-    oursDeletedShared ||= mine.status === 'D';
-    theirsDeletedShared ||= other.status === 'D';
-  }
-  // A rename target is a file the deleting side added.
-  if (oursDeletedShared) wanted.push(...[...ours.values()].filter((change) => change.status === 'A'));
-  if (theirsDeletedShared) wanted.push(...[...theirs.values()].filter((change) => change.status === 'A'));
-  try {
-    await ensureStoreObjects(repoPath, blobIdsOfChanges(wanted), { maxBytes: DIFF_BLOB_FETCH_MAX_BYTES });
-  } catch (error) {
-    if (!isObjectFetchTooLargeError(error)) throw error;
-  }
+  return withCacheLease(repoPath, async () => {
+    if (!mergeBase) return;
+    await ensureCommitTrees(repoPath, [mergeBase, baseSha, headSha]);
+    const [ours, theirs] = await Promise.all([
+      changesFromBase(repoPath, mergeBase, baseSha),
+      changesFromBase(repoPath, mergeBase, headSha),
+    ]);
+    const wanted: RawChange[] = [];
+    let oursDeletedShared = false;
+    let theirsDeletedShared = false;
+    for (const [path, mine] of ours) {
+      const other = theirs.get(path);
+      if (!other) continue;
+      wanted.push(mine, other);
+      oursDeletedShared ||= mine.status === 'D';
+      theirsDeletedShared ||= other.status === 'D';
+    }
+    // A rename target is a file the deleting side added.
+    if (oursDeletedShared) wanted.push(...[...ours.values()].filter((change) => change.status === 'A'));
+    if (theirsDeletedShared) wanted.push(...[...theirs.values()].filter((change) => change.status === 'A'));
+    try {
+      await ensureStoreObjects(repoPath, blobIdsOfChanges(wanted), { maxBytes: DIFF_BLOB_FETCH_MAX_BYTES });
+    } catch (error) {
+      if (!isObjectFetchTooLargeError(error)) throw error;
+    }
+  });
 }
 
 /**
@@ -473,18 +493,20 @@ export async function runMergeTree(
   headRev: string,
   mergeBase?: string,
 ) {
-  const result = await runGitCapture(
-    ['merge-tree', '--write-tree', '--name-only', ...(mergeBase ? [`--merge-base=${mergeBase}`] : []), baseRev, headRev],
-    repoPath,
-    project.gitAuthToken,
-    undefined,
-    hostFromRepoUrl(project.repoUrl),
-    project.gitAuthHeaders,
-  );
-  if (result.exitCode !== 0 && result.exitCode !== 1) {
-    throw new Error(`git merge-tree failed (exit ${result.exitCode}): ${result.stderr.trim().slice(0, 500)}`);
-  }
-  return result;
+  return withCacheLease(repoCachePath(project), async () => {
+    const result = await runGitCapture(
+      ['merge-tree', '--write-tree', '--name-only', ...(mergeBase ? [`--merge-base=${mergeBase}`] : []), baseRev, headRev],
+      repoPath,
+      project.gitAuthToken,
+      undefined,
+      hostFromRepoUrl(project.repoUrl),
+      project.gitAuthHeaders,
+    );
+    if (result.exitCode !== 0 && result.exitCode !== 1) {
+      throw new Error(`git merge-tree failed (exit ${result.exitCode}): ${result.stderr.trim().slice(0, 500)}`);
+    }
+    return result;
+  });
 }
 
 /**
@@ -498,41 +520,43 @@ export async function previewMerge(
   baseRef: string,
   headRef: string,
 ): Promise<MergePreview> {
-  validateRef(baseRef);
-  validateRef(headRef);
-  // A burst of previews (one per open request) must not each fetch the whole
-  // mirror: the head is fetched alone, the base is read inside its tip proof
-  // (every base move Kortix makes drops it). Merging still forces a full fetch.
-  const repoPath = await refreshMirror(project, true, { freshRef: headRef });
-  await refreshMirror(project, 'tip-proof', { freshRef: baseRef });
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(baseRef);
+    validateRef(headRef);
+    // A burst of previews (one per open request) must not each fetch the whole
+    // mirror: the head is fetched alone, the base is read inside its tip proof
+    // (every base move Kortix makes drops it). Merging still forces a full fetch.
+    const repoPath = await refreshMirror(project, true, { freshRef: headRef });
+    await refreshMirror(project, 'tip-proof', { freshRef: baseRef });
 
-  const [baseSha, headSha, mergeBase] = await Promise.all([
-    resolveCommitShaAt(repoPath, `refs/heads/${baseRef}`),
-    resolveCommitShaAt(repoPath, `refs/heads/${headRef}`),
-    mergeBaseAt(repoPath, baseRef, headRef),
-  ]);
+    const [baseSha, headSha, mergeBase] = await Promise.all([
+      resolveCommitShaAt(repoPath, `refs/heads/${baseRef}`),
+      resolveCommitShaAt(repoPath, `refs/heads/${headRef}`),
+      mergeBaseAt(repoPath, baseRef, headRef),
+    ]);
 
-  const isUpToDate = baseSha === headSha;
-  const canFastForward = mergeBase === baseSha && !isUpToDate;
+    const isUpToDate = baseSha === headSha;
+    const canFastForward = mergeBase === baseSha && !isUpToDate;
 
-  await ensureMergeObjects(repoPath, mergeBase, baseSha, headSha);
-  const result = await runMergeTree(project, repoPath, `refs/heads/${baseRef}`, `refs/heads/${headRef}`);
+    await ensureMergeObjects(repoPath, mergeBase, baseSha, headSha);
+    const result = await runMergeTree(project, repoPath, `refs/heads/${baseRef}`, `refs/heads/${headRef}`);
 
-  let canMerge = true;
-  if (result.exitCode !== 0) {
-    canMerge = false;
-  }
-  const conflicts = canMerge ? [] : parseMergeTreeConflictPaths(result.stdout);
+    let canMerge = true;
+    if (result.exitCode !== 0) {
+      canMerge = false;
+    }
+    const conflicts = canMerge ? [] : parseMergeTreeConflictPaths(result.stdout);
 
-  return {
-    base_sha: baseSha,
-    head_sha: headSha,
-    merge_base: mergeBase,
-    can_fast_forward: canFastForward,
-    can_merge: canMerge && !isUpToDate,
-    conflicts,
-    is_up_to_date: isUpToDate,
-  };
+    return {
+      base_sha: baseSha,
+      head_sha: headSha,
+      merge_base: mergeBase,
+      can_fast_forward: canFastForward,
+      can_merge: canMerge && !isUpToDate,
+      conflicts,
+      is_up_to_date: isUpToDate,
+    };
+  });
 }
 
 /**
@@ -624,49 +648,51 @@ export async function moveBaseBranch(
   toSha: string,
   options: { pushBudgetMs?: number } = {},
 ): Promise<void> {
-  validateRef(baseRef);
-  validateSha(fromSha);
-  validateSha(toSha);
-  // The lease checks only the remote's old tip: on its own, the push below
-  // would replace the base with a commit that does not contain it and drop
-  // the commits it replaced. Move only forward, checked here and not left to
-  // the callers or to the remote's branch rules.
-  const ancestry = await runGitCapture(
-    ['merge-base', '--is-ancestor', fromSha, toSha],
-    repoPath,
-    project.gitAuthToken,
-    undefined,
-    hostFromRepoUrl(project.repoUrl),
-    project.gitAuthHeaders,
-  );
-  // Every failure before the push below is known not to have landed.
-  if (ancestry.exitCode === 1) {
-    invalidateProjectMirror(project.projectId);
-    throw knownNotLanded(new HeadMovedError(fromSha, toSha));
-  }
-  if (ancestry.exitCode !== 0) {
-    throw knownNotLanded(
-      new Error(`git merge-base --is-ancestor failed (exit ${ancestry.exitCode}): ${ancestry.stderr.trim().slice(0, 500)}`),
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(baseRef);
+    validateSha(fromSha);
+    validateSha(toSha);
+    // The lease checks only the remote's old tip: on its own, the push below
+    // would replace the base with a commit that does not contain it and drop
+    // the commits it replaced. Move only forward, checked here and not left to
+    // the callers or to the remote's branch rules.
+    const ancestry = await runGitCapture(
+      ['merge-base', '--is-ancestor', fromSha, toSha],
+      repoPath,
+      project.gitAuthToken,
+      undefined,
+      hostFromRepoUrl(project.repoUrl),
+      project.gitAuthHeaders,
     );
-  }
-  try {
-    await runGit(['update-ref', `refs/heads/${baseRef}`, toSha, fromSha], repoPath, false);
-  } catch (error) {
-    invalidateProjectMirror(project.projectId);
-    // The mirror's compare-and-set lost: the base moved.
-    if (isExpectedFileRevisionRace(error)) throw knownNotLanded(new HeadMovedError(fromSha, 'unknown'));
-    throw knownNotLanded(error);
-  }
-  // `--no-thin`: see commit-writer.ts. A thin pack reads the previous version
-  // of each file the move changes to delta against it.
-  const pushArgs = ['push', '--no-thin', `--force-with-lease=refs/heads/${baseRef}:${fromSha}`, 'origin', `${toSha}:refs/heads/${baseRef}`];
-  const attempts: { earlierUnknown?: unknown } = {};
-  try {
-    await pushWithinBudget(project, repoPath, pushArgs, options.pushBudgetMs ?? BASE_PUSH_BUDGET_MS, attempts);
-  } catch (error) {
-    invalidateProjectMirror(project.projectId);
-    await settleFailedPush(project, repoPath, baseRef, fromSha, toSha, error, attempts.earlierUnknown);
-  }
+    // Every failure before the push below is known not to have landed.
+    if (ancestry.exitCode === 1) {
+      invalidateProjectMirror(project.projectId);
+      throw knownNotLanded(new HeadMovedError(fromSha, toSha));
+    }
+    if (ancestry.exitCode !== 0) {
+      throw knownNotLanded(
+        new Error(`git merge-base --is-ancestor failed (exit ${ancestry.exitCode}): ${ancestry.stderr.trim().slice(0, 500)}`),
+      );
+    }
+    try {
+      await runGit(['update-ref', `refs/heads/${baseRef}`, toSha, fromSha], repoPath, false);
+    } catch (error) {
+      invalidateProjectMirror(project.projectId);
+      // The mirror's compare-and-set lost: the base moved.
+      if (isExpectedFileRevisionRace(error)) throw knownNotLanded(new HeadMovedError(fromSha, 'unknown'));
+      throw knownNotLanded(error);
+    }
+    // `--no-thin`: see commit-writer.ts. A thin pack reads the previous version
+    // of each file the move changes to delta against it.
+    const pushArgs = ['push', '--no-thin', `--force-with-lease=refs/heads/${baseRef}:${fromSha}`, 'origin', `${toSha}:refs/heads/${baseRef}`];
+    const attempts: { earlierUnknown?: unknown } = {};
+    try {
+      await pushWithinBudget(project, repoPath, pushArgs, options.pushBudgetMs ?? BASE_PUSH_BUDGET_MS, attempts);
+    } catch (error) {
+      invalidateProjectMirror(project.projectId);
+      await settleFailedPush(project, repoPath, baseRef, fromSha, toSha, error, attempts.earlierUnknown);
+    }
+  });
 }
 
 /** The errors of a base move git knows did not land (`pushKnownNotLanded`). */
@@ -785,94 +811,96 @@ export async function mergeBranches(
   headRef: string,
   options: MergeOptions = {},
 ): Promise<MergeResult> {
-  validateRef(baseRef);
-  validateRef(headRef);
-  if (baseRef === headRef) throw new Error('Refusing to merge a branch into itself');
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(baseRef);
+    validateRef(headRef);
+    if (baseRef === headRef) throw new Error('Refusing to merge a branch into itself');
 
-  const repoPath = await refreshMirror(project, true);
+    const repoPath = await refreshMirror(project, true);
 
-  const [baseShaBefore, headSha] = await Promise.all([
-    resolveBranchTip(project, baseRef),
-    resolveBranchTip(project, headRef),
-  ]);
+    const [baseShaBefore, headSha] = await Promise.all([
+      resolveBranchTip(project, baseRef),
+      resolveBranchTip(project, headRef),
+    ]);
 
-  if (options.expectedHeadSha && options.expectedHeadSha !== headSha) {
-    throw new HeadMovedError(options.expectedHeadSha, headSha);
-  }
-  if (options.expectedBaseSha && options.expectedBaseSha !== baseShaBefore) {
-    throw new HeadMovedError(options.expectedBaseSha, baseShaBefore);
-  }
-  if (baseShaBefore === headSha) throw new NothingToMergeError();
-  // The merge base of the commits resolved above, never of the refs again: a
-  // head ref that moved between two reads would decide a fast-forward for a
-  // commit that does not contain the base.
-  const mergeBase = await mergeBaseOfCommits(repoPath, baseShaBefore, headSha);
-  // The head is behind the base: its commits are all there. No empty merge commit.
-  if (mergeBase === headSha) throw new NothingToMergeError();
-  // A workspace served from its config volume refuses a merge into its default
-  // branch that changes a config path (409 `served_from_config_volume`). The
-  // change set is read only then: flag off costs no git call.
-  // Dynamic import: `projects/lib` imports this module.
-  const { assertDefaultBranchRead, assertNoServedConfigPaths, volumeServedWriteRule } = await import('../lib/config-volume-head');
-  const rule = await volumeServedWriteRule(project, baseRef);
-  if (rule) {
-    assertNoServedConfigPaths(rule, await mergedPaths(repoPath, mergeBase, headSha));
-    await assertDefaultBranchRead(project, baseRef);
-  }
+    if (options.expectedHeadSha && options.expectedHeadSha !== headSha) {
+      throw new HeadMovedError(options.expectedHeadSha, headSha);
+    }
+    if (options.expectedBaseSha && options.expectedBaseSha !== baseShaBefore) {
+      throw new HeadMovedError(options.expectedBaseSha, baseShaBefore);
+    }
+    if (baseShaBefore === headSha) throw new NothingToMergeError();
+    // The merge base of the commits resolved above, never of the refs again: a
+    // head ref that moved between two reads would decide a fast-forward for a
+    // commit that does not contain the base.
+    const mergeBase = await mergeBaseOfCommits(repoPath, baseShaBefore, headSha);
+    // The head is behind the base: its commits are all there. No empty merge commit.
+    if (mergeBase === headSha) throw new NothingToMergeError();
+    // A workspace served from its config volume refuses a merge into its default
+    // branch that changes a config path (409 `served_from_config_volume`). The
+    // change set is read only then: flag off costs no git call.
+    // Dynamic import: `projects/lib` imports this module.
+    const { assertDefaultBranchRead, assertNoServedConfigPaths, volumeServedWriteRule } = await import('../lib/config-volume-head');
+    const rule = await volumeServedWriteRule(project, baseRef);
+    if (rule) {
+      assertNoServedConfigPaths(rule, await mergedPaths(repoPath, mergeBase, headSha));
+      await assertDefaultBranchRead(project, baseRef);
+    }
 
-  // Fast-forward: just advance base to head and push.
-  if (mergeBase === baseShaBefore) {
-    await options.beforeMove?.({ commitSha: headSha, baseShaBefore, headSha, fastForward: true });
-    await moveBaseBranch(project, repoPath, baseRef, baseShaBefore, headSha, { pushBudgetMs: options.pushBudgetMs });
+    // Fast-forward: just advance base to head and push.
+    if (mergeBase === baseShaBefore) {
+      await options.beforeMove?.({ commitSha: headSha, baseShaBefore, headSha, fastForward: true });
+      await moveBaseBranch(project, repoPath, baseRef, baseShaBefore, headSha, { pushBudgetMs: options.pushBudgetMs });
+      return {
+        merge_commit_sha: headSha,
+        fast_forward: true,
+        base_sha_before: baseShaBefore,
+        base_sha_after: headSha,
+      };
+    }
+
+    // 3-way merge.
+    await ensureMergeObjects(repoPath, mergeBase, baseShaBefore, headSha);
+    // The commits resolved above, never the refs again: a fetch between the two
+    // reads would merge a tree the caller did not check.
+    const mergeTreeResult = await runMergeTree(project, repoPath, baseShaBefore, headSha);
+    if (mergeTreeResult.exitCode !== 0) {
+      throw new MergeConflictError(parseMergeTreeConflictPaths(mergeTreeResult.stdout));
+    }
+    const treeSha = mergeTreeResult.stdout.split('\n')[0]?.trim();
+    if (!treeSha || !/^[0-9a-f]{40}$/.test(treeSha)) {
+      throw new Error('merge-tree did not return a valid tree SHA');
+    }
+
+    const message = options.message || `Merge branch '${headRef}' into '${baseRef}'`;
+    const authorName = options.authorName || 'Kortix';
+    const authorEmail = options.authorEmail || 'noreply@kortix.ai';
+
+    const commitResult = await runGit(
+      ['commit-tree', treeSha, '-p', baseShaBefore, '-p', headSha, '-m', message],
+      repoPath,
+      false,
+      null,
+      {
+        GIT_AUTHOR_NAME: authorName,
+        GIT_AUTHOR_EMAIL: authorEmail,
+        GIT_COMMITTER_NAME: authorName,
+        GIT_COMMITTER_EMAIL: authorEmail,
+      },
+    );
+    const mergeCommitSha = commitResult.stdout.trim();
+    if (!/^[0-9a-f]{40}$/.test(mergeCommitSha)) {
+      throw new Error('commit-tree did not return a valid commit SHA');
+    }
+
+    await options.beforeMove?.({ commitSha: mergeCommitSha, baseShaBefore, headSha, fastForward: false });
+    await moveBaseBranch(project, repoPath, baseRef, baseShaBefore, mergeCommitSha, { pushBudgetMs: options.pushBudgetMs });
+
     return {
-      merge_commit_sha: headSha,
-      fast_forward: true,
+      merge_commit_sha: mergeCommitSha,
+      fast_forward: false,
       base_sha_before: baseShaBefore,
-      base_sha_after: headSha,
+      base_sha_after: mergeCommitSha,
     };
-  }
-
-  // 3-way merge.
-  await ensureMergeObjects(repoPath, mergeBase, baseShaBefore, headSha);
-  // The commits resolved above, never the refs again: a fetch between the two
-  // reads would merge a tree the caller did not check.
-  const mergeTreeResult = await runMergeTree(project, repoPath, baseShaBefore, headSha);
-  if (mergeTreeResult.exitCode !== 0) {
-    throw new MergeConflictError(parseMergeTreeConflictPaths(mergeTreeResult.stdout));
-  }
-  const treeSha = mergeTreeResult.stdout.split('\n')[0]?.trim();
-  if (!treeSha || !/^[0-9a-f]{40}$/.test(treeSha)) {
-    throw new Error('merge-tree did not return a valid tree SHA');
-  }
-
-  const message = options.message || `Merge branch '${headRef}' into '${baseRef}'`;
-  const authorName = options.authorName || 'Kortix';
-  const authorEmail = options.authorEmail || 'noreply@kortix.ai';
-
-  const commitResult = await runGit(
-    ['commit-tree', treeSha, '-p', baseShaBefore, '-p', headSha, '-m', message],
-    repoPath,
-    false,
-    null,
-    {
-      GIT_AUTHOR_NAME: authorName,
-      GIT_AUTHOR_EMAIL: authorEmail,
-      GIT_COMMITTER_NAME: authorName,
-      GIT_COMMITTER_EMAIL: authorEmail,
-    },
-  );
-  const mergeCommitSha = commitResult.stdout.trim();
-  if (!/^[0-9a-f]{40}$/.test(mergeCommitSha)) {
-    throw new Error('commit-tree did not return a valid commit SHA');
-  }
-
-  await options.beforeMove?.({ commitSha: mergeCommitSha, baseShaBefore, headSha, fastForward: false });
-  await moveBaseBranch(project, repoPath, baseRef, baseShaBefore, mergeCommitSha, { pushBudgetMs: options.pushBudgetMs });
-
-  return {
-    merge_commit_sha: mergeCommitSha,
-    fast_forward: false,
-    base_sha_before: baseShaBefore,
-    base_sha_after: mergeCommitSha,
-  };
+  });
 }

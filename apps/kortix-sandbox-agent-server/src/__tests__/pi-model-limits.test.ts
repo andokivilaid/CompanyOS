@@ -25,6 +25,25 @@ const env = (): NodeJS.ProcessEnv => ({
   KORTIX_LLM_PROXY_DISABLE: '1',
 })
 
+test.each([
+  [{}, ['KORTIX_LLM_BASE_URL', 'KORTIX_TOKEN']],
+  [{ KORTIX_TOKEN: 'private-test-token' }, ['KORTIX_LLM_BASE_URL']],
+  [{ KORTIX_LLM_BASE_URL: 'https://private-test-gateway.invalid' }, ['KORTIX_TOKEN']],
+  [{ KORTIX_LLM_BASE_URL: '  ', KORTIX_TOKEN: '\t' }, ['KORTIX_LLM_BASE_URL', 'KORTIX_TOKEN']],
+])('missing gateway settings name only the absent variables: %j', async (settings, missing) => {
+  const boot = createPiModels({ env: settings, defaultModelRef: null, catalog: {} })
+  await expect(boot).rejects.toEqual(new Error(`pi harness needs ${missing.join(' and ')} (the Kortix LLM gateway)`))
+})
+
+test('an enabled proxy still boots without direct gateway settings', async () => {
+  const models = await createPiModels({
+    env: { KORTIX_LLM_PROXY_URL: 'http://127.0.0.1:12345' },
+    defaultModelRef: 'kortix/myendpoint/big',
+    catalog: {},
+  })
+  expect(models.select(null).model.baseUrl).toBe('http://127.0.0.1:12345')
+})
+
 test('pi sizes a model from the live picker catalog', async () => {
   const models = await createPiModels({ env: env(), defaultModelRef: 'kortix/myendpoint/big' })
   expect(models.live).toBe(true)

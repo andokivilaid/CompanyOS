@@ -113,6 +113,35 @@ interface OpenAiToolCall {
   function?: { name?: string; arguments?: string };
 }
 
+// Bedrock's Converse API rejects the whole request when any object key inside a
+// `toolUse.input`, at any depth, is empty or whitespace-only ("The format of the
+// value at messages.N.content.M.toolUse.input is invalid"). A model can emit such
+// a key in a malformed tool call. The call stays in the replayed history, so every
+// later turn fails, on every Bedrock model. Rename the key and keep its value, so
+// the model still sees what it sent. `\s` omits U+001C–U+001F, which Bedrock also
+// treats as whitespace.
+const BLANK_KEY = /^[\s\u001c-\u001f]*$/;
+
+function renameBlankKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(renameBlankKeys);
+  if (!value || typeof value !== 'object') return value;
+  const taken = new Set(Object.keys(value));
+  // Counts up across the object, so many blank keys stay linear.
+  let suffix = 1;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => {
+      let name = key;
+      if (BLANK_KEY.test(key)) {
+        do {
+          name = suffix === 1 ? '_' : `_${suffix}`;
+          suffix += 1;
+        } while (taken.has(name));
+      }
+      return [name, renameBlankKeys(child)];
+    }),
+  );
+}
+
 // Bedrock's Converse API and the Anthropic Messages API reject a tool_use block
 // that has no matching tool_result (and a tool_result with no matching
 // tool_use): "tool_use ids were found without tool_result blocks". This happens
@@ -179,9 +208,10 @@ function stripTrailingAssistantPrefill(messages: ModelMessage[]): ModelMessage[]
 // hoisted into `system` (kept separate so provider prompt-caching works). The
 // role/tool-call/tool-result shape mirrors what the native transports build, but
 // in the neutral AI-SDK core format the provider package then re-serializes.
-// Two provider-safety normalizations run inline so a malformed history can never
+// Three provider-safety normalizations run inline so a malformed history can never
 // wedge a strict provider (Bedrock/Anthropic): empty/whitespace content is
-// backfilled with a placeholder (per role), and orphaned tool calls/results are
+// backfilled with a placeholder (per role), blank keys in tool inputs are renamed
+// (renameBlankKeys), and orphaned tool calls/results are
 // repaired via repairToolPairing before the messages are returned.
 export function toModelMessages(rawMessages: unknown): {
   system?: string;
@@ -234,7 +264,7 @@ export function toModelMessages(rawMessages: unknown): {
           type: 'tool-call',
           toolCallId: tc.id ?? '',
           toolName: tc.function?.name ?? '',
-          input: safeParseJson(tc.function?.arguments),
+          input: renameBlankKeys(safeParseJson(tc.function?.arguments)),
         });
       }
       out.push({

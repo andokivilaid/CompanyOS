@@ -17,7 +17,7 @@ import { agentChatNote, agentChatPointerNote, agentChatVersion } from './chat-no
 import { botVisibilityOf } from './grants';
 import { DEFAULT_AGENT_PROFILE, capabilityListToStore } from './profiles';
 import { agentChatStamp } from './session-hooks';
-import { chatTailOf, chatUnread, visibleMessageText, type ChatLogRow } from './last-message';
+import { chatTailOf, chatUnread, visibleMessageText, withFileNames, type ChatLogRow } from './last-message';
 import { runTitleFromBrief, serializeAgentChatRun } from './runs';
 import { botSlugFor } from './slug';
 
@@ -219,6 +219,12 @@ describe('agentChatNote', () => {
       expect(note).not.toContain('Tasks');
     }
   });
+});
+
+test('a chat preview names an attached file by its name, not its path', () => {
+  const stored = 'Make @/drives/me/Pictures/spring poster.png warmer\n<file_ref path="/drives/me/Pictures/spring poster.png" name="/drives/me/Pictures/spring poster.png" />';
+  expect(withFileNames(stored)).toStartWith('Make spring poster.png warmer');
+  expect(withFileNames('mail me @/noon')).toBe('mail me @/noon');
 });
 
 describe('pointerRepairAction', () => {

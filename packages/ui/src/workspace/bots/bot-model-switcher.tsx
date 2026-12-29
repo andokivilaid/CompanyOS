@@ -9,6 +9,8 @@ import { behaviorBlock, withBehaviorKey } from '../../customize/sections/view/ag
 import { useTranslations } from '../../i18n';
 import { agentConfigQueryKey, useAgentConfig, useUpdateAgentConfig } from '../../internal/hooks/projects/use-agent-config';
 import { useHeldWriteToast } from '../../internal/lib/held-write-toast';
+import { PROJECT_ACTIONS } from '../../internal/lib/project-actions';
+import { useProjectPageCans } from '../../internal/lib/use-project-can';
 import { ModelSelector } from '../../session/models/model-selector';
 
 /**
@@ -24,8 +26,10 @@ import { ModelSelector } from '../../session/models/model-selector';
  * when the model publishes levels. Auto clears it.
  *
  * A person who may not configure the Agent sees the model and cannot open it.
- * My Kortix is built in: its model and Thinking level are platform-owned, so
- * its picker is read-only for everyone (the API refuses both writes).
+ *
+ * My Kortix is built in and has no config block to write: its model is the
+ * workspace's default for that Agent (`PUT /model-defaults`, scope `agent`),
+ * so changing it takes `project.model.write`. It has no Thinking level.
  */
 export function BotModelSwitcher({ projectId, bot }: { projectId: string; bot: Pick<Bot, 'bot_id' | 'model' | 'access' | 'builtin'> }) {
   const t = useTranslations('botPage');
@@ -49,10 +53,12 @@ export function BotModelSwitcher({ projectId, bot }: { projectId: string; bot: P
   const block = config.data?.block ? behaviorBlock(config.data.block) : undefined;
   const picked = selected ? models.find((m) => m.providerID === selected.providerID && m.modelID === selected.modelID) : undefined;
   const variants = picked?.variants ? Object.keys(picked.variants) : undefined;
-  const readOnly = bot.builtin === true || !bot.access.configure;
+  const builtin = bot.builtin === true;
+  const mayWriteModels = useProjectPageCans(projectId)[PROJECT_ACTIONS.PROJECT_MODEL_WRITE]?.allowed === true;
+  const readOnly = builtin ? !mayWriteModels : !bot.access.configure;
   // The save writes the whole block back: only from a block read after the last model change, or it would undo it.
   const canSetThinking =
-    !readOnly && !!block && config.data?.editable !== false && !config.isFetching && !update.isPending && !saveConfig.isPending;
+    !readOnly && !builtin && !!block && config.data?.editable !== false && !config.isFetching && !update.isPending && !saveConfig.isPending;
   // Only a server answer has a reason to show: a dropped connection's message is the browser's own.
   // Caught on the promise, not in a `mutate` callback: those do not run once the person left the chat.
   const saveFailed = (error: unknown) =>
@@ -84,6 +90,11 @@ export function BotModelSwitcher({ projectId, bot }: { projectId: string; bot: P
       defaultControls={{ accountDefault: defaults.accountDefault ?? null, onSetAccountDefault: (model) => void defaults.setAccountDefault(model) }}
       onSelect={(model) => {
         if (readOnly) return;
+        if (builtin) {
+          // The hook shows its own failure toast.
+          void (model ? defaults.setAgentDefault(bot.bot_id, model) : defaults.clearAgentDefault(bot.bot_id)).catch(() => undefined);
+          return;
+        }
         const next = model ? modelKeyToWire(model) : null;
         if (next === (bot.model ?? null)) return;
         void update

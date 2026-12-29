@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { createElement, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Window } from 'happy-dom';
@@ -211,6 +211,90 @@ describe('the working state', () => {
     expect(document.querySelector('[data-testid="working-step"]')?.textContent).toBe('Thinking');
   });
 
+  test('the chat never shows the tasks of a session: a step in words before the first answer, the name of the work after it', async () => {
+    const steps = [{ title: 'Read the books', status: 'completed' }, { title: 'Check the totals', status: 'in_progress' }];
+    const old = new Date(Date.now() - 60_000).toISOString();
+    const planned = { ...working, workers: [{ ...working.workers![0]!, steps }] } as BotChat;
+    const first = { ...ask, text: 'Close the May books' };
+    activity = 'Reading files...';
+    stored = [first];
+    await draw({ chat: { ...planned } });
+    expect(document.querySelector('[data-testid="plan-card"]')).toBeNull();
+    expect(document.querySelector('[data-testid="working-step"]')?.textContent).toBe('Reading files');
+
+    stored = [{ ...first, created_at: old }, message({ message_id: 'b', seq: 2, author: 'agent', session_id: 's', thread_root_id: 'a', text: 'On it.', created_at: old })];
+    await draw({ chat: { ...planned } });
+    expect(document.querySelector('[data-testid="plan-card"]')).toBeNull();
+    const line = document.querySelector('[data-testid="background-work"]');
+    expect(line?.closest('[data-chat-scroller]')).not.toBeNull();
+    expect(line?.textContent).toContain('Close the May books');
+    expect(line?.textContent).not.toContain('Check the totals');
+  });
+
+  test('a click on the line of a working session opens that session beside the chat, before and after its first answer', async () => {
+    const { registerChatSidePanel, useChatSidePanelStore } = await import('../../internal/stores/chat-side-panel-store');
+    const leave = registerChatSidePanel();
+    const opened = async (label: string) => {
+      useChatSidePanelStore.setState({ target: null });
+      const line = [...document.querySelectorAll('button')].find((node) => node.textContent?.includes(label));
+      await act(async () => line?.click());
+      return useChatSidePanelStore.getState().target;
+    };
+    try {
+      const old = new Date(Date.now() - 60_000).toISOString();
+      const first = { ...ask, text: 'Close the May books', created_at: old };
+      stored = [first];
+      await draw({ chat: working });
+      expect(await opened('Thinking')).toMatchObject({ kind: 'session', sessionId: 's' });
+      // Answered, and still at it: "Working on <ask>".
+      stored = [first, message({ message_id: 'b', seq: 2, author: 'agent', session_id: 's', thread_root_id: 'a', text: 'On it.', created_at: old })];
+      await draw({ chat: working });
+      expect(await opened('Close the May books')).toEqual({ kind: 'session', sessionId: 's', title: 'Close the May books' });
+      v2 = false;
+      await draw({ chat: { ...working } });
+      expect(await opened('Close the May books')).toBeNull();
+    } finally {
+      leave();
+    }
+  });
+
+  test("a reply's arrow opens the work behind it, and its menu holds only what a person does to a message, with the flag on or off", async () => {
+    const { registerChatSidePanel, useChatSidePanelStore } = await import('../../internal/stores/chat-side-panel-store');
+    const leave = registerChatSidePanel();
+    const arrow = () => [...document.querySelectorAll('button[aria-label="View work"]')].at(-1) as unknown as HTMLElement | undefined;
+    const menu = async () => {
+      await act(async () => ([...document.querySelectorAll('[aria-label="More actions"]')].at(-1) as unknown as HTMLElement).click());
+      return [...document.querySelectorAll('[role="menuitem"]')].map((node) => node.textContent);
+    };
+    try {
+      stored = [ask, message({ message_id: 'b', seq: 2, author: 'agent', session_id: 's', thread_root_id: 'a', source: 'cli', text: 'Done.' })];
+      await draw();
+      await act(async () => arrow()!.click());
+      expect(useChatSidePanelStore.getState().target).toMatchObject({ kind: 'session', sessionId: 's' });
+      const rows = await menu();
+      expect(rows).toContain('Ask again');
+      // The exact date and time: the first line of the menu, and on the time above the reply.
+      expect(document.querySelector('[role="menu"]')?.textContent).toMatch(/^\w+day, .*20\d\d.*\d:\d\d/);
+      expect(document.querySelector('[data-time-line] time')?.getAttribute('title')).toMatch(/20\d\d/);
+      expect(rows.filter((row) => ['Copy as Markdown', 'View work', 'Sources', 'Terminal', 'Browser'].includes(row ?? ''))).toEqual([]);
+      await act(async () => ([...document.querySelectorAll('[role="menuitem"]')].find((node) => node.textContent === 'Not right') as unknown as HTMLElement).click());
+      v2 = false;
+      await draw({ chat: { ...CHAT } });
+      expect(arrow()).toBeUndefined();
+      expect(await menu()).toEqual(rows);
+    } finally {
+      leave();
+    }
+  });
+
+  test('a finished reply says neither how long it took nor its steps: the plan stands in the session', async () => {
+    const done = (steps: object[]) => ({ ...CHAT, workers: [{ ...working.workers![0]!, status: 'done', finished_at: new Date(Date.parse(ask.created_at) + 23_000).toISOString(), steps }] }) as unknown as BotChat;
+    stored = [ask, message({ message_id: 'b', seq: 2, author: 'agent', session_id: 's', thread_root_id: 'a', text: 'Done.' })];
+    await draw({ chat: done([{ title: 'Read the brief', status: 'completed' }]) });
+    expect(text()).toContain('Done.');
+    expect(text()).not.toMatch(/Worked for|Done in|\bsteps?\b|Read the brief/);
+  });
+
   test('a message no worker runs on yet says it starts, never Thinking (KRTX-6061)', async () => {
     stored = [message({ message_id: 'a', text: 'Close the month', created_at: new Date().toISOString() })];
     await draw({ chat: { ...CHAT, waiting_thread_root_ids: ['a'] } });
@@ -273,6 +357,23 @@ describe('the working state', () => {
 });
 
 describe('the Agent waits on the person', () => {
+  test('a new answer, and a worker that ends, read what waits on the person at once (a change request)', async () => {
+    const reads = spyOn(client, 'invalidateQueries');
+    const asksRead = () => reads.mock.calls.filter(([filter]) => JSON.stringify(filter?.queryKey) === JSON.stringify(sdk.qk.project.needsYou('p1'))).length;
+    const worker = (status: string) => ({ ...CHAT, workers: [{ run_id: 'r', session_id: 's1', thread_root_id: 'q', status, created_at: new Date().toISOString() }] }) as unknown as BotChat;
+    const question = message({ message_id: 'q', text: 'Rename it' });
+    const answer = (id: string, seq: number) => message({ message_id: id, seq, author: 'agent', user_id: null, thread_root_id: 'q', text: id });
+    stored = [question, answer('a1', 2)];
+    await draw({ chat: worker('running') });
+    expect(asksRead()).toBe(0);
+    stored = [question, answer('a1', 2), answer('a2', 3)];
+    await draw({ chat: worker('running') });
+    expect(asksRead()).toBe(1);
+    await draw({ chat: worker('done') });
+    expect(asksRead()).toBe(2);
+    reads.mockRestore();
+  });
+
   const waitsOn = { ...CHAT, waiting_thread_root_ids: ['m'] };
   const ask = (over: object) => [{ sessionId: 's1', root: null, item: { kind: 'question', created_at: '2026-12-24T10:01:00.000Z' }, ...over }] as typeof asked;
 

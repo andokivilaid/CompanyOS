@@ -8,7 +8,8 @@
  * scroll. Every part reads `t` and nothing else, so the page is the same
  * picture at the same scroll position, forwards or backwards.
  */
-import { clamp, ease, lerp, mix, piecewise, ramp, seeded } from '../engine/motion';
+import type { Cam } from '../engine/motion';
+import { cameraAt, clamp, ease, lerp, mix, piecewise, ramp, seeded } from '../engine/motion';
 import type { Part, Parts, Scene, Timeline } from '../engine/scroll-story';
 import type { StoryTheme } from '../scroll-story';
 import { CARD_LAYOUT, CARD_LAYOUT_NARROW } from './go-home-room';
@@ -32,7 +33,6 @@ type Layer = {
   pad: number;
   darkWins: boolean;
 };
-type Cam = { x: number; y: number; z: number };
 
 const tri = (n: string, e: string, d: string, kE: number, kD: number) =>
   mix(n, [
@@ -208,20 +208,6 @@ export function createGoHomeScene(
     ZW = 70,
     narrow = false;
   let lastTheme: StoryTheme | '' = '';
-
-  /** The camera between two keys. Zoom moves on a log scale and keeps the zoom target gliding to the center. */
-  function cam(t: number): Cam {
-    let i = 1;
-    while (i < keys.length - 1 && t > keys[i]![0]) i++;
-    const A = keys[i - 1]!,
-      B = keys[i]!;
-    const k = ease(clamp((t - A[0]) / (B[0] - A[0])));
-    const z = Math.exp(lerp(Math.log(A[3]), Math.log(B[3]), k));
-    const an = B[3] >= A[3] ? B : A;
-    const ox = lerp((an[1] - A[1]) * A[3], (an[1] - B[1]) * B[3], k);
-    const oy = lerp((an[2] - A[2]) * A[3], (an[2] - B[2]) * B[3], k);
-    return { x: an[1] - ox / z, y: an[2] - oy / z, z };
-  }
 
   function resize(w: number, h: number, dpr: number) {
     W = w;
@@ -519,7 +505,7 @@ export function createGoHomeScene(
   };
 
   function draw({ t, reduced }: { t: number; reduced: boolean }) {
-    const c = cam(t);
+    const c = cameraAt(keys, t);
     const eve = ramp(t, 4, 4.01) * (1 - ramp(t, 7, 7.45));
     const pre = ramp(t, 7.72, 7.95);
     const day = ramp(t, 7.92, 8.15);

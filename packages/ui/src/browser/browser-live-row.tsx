@@ -36,6 +36,7 @@ import { usePreviewFrameUrl } from '../internal/hooks/use-preview-frame-url';
 import { useSandboxProxy } from '../internal/hooks/use-sandbox-proxy';
 import { cn } from '../lib/utils';
 import { useSessionIds } from '../providers/session-ids';
+import { openInChatSidePanel } from '../internal/stores/chat-side-panel-store';
 import { openSessionQuickView } from '../internal/stores/open-session-quick-view';
 import { useOptionalSessionPanel } from '../internal/stores/session-panel-context';
 
@@ -80,7 +81,8 @@ export function BrowserLiveRow({ onOpenUrl }: { onOpenUrl: (url: string) => void
 
   const openArtifact = (url: string, name: string) => {
     if (panel) panel.handleOpenOutput({ kind: 'artifact', url, callID: `live:${url}`, name, shown: true });
-    else openSessionQuickView('browser', 'preview', { url });
+    // Beside an Agent's chat it takes a tab of its own.
+    else if (!openInChatSidePanel({ kind: 'artifact', url })) openSessionQuickView('browser', 'preview', { url });
   };
 
   if (!sessionArtifacts.length && !shownArtifacts.length && !pages.length && !cloudBrowser && !hasDesktop) return null;

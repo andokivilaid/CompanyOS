@@ -17,7 +17,7 @@ import type { CostRange } from '@kortix/ui/date-range-picker';
 import Loading from '@kortix/ui/loading';
 import { errorToast, warningToast } from '@kortix/ui/toast';
 import { useBillingAccountId } from '@kortix/ui/internal/stores/billing-account-context';
-import { Download } from '@kortix/ui/internal/icons/download';
+import { DownloadIcon } from '@kortix/ui/icons';
 
 /** Which list route the export runs against — the same discriminant
  *  `fetchCostExportCsv` overloads on. */
@@ -139,7 +139,7 @@ export function CostExportButtonView({ isExporting, onExport }: CostExportButton
       {isExporting ? (
         <Loading className="size-3.5 shrink-0" />
       ) : (
-        <Download className="size-3.5 shrink-0" />
+        <DownloadIcon className="size-3.5 shrink-0" />
       )}
       {tI18nComplete.raw('text91f71c14c8d6')}
     </Button>

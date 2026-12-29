@@ -10,7 +10,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@kortix/ui/context-menu';
-import { Download } from '@kortix/ui/internal/icons/download';
+import { DownloadIcon } from '@kortix/ui/icons';
 import { errorToast, successToast } from '@kortix/ui/toast';
 import { StackIcon as Layers, TextTIcon as Type } from '@phosphor-icons/react';
 import { useEffect, useRef } from 'react';
@@ -72,7 +72,7 @@ export function BrandMenu({ at }: { at: { x: number; y: number } }) {
           }}
           className="gap-2 text-sm"
         >
-          <Download className="size-3.5 shrink-0" />
+          <DownloadIcon className="size-3.5 shrink-0" />
           {tHardcodedUi.raw('componentsHomeNavbar.downloadBrandAssets')}
         </ContextMenuItem>
         <ContextMenuSeparator />

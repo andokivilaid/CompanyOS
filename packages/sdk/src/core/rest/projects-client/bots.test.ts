@@ -18,6 +18,7 @@ import {
   listBotRuns,
   listBots,
   markBotRead,
+  markBotUnread,
   openBotChat,
   removeBotChannel,
   removeBotImessageHandle,
@@ -412,6 +413,12 @@ describe('bots client v1 (Bots = Agents)', () => {
     ]);
     await expect(markBotRead('p1', '..')).rejects.toThrow(/bot id/);
     expect(calls).toHaveLength(2);
+  });
+
+  test('markBotUnread POSTs { unread: true } to the same route', async () => {
+    routes['POST /workspaces/p1/bots/ops/read'] = { status: 204, body: null };
+    expect(await markBotUnread('p1', 'ops')).toBeUndefined();
+    expect(calls).toEqual([{ key: 'POST /workspaces/p1/bots/ops/read', body: { unread: true } }]);
   });
 
   test('markBotRead rejects with the ApiError when the Bot is not the caller\'s (404 bot_not_found)', async () => {

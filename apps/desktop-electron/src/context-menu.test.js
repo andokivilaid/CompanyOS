@@ -30,6 +30,7 @@ function recordingActions() {
     openExternal: (url) => calls.push(['open', url]),
     copyText: (text) => calls.push(['copy', text]),
     copyImageAt: (x, y) => calls.push(['copy-image', x, y]),
+    saveImageAs: (url) => calls.push(['save-image', url]),
   };
   return { calls, actions };
 }
@@ -124,10 +125,11 @@ describe('contextMenuTemplate', () => {
       { ...PLAIN, mediaType: 'image', srcURL: 'https://cdn.example.com/a.png' },
       actions,
     );
-    expect(shape(template)).toEqual(['Copy Image', 'Copy Image Address']);
+    expect(shape(template)).toEqual(['Copy Image', 'Save Image As…', 'Copy Image Address']);
     for (const item of template) item.click();
     expect(calls).toEqual([
       ['copy-image', 10, 20],
+      ['save-image', 'https://cdn.example.com/a.png'],
       ['copy', 'https://cdn.example.com/a.png'],
     ]);
   });

@@ -13,7 +13,7 @@ import { decodeSupabaseJwtPayload, verifySupabaseJwt } from '../shared/jwt-verif
 // classified.
 import { isInconclusiveVerifyFailure } from '../shared/jwt-verify-outcome';
 import { setSentryUser } from '../lib/sentry';
-import { setContextField } from '../lib/request-context';
+import { invalidateRequestMemo, requestMemo, setContextField } from '../lib/request-context';
 import { auditLoginFail, auditLoginSuccess } from './auth-audit';
 import { isOAuthAccessToken } from '../oauth/access-token';
 import { applyImpersonation } from './impersonation';
@@ -155,7 +155,16 @@ async function resolveServiceAccount(c: Context, next: Next, token: string, prev
 async function resolvePat(c: Context, next: Next, token: string, isPreviewRoute: boolean) {
   // 1. CLI Personal Access Token — carries a real user_id.
   {
-    const patResult = await validateAccountToken(token);
+    // A folder list runs concurrent Drive GETs with the same credential. Share only
+    // the pending lookup: later calls must observe revocations and retry failures.
+    const key = `pending-pat:${token}`;
+    const patResult = c.req.method === 'GET'
+      ? await requestMemo(key, async () => {
+          const result = await validateAccountToken(token);
+          invalidateRequestMemo(key);
+          return result;
+        })
+      : await validateAccountToken(token);
     if (patResult.unavailable) throw authUnavailable503();
     if (!patResult.isValid || !patResult.userId) {
       auditLoginFail({ c, reason: patResult.error ?? 'invalid_pat', authType: 'pat' });

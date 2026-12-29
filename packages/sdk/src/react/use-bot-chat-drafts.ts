@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { adoptChatDrafts, applyChatDraft, type BotChatDrafts, dropChatDrafts, NO_CHAT_DRAFTS } from '../core/bots/chat-drafts';
+import { finishedKortixCalls } from '../core/bots/kortix-command';
 import type { BotMessage } from '../core/rest/projects-client/bots';
 import { openSessionStream, type SessionControlStreamHandle } from '../core/session/control-stream';
 
@@ -35,7 +36,8 @@ const ASK_EVENTS: ReadonlySet<string> = new Set([
  * `messages`: the chat's stored messages (`useBotMessages`).
  * `onPosted`: a post landed on the server. Read the messages again.
  * `onAsked`: a session asks its person something (a permission, a question, a
- * connector approval), or an ask was answered. Read what waits on them again.
+ * connector approval), an ask was answered, or a `kortix` command finished: it
+ * may have opened a change request or a review. Read what waits on them again.
  */
 export function useBotChatDrafts(
   projectId: string | null | undefined,
@@ -71,6 +73,7 @@ export function useBotChatDrafts(
     for (const sessionId of ids) {
       if (handles.current.has(sessionId)) continue;
       let approvals = 0;
+      const finished = new Set<string>();
       const handle = openSessionStream({
         projectId: projectId as string,
         sessionId,
@@ -86,7 +89,10 @@ export function useBotChatDrafts(
           timers.current.add(timer);
         },
         onRuntimeEvent: (event) => {
-          if (ASK_EVENTS.has(event.type)) latest.current.onAsked?.();
+          // A finished call comes again with every later revision of its message.
+          const calls = finishedKortixCalls(event).filter((id) => !finished.has(id));
+          for (const id of calls) finished.add(id);
+          if (calls.length > 0 || ASK_EVENTS.has(event.type)) latest.current.onAsked?.();
         },
         // A connector approval is the server's: its count comes with the session's audit frame.
         onControl: (frame) => {

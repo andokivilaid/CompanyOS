@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { accounts, projectSessions, projects, sessionLifecycleCommands, sessionSandboxes } from '@kortix/db';
 import { agentChatMessages, agentChatRuns, agentChats } from '@kortix/db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { openThreadedAgentChat } from '../projects/lib/agent-bots/chat';
 import { noteStoppedTurns } from '../projects/lib/agent-bots/messages';
 import { finishAgentChatRun, loadChildRunCounts, recordAgentChatSessionRun, reopenAgentChatRun } from '../projects/lib/agent-bots/runs';
@@ -66,6 +66,26 @@ describe('My Kortix chat working lifecycle', () => {
     expect(await stateOf(COMPLETED)).toBe('done');
     expect((await counts()).some((run) => run.sessionId === COMPLETED && run.running)).toBe(false);
     expect(await stateOf(RUNNING)).toBe('running');
+  });
+
+  test("a running thread's work began at its own newest ask, never at a message of another thread", async () => {
+    const [run] = await db.select({ root: agentChatRuns.threadRootId }).from(agentChatRuns).where(eq(agentChatRuns.sessionId, RUNNING));
+    const root = run?.root;
+    if (!root) throw new Error('thread fixture missing');
+    const other = crypto.randomUUID();
+    const ask = { chatId, author: 'person', source: 'person', userId: PERSON, text: 'Synthetic ask' };
+    const rows = [
+      { ...ask, messageId: root, seq: 9001, createdAt: new Date('2026-12-01T08:00:00Z') },
+      { ...ask, seq: 9002, threadRootId: root, createdAt: new Date('2026-12-01T08:30:00Z') },
+      { ...ask, messageId: other, seq: 9003, createdAt: new Date('2026-12-01T09:00:00Z') },
+      { ...ask, seq: 9004, threadRootId: other, createdAt: new Date('2026-12-01T09:30:00Z') },
+    ];
+    const stored = await db.insert(agentChatMessages).values(rows).returning({ messageId: agentChatMessages.messageId });
+    try {
+      expect((await counts()).find((entry) => entry.sessionId === RUNNING)?.askedAt).toEqual(new Date('2026-12-01T08:30:00Z'));
+    } finally {
+      await db.delete(agentChatMessages).where(inArray(agentChatMessages.messageId, stored.map((row) => row.messageId)));
+    }
   });
 
   test('a finished worker that a decision wakes is working until its turn ends: no chat message reopens it', async () => {

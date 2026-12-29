@@ -19,6 +19,7 @@ import { VisuallyHidden } from '../../lib/base-ui-compat';
 import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 
 import { FilePreviewHost } from '../../files/file-preview-host';
+import { InPanelTabProvider } from '../../files/viewer/in-panel-tab';
 import { useTranslations } from '../../i18n';
 import {
   closePanelFallbackView,
@@ -168,7 +169,8 @@ function PanelViewModal({ projectId, projectSessionId, runtimeSessionId }: Sessi
               </Centered>
             }
           >
-            {body}
+            {/* The window is not the panel tab that opened it: its viewers draw their own close. */}
+            <InPanelTabProvider inTab={false}>{body}</InPanelTabProvider>
           </Suspense>
         </div>
       </ModalContent>

@@ -71,18 +71,13 @@ mock.module('@/lib/icons', () =>
   ),
 );
 mock.module('@/contexts/SandboxContext', () => ({ useSandboxContext: () => ({ sandboxUrl: SANDBOX }) }));
-/** The blob the next blob read returns, and whether converting it fails. */
-let blobData: Blob | undefined;
-let convertFails = false;
+/** What a blob read fails with; null: it is still loading. */
+let blobError: Error | null = null;
 /** Every file read the sheet started: the blob read and the text read, by path. */
 const reads: (string | undefined)[] = [];
 mock.module('@/lib/files/hooks', () => ({
   useSandboxFileContent: (_url: string | undefined, path: string | undefined) => (reads.push(path && `text:${path}`), { data: undefined, isLoading: false, error: null, refetch: none }),
-  useSandboxFileBlob: (_url: string | undefined, path: string | undefined) => (reads.push(path && `blob:${path}`), { data: path ? blobData : undefined, isLoading: !!path && !blobData, error: null, refetch: none }),
-  blobToDataURL: async () => {
-    if (convertFails) throw new Error('read failed');
-    return 'data:';
-  },
+  useSandboxFileDataUrl: (_url: string | undefined, path: string | undefined) => (reads.push(path && `blob:${path}`), { data: undefined, isLoading: !!path && !blobError, error: path ? blobError : null, refetch: none }),
   downloadSandboxFileToCache: async () => 'file:///cache/fox.png',
   downloadSandboxFileForPreview: async (_url: string, path: string) => (reads.push(`file:${path}`), { uri: `file:///cache/preview-${path.split('/').pop()}`, size: 2048 }),
 }));
@@ -140,8 +135,7 @@ afterEach(async () => {
   tree = undefined;
   reads.length = 0;
   deleted.length = 0;
-  blobData = undefined;
-  convertFails = false;
+  blobError = null;
   probes.length = 0;
   ownImage = undefined;
   opened.length = 0;
@@ -205,9 +199,8 @@ test('a miss streams the image to a cache file and draws it from file://, with n
   expect(deleted).toEqual(['file:///cache/preview-other.png']);
 });
 
-test('a blob that fails to convert reports an error instead of loading forever', async () => {
-  blobData = new Blob(['x']);
-  convertFails = true;
+test('a blob read that fails reports an error instead of loading forever', async () => {
+  blobError = new Error('read failed');
   let state: ReturnType<typeof useFilePreviewData> | undefined;
   function Probe() {
     state = useFilePreviewData({ name: 'notes.docx', path: '/workspace/notes.docx', type: 'file', size: 1, modified: 0 } as never, SANDBOX);

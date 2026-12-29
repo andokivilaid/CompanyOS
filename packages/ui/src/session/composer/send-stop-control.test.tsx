@@ -1,4 +1,7 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, jest, test } from 'bun:test';
+import { Window } from 'happy-dom';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { ComposerCall } from '../voice/composer-call';
@@ -200,4 +203,33 @@ describe('a send in flight', () => {
     expect(markup).toContain('aria-label="Sending"');
     expect(markup).toMatch(/<button[^>]*\sdisabled=""/);
   });
+});
+
+test('Send that joins Stop while the agent works opens its own hint', async () => {
+  const win = new Window();
+  Object.defineProperties(globalThis, {
+    window: { value: win, configurable: true },
+    document: { value: win.document, configurable: true },
+    navigator: { value: win.navigator, configurable: true },
+    IS_REACT_ACT_ENVIRONMENT: { value: true, configurable: true },
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const busy = { ...idle, isBusy: true, onStop: () => {} };
+  await act(async () => root.render(<SendStopControl {...busy} hasText={false} canSubmit={false} />));
+  await act(async () => root.render(<SendStopControl {...busy} />));
+  const send = host.querySelector('button[aria-label="Send message"]')!.parentElement!;
+  jest.useFakeTimers();
+  try {
+    await act(async () => {
+      send.dispatchEvent(new window.MouseEvent('mouseenter', { bubbles: false }));
+      send.dispatchEvent(new window.MouseEvent('mousemove', { bubbles: true }));
+      jest.advanceTimersByTime(200);
+    });
+    expect(send.getAttribute('data-state')).toBe('delayed-open');
+  } finally {
+    jest.useRealTimers();
+    await act(async () => root.unmount());
+  }
 });

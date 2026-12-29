@@ -1312,7 +1312,8 @@ test('two session handles resolve independent sandboxes: A.send never crosses to
   calls.length = 0;
   await a.abort();
   const aAbortCall = calls.find((c) => c.url.includes('/abort'));
-  expect(aAbortCall?.url).toContain('/p/sb-A/8000');
+  // The action route every box serves; pi answers no OpenCode route.
+  expect(aAbortCall?.url).toMatch(/\/p\/sb-A\/8000\/kortix\/runtime\/sessions\/[^/]+\/abort$/);
   expect(aAbortCall?.url).not.toContain('sb-B');
 });
 

@@ -32,6 +32,7 @@ import {
   botsInTab,
   groupRunsByBot,
   sidebarListsBots,
+  botRowSignal,
 } from './bot-nav-model';
 import { BotRailActions, BotSidebarList } from './bot-sidebar-list';
 import { BotLoadingShell } from './bot-chat-skeleton';
@@ -228,7 +229,8 @@ function BotsHome({
   const [query, setQuery] = useState('');
   const reveal = useLoadReveal(!live || loading);
 
-  const all = useMemo(() => [...botsInTab(bots, 'personal'), ...botsInTab(bots, 'team')], [bots]);
+  // Who needs the person first, then who works, then the rest in their usual order.
+  const all = useMemo(() => [...botsInTab(bots, 'personal'), ...botsInTab(bots, 'team')].sort((a, b) => homeRank(a) - homeRank(b)), [bots]);
   const needle = query.trim().toLowerCase();
   const shown = useMemo(() => (needle ? all.filter((bot) => botMatches(bot, needle)) : all), [all, needle]);
   const tasksByBot = useMemo(() => {
@@ -300,6 +302,12 @@ function BotsHome({
     </div>
   );
 }
+
+/** The Agents page's order: needs you, working, everything else. */
+const homeRank = (bot: Bot) => {
+  const signal = botRowSignal(bot);
+  return signal === 'needs_you' ? 0 : (bot.working_count ?? 0) > 0 || bot.status === 'working' ? 1 : 2;
+};
 
 /** Needs you rows shown before "Show more". */
 const NEEDS_YOU_ROWS = 5;

@@ -13,8 +13,8 @@
  *   spreadsheet, document, deck, page, image, media) before source files
  *
  * Mobile difference: a row needs a sandbox path — it is opened or mentioned by
- * path — so a shown URL (web's "app" output) and a pathless artifact are left
- * out. No React, no React Native.
+ * path — so a pathless artifact is left out, and a shown URL (web's "app"
+ * output) is a page of `deriveShownPages` instead. No React, no React Native.
  */
 import {
   createArtifactKind,
@@ -122,15 +122,20 @@ function patchCandidates(call: ToolCallBlock): Candidate[] {
   return out;
 }
 
-function showCandidates(call: ToolCallBlock): Candidate[] {
+/** What one `show` call hands over: its `items`, or the call's own input. */
+function showPayloads(call: ToolCallBlock): Array<Record<string, unknown>> {
   const input = partInput(call);
   const items = parseShowItems(input.items);
-  const payloads: Array<Record<string, unknown>> =
-    items && items.length > 0 ? (items as never) : [input];
+  return items && items.length > 0 ? (items as never) : [input];
+}
+
+const isWebUrl = (url: string) => /^https?:\/\//i.test(url);
+
+function showCandidates(call: ToolCallBlock): Candidate[] {
   const out: Candidate[] = [];
-  for (const payload of payloads) {
+  for (const payload of showPayloads(call)) {
     // A URL is web's "app" output: nothing to open by path.
-    if (/^https?:\/\//i.test(text(payload?.url))) continue;
+    if (isWebUrl(text(payload?.url))) continue;
     const path = text(payload?.path);
     const item = candidate(call.call_id, path, {
       kind: kindOfName(basename(path)),
@@ -241,6 +246,36 @@ export function deriveSessionFiles(messages: ReadonlyArray<SessionLogMessage> | 
   });
 
   return [...byRank(files.filter((f) => f.fresh)), ...byRank(files.filter((f) => !f.fresh))];
+}
+
+/** A page the agent showed: an app on a port of its computer, an artifact, a website. */
+export interface ShownPage {
+  url: string;
+  /** The title the agent gave it, or ''. */
+  title: string;
+}
+
+/**
+ * The pages the agent showed (`show` with a URL) — web's Preview card. One per
+ * URL, the newest first: the title of the last `show` of it wins.
+ */
+export function deriveShownPages(messages: ReadonlyArray<SessionLogMessage> | undefined): ShownPage[] {
+  const pages = new Map<string, ShownPage>();
+  for (const message of messages ?? []) {
+    for (const block of message.blocks) {
+      if (block.type !== 'tool_call' || block.status !== 'complete') continue;
+      const tool = normalizeActivityToolName(block.name);
+      if (tool !== 'show' && tool !== 'show_user') continue;
+      for (const payload of showPayloads(block)) {
+        const url = text(payload?.url);
+        if (!isWebUrl(url)) continue;
+        // Set again at the end: a page shown again is the newest.
+        pages.delete(url);
+        pages.set(url, { url, title: text(payload?.title) });
+      }
+    }
+  }
+  return [...pages.values()].reverse();
 }
 
 /** The kind a person recognizes (web's `deliverableKindLabel`). Never an extension. */

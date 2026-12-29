@@ -15,7 +15,8 @@ import {
 
 const MB = 1024 * 1024;
 const KB = 1024;
-const type = (value: string) => value as FilePreviewType;
+const decide = (os: string, previewType: string, size: number | null | undefined) =>
+  previewDecision({ size, previewType: previewType as FilePreviewType, os });
 
 describe('preview limits', () => {
   test('uses the documented thresholds', () => {
@@ -30,38 +31,51 @@ describe('preview limits', () => {
 
 describe('previewDecision', () => {
   test('previews when the size is unknown or invalid', () => {
-    expect(previewDecision({ size: undefined, previewType: type('text') })).toBe('preview');
-    expect(previewDecision({ size: null, previewType: type('pdf') })).toBe('preview');
-    expect(previewDecision({ size: Number.NaN, previewType: type('code') })).toBe('preview');
-    expect(previewDecision({ size: -1, previewType: type('image') })).toBe('preview');
+    expect(decide('ios', 'text', undefined)).toBe('preview');
+    expect(decide('android', 'pdf', null)).toBe('preview');
+    expect(decide('ios', 'code', Number.NaN)).toBe('preview');
+    expect(decide('ios', 'image', -1)).toBe('preview');
   });
 
   test.each(['text', 'code', 'json', 'csv', 'markdown', 'html', 'other'])(
     '%s previews up to 1 MB, truncates up to 5 MB, and refuses above',
     (t) => {
-      expect(previewDecision({ size: 0, previewType: type(t) })).toBe('preview');
-      expect(previewDecision({ size: 1 * MB, previewType: type(t) })).toBe('preview');
-      expect(previewDecision({ size: 1 * MB + 1, previewType: type(t) })).toBe('truncate');
-      expect(previewDecision({ size: 5 * MB, previewType: type(t) })).toBe('truncate');
-      expect(previewDecision({ size: 5 * MB + 1, previewType: type(t) })).toBe('too-large');
+      expect(decide('ios', t, 0)).toBe('preview');
+      expect(decide('ios', t, 1 * MB)).toBe('preview');
+      expect(decide('ios', t, 1 * MB + 1)).toBe('truncate');
+      expect(decide('ios', t, 5 * MB)).toBe('truncate');
+      expect(decide('ios', t, 5 * MB + 1)).toBe('too-large');
     },
   );
 
   test.each(['pdf', 'docx', 'image', 'xlsx', 'pptx', 'zip', 'sqlite', 'binary'])(
     '%s previews up to 15 MB and refuses above, never truncates',
     (t) => {
-      expect(previewDecision({ size: 2 * MB, previewType: type(t) })).toBe('preview');
-      expect(previewDecision({ size: 15 * MB, previewType: type(t) })).toBe('preview');
-      expect(previewDecision({ size: 15 * MB + 1, previewType: type(t) })).toBe('too-large');
+      expect(decide('ios', t, 2 * MB)).toBe('preview');
+      expect(decide('ios', t, 15 * MB)).toBe('preview');
+      expect(decide('ios', t, 15 * MB + 1)).toBe('too-large');
     },
   );
+
+  test.each(['pdf', 'docx', 'xlsx', 'pptx', 'zip', 'sqlite'])(
+    'Android refuses a %s over 10 MB: its WebView draws no page that carries one',
+    (t) => {
+      expect(decide('android', t, 10 * MB)).toBe('preview');
+      expect(decide('android', t, 10 * MB + 1)).toBe('too-large');
+    },
+  );
+
+  test.each(['image', 'binary'])('Android keeps 15 MB for %s, which the file sheet puts in no WebView page', (t) => {
+    expect(decide('android', t, 15 * MB)).toBe('preview');
+    expect(decide('android', t, 15 * MB + 1)).toBe('too-large');
+  });
 
   test.each(['video', 'audio'])(
     '%s previews up to 200 MB and refuses above, never truncates',
     (t) => {
-      expect(previewDecision({ size: 50 * MB, previewType: type(t) })).toBe('preview');
-      expect(previewDecision({ size: 200 * MB, previewType: type(t) })).toBe('preview');
-      expect(previewDecision({ size: 200 * MB + 1, previewType: type(t) })).toBe('too-large');
+      expect(decide('ios', t, 50 * MB)).toBe('preview');
+      expect(decide('ios', t, 200 * MB)).toBe('preview');
+      expect(decide('ios', t, 200 * MB + 1)).toBe('too-large');
     },
   );
 });

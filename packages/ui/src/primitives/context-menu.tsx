@@ -22,7 +22,7 @@ import {
   type MenuContentProps,
   type MenuRootProps,
 } from './menu-base';
-import { MENU_PANEL, MENU_SHORTCUT } from './menu-recipe';
+import { MENU_PANEL_STATIC, MENU_SHORTCUT } from './menu-recipe';
 
 /**
  * A right-click menu is the same menu as a click menu. It shares the row
@@ -32,19 +32,18 @@ import { MENU_PANEL, MENU_SHORTCUT } from './menu-recipe';
  * horizontal padding (2 vs 2.5), highlight colour (`accent` vs `primary/10`)
  * and resting text colour — and the file browser shows both.
  *
- * Three things stay local, because they are genuinely different:
+ * Like the dropdown, the root panel and the submenu open and close with no
+ * animation: they paint on the frame they mount and leave on the frame they
+ * close. See `dropdown-menu.tsx` for why.
+ *
+ * Two things stay local, because they are genuinely different:
  *
  * 1. **Width floor** — a dropdown matches its trigger, so it floors at 14rem.
  *    A context menu opens at the pointer with nothing to match, and every call
  *    site here passes its own width (`w-40`, `w-48`, `w-64`). A 14rem floor
  *    would override `w-40`, so this menu floors at 8rem.
  *
- * 2. **Transform origin** — the panel scales out of the point that was
- *    right-clicked (`--radix-context-menu-content-transform-origin`) rather
- *    than its own centre. The menu appearing to grow from the cursor is the
- *    whole spatial story of a context menu.
- *
- * 3. **Scroll** — `Content` caps at the available viewport height and scrolls,
+ * 2. **Scroll** — `Content` caps at the available viewport height and scrolls,
  *    while `SubContent` clips like a dropdown. A context menu opened near the
  *    bottom edge of the window has no room to grow downward; clipping it would
  *    hide the last rows with no way to reach them.
@@ -53,10 +52,7 @@ import { MENU_PANEL, MENU_SHORTCUT } from './menu-recipe';
  * a dropdown trigger is a button; a context-menu trigger is the region you
  * right-click and must stay visually untouched.
  */
-const CONTEXT_PANEL = cn(
-  MENU_PANEL,
-  'min-w-[8rem] origin-(--radix-context-menu-content-transform-origin)',
-);
+const CONTEXT_PANEL = cn(MENU_PANEL_STATIC, 'min-w-[8rem]');
 
 function ContextMenu({
   onOpenChange,

@@ -30,6 +30,7 @@
 
 import { parseArtifactUrl } from '@kortix/ui/artifacts';
 import { isKortixAppUrl } from '@kortix/ui/apps';
+import { openArtifactOverPage } from '@kortix/ui/internal/stores/file-over-page-store';
 import { openInChatSidePanel } from '@kortix/ui/internal/stores/chat-side-panel-store';
 import { openSessionQuickView } from '@kortix/ui/session-panel';
 import { createSandboxProxyContext, rewriteSandboxPath } from '@kortix/ui/internal/lib/utils/sandbox-proxy';
@@ -84,6 +85,12 @@ export function LocalhostLinkInterceptor() {
       // navigates as usual. A link marked `data-no-panel` (the panel's own "Open full page")
       // always navigates.
       if (parseArtifactUrl(href) && !anchor.hasAttribute('data-no-panel')) {
+        // From a chat, beside that chat over the page (`kortix_v2_ux`).
+        if (openArtifactOverPage(anchor, href)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         const inSession = !!getCurrentSessionId();
         if (inSession) openSessionQuickView('browser', 'chat', { url: href });
         if (inSession || openInChatSidePanel({ kind: 'artifact', url: href })) {

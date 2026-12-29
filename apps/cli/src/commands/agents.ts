@@ -199,7 +199,7 @@ interface AgentTabsResponse {
   can_edit: boolean;
 }
 
-const AGENT_TAB_KINDS = ['artifact', 'app', 'goal', 'page'] as const;
+const AGENT_TAB_KINDS = ['artifact', 'app', 'goal', 'session', 'terminal', 'browser', 'page'] as const;
 
 /**
  * The agent a `tabs` call names and the verb after it (pure). A first word
@@ -660,7 +660,7 @@ function printBuiltinAgent(cfg: AgentConfigResponse, json: boolean): number {
       `  ${C.dim}${pad('secrets', 20)}${C.reset} none\n` +
       `  ${C.dim}${pad('connectors', 20)}${C.reset} none\n` +
       `  ${C.dim}${pad('apps', 20)}${C.reset} none\n\n` +
-      `  ${C.dim}Kortix maintains its prompt, tools and model. To remove it, delete ${C.reset}builtin_agents.${key}${C.dim} from kortix.yaml or set it to false.${C.reset}\n\n`,
+      `  ${C.dim}Kortix maintains its prompt and tools. To remove it, delete ${C.reset}builtin_agents.${key}${C.dim} from kortix.yaml or set it to false.${C.reset}\n\n`,
   );
   return 0;
 }

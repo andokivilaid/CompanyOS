@@ -1,7 +1,8 @@
 /**
  * What an Agent page's tab opens (`PUT /workspaces/:id/bots/:botId/tabs`).
  * A person or an agent names an artifact, an App or a goal the way they know
- * it: its id, its link, or its name. The tab stores the id.
+ * it: its id, its link, or its name. A session, its terminal and its browser
+ * are named by the session's id or link. The tab stores the id.
  *
  * Each is looked up with the caller's own access, so a hidden one answers the
  * same `400 bot_invalid` as a missing one.
@@ -23,6 +24,8 @@ export interface TabAccess {
   artifacts: () => Promise<Viewer | null>;
   apps: () => Promise<((app: AppRow) => Promise<boolean>) | null>;
   goals: () => Promise<((goal: GoalRow) => Promise<boolean>) | null>;
+  /** The sessions of a list the caller may open. */
+  sessions: () => Promise<((ids: readonly string[]) => Promise<ReadonlySet<string>>) | null>;
 }
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -55,6 +58,11 @@ export function namesApp(app: Pick<AppRow, 'appId' | 'slug' | 'routeKey' | 'exte
 export function namesGoal(goal: Pick<GoalRow, 'goalId'>, raw: string): boolean {
   const linked = /\/goals\/([0-9a-f-]{36})(?:[/?#]|$)/i.exec(raw.trim())?.[1];
   return sameName(linked ?? raw, goal.goalId);
+}
+
+/** The session `raw` names: its id, or its link (`/workspaces/<id>/sessions/<session_id>`). Pure. */
+export function namedSession(raw: string): string {
+  return /\/sessions\/([^/?#\s]+)/.exec(raw.trim())?.[1] ?? raw.trim();
 }
 
 /** The one id `raw` names. Two things with one name: the caller picks by id. */
@@ -95,6 +103,12 @@ async function goalId(projectId: string, raw: string, mayRead: ((goal: GoalRow) 
   return theOne('goal', raw, found.map((row) => row.goalId), 'Pass its title as the Goals page shows it, its link, or its id.');
 }
 
+async function sessionId(raw: string, visible: ((ids: readonly string[]) => Promise<ReadonlySet<string>>) | null): Promise<string> {
+  const id = namedSession(raw);
+  const found = visible ? [...(await visible([id]))] : [];
+  return theOne('session', raw, found, 'Pass its id or its link.');
+}
+
 /**
  * The tabs as they are stored. A target the page already has (`stored`) is
  * kept as it is, so a tab of something deleted never blocks a change to the
@@ -107,6 +121,7 @@ export async function resolvedTabs(projectId: string, tabs: readonly BotTab[], s
     if (tab.kind === 'artifact') return artifactId(projectId, tab.ref, await access.artifacts());
     if (tab.kind === 'app') return appId(projectId, tab.ref, await access.apps());
     if (tab.kind === 'goal') return goalId(projectId, tab.ref, await access.goals());
+    if (tab.kind === 'session' || tab.kind === 'terminal' || tab.kind === 'browser') return sessionId(tab.ref, await access.sessions());
     return tab.ref;
   };
   const out: BotTab[] = [];

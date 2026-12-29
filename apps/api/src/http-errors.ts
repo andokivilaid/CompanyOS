@@ -241,7 +241,9 @@ function handleHttpException(
   // — the reason stays in the string, so the 403-shape work that motivated it
   // is untouched — while `level = error` goes back to meaning the platform
   // failed. Same line, same fields, same grouping; only the severity moves.
-  const level = err.status >= 500 ? 'error' : 'warn';
+  // The deadline is a typed, retryable guard outcome (as for captureException above).
+  // Keep the failure visible at warn; an untyped 5xx still means an unexpected fault.
+  const level = err.status >= 500 && !isRequestDeadlineHTTPException(err) ? 'error' : 'warn';
   const line = `${method} ${path} -> ${err.status} [HTTPException]${reason ? ` ${reason}` : ''}`;
   // Two refusals with one sentence differ by the code of their cause (storage's, a database's SQLSTATE).
   const code = errorSqlstate(err);

@@ -2,7 +2,8 @@ import { useKortixComputerStore } from '../../internal/stores/kortix-computer-st
 import { useSessionBrowserStore } from '../../internal/stores/session-browser-store';
 import { useUserPreferencesStore } from '../../internal/stores/user-preferences-store';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Window } from 'happy-dom';
 import { IntlTestProvider } from '../../test-utils/intl';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -102,14 +103,19 @@ describe('EasyPanel home has no Terminal/Audit footer row', () => {
 // A mounted renderer runs child effects before provider effects, reproducing
 // the lost-request race that server rendering cannot observe.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const previousWindow = globalThis.window;
-Object.defineProperty(globalThis, 'window', { configurable: true, value: {
-  innerWidth: 1440,
-  matchMedia: () => ({ addEventListener() {}, removeEventListener() {} }),
-  // `UiProvider` mounts `LazyMotion`, whose projection root calls `window.addEventListener`.
-  addEventListener() {}, removeEventListener() {},
-} });
-afterAll(() => Object.defineProperty(globalThis, 'window', { configurable: true, value: previousWindow }));
+// The panel's right-click menu reads `document` and the element classes on mount.
+const page = new Window({ url: 'http://localhost/', width: 1440, height: 900 });
+const DOM = { window: page, document: page.document, Element: page.Element, HTMLElement: page.HTMLElement, Node: page.Node };
+const before = Object.fromEntries(Object.keys(DOM).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+beforeAll(() => {
+  for (const [key, value] of Object.entries(DOM)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+});
+afterAll(() => {
+  for (const [key, was] of Object.entries(before)) {
+    if (was) Object.defineProperty(globalThis, key, was);
+    else delete (globalThis as Record<string, unknown>)[key];
+  }
+});
 
 describe('pending panel requests', () => {
   for (const mode of ['easy', 'advanced'] as const) {

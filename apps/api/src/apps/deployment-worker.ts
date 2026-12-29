@@ -312,7 +312,7 @@ export async function claimAppDeployment(
   return claimed ?? null;
 }
 
-async function renewLease(deploymentId: string, owner: string): Promise<void> {
+export async function renewLease(deploymentId: string, owner: string): Promise<'renewed' | 'released'> {
   const rows = await db
     .update(appDeployments)
     .set({ leaseExpiresAt: new Date(Date.now() + LEASE_MS), updatedAt: new Date() })
@@ -324,7 +324,13 @@ async function renewLease(deploymentId: string, owner: string): Promise<void> {
       ),
     )
     .returning({ deploymentId: appDeployments.deploymentId });
-  if (rows.length === 0) throw new Error(`lost deployment lease ${deploymentId}`);
+  if (rows.length > 0) return 'renewed';
+  // Activation releases ownership before reconciliation and retention finish.
+  // A heartbeat already queued at that boundary is not a lost live lease.
+  const [deployment] = await db.select({ status: appDeployments.status, leaseOwner: appDeployments.leaseOwner })
+    .from(appDeployments).where(eq(appDeployments.deploymentId, deploymentId)).limit(1);
+  if (deployment?.status === 'ready' && deployment.leaseOwner === null) return 'released';
+  throw new Error(`lost deployment lease ${deploymentId}`);
 }
 
 async function setDeploymentStatus(
@@ -478,7 +484,9 @@ export async function driveAppDeployment(
   hosting = new AppHostingProvider(),
 ): Promise<void> {
   const heartbeat = setInterval(() => {
-    void renewLease(claimed.deploymentId, owner).catch((error) => {
+    void renewLease(claimed.deploymentId, owner).then((result) => {
+      if (result === 'released') clearInterval(heartbeat);
+    }).catch((error) => {
       logger.error('[apps] deployment lease heartbeat failed', {
         deploymentId: claimed.deploymentId,
         error: error instanceof Error ? error.message : String(error),

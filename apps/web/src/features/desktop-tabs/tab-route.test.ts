@@ -51,3 +51,9 @@ describe('every project page is a named tab', () => {
     });
   }
 });
+
+test("an agent's page keeps its id for the tab's name and mark, and shares the Agents tab", () => {
+  expect(tabRoute(`/workspaces/${P}/agent/worker`, P)).toEqual({ kind: 'bot', botId: 'worker' });
+  expect(tabRoute(`/workspaces/${P}/agent/worker/triggers`, P)).toEqual({ kind: 'bot', botId: 'worker' });
+  expect(tabRoute(`/workspaces/${P}/agent`, P)).toEqual({ kind: 'page', page: 'bots' });
+});

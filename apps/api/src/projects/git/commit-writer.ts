@@ -1,3 +1,5 @@
+import { repoCachePath } from './mirror';
+import { withCacheLease } from '../../shared/cache-leases';
 import { hasDatabase, db } from '../../shared/db';
 import { eq } from 'drizzle-orm';
 import { resolveProjectUpstream } from '../lib/git';
@@ -112,18 +114,20 @@ export async function readRemoteBranchTip(
   authHost: string,
   timeoutMs?: number,
 ): Promise<string | null | undefined> {
-  const remote = await runGitCapture(
-    ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`],
-    repoPath,
-    project.gitAuthToken,
-    undefined,
-    authHost,
-    project.gitAuthHeaders,
-    timeoutMs,
-  );
-  if (remote.exitCode !== 0) return undefined;
-  const sha = remote.stdout.trim().split(/\s+/, 1)[0] ?? '';
-  return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  return withCacheLease(repoCachePath(project), async () => {
+    const remote = await runGitCapture(
+      ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`],
+      repoPath,
+      project.gitAuthToken,
+      undefined,
+      authHost,
+      project.gitAuthHeaders,
+      timeoutMs,
+    );
+    if (remote.exitCode !== 0) return undefined;
+    const sha = remote.stdout.trim().split(/\s+/, 1)[0] ?? '';
+    return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+  });
 }
 
 /**
@@ -170,17 +174,20 @@ export async function commitFileToBranch(
     expectedCommit?: string;
   },
 ): Promise<{ commitSha: string; parentSha: string | null }> {
-  if (!normalizeTreePath(opts.path)) throw new Error('File path is required');
-  const { commitSha, parentSha } = await commitMultipleFilesToBranch(project, {
-    files: [{ path: opts.path, content: opts.content }],
-    message: opts.message,
-    branch: opts.branch,
-    authorName: opts.authorName,
-    authorEmail: opts.authorEmail,
-    expectedFileRevision: opts.expectedFileRevision,
-    ...(opts.expectedCommit === undefined ? {} : { expectedCommit: opts.expectedCommit }),
+  return withCacheLease(repoCachePath(project), async () => {
+    if (!normalizeTreePath(opts.path)) throw new Error('File path is required');
+    const { commitSha, parentSha } = await commitMultipleFilesToBranch(project, {
+      files: [{ path: opts.path, content: opts.content }],
+      message: opts.message,
+      branch: opts.branch,
+      authorName: opts.authorName,
+      authorEmail: opts.authorEmail,
+      expectedFileRevision: opts.expectedFileRevision,
+      ...(opts.expectedCommit === undefined ? {} : { expectedCommit: opts.expectedCommit }),
   });
   return { commitSha, parentSha };
+
+  });
 }
 
 /**
@@ -434,82 +441,84 @@ export async function commitMultipleFilesToBranch(
   project: GitBackedProject,
   opts: CommitFilesOptions,
 ): Promise<{ commitSha: string; branch: string; fileCount: number; parentSha: string | null }> {
-  const files = (opts.files ?? [])
-    .map((f) => ({ path: normalizeTreePath(f.path), content: f.content }))
-    .filter((f): f is { path: string; content: string } => Boolean(f.path));
-  const deletes = (opts.deletes ?? [])
-    .map((p) => normalizeTreePath(p))
-    .filter((p): p is string => Boolean(p));
-  if (files.length === 0 && deletes.length === 0) throw new Error('Nothing to commit');
-  const branch = validateRef(opts.branch || project.defaultBranch);
-  // A workspace served from its config volume refuses a config write to its
-  // default branch (409 `served_from_config_volume`): before any git call.
-  // Dynamic import: `projects/lib` imports this module.
-  const { assertConfigWriteAllowed } = await import('../lib/config-volume-head');
-  await assertConfigWriteAllowed(project, branch, [...files.map((f) => f.path), ...deletes]);
-  const authHost = hostFromRepoUrl(project.repoUrl);
-  const repoPath = await refreshMirror(project, true);
+  return withCacheLease(repoCachePath(project), async () => {
+    const files = (opts.files ?? [])
+      .map((f) => ({ path: normalizeTreePath(f.path), content: f.content }))
+      .filter((f): f is { path: string; content: string } => Boolean(f.path));
+    const deletes = (opts.deletes ?? [])
+      .map((p) => normalizeTreePath(p))
+      .filter((p): p is string => Boolean(p));
+    if (files.length === 0 && deletes.length === 0) throw new Error('Nothing to commit');
+    const branch = validateRef(opts.branch || project.defaultBranch);
+    // A workspace served from its config volume refuses a config write to its
+    // default branch (409 `served_from_config_volume`): before any git call.
+    // Dynamic import: `projects/lib` imports this module.
+    const { assertConfigWriteAllowed } = await import('../lib/config-volume-head');
+    await assertConfigWriteAllowed(project, branch, [...files.map((f) => f.path), ...deletes]);
+    const authHost = hostFromRepoUrl(project.repoUrl);
+    const repoPath = await refreshMirror(project, true);
 
-  const tip = await runGitCapture(['rev-parse', '--verify', `refs/heads/${branch}`], repoPath);
-  const parentSha = tip.exitCode === 0 ? tip.stdout.trim() : null;
-  if (opts.expectedCommit !== undefined && parentSha !== opts.expectedCommit) {
-    throw new GitFileRevisionConflictError(branch);
-  }
-  // The revision checks and the new tree read the parent's trees. The refresh
-  // above brings those of the default branch only. No file of the parent is
-  // read: the new tree names unchanged files by id.
-  if (parentSha) await ensureCommitTrees(repoPath, [parentSha]);
-  const expectedFileRevision = normalizeExpectedFileRevision(opts);
-  await assertExpectedRevisions(repoPath, parentSha, expectedFileRevision, opts);
+    const tip = await runGitCapture(['rev-parse', '--verify', `refs/heads/${branch}`], repoPath);
+    const parentSha = tip.exitCode === 0 ? tip.stdout.trim() : null;
+    if (opts.expectedCommit !== undefined && parentSha !== opts.expectedCommit) {
+      throw new GitFileRevisionConflictError(branch);
+    }
+    // The revision checks and the new tree read the parent's trees. The refresh
+    // above brings those of the default branch only. No file of the parent is
+    // read: the new tree names unchanged files by id.
+    if (parentSha) await ensureCommitTrees(repoPath, [parentSha]);
+    const expectedFileRevision = normalizeExpectedFileRevision(opts);
+    await assertExpectedRevisions(repoPath, parentSha, expectedFileRevision, opts);
 
-  const author = opts.authorName || 'Kortix';
-  const email = opts.authorEmail || 'noreply@kortix.ai';
-  const identEnv = {
-    GIT_AUTHOR_NAME: author,
-    GIT_AUTHOR_EMAIL: email,
-    GIT_COMMITTER_NAME: author,
-    GIT_COMMITTER_EMAIL: email,
-  };
+    const author = opts.authorName || 'Kortix';
+    const email = opts.authorEmail || 'noreply@kortix.ai';
+    const identEnv = {
+      GIT_AUTHOR_NAME: author,
+      GIT_AUTHOR_EMAIL: email,
+      GIT_COMMITTER_NAME: author,
+      GIT_COMMITTER_EMAIL: email,
+    };
 
-  const tempDir = await mkdtemp(join(repoPath, '.kortix-tmp-'));
+    const tempDir = await mkdtemp(join(repoPath, '.kortix-tmp-'));
 
-  try {
-    const commitSha = await buildCommit(
-      repoPath,
-      tempDir,
-      parentSha,
-      files,
-      deletes,
-      opts.message,
-      identEnv,
-    );
-    const validated = branch === project.defaultBranch && await validateWorkspaceCommit(project, repoPath, parentSha, commitSha);
-    // A pinned commit or a validated tree holds only on the parent it was
-    // checked against: push with a lease on that parent, so a concurrent push
-    // is a revision conflict instead of a raw rejected push.
-    const leased = validated || opts.expectedCommit !== undefined;
-    // A push that landed despite a reported failure moved the branch too, so
-    // the invalidate and the notify below run for it as well.
-    await pushCommitWithRaceRecovery(
-      project,
-      repoPath,
-      branch,
-      parentSha,
-      commitSha,
-      expectedFileRevision ?? (leased ? { path: branch, sha: null, candidatePaths: [] } : undefined),
-      authHost,
-    );
-    invalidateProjectMirror(project.projectId);
-    // The branch moved. Sessions whose base ref is this branch converge on the
-    // new config (spec, "Convergence triggers"). Every API write to a branch
-    // goes through here. Dynamic import: `projects/lib` imports this module.
-    void import('../lib/config-convergence-triggers')
-      .then((triggers) => triggers.notifyBaseBranchMoved(project.projectId, branch, 'api-write'))
-      .catch(() => {});
-    // `parentSha` is the tip the branch moved from: a write with an expected
-    // revision or a lease pushes with `--force-with-lease` on it.
-    return { commitSha, branch, fileCount: files.length, parentSha };
-  } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
-  }
+    try {
+      const commitSha = await buildCommit(
+        repoPath,
+        tempDir,
+        parentSha,
+        files,
+        deletes,
+        opts.message,
+        identEnv,
+      );
+      const validated = branch === project.defaultBranch && await validateWorkspaceCommit(project, repoPath, parentSha, commitSha);
+      // A pinned commit or a validated tree holds only on the parent it was
+      // checked against: push with a lease on that parent, so a concurrent push
+      // is a revision conflict instead of a raw rejected push.
+      const leased = validated || opts.expectedCommit !== undefined;
+      // A push that landed despite a reported failure moved the branch too, so
+      // the invalidate and the notify below run for it as well.
+      await pushCommitWithRaceRecovery(
+        project,
+        repoPath,
+        branch,
+        parentSha,
+        commitSha,
+        expectedFileRevision ?? (leased ? { path: branch, sha: null, candidatePaths: [] } : undefined),
+        authHost,
+      );
+      invalidateProjectMirror(project.projectId);
+      // The branch moved. Sessions whose base ref is this branch converge on the
+      // new config (spec, "Convergence triggers"). Every API write to a branch
+      // goes through here. Dynamic import: `projects/lib` imports this module.
+      void import('../lib/config-convergence-triggers')
+        .then((triggers) => triggers.notifyBaseBranchMoved(project.projectId, branch, 'api-write'))
+        .catch(() => {});
+      // `parentSha` is the tip the branch moved from: a write with an expected
+      // revision or a lease pushes with `--force-with-lease` on it.
+      return { commitSha, branch, fileCount: files.length, parentSha };
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
 }

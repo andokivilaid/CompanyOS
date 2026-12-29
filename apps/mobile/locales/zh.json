@@ -1402,17 +1402,14 @@
       "shared": "与我共享",
       "pinned": "已置顶"
     },
-    "type": {
-      "doc": "文档",
-      "html": "HTML",
-      "file": "文件"
-    },
     "loadError": "无法加载工件。",
     "retry": "重试",
     "empty": "暂无工件",
     "emptyFiltered": "没有匹配的工件",
     "pin": "置顶",
     "unpin": "取消置顶",
+    "pinned": "已置顶",
+    "public": "公开",
     "rename": "重命名",
     "save": "保存",
     "cancel": "取消",
@@ -1434,6 +1431,7 @@
     "saving": "正在保存…",
     "openError": "无法打开此工件",
     "more": "工件操作",
+    "actionsFor": "{{name}} 的操作",
     "unavailable": "此工作区不提供工件",
     "moveToFolder": "移至文件夹",
     "folderRoot": "无文件夹",
@@ -1456,6 +1454,7 @@
     "kind": {
       "all": "全部",
       "doc": "文档",
+      "pdf": "PDF",
       "slides": "幻灯片",
       "sheet": "表格",
       "page": "页面",

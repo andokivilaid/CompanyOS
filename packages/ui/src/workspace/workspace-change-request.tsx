@@ -11,6 +11,7 @@ import {
   setOpenChangeRequest,
   useChangeRequestStore,
 } from '../internal/stores/change-request-store';
+import { closeFileOverPage, registerFileOverPageHost, useFileOverPageStore } from '../internal/stores/file-over-page-store';
 import { registerReviewItemHost, setOpenReviewItem, useReviewItemStore } from '../internal/stores/review-item-store';
 import { useOptionalSidebar } from '../primitives/sidebar';
 import { useUiPathname } from '../providers/ui-provider';
@@ -20,6 +21,8 @@ import { reviewItemToOpenHere } from './review-item-here';
 const ChangeRequestDetailDialog = lazy(() =>
   import('../files/project/components/change-request-detail-dialog').then((m) => ({ default: m.ChangeRequestDetailDialog })),
 );
+
+const FileOverPage = lazy(() => import('./file-over-page').then((m) => ({ default: m.FileOverPage })));
 
 const ReviewItemOverPage = lazy(() => import('./review/review-item-over-page').then((m) => ({ default: m.ReviewItemOverPage })));
 
@@ -47,6 +50,7 @@ export function WorkspaceChangeRequest({ projectId }: { projectId: string }) {
     <>
       <ReviewItemHost key={`review:${projectId}`} projectId={projectId} />
       {v2 ? <ChangeRequestHost key={projectId} projectId={projectId} /> : null}
+      {v2 ? <FileOverPageHost key={`file:${projectId}`} projectId={projectId} /> : null}
     </>
   );
 }
@@ -61,6 +65,22 @@ function ReviewItemHost({ projectId }: { projectId: string }) {
   return used ? (
     <Suspense fallback={null}>
       <ReviewItemOverPage projectId={projectId} itemId={itemId} onChange={setOpenReviewItem} />
+    </Suspense>
+  ) : null;
+}
+
+/** A file or an artifact opened from a chat stands over the page, beside that chat (`openFileOverPage`). */
+function FileOverPageHost({ projectId }: { projectId: string }) {
+  const shown = useFileOverPageStore((state) => state.shown);
+  const pathname = useUiPathname();
+  // Loaded with the first file, then kept so the window can close.
+  const [used, setUsed] = useState(false);
+  if (shown && !used) setUsed(true);
+  useEffect(() => registerFileOverPageHost(projectId), [projectId]);
+  useEffect(() => closeFileOverPage(), [pathname]);
+  return used ? (
+    <Suspense fallback={null}>
+      <FileOverPage item={shown} onClose={closeFileOverPage} />
     </Suspense>
   ) : null;
 }

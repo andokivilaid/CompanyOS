@@ -57,7 +57,7 @@ import {
   type ZipEntry,
   type ZipFolder,
 } from './zip-entries';
-import { Download } from '../../../internal/icons/download';
+import { DownloadIcon } from '../../../icons/download';
 
 // ---------------------------------------------------------------------------
 // Reading the archive
@@ -153,7 +153,7 @@ function DownloadArchiveButton({ blob, fileName }: { blob: Blob; fileName: strin
       className="h-7 shrink-0 gap-1.5 active:scale-[0.96]"
       onClick={() => saveBlob(blob, archiveFileName(fileName))}
     >
-      <Download className="size-3.5 shrink-0" />
+      <DownloadIcon className="size-3.5 shrink-0" />
       {tI18nComplete.raw('textd6eafe823591')}
     </Button>
   );
@@ -578,7 +578,7 @@ export function ZipRenderer({
               onClick={() => void extract(selected)}
               className="active:scale-[0.96]"
             >
-              <Download className="size-3.5" />
+              <DownloadIcon className="size-3.5" />
             </Button>
           </Hint>
         </div>

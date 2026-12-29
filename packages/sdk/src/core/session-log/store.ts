@@ -87,7 +87,7 @@ export const EMPTY_SESSION_LOG_STATE: SessionLogState = Object.freeze({
  * `Number.MAX_SAFE_INTEGER`, the one before it one lower (kortixd `pi/session-log.ts`, "the
  * queued seq"). No real seq comes near it.
  */
-const SESSION_LOG_QUEUED_SEQ_FLOOR = Number.MAX_SAFE_INTEGER - 1_000_000;
+export const SESSION_LOG_QUEUED_SEQ_FLOOR = Number.MAX_SAFE_INTEGER - 1_000_000;
 
 type J = Record<string, unknown>;
 const isObj = (v: unknown): v is J => typeof v === 'object' && v !== null && !Array.isArray(v);

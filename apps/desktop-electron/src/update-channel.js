@@ -27,4 +27,13 @@ function isUpdaterSupported({ isPackaged, channel }) {
   return isPackaged === true && channel === 'stable';
 }
 
-module.exports = { resolveChannel, isDevChannel, isUpdaterSupported };
+/**
+ * The Windows app id. The installer puts the build's appId on its Start menu
+ * shortcut (electron-builder.yml, desktop.yml DESKTOP_APP_ID), and Windows
+ * shows a notification only for an app that runs under the same id.
+ */
+function appUserModelId(channel) {
+  return channel === 'stable' ? 'com.kortix.desktop' : `com.kortix.desktop.${channel}`;
+}
+
+module.exports = { appUserModelId, resolveChannel, isDevChannel, isUpdaterSupported };

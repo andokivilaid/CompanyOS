@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   appendFileMention,
   deriveSessionFiles,
+  deriveShownPages,
   filterSessionFiles,
   isSupportingFile,
   previewsInline,
@@ -285,5 +286,36 @@ describe('previewsInline', () => {
     for (const name of ['a.doc', 'a.odt', 'a.key', 'a.odp', 'a.ods', 'a.tar', 'a.gz', 'a.tgz', 'a.rar', 'a.7z', 'a.exe']) {
       expect(previewsInline(name)).toBe(false);
     }
+  });
+});
+
+describe('deriveShownPages', () => {
+  test('lists shown URLs, one per URL, the newest first, with its last title', () => {
+    const pages = deriveShownPages([
+      msg('assistant', [
+        tool('show', { url: 'http://localhost:3000', title: 'Draft' }),
+        tool('show', { items: JSON.stringify([{ url: 'https://example.com/a' }, { path: '/workspace/deck.pptx' }]) }),
+      ]),
+      msg('user', []),
+      msg('assistant', [tool('show_user', { url: 'http://localhost:3000', title: 'Landing page' })]),
+    ]);
+    expect(pages).toEqual([
+      { url: 'http://localhost:3000', title: 'Landing page' },
+      { url: 'https://example.com/a', title: '' },
+    ]);
+  });
+
+  test('skips a show that failed or still runs, a URL no viewer opens, and other tools', () => {
+    expect(deriveShownPages(undefined)).toEqual([]);
+    expect(
+      deriveShownPages([
+        msg('assistant', [
+          tool('show', { url: 'http://localhost:1' }, { status: 'error' }),
+          tool('show', { url: 'http://localhost:2' }, { status: 'running' }),
+          tool('show', { url: 'javascript:alert(1)' }),
+          tool('web_fetch', { url: 'https://example.com' }),
+        ]),
+      ])
+    ).toEqual([]);
   });
 });

@@ -49,7 +49,7 @@ test('outputs come before changes in one card; a failed answer keeps the note an
       root.render(
         <IntlTestProvider>
           <QueryClientProvider client={client}>
-            <SessionReviewPrompt projectId="p1" outputs={outputs} requests={[{ cr_id: 'cr-1', title: 'A change' }]} onOpenChange={() => {}} />
+            <SessionReviewPrompt projectId="p1" outputs={outputs} requests={[{ cr_id: 'cr-1', title: 'A change' }]} onOpenChange={() => {}} onHide={() => {}} />
           </QueryClientProvider>
         </IntlTestProvider>,
       ),
@@ -97,7 +97,7 @@ test('several files or a high risk open first: no Approve on the card', async ()
       root.render(
         <IntlTestProvider>
           <QueryClientProvider client={new QueryClient()}>
-            <SessionReviewPrompt key={waiting.id} projectId="p1" outputs={[waiting]} requests={[]} onOpenChange={() => {}} />
+            <SessionReviewPrompt key={waiting.id} projectId="p1" outputs={[waiting]} requests={[]} onOpenChange={() => {}} onHide={() => {}} />
           </QueryClientProvider>
         </IntlTestProvider>,
       ),

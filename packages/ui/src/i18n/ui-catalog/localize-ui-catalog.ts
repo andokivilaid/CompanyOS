@@ -39,8 +39,10 @@ export function translateUiCatalogText(
   translationKeys: UiCatalogTranslationKeys,
 ): string {
   if (value.length === 0) return value;
-  const key = translationKeys[value];
-  return key ? tI18nComplete.raw(key as Parameters<UiTranslator['raw']>[0]) : value;
+  const key = translationKeys[value] as Parameters<UiTranslator['raw']>[0];
+  // English home includes only overrides. Other hosts may supply just raw().
+  if (key && tI18nComplete.has?.(key) === false) return value;
+  return key ? tI18nComplete.raw(key) : value;
 }
 
 export function localizeUiCatalog<T>(

@@ -157,6 +157,8 @@ export async function openThreadedAgentChat(projectId: string, userId: string, a
       threadRootId: agentChatRuns.threadRootId,
       status: agentChatRuns.status,
       createdAt: agentChatRuns.createdAt,
+      finishedAt: agentChatRuns.finishedAt,
+      steps: agentChatRuns.steps,
     })
     .from(agentChatRuns)
     .where(and(eq(agentChatRuns.chatId, chat.chatId), eq(agentChatRuns.trigger, 'thread')))
@@ -173,6 +175,8 @@ export async function openThreadedAgentChat(projectId: string, userId: string, a
     status: (isRunning(row) ? 'running' : row.status === 'failed' ? 'failed' : 'done') as 'running' | 'done' | 'failed',
     ...(isRunning(row) && working.get(row.sessionId)?.pending_delivery ? { starting: true } : {}),
     created_at: row.createdAt.toISOString(),
+    ...(row.finishedAt && !isRunning(row) ? { finished_at: row.finishedAt.toISOString() } : {}),
+    ...(Array.isArray(row.steps) && row.steps.length > 0 ? { steps: row.steps } : {}),
   }));
   const newest = [...rows].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
   const legacy = chat.currentSessionId ?? '';

@@ -21,7 +21,7 @@ import { cn } from '../../internal/lib/utils';
 import { splitPath } from '../../changes';
 import { outputTypeLabel } from './change-output-preview';
 import { OutputHero, OutputThumb, OutputTiles, isPreviewableOutput, type OutputTileFile } from './change-output-tiles';
-import { countByKind, groupByFolder, outputKind, outputShape, type ShapeFile } from './output-shape';
+import { countByKind, groupByFolder, opensAsItself, outputKind, outputShape, type ShapeFile } from './output-shape';
 
 export interface ChangeOutputFile extends ShapeFile {
   /** What the agent says about this file, when it said something. */
@@ -123,13 +123,14 @@ export function ChangeOutputs(props: ChangeOutputsProps) {
     case 'mixed':
       return (
         <div data-output-shape="mixed" className="space-y-4">
-          {onPreview && isPreviewableOutput(shape.main) ? (
+          {onPreview && opensAsItself(shape.main) ? (
             <OutputHero
               file={asTile(shape.main)}
               projectId={projectId}
               headRef={headRef}
               onOpen={open}
               meta={heroMeta(shape.main)}
+              playable={outputKind(shape.main) === 'video'}
             />
           ) : null}
           <MoreList {...props} files={shape.rest.map((p) => byPath.get(p) ?? { path: p })} />
@@ -170,7 +171,7 @@ function FileList({
     <ul className="divide-border overflow-hidden rounded-xl border">
       {files.map((file) => {
         const { name, dir } = splitPath(file.path);
-        const previews = Boolean(onPreview) && outputKind(file.path) !== 'code' && isPreviewableOutput(file.path);
+        const previews = Boolean(onPreview) && opensAsItself(file.path);
         const reason = readFirst.get(file.path);
         return (
           <li key={file.path} data-output-file={file.path} title={file.path} className="border-t first:border-t-0">
@@ -398,7 +399,7 @@ function BrowseOutputs({
         <ul className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1">
           {shown.map((path) => {
             const { name, dir } = splitPath(path);
-            const previews = Boolean(onPreview) && outputKind(path) !== 'code' && isPreviewableOutput(path);
+            const previews = Boolean(onPreview) && opensAsItself(path);
             return (
               <li key={path}>
                 <button

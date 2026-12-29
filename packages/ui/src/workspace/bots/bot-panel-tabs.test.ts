@@ -44,6 +44,10 @@ test('what the chat opens becomes the tab the panel would open for it', () => {
   expect(chatTargetTab({ kind: 'artifact', url: 'https://example.test/p' }, id, 'Artifact').item).toMatchObject({ url: 'https://example.test/p' });
   expect(chatTargetTab({ kind: 'file', path: '/Agents/ledger/notes.md' }, id, '').item?.title).toBe('notes.md');
   expect(chatTargetTab({ kind: 'session', sessionId: 's1', title: 'Audit' }, id, '').key).toBe('session:s1');
+  // A session's terminal and browser are tabs of their own, kept over a reload.
+  const tools = (['terminal', 'browser'] as const).map((view) => chatTargetTab({ kind: 'session', sessionId: 's1', title: 'Audit', view }, id, ''));
+  expect(tools.map((tab) => tab.key)).toEqual(['terminal:s1', 'browser:s1']);
+  expect(keys(knownTabs({ tabs: tools, active: 'browser:s1' }))).toEqual(['terminal:s1', 'browser:s1']);
 });
 
 test('Review opens from the header: no panel starts with it, and one kept before that loses it once', () => {

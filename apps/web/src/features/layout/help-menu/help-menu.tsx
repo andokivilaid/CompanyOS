@@ -23,7 +23,7 @@ import {
   KeyboardIcon,
   PulseIcon,
   PuzzlePieceIcon,
-  QuestionIcon,
+  QuestionMarkIcon,
 } from '@phosphor-icons/react';
 import * as React from 'react';
 import { useState } from 'react';
@@ -228,7 +228,7 @@ export function HelpMenu() {
             aria-label={t('trigger')}
             className="text-muted-foreground hover:text-foreground data-[state=open]:text-foreground shrink-0"
           >
-            <QuestionIcon className="size-4" />
+            <QuestionMarkIcon className="size-4" />
           </Button>
         </DropdownMenuTrigger>
       </Hint>

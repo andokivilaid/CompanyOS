@@ -3,9 +3,10 @@
  * `/apps`: the docs, decks, sheets and pages agents and people shared, and the
  * project's Apps, in one list.
  *
- * Layout (the Files page's): `PageHeader` with the hamburger, one row per item
- * (a small preview of its page · title · how long ago it changed; the preview
- * rules are in `library-thumbnail.tsx`), and at the bottom a
+ * Layout: `PageHeader` with the hamburger, one card per item, web's gallery
+ * card on a phone (a preview of its page, then the title, its kind and how long
+ * ago it changed; the preview rules are in `library-thumbnail.tsx`), and at the
+ * bottom a
  * pill that names the kind shown (All · Docs · Slides · Sheets · Pages · Apps)
  * and opens the platform's own dropdown (`NativeSelect`: a SwiftUI menu on
  * iOS, a Material menu on Android). Show (All · Yours · Shared with you ·
@@ -24,7 +25,7 @@
  * Show All: Yours, Shared and Pinned are artifact scopes.
  *
  * An artifact tap opens the viewer sheet over this page (`ArtifactViewerSheet`);
- * a long press opens the actions sheet, whose Ask AI opens project home with
+ * the card's ··· and a long press open the actions sheet, whose Ask AI opens project home with
  * the artifact attached (`onNewChat`). An App tap opens it in the in-app
  * browser through a short-lived access session (`openApp`, as on the Apps
  * page). A project whose platform stores no Drive lists its Apps only.
@@ -51,7 +52,7 @@ import { PinnedBar, usePinnedBarInset } from '@/components/kortix/pinned-bar';
 import { HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { NativeSelect, type NativeSelectOption } from '@/components/kortix/native-select';
-import { SettingsGroup, SettingsGroupItem, SettingsRow } from '@/components/kortix/settings-list';
+import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
 import { useToast } from '@/components/kortix/toast-provider';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -67,6 +68,7 @@ import {
 import { haptics } from '@/lib/haptics';
 import {
   AppWindowIcon,
+  ArrowUpRightIcon,
   BooksIcon,
   BrowserIcon,
   HashIcon,
@@ -74,7 +76,9 @@ import {
   DotsThreeIcon,
   FilePdfIcon,
   FileTextIcon,
+  GlobeIcon,
   PresentationChartIcon,
+  PushPinIcon,
   TableIcon,
   XIcon,
 } from '@/lib/icons';
@@ -93,7 +97,7 @@ import { useArtifactViewerStore } from '@/stores/artifact-viewer-store';
 
 const SEARCH_DEBOUNCE_MS = 250;
 const BAR_CONTROL_HEIGHT = 40;
-/** A row is on screen once a tenth of it shows for 250 ms: a fling loads no preview. */
+/** A card is on screen once a tenth of it shows for 250 ms: a fling loads no preview. */
 const VIEWABILITY = { itemVisiblePercentThreshold: 10, minimumViewTime: 250 };
 
 type IconType = typeof FileTextIcon;
@@ -120,13 +124,13 @@ const KIND_SYMBOLS = {
   app: 'macwindow',
 } as const satisfies Record<LibraryKind, string>;
 
-/** The glyph of one artifact row: its own kind, a PDF its own glyph. */
+/** The glyph of one artifact: its own kind's, a PDF its own. */
 function artifactIcon(artifact: Artifact): IconType {
   const kind = artifactKind(artifact);
   return kind === 'pdf' ? FilePdfIcon : KIND_ICONS[kind];
 }
 
-/** One row of the Library: an artifact or an App. */
+/** One card of the Library: an artifact or an App. */
 type LibraryItem = { type: 'artifact'; artifact: Artifact } | { type: 'app'; app: App };
 
 const itemKey = (item: LibraryItem) => (item.type === 'app' ? `app:${item.app.app_id}` : item.artifact.artifact_id);
@@ -228,7 +232,7 @@ export function ArtifactsPage({ projectId, onOpenDrawer, onNewChat }: ArtifactsP
     },
     [projectId],
   );
-  // Two hops (access session, then the browser): the row shows a spinner
+  // Two hops (access session, then the browser): the card shows a spinner
   // meanwhile, and a second tap on it opens nothing.
   const [openingApps, setOpeningApps] = React.useState<ReadonlySet<string>>(() => new Set());
   const openingRef = React.useRef(new Set<string>());
@@ -270,7 +274,7 @@ export function ArtifactsPage({ projectId, onOpenDrawer, onNewChat }: ArtifactsP
     await Promise.all([wantsArtifacts ? artifacts.refetch() : null, wantsApps ? apps.refetch() : null]);
   }, [apps, artifacts, wantsApps, wantsArtifacts]);
 
-  // Previews run only for rows on screen, while this page is in front.
+  // Previews run only for cards on screen, while this page is in front.
   const focused = useIsFocused();
   const [slots] = React.useState(createPreviewSlots);
   const [visible, setVisible] = React.useState<ReadonlySet<string>>(() => new Set());
@@ -467,49 +471,43 @@ export function ArtifactsPage({ projectId, onOpenDrawer, onNewChat }: ArtifactsP
           keyExtractor={itemKey}
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={VIEWABILITY}
-          renderItem={(item, index) => (
-            <View className="px-4">
-              <SettingsGroupItem index={index} count={items.length}>
-                {item.type === 'app' ? (
-                  <LibraryAppRow
+          renderItem={(item) => {
+            const live = focused && visible.has(itemKey(item));
+            return item.type === 'app' ? (
+              <LibraryAppCard
+                app={item.app}
+                opening={openingApps.has(item.app.app_id)}
+                onOpen={openOneApp}
+                preview={
+                  <AppThumbnail
                     app={item.app}
-                    opening={openingApps.has(item.app.app_id)}
-                    onOpen={openOneApp}
-                    accessibilityLabel={`${item.app.name}, ${t('library.kind.app')}`}
-                    leading={
-                      <AppThumbnail
-                        app={item.app}
-                        projectId={projectId}
-                        icon={AppWindowIcon}
-                        live={focused && visible.has(itemKey(item))}
-                        failed={failedPreviews}
-                        slots={slots}
-                        onFail={failPreview}
-                      />
-                    }
+                    projectId={projectId}
+                    icon={AppWindowIcon}
+                    live={live}
+                    failed={failedPreviews}
+                    slots={slots}
+                    onFail={failPreview}
                   />
-                ) : (
-                  <LibraryArtifactRow
+                }
+              />
+            ) : (
+              <LibraryArtifactCard
+                artifact={item.artifact}
+                onOpen={openArtifact}
+                onActions={openActions}
+                preview={
+                  <ArtifactThumbnail
                     artifact={item.artifact}
-                    onOpen={openArtifact}
-                    onActions={openActions}
-                    longPressLabel={t('artifacts.more')}
-                    accessibilityLabel={`${item.artifact.title}, ${t(`artifacts.type.${item.artifact.type}`)}`}
-                    leading={
-                      <ArtifactThumbnail
-                        artifact={item.artifact}
-                        icon={artifactIcon(item.artifact)}
-                        live={focused && visible.has(itemKey(item))}
-                        failed={failedPreviews}
-                        slots={slots}
-                        onFail={failPreview}
-                      />
-                    }
+                    icon={artifactIcon(item.artifact)}
+                    live={live}
+                    failed={failedPreviews}
+                    slots={slots}
+                    onFail={failPreview}
                   />
-                )}
-              </SettingsGroupItem>
-            </View>
-          )}
+                }
+              />
+            );
+          }}
         />
       </PageContent>
 
@@ -535,73 +533,147 @@ export function ArtifactsPage({ projectId, onOpenDrawer, onNewChat }: ArtifactsP
   );
 }
 
-const LibraryArtifactRow = React.memo(function LibraryArtifactRow({
+/**
+ * One Library card, web's (`artifact-card.tsx`): the preview, then the title
+ * over "[glyph] Docs · 2h". The whole card is one button; `actions` floats on
+ * the preview's top corner beside it, never inside it, so a screen reader
+ * reaches both.
+ */
+function LibraryCard({
+  preview,
+  glyph,
+  title,
+  facts,
+  pinned,
+  published,
+  trailing,
+  disabled = false,
+  onPress,
+  onLongPress,
+  actions,
+}: {
+  preview: React.ReactNode;
+  glyph: React.ReactNode;
+  title: string;
+  /** The line under the title: the kind, the age, then an App's state. */
+  facts: string[];
+  /** The spoken name of each mark that applies: the pin, and the globe of a public artifact. */
+  pinned?: string | false;
+  published?: string | false;
+  /** An App's arrow or spinner, in the globe's place. */
+  trailing?: React.ReactNode;
+  disabled?: boolean;
+  onPress: () => void;
+  onLongPress?: () => void;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <View testID="library-card" className="px-4 pb-6">
+      <Button
+        variant="ghost"
+        hitSlop={0}
+        onPress={onPress}
+        onLongPress={onLongPress}
+        disabled={disabled}
+        accessibilityState={{ disabled }}
+        accessibilityLabel={[title, ...facts, pinned, published].filter(Boolean).join(', ')}
+        className="h-auto flex-col items-stretch gap-3 p-0 active:bg-transparent active:opacity-80 sm:h-auto dark:active:bg-transparent">
+        {preview}
+        <View className="flex-row items-start gap-3 px-1">
+          <View className="flex-1 gap-0.5">
+            <Text numberOfLines={2} className="text-base font-normal">{title}</Text>
+            <View className="flex-row items-center gap-1.5">
+              {glyph}
+              <Text variant="muted" className="shrink font-normal text-muted-foreground">
+                {facts.join(' · ')}
+              </Text>
+              {pinned ? <Icon as={PushPinIcon} weight="fill" size={14} className="text-muted-foreground" /> : null}
+            </View>
+          </View>
+          <View className="h-6 justify-center">
+            {published ? <Icon as={GlobeIcon} weight="fill" size={14} className="text-muted-foreground" /> : trailing}
+          </View>
+        </View>
+      </Button>
+      {actions}
+    </View>
+  );
+}
+
+function LibraryArtifactCard({
   artifact,
-  leading,
+  preview,
   onOpen,
   onActions,
-  longPressLabel,
-  accessibilityLabel,
 }: {
   artifact: Artifact;
-  leading: React.ReactNode;
+  preview: React.ReactNode;
   onOpen: (artifact: Artifact) => void;
   onActions: (artifact: Artifact) => void;
-  longPressLabel: string;
-  accessibilityLabel: string;
 }) {
-  const handlePress = React.useCallback(() => onOpen(artifact), [onOpen, artifact]);
-  const handleLongPress = React.useCallback(() => onActions(artifact), [onActions, artifact]);
+  const { t } = useTranslation();
+  const openActions = () => onActions(artifact);
   return (
-    <SettingsRow
-      leading={leading}
-      label={artifact.title}
-      value={formatRelativeTime(artifact.updated_at)}
-      onPress={handlePress}
-      onLongPress={handleLongPress}
-      longPressLabel={longPressLabel}
-      accessibilityLabel={accessibilityLabel}
+    <LibraryCard
+      preview={preview}
+      glyph={<Icon as={artifactIcon(artifact)} size={14} className="text-muted-foreground" />}
+      title={artifact.title}
+      facts={[t(`library.kind.${artifactKind(artifact)}`), formatRelativeTime(artifact.updated_at)]}
+      pinned={artifact.pinned && t('artifacts.pinned')}
+      published={artifact.visibility === 'public' && t('artifacts.public')}
+      onPress={() => onOpen(artifact)}
+      onLongPress={openActions}
+      actions={
+        <Button
+          variant="ghost"
+          size="icon"
+          // 8pt inside the preview's corner; the page colour reads on any preview.
+          className="absolute right-6 top-2 rounded-full border border-border bg-background"
+          onPress={openActions}
+          accessibilityLabel={t('artifacts.actionsFor', { name: artifact.title })}>
+          <Icon as={DotsThreeIcon} size={20} className="text-foreground" />
+        </Button>
+      }
     />
   );
-});
+}
 
 /**
- * One App row of the Library, the Apps page's row rules: an App the viewer may
+ * One App card of the Library, the Apps page's rules: an App the viewer may
  * not open reads "No access" and ignores taps; one that is not running says
- * so (Not deployed, Suspended) instead of its age. It opens in a browser
- * (arrow, not chevron); while it opens, the spinner replaces the arrow.
+ * so (Not deployed, Suspended) after its age. It opens in a browser (the
+ * arrow); while it opens, the spinner replaces the arrow.
  */
-const LibraryAppRow = React.memo(function LibraryAppRow({
+function LibraryAppCard({
   app,
-  leading,
+  preview,
   opening,
   onOpen,
-  accessibilityLabel,
 }: {
   app: App;
-  leading: React.ReactNode;
+  preview: React.ReactNode;
   opening: boolean;
   onOpen: (app: App) => void;
-  accessibilityLabel: string;
 }) {
+  const { t } = useTranslation();
   const denied = app.viewer_can_access === false;
   const status = appStatus(app);
-  const value = denied
-    ? 'No access'
-    : status === 'Running' || app.external_url
-      ? formatRelativeTime(app.updated_at)
-      : status;
-  const handlePress = React.useCallback(() => onOpen(app), [onOpen, app]);
+  const state = denied ? 'No access' : status === 'Running' || app.external_url ? null : status;
   return (
-    <SettingsRow
-      leading={leading}
-      label={app.name}
-      value={value}
+    <LibraryCard
+      preview={preview}
+      glyph={<Icon as={AppWindowIcon} size={14} className="text-muted-foreground" />}
+      title={app.name}
+      facts={[t('library.kind.app'), formatRelativeTime(app.updated_at), ...(state ? [state] : [])]}
+      trailing={
+        opening ? (
+          <KortixLoader size="small" />
+        ) : denied ? null : (
+          <Icon as={ArrowUpRightIcon} size={16} className="text-muted-foreground" />
+        )
+      }
       disabled={denied}
-      external={!denied}
-      right={opening ? <KortixLoader size="small" /> : undefined}
-      onPress={handlePress}
-      accessibilityLabel={`${accessibilityLabel}, ${value}`}
+      onPress={() => onOpen(app)}
     />
   );
-});
+}

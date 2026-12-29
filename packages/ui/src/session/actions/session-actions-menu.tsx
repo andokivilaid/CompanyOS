@@ -17,6 +17,7 @@ import { useState, type ReactNode } from 'react';
 
 import { useTranslations } from '../../i18n';
 import { Copy } from '../../icons/copy';
+import { CopyMenuItem } from '../../internal/components/copy-menu-item';
 import { copyToClipboard } from '../../internal/lib/utils/clipboard';
 import { uiRoutes } from '../../lib/routes';
 import { Button } from '../../primitives/button';
@@ -87,10 +88,10 @@ export function SessionActionsMenu({
       errorToast(err instanceof Error ? err.message : tHardcoded.raw('i18nComplete.texte0e30badc30c')),
   });
 
-  const copyValue = async (label: string, value: string) => {
-    if (await copyToClipboard(value)) successToast(tPalette('copied', { label }));
-    else errorToast(tPalette('copyFailed'));
+  const copyValue = async (value: string) => {
+    if (!(await copyToClipboard(value))) throw new Error('copy');
   };
+  const copyFailed = () => errorToast(tPalette('copyFailed'));
 
   return (
     <>
@@ -117,25 +118,17 @@ export function SessionActionsMenu({
           ) : null}
           {leading}
           <DropdownMenuSeparator />
-          <DropdownMenuItem
-            className="cursor-pointer"
-            onSelect={() =>
-              void copyValue(
-                tPalette('copySessionLink'),
-                new URL(uiRoutes().session(projectId, sessionId), window.location.origin).href,
-              )
-            }
+          <CopyMenuItem
+            Item={DropdownMenuItem}
+            icon={<LinkSimpleIcon />}
+            copy={() => copyValue(new URL(uiRoutes().session(projectId, sessionId), window.location.origin).href)}
+            onError={copyFailed}
           >
-            <LinkSimpleIcon />
             {tPalette('copyAction', { label: tPalette('copySessionLink') })}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="cursor-pointer"
-            onSelect={() => void copyValue(tPalette('copySessionId'), sessionId)}
-          >
-            <Copy />
+          </CopyMenuItem>
+          <CopyMenuItem Item={DropdownMenuItem} icon={<Copy />} copy={() => copyValue(sessionId)} onError={copyFailed}>
             {tPalette('copyAction', { label: tPalette('copySessionId') })}
-          </DropdownMenuItem>
+          </CopyMenuItem>
           {listState ? (
             <>
               <DropdownMenuItem

@@ -132,30 +132,37 @@ function normalizeAssets(assets: GithubAsset[] | undefined): ReleaseAsset[] {
 }
 
 /**
- * Fetch the newest release. Returns null on any failure — rate limit, network,
- * malformed payload. Callers MUST degrade rather than error: the page hides its
- * metadata line and the redirect handlers fall back to RELEASES_PAGE. A visitor
- * never sees a broken button because GitHub was slow.
+ * GET one GitHub releases URL and let `pick` read the release out of the body.
+ * Null on any failure, a `pick` that throws on a malformed payload included.
  *
  * The 10-minute revalidate keeps a burst of clicks off GitHub's rate limit.
  * The 3 s timeout bounds a click on /download/<platform>: past it the visitor
  * gets the releases page instead of a hanging request.
  */
-export async function getLatestRelease(): Promise<Release | null> {
+async function readRelease<T>(url: string, pick: (data: T) => Release | null): Promise<Release | null> {
   try {
-    const res = await fetch(LATEST_API, {
+    const res = await fetch(url, {
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'kortix-download' },
       next: { revalidate: 600 },
       signal: AbortSignal.timeout(3_000),
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { tag_name?: string; assets?: GithubAsset[] };
-    const assets = normalizeAssets(data.assets);
-    if (!assets.length) return null;
-    return { version: (data.tag_name ?? '').replace(/^v/, ''), assets };
+    return res.ok ? pick(await res.json()) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Fetch the newest release. Returns null on any failure — rate limit, network,
+ * malformed payload. Callers MUST degrade rather than error: the page hides its
+ * metadata line and the redirect handlers fall back to RELEASES_PAGE. A visitor
+ * never sees a broken button because GitHub was slow.
+ */
+export function getLatestRelease(): Promise<Release | null> {
+  return readRelease(LATEST_API, (data: { tag_name?: string; assets?: GithubAsset[] }) => {
+    const assets = normalizeAssets(data.assets);
+    return assets.length ? { version: (data.tag_name ?? '').replace(/^v/, ''), assets } : null;
+  });
 }
 
 const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=30`;
@@ -169,20 +176,12 @@ export function getCaptureDevRelease(): Promise<Release | null> {
 }
 
 /** A release by its tag, such as a mutable channel prerelease. Null on any failure. */
-async function getTaggedRelease(tag: string): Promise<Release | null> {
-  try {
-    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/tags/${tag}`, {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'kortix-download' },
-      next: { revalidate: 600 },
-      signal: AbortSignal.timeout(3_000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { name?: string; tag_name?: string; assets?: GithubAsset[] };
+function getTaggedRelease(tag: string): Promise<Release | null> {
+  const url = `https://api.github.com/repos/${REPO}/releases/tags/${tag}`;
+  return readRelease(url, (data: { name?: string; tag_name?: string; assets?: GithubAsset[] }) => {
     const assets = normalizeAssets(data.assets);
     return assets.length ? { version: data.name ?? data.tag_name ?? tag, assets } : null;
-  } catch {
-    return null;
-  }
+  });
 }
 
 /**
@@ -192,17 +191,9 @@ async function getTaggedRelease(tag: string): Promise<Release | null> {
  * sending the visitor to the docs. Prereleases (capture-dev-latest) and drafts
  * are never served. Null on any failure; callers degrade like getLatestRelease's.
  */
-export async function getLatestCaptureRelease(): Promise<Release | null> {
-  try {
-    const res = await fetch(RELEASES_API, {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'kortix-download' },
-      next: { revalidate: 600 },
-      signal: AbortSignal.timeout(3_000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as unknown;
-    if (!Array.isArray(data)) return null;
-    for (const r of data as Array<{ tag_name?: string; draft?: boolean; prerelease?: boolean; assets?: GithubAsset[] }>) {
+export function getLatestCaptureRelease(): Promise<Release | null> {
+  return readRelease(RELEASES_API, (data: Array<{ tag_name?: string; draft?: boolean; prerelease?: boolean; assets?: GithubAsset[] }>) => {
+    for (const r of data) {
       if (r.draft || r.prerelease || !/^v\d+\.\d+\.\d+$/.test(r.tag_name ?? '')) continue;
       const assets = normalizeAssets(r.assets);
       if (assets.some((a) => pickCaptureAsset([a], 'windows') || pickCaptureAsset([a], 'macos') || pickCaptureAsset([a], 'linux'))) {
@@ -210,7 +201,5 @@ export async function getLatestCaptureRelease(): Promise<Release | null> {
       }
     }
     return null;
-  } catch {
-    return null;
-  }
+  });
 }

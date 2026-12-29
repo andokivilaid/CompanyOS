@@ -222,6 +222,7 @@ describe('local test runner contract', () => {
     // so the leaking swap never happens. Adding a name here is a deliberate
     // decision to carry that risk.
     const isolated: Record<string, string> = {
+      '@kortix/agent-tunnel': '33 files; overlap real reconnect and service waits without sharing WebSocket or stdout overrides (KRTX-6241)',
       '@kortix/cli': '107 test files; serial would cost minutes, not seconds',
       kortix: '221 mobile test files whose mock.module calls leak across files without isolation',
       'Kortix-Computer-Frontend': '762 test files; serial is not viable',

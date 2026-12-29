@@ -161,6 +161,12 @@ export const SESSION_OWN_HELD_READ_OPERATIONS: ReadonlySet<string> = new Set(['c
 export interface AgentBoundary {
   caller: string;
   targets: string[];
+  /**
+   * The targets this write changes only through skills a person shared with
+   * the caller at write (AD100): Allow where no rule decides. A person's rule
+   * (`@agents`, `@agents.<name>`) still wins.
+   */
+  shared?: readonly string[];
   /** Absent: `configure`. */
   kind?: AgentBoundaryKind;
   /** A call from a session with no person behind it: calling another agent defaults to Block. */
@@ -256,7 +262,7 @@ export function decideAgentBoundary(input: {
       if (decided) break;
     }
     let byRule = decided !== undefined;
-    decided ??= own ? 'always_run' : othersDefault;
+    decided ??= own || boundary.shared?.includes(target) ? 'always_run' : othersDefault;
     let project: PolicyAction | undefined;
     for (const key of keys) project ??= boundaryRule(input.projectPolicies, `${KORTIX_CONNECTOR_SLUG}.${key}`);
     // A workspace rule as strict as the outcome decides it too.

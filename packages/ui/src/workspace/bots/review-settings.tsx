@@ -77,13 +77,15 @@ function AgentReviewSettings({ projectId, bot, suggest = false, waiting = false 
           </ItemActions>
         </Item>
       ) : (
-        <EditorSection title={t('title')}>
-          <SettingRow label={t('mode')} help={bot.review_policy?.mode ? t(mode) : t('defaultMode')} inline>
-            <Button type="button" variant="outline" onClick={() => setOpen(true)}>
-              {t('edit')}
-            </Button>
-          </SettingRow>
-        </EditorSection>
+        <div data-editor-focus="review" className="scroll-mt-6">
+          <EditorSection title={t('title')}>
+            <SettingRow label={t('mode')} help={bot.review_policy?.mode ? t(mode) : t('defaultMode')} inline>
+              <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+                {t('edit')}
+              </Button>
+            </SettingRow>
+          </EditorSection>
+        </div>
       )}
       <Dialog open={open} onOpenChange={setOpen}>
         {open && <ReviewForm projectId={projectId} bot={bot} close={() => setOpen(false)} />}

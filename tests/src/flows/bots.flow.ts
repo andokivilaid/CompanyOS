@@ -101,6 +101,7 @@ const RETIRED_ROUTES = [
   'DELETE /v1/projects/:projectId/bots/:botId/imessage/handles/:handle',
   'PATCH /v1/projects/:projectId/features',
 ];
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
 const BOTS = '/v1/workspaces/:projectId/bots';
 const BOT = `${BOTS}/:botId`;
 const ALL_RUNS = '/v1/workspaces/:projectId/bot-runs';
@@ -283,6 +284,12 @@ flow('BOT-1', flowMeta('spaces', ROUTES, { timeoutMs: 180_000 }), async (ctx) =>
       // An artifact, App or goal tab names one of this workspace.
       for (const kind of ['app', 'goal']) (await world.owner.put(BOT_TABS, { tabs: [{ ...plan, kind, ref: 'none' }] }, { params: ledger })).status(400).body().has('$.code', 'bot_invalid');
       (await world.owner.put(BOT_TABS, { tabs: [{ ...plan, kind: 'artifact', ref: '/Users/nobody/Artifacts/none' }] }, { params: ledger })).status(400).body().has('$.code', 'bot_invalid');
+      // A session, its terminal and its browser: three tabs of one session the caller may open, by id or by link.
+      const tools = ['session', 'terminal', 'browser'].map((kind) => ({ id: kind, title: 'Books', kind, ref: task.sessionId }));
+      const linked = tools.map((tab) => ({ ...tab, ref: `/workspaces/${params.projectId}/sessions/${tab.ref}` }));
+      (await task.client.put(BOT_TABS, { tabs: linked }, { params: ledger })).status(200).body().has('$.tabs', tools);
+      (await asMember.get(BOT_TABS, { params: ledger })).status(200).body().has('$.tabs', tools);
+      for (const kind of ['session', 'terminal', 'browser']) (await world.owner.put(BOT_TABS, { tabs: [{ ...plan, kind, ref: 'none' }] }, { params: ledger })).status(400).body().has('$.code', 'bot_invalid');
       (await world.owner.put(BOT_TABS, { tabs: [plan, { ...drive, id: 'plan' }] }, { params: ledger })).status(400).body().has('$.code', 'bot_invalid');
       (await task.client.put(BOT_TABS, { tabs: [drive] }, { params: ledger })).status(200).body().has('$.tabs', [drive]).has('$.can_edit', true);
       // Another agent's page: 403 when the session may see that Bot, 404 when it may not; never written.
@@ -302,7 +309,10 @@ flow('BOT-1', flowMeta('spaces', ROUTES, { timeoutMs: 180_000 }), async (ctx) =>
       (await chatSession.client.put(PLAN, { steps }, { params: tp })).status(403).body().has('$.code', 'bot_forbidden');
       (await task.client.put(PLAN, { steps: 'x' }, { params: tp })).status(400);
       (await task.client.put(PLAN, { steps }, { params: tp }))
-        .status(200).body().schema(BotRunSchema).has('$.session_id', task.sessionId).has('$.bot_id', 'ledger').has('$.steps', steps);
+        .status(200).body().schema(BotRunSchema).has('$.session_id', task.sessionId).has('$.bot_id', 'ledger')
+        .has('$.steps.length', 2)
+        .has('$.steps[0].title', 'Read the invoices').has('$.steps[0].status', 'completed').matches('$.steps[0].finished_at', ISO_TIME)
+        .has('$.steps[1].title', 'Total them').has('$.steps[1].status', 'in_progress').matches('$.steps[1].started_at', ISO_TIME);
     });
 
     await ctx.step("task plan: the chat session's own token on its own path → 404 bot_not_found (a chat is no task)", async () => {
@@ -414,7 +424,8 @@ flow('BOT-1', flowMeta('spaces', ROUTES, { timeoutMs: 180_000 }), async (ctx) =>
     await ctx.step("GET /bot-tasks/:taskId → 200 the detail with its steps; another person's read and an unknown id → 404 bot_task_not_found", async () => {
       (await asMember.get(TASK, { params: tp }))
         .status(200).body().schema(BotTaskDetailSchema)
-        .has('$.task_id', taskId).has('$.brief', 'Total the invoices of March.').has('$.status', 'working').has('$.steps', steps)
+        .has('$.task_id', taskId).has('$.brief', 'Total the invoices of March.').has('$.status', 'working')
+        .has('$.steps.length', 2).has('$.steps[0].title', 'Read the invoices').has('$.steps[1].title', 'Total them').has('$.steps[1].status', 'in_progress')
         .has('$.report', null).has('$.outputs', []).has('$.reminders', []).has('$.open_ask_ids', []);
       (await world.owner.get(TASK, { params: tp })).status(404).body().has('$.code', 'bot_task_not_found');
       (await asMember.get(TASK, { params: { ...params, taskId: crypto.randomUUID() } })).status(404).body().has('$.code', 'bot_task_not_found');

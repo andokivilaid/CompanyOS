@@ -1,3 +1,4 @@
+import { withCacheLease } from '../shared/cache-leases';
 /**
  * The tree threads: where a config release's tree is read, listed, parsed and
  * archived (`tree-thread.ts`). The API event loop only sends a job, starts the
@@ -212,6 +213,10 @@ export class TreeJobs {
 
   /** Run `op` for `projectId` in a tree thread. */
   run<K extends TreeOp>(projectId: string, op: K, args: TreeOpArgs<K>): Promise<TreeOpResult<K>> {
+    return withCacheLease(args.mirror, () => this.runLeased(projectId, op, args));
+  }
+
+  private runLeased<K extends TreeOp>(projectId: string, op: K, args: TreeOpArgs<K>): Promise<TreeOpResult<K>> {
     if (this.timedOutRecently(projectId, op, args)) return Promise.reject(new TreeJobTimeoutError(projectId));
     const ofProject = this.waiting.filter((job) => job.projectId === projectId).length;
     if (ofProject >= this.options.maxWaitingPerProject || this.waiting.length >= this.options.maxWaiting) {

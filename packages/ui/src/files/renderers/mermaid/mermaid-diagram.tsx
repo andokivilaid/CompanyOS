@@ -37,7 +37,7 @@ import {
   withIntrinsicSize,
   withViewerTheme,
 } from './mermaid-utils';
-import { Download } from '../../../internal/icons/download';
+import { DownloadIcon } from '../../../icons/download';
 import { Copy } from '../../../icons';
 
 type MermaidModule = typeof import('mermaid').default;
@@ -244,7 +244,7 @@ export function MermaidDiagram({ source, fileName, onShowSource, className }: Me
               onClick={downloadSvg}
               aria-label={t.raw('text91aec62280a3')}
             >
-              <Download className="size-3.5" />
+              <DownloadIcon className="size-3.5" />
             </Button>
           </Hint>
         </ButtonGroup>

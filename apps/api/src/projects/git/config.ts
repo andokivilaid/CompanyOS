@@ -1,3 +1,5 @@
+import { repoCachePath } from './mirror';
+import { withCacheLease } from '../../shared/cache-leases';
 // Project config introspection: parses the project manifest (kortix.yaml) out
 // of the repo into a ProjectConfigSummary. kortix.yaml is the only source:
 // agents are its blocks, skills its `skills` registry plus the Kortix skills,
@@ -377,21 +379,23 @@ export async function readProjectSkillDescriptions(
   ref = project.defaultBranch,
   reader?: ConfigRefReader,
 ): Promise<Record<string, string | null>> {
-  const folders = skills && typeof skills === 'object' && !Array.isArray(skills) ? Object.entries(skills) : [];
-  const at = reader ?? (await configReaderAt(project, ref, { gitAuth: 'none' }));
-  await at.prefetchFiles(folders.map(([, folder]) => `${String(folder)}/SKILL.md`));
-  return Object.fromEntries(
-    await Promise.all(
-      folders.map(async ([name, folder]) => {
-        // A SKILL.md that cannot be read has no description, unless the config volume is down: that throws (503).
-        const text = await at.readFile(`${String(folder)}/SKILL.md`).catch((err: unknown) => {
-          rethrowConfigVolumeUnavailable(err);
-          return null;
-        });
-        return [name, text ? (parseFrontmatter(text).description ?? null) : null] as const;
-      }),
-    ),
-  );
+  return withCacheLease(repoCachePath(project), async () => {
+    const folders = skills && typeof skills === 'object' && !Array.isArray(skills) ? Object.entries(skills) : [];
+    const at = reader ?? (await configReaderAt(project, ref, { gitAuth: 'none' }));
+    await at.prefetchFiles(folders.map(([, folder]) => `${String(folder)}/SKILL.md`));
+    return Object.fromEntries(
+      await Promise.all(
+        folders.map(async ([name, folder]) => {
+          // A SKILL.md that cannot be read has no description, unless the config volume is down: that throws (503).
+          const text = await at.readFile(`${String(folder)}/SKILL.md`).catch((err: unknown) => {
+            rethrowConfigVolumeUnavailable(err);
+            return null;
+          });
+          return [name, text ? (parseFrontmatter(text).description ?? null) : null] as const;
+        }),
+      ),
+    );
+  });
 }
 
 /**
@@ -406,7 +410,9 @@ export async function loadProjectConfig(
   ref = project.defaultBranch,
   reader?: ConfigRefReader,
 ): Promise<ProjectConfigSummary> {
-  return withKortixSkills(await loadRepoConfigSummary(project, files, ref, reader ? { reader } : {}));
+  return withCacheLease(repoCachePath(project), async () => {
+    return withKortixSkills(await loadRepoConfigSummary(project, files, ref, reader ? { reader } : {}));
+  });
 }
 
 /** The prompt file kortix.yaml names for agent `name` (`prompt_file`), or null. */
@@ -435,68 +441,69 @@ export async function loadRepoConfigSummary(
   ref = project.defaultBranch,
   opts: { strict?: boolean; reader?: ConfigRefReader } = {},
 ): Promise<ProjectConfigSummary> {
-  // `strict`: a saved summary is kept until the next commit, so a read that
-  // failed (a fetch timeout, a byte limit) throws instead of reading as
-  // "no manifest" or "no description". The build fails and keeps the last row.
-  const strict = opts.strict === true;
-  const reader = opts.reader ?? (await configReaderAt(project, ref, { gitAuth: 'none' }));
-  const [repoFiles, read] = await Promise.all([files ?? reader.listFiles(), readProjectManifest(reader, strict)]);
-  const repoPaths = new Set(repoFiles.map((file) => file.path));
-  let health = projectManifestHealth(read, repoPaths, project.manifestPath);
-  const { found } = read;
-  let manifest: Record<string, unknown> = {};
-  let source: string | null = found && !found.imports ? found.content : null;
-  let imports = found?.imports;
-  let opencodeDir = found?.legacy?.opencodeDir;
-  try {
-    // A legacy file reads as its conversion (`content`), as the runtime runs
-    // it: its `imports.raw` is the merged document before the conversion.
-    if (found) manifest = found.imports && !found.legacy ? found.imports.raw : parseManifestText(found.content);
-  } catch (err) {
-    // Not YAML: the project runs the last commit's file that is
-    // (`readManifest`), and with none only My Kortix. `manifest_health` names
-    // the error and says which of the two applies.
-    if (!isManifestSyntaxError(err)) throw err;
-    const lastGood = strict
-      ? await reader.readServedManifest({ rethrowReadErrors: true })
-      : await reader.readServedManifest().catch(() => null);
-    if (lastGood?.fallback) {
-      manifest = lastGood.raw;
-      source = lastGood.imports ? null : (lastGood.source ?? null);
-      imports = lastGood.imports;
-      opencodeDir = lastGood.legacy?.opencodeDir;
-    } else {
-      source = null;
+  return withCacheLease(repoCachePath(project), async () => {
+    // `strict`: a saved summary is kept until the next commit, so a read that
+    // failed (a fetch timeout, a byte limit) throws instead of reading as
+    // "no manifest" or "no description". The build fails and keeps the last row.
+    const strict = opts.strict === true;
+    const reader = opts.reader ?? (await configReaderAt(project, ref, { gitAuth: 'none' }));
+    const [repoFiles, read] = await Promise.all([files ?? reader.listFiles(), readProjectManifest(reader, strict)]);
+    const repoPaths = new Set(repoFiles.map((file) => file.path));
+    let health = projectManifestHealth(read, repoPaths, project.manifestPath);
+    const { found } = read;
+    let manifest: Record<string, unknown> = {};
+    let source: string | null = found && !found.imports ? found.content : null;
+    let imports = found?.imports;
+    let opencodeDir = found?.legacy?.opencodeDir;
+    try {
+      // A legacy file reads as its conversion (`content`), as the runtime runs
+      // it: its `imports.raw` is the merged document before the conversion.
+      if (found) manifest = found.imports && !found.legacy ? found.imports.raw : parseManifestText(found.content);
+    } catch (err) {
+      // Not YAML: the project runs the last commit's file that is
+      // (`readManifest`), and with none only My Kortix. `manifest_health` names
+      // the error and says which of the two applies.
+      if (!isManifestSyntaxError(err)) throw err;
+      const lastGood = strict
+        ? await reader.readServedManifest({ rethrowReadErrors: true })
+        : await reader.readServedManifest().catch(() => null);
+      if (lastGood?.fallback) {
+        manifest = lastGood.raw;
+        source = lastGood.imports ? null : (lastGood.source ?? null);
+        imports = lastGood.imports;
+        opencodeDir = lastGood.legacy?.opencodeDir;
+      } else {
+        source = null;
+      }
+      health = withSyntaxErrorConsequence(health, lastGood?.fallback?.commit ?? null);
     }
-    health = withSyntaxErrorConsequence(health, lastGood?.fallback?.commit ?? null);
-  }
-  // The roster a running project applies: an agent with an error is listed off.
-  const loadedAgents = extractAgents(
-    runtimeManifest({
-      raw: manifest,
-      path: found?.path ?? project.manifestPath,
-      // The import origins: an agent declared in an imported file is attributed to that file.
-      imports,
-      source,
-    }),
-  );
+    // The roster a running project applies: an agent with an error is listed off.
+    const loadedAgents = extractAgents(
+      runtimeManifest({
+        raw: manifest,
+        path: found?.path ?? project.manifestPath,
+        // The import origins: an agent declared in an imported file is attributed to that file.
+        imports,
+        source,
+      }),
+    );
 
-  const map = (value: unknown) =>
-    value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
-  const blocks = map(manifest.agents);
-  const natives: NativeAgentSummary[] = loadedAgents.specs.map((spec) => {
-    const block = map(blocks[spec.name]);
-    return {
-      name: spec.name,
-      path: declaredPromptFile(manifest, spec.name) ?? spec.path,
-      title: text(block.title)?.trim() ?? null,
-      description: text(block.description),
-      mode: text(block.mode),
-      model: text(block.model),
-      run: text(block.run),
-      space: text(block.space),
-    };
+    const map = (value: unknown) =>
+      value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
+    const blocks = map(manifest.agents);
+    const natives: NativeAgentSummary[] = loadedAgents.specs.map((spec) => {
+      const block = map(blocks[spec.name]);
+      return {
+        name: spec.name,
+        path: declaredPromptFile(manifest, spec.name) ?? spec.path,
+        title: text(block.title)?.trim() ?? null,
+        description: text(block.description),
+        mode: text(block.mode),
+        model: text(block.model),
+        run: text(block.run),
+        space: text(block.space),
+      };
   });
   const { agents } = resolveConfigAgents(natives, loadedAgents, (spec) => declaredPromptFile(manifest, spec.name) ?? undefined);
 
@@ -541,6 +548,8 @@ export async function loadRepoConfigSummary(
     commands,
     spaces: spacesFromManifest(manifest),
   };
+
+  });
 }
 
 /**

@@ -7,6 +7,8 @@ import { useState, type ReactElement, type ReactNode } from 'react';
 import { useTranslations } from '../../i18n';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '../../primitives/hover-card';
 import { UiLink as Link } from '../../providers/ui-provider';
+import { useSessionHoverStore } from '../../internal/stores/session-hover-store';
+import { SidebarCard } from '../sidebar/session-brief-hover-card';
 import { agentSettingsHref } from './agent-sections';
 
 /**
@@ -31,11 +33,50 @@ export function MyKortixHoverCard({
   children: ReactElement;
 }) {
   const v2 = useFeatureFlag(projectId, 'kortix_v2_ux').enabled === true;
-  const t = useTranslations('botPage.myKortix');
   const [open, setOpen] = useState(false);
 
   if (!v2) return children;
 
+  return (
+    <HoverCard open={open} onOpenChange={setOpen} openDelay={150} closeDelay={150}>
+      <HoverCardTrigger asChild>{children}</HoverCardTrigger>
+      <HoverCardContent side={side} align={align} className="w-72 space-y-2.5" data-testid="my-kortix-hover-card">
+        <MyKortixCardBody projectId={projectId} botId={botId} onOpenReach={onOpenReach} onClose={() => setOpen(false)} />
+      </HoverCardContent>
+    </HoverCard>
+  );
+}
+
+/** The same words on its row in the Agents list, in the card that list shares. */
+export function MyKortixSidebarCard({ projectId, botId, children }: { projectId: string; botId: string; children: ReactElement }) {
+  const dismiss = useSessionHoverStore((state) => state.dismiss);
+  return (
+    <SidebarCard
+      id={`agent:${botId}`}
+      className="w-80"
+      content={
+        <div className="space-y-2.5 p-4" data-testid="my-kortix-hover-card">
+          <MyKortixCardBody projectId={projectId} botId={botId} onClose={dismiss} />
+        </div>
+      }
+    >
+      {children}
+    </SidebarCard>
+  );
+}
+
+function MyKortixCardBody({
+  projectId,
+  botId,
+  onOpenReach,
+  onClose,
+}: {
+  projectId: string;
+  botId: string;
+  onOpenReach?: () => void;
+  onClose: () => void;
+}) {
+  const t = useTranslations('botPage.myKortix');
   const reachHref = agentSettingsHref(projectId, botId, 'general');
 
   const linkClass =
@@ -47,7 +88,7 @@ export function MyKortixHoverCard({
       <button
         type="button"
         onClick={() => {
-          setOpen(false);
+          onClose();
           onOpenReach();
         }}
         className={linkClass}
@@ -58,7 +99,7 @@ export function MyKortixHoverCard({
     );
   } else if (reachHref) {
     reachLink = (
-      <Link href={reachHref} onClick={() => setOpen(false)} className={linkClass}>
+      <Link href={reachHref} onClick={() => onClose()} className={linkClass}>
         {t('whatCanItReach')}
         <ArrowRightIcon aria-hidden className="size-3 shrink-0" />
       </Link>
@@ -66,22 +107,14 @@ export function MyKortixHoverCard({
   }
 
   return (
-    <HoverCard open={open} onOpenChange={setOpen} openDelay={150} closeDelay={150}>
-      <HoverCardTrigger asChild>{children}</HoverCardTrigger>
-      <HoverCardContent
-        side={side}
-        align={align}
-        className="w-72 space-y-2.5"
-        data-testid="my-kortix-hover-card"
-      >
-        <div className="space-y-1.5 text-xs leading-relaxed text-pretty">
-          <p className="text-foreground font-medium">{t('title')}</p>
-          <p className="text-muted-foreground">{t('worksAsYou')}</p>
-          <p className="text-muted-foreground">{t('showsAsYou')}</p>
-          <p className="text-muted-foreground">{t('personalOnly')}</p>
-        </div>
-        {reachLink ? <div>{reachLink}</div> : null}
-      </HoverCardContent>
-    </HoverCard>
+    <>
+      <div className="space-y-1.5 text-xs leading-relaxed text-pretty">
+        <p className="text-foreground font-medium">{t('title')}</p>
+        <p className="text-muted-foreground">{t('worksAsYou')}</p>
+        <p className="text-muted-foreground">{t('showsAsYou')}</p>
+        <p className="text-muted-foreground">{t('personalOnly')}</p>
+      </div>
+      {reachLink ? <div>{reachLink}</div> : null}
+    </>
   );
 }

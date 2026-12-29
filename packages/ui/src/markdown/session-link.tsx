@@ -1,9 +1,9 @@
 'use client';
 
-import { getWorkspaceSession, sessionWorkState, type ProjectSession, type SessionWorkState } from '@kortix/sdk';
-import { findCachedWorkspaceSession, qk, useAllBotRuns, useFeatureFlag } from '@kortix/sdk/react';
+import type { ProjectSession } from '@kortix/sdk';
+import { useAllBotRuns, useFeatureFlag } from '@kortix/sdk/react';
 import { ChatTeardropDotsIcon, ChatTeardropIcon } from '@phosphor-icons/react';
-import { QueryClientContext, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QueryClientContext } from '@tanstack/react-query';
 import { useContext, type ReactElement, type ReactNode } from 'react';
 
 import { useNearViewport } from '../hooks/use-near-viewport';
@@ -17,6 +17,7 @@ import Loading from '../primitives/loading';
 import { useSessionIds } from '../providers/session-ids';
 import { SESSION_STATUS_TRANSLATION_KEY, type SessionDisplayStatus } from '../session/actions/session-label';
 import { SessionStatusMark } from '../session/list/session-status-mark';
+import { linkedStatusOf, useLinkedSession } from '../session/reference/linked-session';
 
 /**
  * Enrich a chat link to a session without changing its destination or click behavior,
@@ -93,44 +94,17 @@ export function SessionLink(props: SessionLinkProps) {
   return <WorkLinks>{(on) => (on ? <ResolvedSessionLink {...props} /> : props.children(undefined, undefined))}</WorkLinks>;
 }
 
-const STATUS_OF_WORK: Record<SessionWorkState, SessionDisplayStatus> = {
-  running: 'running',
-  completed: 'done',
-  idle: 'done',
-  failed: 'failed',
-  stopped: 'stopped',
-};
-
-/** What the session does now. A question or an approval comes first: the agent waits on it. */
-function statusOf(session: ProjectSession): SessionDisplayStatus {
-  return session.attention ? 'needs-you' : STATUS_OF_WORK[sessionWorkState(session)];
-}
-
-/** How often a link to a session that works re-reads it, while it is near the screen. */
-const WORKING_POLL_MS = 15_000;
-
 function ResolvedSessionLink({ href, raw, text, children }: SessionLinkProps) {
   const { projectId, sessionId } = parseSessionLink(href)!;
   const t = useTranslations('markdownSessionLinks');
-  const client = useQueryClient();
   // The read waits until the link is near the screen. The glyph slot carries the ref.
   const [nearRef, near] = useNearViewport<Element>();
-  const read = useQuery({
-    queryKey: qk.project.session(projectId, sessionId),
-    queryFn: () => getWorkspaceSession(projectId, sessionId, { showErrors: false }),
-    // A row a session list already holds draws at once.
-    placeholderData: () =>
-      findCachedWorkspaceSession(client, projectId, (row) => row.session_id === sessionId && row.can_access !== false),
-    enabled: near,
-    staleTime: 60_000,
-    refetchInterval: (query) => (query.state.data && statusOf(query.state.data) === 'running' ? WORKING_POLL_MS : false),
-    retry: false,
-  });
+  const read = useLinkedSession(projectId, sessionId, near);
   const session = read.data;
   if (!session) return children(undefined, read.isError ? undefined : <span ref={nearRef} className="block size-full" />);
   const title = getSessionDisplayTitle(session);
   const label = title === UNTITLED_SESSION_LABEL ? t('untitled') : title;
-  const status = statusOf(session);
+  const status = linkedStatusOf(session);
   // Three dots while something goes on in it: the agent works, or it waits for an answer.
   const Glyph = status === 'running' || status === 'needs-you' ? ChatTeardropDotsIcon : ChatTeardropIcon;
   return (

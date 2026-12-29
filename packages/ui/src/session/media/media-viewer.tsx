@@ -12,8 +12,10 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog';
 import { CaretLeftIcon, CaretRightIcon } from '@phosphor-icons/react';
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -21,6 +23,22 @@ import {
   type ReactNode,
 } from 'react';
 
+import { useFileAction } from '../../files/actions/file-action';
+import { absoluteFilePath, relativeFilePath } from '../../files/actions/file-paths';
+import { SidebarGlyph } from '../../icons/sidebar-toggle';
+import { AnimatedCopyIcon } from '../../animated-copy-icon';
+import { Copy } from '../../icons/copy';
+import { CopyMenuItem } from '../../internal/components/copy-menu-item';
+import { DownloadIcon } from '../../icons/download';
+import { SolidCheckIcon } from '../../internal/icons/solid-check-icon';
+import { isDesktop } from '../../internal/lib/desktop-detect';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../primitives/dropdown-menu';
+import Hint from '../../primitives/hint';
+import { errorToast } from '../../primitives/toast';
+import { useLatestRef } from '../composer/hooks/use-latest-ref';
+import { ViewerOriginContext } from '../composer/image-context';
+import { canReadImage, copyImage, saveImage } from './image-actions';
+import { IMAGE_PATH, imagePathProps } from '../../lib/image-path';
 import { Close } from '../../icons/close';
 import { useTranslations } from '../../i18n';
 import { VisuallyHidden } from '../../lib/base-ui-compat';
@@ -29,6 +47,7 @@ import { dialogContentZ, dialogOverlayZ, useDialogDepth } from '../../lib/z-stac
 import { Button } from '../../primitives/button';
 import { Dialog, DialogClose, DialogPopup, DialogPortal } from '../../primitives/dialog';
 import Loading from '../../primitives/loading';
+import { ImageMenuArea } from './image-menu';
 
 /** What an item shows: its address, `null` while its bytes load, or that they never came. */
 export type MediaSource = { src: string | null; failed?: boolean };
@@ -37,10 +56,14 @@ export interface MediaViewerItem {
   key: string;
   name: string;
   kind: 'image' | 'video';
+  /** The item's file on the agent's computer, when there is one. */
+  path?: string;
   /** Draws the item once its address is known. It mounts only near the open item, so far ones load nothing. */
   source: MediaSource | ((draw: (source: MediaSource) => ReactNode) => ReactNode);
-  /** Offered when the browser cannot show the item. */
-  onDownload?: () => void;
+  /** Saves the original. Absent: a picture saves from its address. */
+  onDownload?: () => unknown;
+  /** Opens the file beside the chat; the viewer closes first. */
+  onOpenInPanel?: () => void;
 }
 
 const ZOOM = 2;
@@ -65,12 +88,17 @@ export function MediaViewer({
   resumed?: boolean;
 }) {
   const open = openKey !== null && items.some((item) => item.key === openKey);
+  const place = useRef<HTMLDivElement>(null);
+  const close = useLatestRef(() => onOpenKeyChange(null));
+  const origin = useMemo(() => ({ anchor: () => place.current, close: () => close.current() }), [close]);
   return (
     // Portal events bubble through React parents: the composer card and the
     // message row must not take a press or a key meant for the viewer.
-    <div className="contents" onClick={stop} onMouseDown={stop} onPointerDown={stop}>
+    <div ref={place} className="contents" onClick={stop} onMouseDown={stop} onPointerDown={stop}>
       <Dialog open={open} onOpenChange={(next) => !next && onOpenKeyChange(null)}>
-        <MediaViewerPopup items={items} openKey={openKey} resumed={resumed} onMove={onOpenKeyChange} />
+        <ViewerOriginContext.Provider value={origin}>
+          <MediaViewerPopup items={items} openKey={openKey} resumed={resumed} onMove={onOpenKeyChange} />
+        </ViewerOriginContext.Provider>
       </Dialog>
     </div>
   );
@@ -105,6 +133,9 @@ function MediaViewerPopup({
   } else if (near.some((item) => !seen.has(item.key))) {
     setSeen(new Set([...seen, ...near.map((item) => item.key)]));
   }
+  // The address each item drew from: what Copy image and Download act on.
+  const [drawn, setDrawn] = useState<Readonly<Record<string, string>>>({});
+  const current = items[index];
   const popup = useRef<HTMLDivElement>(null);
   const swipeFrom = useRef<number | null>(null);
 
@@ -136,7 +167,7 @@ function MediaViewerPopup({
       <DialogPrimitive.Backdrop
         forceRender
         className={cn(
-          'duration-moderate fixed inset-0 bg-black/90 transition-opacity data-[ending-style]:opacity-0',
+          'duration-moderate fixed inset-0 bg-black/95 transition-opacity data-[ending-style]:opacity-0',
           !resumed && 'data-[starting-style]:opacity-0',
           EASE,
         )}
@@ -171,24 +202,25 @@ function MediaViewerPopup({
           onPointerUp={onPointerUp}
           onPointerCancel={() => (swipeFrom.current = null)}
         >
-          {items.map((item, at) =>
-            seen.has(item.key) || Math.abs(at - index) <= 1 ? (
-              <Slide key={item.key} item={item} distance={at - index} onSelect={() => onMove(item.key)} />
-            ) : null,
-          )}
+          <ImageMenuArea>
+            {items.map((item, at) =>
+              seen.has(item.key) || Math.abs(at - index) <= 1 ? (
+                <Slide key={item.key} item={item} distance={at - index} onSelect={() => onMove(item.key)} onDrawn={(src) => setDrawn((now) => (now[item.key] === src ? now : { ...now, [item.key]: src }))} />
+              ) : null,
+            )}
+          </ImageMenuArea>
         </div>
 
-        <DialogClose asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={t('close')}
-            className={cn(CONTROL, 'absolute top-3 right-3')}
-          >
-            <Close className="size-4" />
-          </Button>
-        </DialogClose>
+        <div className="absolute top-3 right-3 flex items-center gap-1">
+          {current ? <MediaViewerActions key={current.key} item={current} src={drawn[current.key] ?? null} /> : null}
+          <DialogClose asChild>
+            <Button type="button" variant="ghost" size="icon" aria-label={t('close')} className={CONTROL}>
+              <Close className="size-4" />
+            </Button>
+          </DialogClose>
+        </div>
+
+        {current ? <MediaName name={current.name} /> : null}
 
         {items.length > 1 && (
           <div className="absolute inset-x-0 bottom-4 flex items-center justify-center gap-2">
@@ -225,6 +257,133 @@ function MediaViewerPopup({
   );
 }
 
+/**
+ * The file's name at the bottom left, on a phone at the top left: the arrows
+ * need the bottom there. A long name gives way in its middle, so its ending
+ * always shows.
+ */
+function MediaName({ name }: { name: string }) {
+  const dot = name.lastIndexOf('.');
+  const cut = dot > 0 && name.length - dot <= 6 ? dot : name.length;
+  return (
+    <p
+      title={name}
+      className="pointer-events-auto absolute top-3 left-4 flex h-8 max-w-[calc(100%-11rem)] items-center text-sm sm:top-auto sm:bottom-4 sm:max-w-[min(22rem,calc(50%-7rem))]"
+    >
+      <span className="min-w-0 truncate">{name.slice(0, cut)}</span>
+      <span className="shrink-0">{name.slice(cut)}</span>
+    </p>
+  );
+}
+
+/** Copy image, in one press: a check stands in its place for a moment once the clipboard holds it. */
+function CopyImageButton({ src }: { src: string }) {
+  const t = useTranslations('imageMenu');
+  const tFile = useTranslations('fileActions');
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const label = copied ? tFile('copied') : t('copyImage');
+  return (
+    <Hint label={label} side="bottom">
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label={label}
+        onClick={() => void copyImage(src).then(() => setCopied(true), () => errorToast(t('imageCopyFailed')))}
+        className={CONTROL}
+      >
+        <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+          <AnimatedCopyIcon copied={copied}>{copied ? <SolidCheckIcon /> : <Copy />}</AnimatedCopyIcon>
+        </span>
+      </Button>
+    </Hint>
+  );
+}
+
+/** What a person does with the open item: copy it (in the desktop app, also where it is), save it, open it beside the chat. */
+function MediaViewerActions({ item, src }: { item: MediaViewerItem; src: string | null }) {
+  const t = useTranslations('mediaViewer');
+  const tImage = useTranslations('imageMenu');
+  const tFile = useTranslations('fileActions');
+  const run = useFileAction();
+  const origin = useContext(ViewerOriginContext);
+  const [busy, setBusy] = useState(false);
+  const picture = item.kind === 'image' && !!src && canReadImage(src);
+  const path = imagePathProps(item.path)[IMAGE_PATH] ?? null;
+  const relative = path ? relativeFilePath(path) : null;
+  const save = item.onDownload ?? (picture ? () => saveImage(src, item.name) : null);
+  const copyRow = (label: string, copy: () => Promise<unknown>, onError = (error: unknown) => run(() => Promise.reject(error))) => (
+    <CopyMenuItem Item={DropdownMenuItem} copy={copy} onError={onError}>
+      {label}
+    </CopyMenuItem>
+  );
+  const write = (text: string) => navigator.clipboard.writeText(text);
+  return (
+    <>
+      {isDesktop() ? (
+        <DropdownMenu>
+          <Hint label={tImage('copy')} side="bottom">
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="ghost" size="icon" aria-label={tImage('copy')} className={CONTROL}>
+                <Copy />
+              </Button>
+            </DropdownMenuTrigger>
+          </Hint>
+          <DropdownMenuContent align="end">
+            {picture ? copyRow(tImage('copyImage'), () => copyImage(src), () => errorToast(tImage('imageCopyFailed'))) : null}
+            {path ? copyRow(tFile('copyAbsolutePath'), () => write(absoluteFilePath(path))) : null}
+            {relative ? copyRow(tFile('copyRelativePath'), () => write(relative)) : null}
+            {copyRow(tImage('filename'), () => write(item.name))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : picture ? (
+        <CopyImageButton key={src} src={src} />
+      ) : null}
+      {save ? (
+        <Hint label={t('download')} side="bottom">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t('download')}
+            aria-busy={busy}
+            onClick={() => {
+              if (busy) return;
+              setBusy(true);
+              run(() => Promise.resolve(save()).finally(() => setBusy(false)));
+            }}
+            className={CONTROL}
+          >
+            {busy ? <Loading /> : <DownloadIcon />}
+          </Button>
+        </Hint>
+      ) : null}
+      {item.onOpenInPanel ? (
+        <Hint label={t('openInPanel')} side="bottom">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={t('openInPanel')}
+            onClick={() => {
+              origin?.close();
+              item.onOpenInPanel?.();
+            }}
+            className={CONTROL}
+          >
+            <SidebarGlyph mirrored />
+          </Button>
+        </Hint>
+      ) : null}
+    </>
+  );
+}
+
 /** How far each side stands from the centre. The second half pulls a narrow item in, so its edge always shows. */
 const SLIDE = {
   [-1]: '-translate-x-[calc(100%+0.5rem)] sm:-translate-x-[calc(100%+4vw)]',
@@ -236,11 +395,21 @@ const SLIDE_MS = 320;
 const PULL = { [-1]: 'translate-x-[calc(50cqw-50%)]', 0: 'translate-x-0', 1: 'translate-x-[calc(50%-50cqw)]' };
 const GLIDE = cn('transition-[translate,opacity] duration-300 motion-reduce:transition-opacity', EASE);
 
-function Slide({ item, distance, onSelect }: { item: MediaViewerItem; distance: number; onSelect: () => void }) {
+function Slide({
+  item,
+  distance,
+  onSelect,
+  onDrawn,
+}: {
+  item: MediaViewerItem;
+  distance: number;
+  onSelect: () => void;
+  onDrawn: (src: string) => void;
+}) {
   const offset = Math.sign(distance) as -1 | 0 | 1;
   const active = offset === 0;
   const neighbour = Math.abs(distance) === 1;
-  const draw = (source: MediaSource) => <Media item={item} source={source} active={active} />;
+  const draw = (source: MediaSource) => <Media item={item} source={source} active={active} onDrawn={onDrawn} />;
   return (
     <div
       aria-hidden={!active}
@@ -253,7 +422,7 @@ function Slide({ item, distance, onSelect }: { item: MediaViewerItem; distance: 
       )}
     >
       <div className={cn('relative flex', GLIDE, PULL[offset])}>
-        <div inert={!active} className="flex">
+        <div inert={!active} {...imagePathProps(item.path)} className="flex">
           {typeof item.source === 'function' ? item.source(draw) : draw(item.source)}
         </div>
         {neighbour && (
@@ -271,21 +440,25 @@ function Slide({ item, distance, onSelect }: { item: MediaViewerItem; distance: 
 
 const MEDIA = 'max-h-[100cqh] max-w-[100cqw] rounded-lg object-contain select-none';
 
-function Media({ item, source, active }: { item: MediaViewerItem; source: MediaSource; active: boolean }) {
+function Media({ item, source, active, onDrawn }: { item: MediaViewerItem; source: MediaSource; active: boolean; onDrawn: (src: string) => void }) {
   const t = useTranslations('mediaViewer');
   // Which address failed or loaded, so a new address starts over.
   const [settled, setSettled] = useState<{ src: string; ok: boolean } | null>(null);
   const { src } = source;
   const outcome = settled && settled.src === src ? settled.ok : null;
   const failed = source.failed || outcome === false;
-  const settle = (ok: boolean) => src && setSettled({ src, ok });
+  const settle = (ok: boolean) => {
+    if (!src) return;
+    setSettled({ src, ok });
+    if (ok) onDrawn(src);
+  };
 
   if (failed)
     return (
       <div className="pointer-events-auto flex flex-col items-center gap-3 text-sm">
         <p role="status">{t(item.kind === 'video' ? 'videoUnavailable' : 'imageUnavailable')}</p>
         {item.onDownload && (
-          <Button type="button" variant="secondary" onClick={item.onDownload}>
+          <Button type="button" variant="secondary" onClick={() => void item.onDownload?.()}>
             {t('download')}
           </Button>
         )}

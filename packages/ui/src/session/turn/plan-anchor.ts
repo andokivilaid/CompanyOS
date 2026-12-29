@@ -24,6 +24,9 @@
  */
 import { shouldShowToolPart, toolKind, type SessionLogTurn } from '@kortix/sdk';
 
+/** The tool pi writes its plan with (`session-plan.ts` reads it). */
+export const PLAN_TOOL = 'update_plan';
+
 /**
  * A tool call that writes the plan. The runtime emits more than one spelling
  * (`todowrite`, `todo_write`); `toolKind` owns them. The todo READ shares the
@@ -31,7 +34,7 @@ import { shouldShowToolPart, toolKind, type SessionLogTurn } from '@kortix/sdk';
  * @deprecated Renders an OpenCode-only tool or todo list (pi has none). Only a transcript OpenCode wrote holds one; this keeps it readable. No new code.
  */
 export function isPlanWriteTool(tool: string): boolean {
-  return toolKind(tool) === 'todowrite' && shouldShowToolPart({ tool });
+  return tool === PLAN_TOOL || (toolKind(tool) === 'todowrite' && shouldShowToolPart({ tool }));
 }
 
 /**

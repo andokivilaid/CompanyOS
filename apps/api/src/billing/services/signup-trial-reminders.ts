@@ -198,7 +198,7 @@ export function renderSignupTrialReminderEmail(opts: { step: 1 | 2; workspaceNam
 /** One leader tick: send every reminder that is due. */
 export async function runSignupTrialRemindersTick(): Promise<{ sent: number; closed: number; failed: number; skipped: number }> {
   const counts = { sent: 0, closed: 0, failed: 0, skipped: 0 };
-  if (!config.KORTIX_SIGNUP_TRIAL_ENABLED || !isEmailConfigured()) return counts;
+  if (!config.KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED || !config.KORTIX_SIGNUP_TRIAL_ENABLED || !isEmailConfigured()) return counts;
   for (const row of await dueReminders()) {
     const step = Number(row.reminders_sent) + 1;
     if (!(await signupTrialEligible(row.account_id, row.user_id))) {

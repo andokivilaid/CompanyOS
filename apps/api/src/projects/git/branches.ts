@@ -1,9 +1,10 @@
+import { repoCachePath } from './mirror';
+import { withCacheLease } from '../../shared/cache-leases';
 // Branch listing + mutating ops (delete session branch, commit). These write to
 // the remote, so they own the auth-host + fresh-fetch dance. The commit writer
 // lives in ./commit-writer and is re-exported below so import paths keep
 // resolving.
 
-import { rm } from 'node:fs/promises';
 import { recordConfigGitRead } from '../../lib/config-git-reads';
 import { mapWithConcurrency } from '../../shared/map-with-concurrency';
 import { validateRef } from '../git-ref';
@@ -16,6 +17,7 @@ import {
   hostFromRepoUrl,
   invalidateProjectMirror,
   makeSessionBranchRepo,
+  removeSessionBranchRepo,
   refreshMirror,
   runGit,
 } from './mirror';
@@ -209,36 +211,39 @@ export async function listBranches(
     allowRecent?: boolean;
   } = {},
 ): Promise<GitBranchInfo[]> {
-  const readUpstream = async () => {
-    // No store directory to name the project: count it here (config-git-reads.ts).
-    recordConfigGitRead({ op: 'ls-remote', projectId: project.projectId });
-    const result = await runGit(
-      ['ls-remote', '--heads', project.repoUrl],
-      undefined,
-      true,
-      project.gitAuthToken,
-      undefined,
-      hostFromRepoUrl(project.repoUrl),
-      BRANCH_LIST_TIMEOUT_MS,
-      project.gitAuthHeaders,
-    );
-    return result.stdout;
-  };
-  const stdout = options.allowRecent
-    ? await recentBranchList(project.projectId, project.repoUrl, readUpstream)
-    : await readUpstream();
-  const branches = parseRemoteBranches(stdout, project.defaultBranch);
-  const repoPath = existingProjectMirrorPath(project);
-  if (!repoPath || branches.length === 0) return branches;
+  return withCacheLease(repoCachePath(project), async () => {
+    const readUpstream = async () => {
+      // No store directory to name the project: count it here (config-git-reads.ts).
+      recordConfigGitRead({ op: 'ls-remote', projectId: project.projectId });
+      const result = await runGit(
+        ['ls-remote', '--heads', project.repoUrl],
+        undefined,
+        true,
+        project.gitAuthToken,
+        undefined,
+        hostFromRepoUrl(project.repoUrl),
+        BRANCH_LIST_TIMEOUT_MS,
+        project.gitAuthHeaders,
+      );
+      return result.stdout;
+    };
+    const stdout = options.allowRecent
+      ? await recentBranchList(project.projectId, project.repoUrl, readUpstream)
+      : await readUpstream();
+    const branches = parseRemoteBranches(stdout, project.defaultBranch);
+    const repoPath = existingProjectMirrorPath(project);
+    if (!repoPath || branches.length === 0) return branches;
 
-  const cached = await readCachedBranchMetadata(repoPath, project.defaultBranch).catch(() => null);
-  if (!cached) return branches;
+    const cached = await readCachedBranchMetadata(repoPath, project.defaultBranch).catch(() => null);
+    if (!cached) return branches;
 
-  return branches.map((branch) => {
-    const metadata = cached.get(branch.name);
-    // Only reuse metadata for the same remote tip. A stale mirror must not
-    // attach the previous commit's subject, date, or comparison counts.
-    return metadata?.tip === branch.tip ? metadata : branch;
+    return branches.map((branch) => {
+      const metadata = cached.get(branch.name);
+      // Only reuse metadata for the same remote tip. A stale mirror must not
+      // attach the previous commit's subject, date, or comparison counts.
+      return metadata?.tip === branch.tip ? metadata : branch;
+  });
+
   });
 }
 
@@ -259,55 +264,64 @@ export async function remoteBranchExists(
   project: GitBackedProject,
   branch: string,
 ): Promise<boolean> {
-  return (await resolveRemoteBranchTip(project, branch)) !== null;
+  return withCacheLease(repoCachePath(project), async () => {
+    return (await resolveRemoteBranchTip(project, branch)) !== null;
+  });
 }
 
 export async function resolveRemoteBranchTip(
   project: GitBackedProject,
   branch: string,
 ): Promise<string | null> {
-  const ref = validateRef(branch);
-  recordConfigGitRead({ op: 'ls-remote', projectId: project.projectId });
-  const result = await runGit(
-    ['ls-remote', '--heads', project.repoUrl, `refs/heads/${ref}`],
-    undefined,
-    true,
-    project.gitAuthToken,
-    undefined,
-    hostFromRepoUrl(project.repoUrl),
-    undefined,
-    project.gitAuthHeaders,
-  );
-  const [sha, remoteRef] = result.stdout.trim().split(/\s+/);
-  return /^[0-9a-f]{40}$/.test(sha) && remoteRef === `refs/heads/${ref}` ? sha : null;
+  return withCacheLease(repoCachePath(project), async () => {
+    const ref = validateRef(branch);
+    recordConfigGitRead({ op: 'ls-remote', projectId: project.projectId });
+    const result = await runGit(
+      ['ls-remote', '--heads', project.repoUrl, `refs/heads/${ref}`],
+      undefined,
+      true,
+      project.gitAuthToken,
+      undefined,
+      hostFromRepoUrl(project.repoUrl),
+      undefined,
+      project.gitAuthHeaders,
+    );
+    const [sha, remoteRef] = result.stdout.trim().split(/\s+/);
+    return /^[0-9a-f]{40}$/.test(sha) && remoteRef === `refs/heads/${ref}` ? sha : null;
+  });
 }
 
 export async function deleteRemoteSessionBranch(
   project: GitBackedProject,
   branchName: string,
-): Promise<boolean> {
-  if (!branchName || branchName === project.defaultBranch) {
-    throw new Error('Refusing to delete the project default branch');
-  }
+): Promise<boolean | null> {
+  return withCacheLease(repoCachePath(project), async () => {
+    if (!branchName || branchName === project.defaultBranch) {
+      throw new Error('Refusing to delete the project default branch');
+    }
 
-  const branch = validateRef(branchName);
-  const access = await ensureMirrorAccess(project);
-  const authenticated = {
-    ...project,
-    repoUrl: access.repoUrl,
-    gitAuthToken: access.token,
-    gitAuthHeaders: access.headers,
-  };
-  if (!(await resolveRemoteBranchTip(authenticated, branch))) return false;
+    const branch = validateRef(branchName);
+    const access = await ensureMirrorAccess(project);
+    // Public reads can resolve without credentials; deleting a hosted branch
+    // cannot. Leave GC pending rather than trying anonymous ls-remote/push.
+    if (/^https?:\/\//i.test(access.repoUrl) && !access.token && Object.keys(access.headers).length === 0) return null;
+    const authenticated = {
+      ...project,
+      repoUrl: access.repoUrl,
+      gitAuthToken: access.token,
+      gitAuthHeaders: access.headers,
+    };
+    if (!(await resolveRemoteBranchTip(authenticated, branch))) return false;
 
-  // Deleting a ref needs no objects. Never clone the complete history for GC.
-  const repoPath = await makeSessionBranchRepo(project.projectId);
-  try {
-    await runGit(['init', '--bare', repoPath]);
-    await authGitPush(authenticated, repoPath, ['push', access.repoUrl, `:refs/heads/${branch}`]);
-    invalidateProjectMirror(project.projectId);
-    return true;
-  } finally {
-    await rm(repoPath, { recursive: true, force: true });
-  }
+    // Deleting a ref needs no objects. Never clone the complete history for GC.
+    const repoPath = await makeSessionBranchRepo(project.projectId);
+    try {
+      await runGit(['init', '--bare', repoPath]);
+      await authGitPush(authenticated, repoPath, ['push', access.repoUrl, `:refs/heads/${branch}`]);
+      invalidateProjectMirror(project.projectId);
+      return true;
+    } finally {
+      await removeSessionBranchRepo(repoPath);
+    }
+  });
 }

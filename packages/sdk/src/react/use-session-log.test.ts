@@ -549,6 +549,31 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     expect(useSyncStore.getState().sessionLogs[SESSION]).toBeUndefined();
   });
 
+  test('KRTX-6064: a session left mid-turn and reopened paints its prompt before any read answers; the streaming reply and a queued prompt do not come back', async () => {
+    setSavedCopyStore(createSavedCopyStore({ storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} }, userId: 'u1' }));
+    const { thread_id: thread, messages } = page();
+    const [prompt, reply] = [messages.find((m) => m.role === 'user'), messages.find((m) => m.role === 'assistant')];
+    if (!prompt || !reply) throw new Error('the fixture holds no exchange');
+    const seq = messages.length + 1;
+    const put = (message: typeof prompt, rev: number) =>
+      act(() => useSyncStore.getState().applySessionLogEvent(SESSION, { type: 'log.message', properties: { rev, message } }));
+    mount({ loader: async () => ({ ...page(), has_more: true }) });
+    await flush();
+    put({ ...prompt, message_id: 'msg_running', seq: seq + 1 }, 1);
+    put({ ...reply, message_id: 'msg_step', reply_to: 'msg_running', seq: seq + 2 }, 2);
+    put({ ...reply, message_id: 'msg_streaming', reply_to: 'msg_running', seq: seq + 3, status: 'streaming', completed_at: null }, 3);
+    put({ ...prompt, message_id: 'msg_queued', seq: Number.MAX_SAFE_INTEGER }, 4);
+    const left = heldMessages();
+    expect(left.slice(-4).map((m) => m.message_id)).toEqual(['msg_running', 'msg_step', 'msg_streaming', 'msg_queued']);
+    act(() => renderer?.unmount());
+    renderer = null;
+    expect(useSyncStore.getState().sessionLogs[SESSION]).toBeUndefined();
+
+    mount({ loader: () => new Promise(() => {}) });
+    expect(heldMessages()).toEqual(left.slice(0, -2));
+    expect(useSyncStore.getState().sessionLogs[SESSION]?.older[thread]).toBe(true);
+  });
+
   test('reconnect fills a missed interval larger than the newest page', async () => {
     const template = page().messages.find((message) => message.role === 'assistant')!;
     const records = Array.from({ length: 100 }, (_, index) => ({ ...structuredClone(template), message_id: `msg_recovery${String(index).padStart(12, '0')}`, seq: index + 1 }));

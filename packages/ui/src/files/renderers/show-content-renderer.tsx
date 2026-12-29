@@ -1,5 +1,6 @@
 'use client';
 
+import { imagePathProps } from '../../lib/image-path';
 import { useTranslations } from '../../i18n';
 /**
  * ShowContentRenderer — THE single source-of-truth for rendering
@@ -708,7 +709,7 @@ export function ShowContentRenderer({
     const imageUrl = isHeic ? heicImageUrl : blobUrl;
     if (imageUrl) {
       return framed(
-        <div className={mediaH}>
+        <div {...imagePathProps(path)} className={mediaH}>
           <ImageRenderer url={imageUrl} fileName={fileName} />
         </div>,
       );

@@ -28,10 +28,11 @@ const { db } = await import('../../shared/db');
 const { closeSignupTrialRemindersForCard, recordSignupTrialCheckout, renderSignupTrialReminderEmail, runSignupTrialRemindersTick } =
   await import('./signup-trial-reminders');
 
-const mutable = config as { KORTIX_BILLING_INTERNAL_ENABLED: boolean; KORTIX_SIGNUP_TRIAL_ENABLED: boolean; FRONTEND_URL: string };
+const mutable = config as { KORTIX_BILLING_INTERNAL_ENABLED: boolean; KORTIX_SIGNUP_TRIAL_ENABLED: boolean; KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED: boolean; FRONTEND_URL: string };
 const before = {
   KORTIX_BILLING_INTERNAL_ENABLED: mutable.KORTIX_BILLING_INTERNAL_ENABLED,
   KORTIX_SIGNUP_TRIAL_ENABLED: mutable.KORTIX_SIGNUP_TRIAL_ENABLED,
+  KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED: mutable.KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED,
   FRONTEND_URL: mutable.FRONTEND_URL,
 };
 const users: string[] = [];
@@ -67,12 +68,14 @@ beforeAll(() => {
   mutable.FRONTEND_URL = 'https://kortix.test';
 });
 beforeEach(() => {
+  mutable.KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED = true;
   sent.length = 0;
   failNext = false;
 });
 afterAll(async () => {
   mutable.KORTIX_BILLING_INTERNAL_ENABLED = before.KORTIX_BILLING_INTERNAL_ENABLED;
   mutable.KORTIX_SIGNUP_TRIAL_ENABLED = before.KORTIX_SIGNUP_TRIAL_ENABLED;
+  mutable.KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED = before.KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED;
   mutable.FRONTEND_URL = before.FRONTEND_URL;
   if (created.length) {
     await db.delete(creditAccounts).where(inArray(creditAccounts.accountId, created));
@@ -82,6 +85,23 @@ afterAll(async () => {
 });
 
 describe('signup trial reminder emails', () => {
+  test('the default sends neither queued step while leaving the signup trial available', async () => {
+    expect(before.KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED).toBe(false);
+    mutable.KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED = false;
+    const first = await leftCheckout('2 hours');
+    const second = await leftCheckout('2 days');
+    await db.update(signupTrialReminders).set({ remindersSent: 1 })
+      .where(eq(signupTrialReminders.accountId, second.accountId));
+    await ageReminder(second.accountId, '24 hours');
+
+    const { signupTrialEligible } = await import('./signup-trial-eligibility');
+    expect(await signupTrialEligible(first.accountId, first.userId)).toBe(true);
+    expect(await runSignupTrialRemindersTick()).toEqual({ sent: 0, closed: 0, failed: 0, skipped: 0 });
+    expect(sent).toHaveLength(0);
+    expect(await row(first.accountId)).toMatchObject({ remindersSent: 0, lastReminderAt: null, closedAt: null });
+    expect(await row(second.accountId)).toMatchObject({ remindersSent: 1, closedAt: null });
+  });
+
   test('a Checkout left an hour ago gets reminder 1, whose button goes back to the trial Checkout; the next tick sends nothing', async () => {
     const fresh = await leftCheckout('10 minutes');
     const left = await leftCheckout('61 minutes');

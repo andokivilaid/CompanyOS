@@ -105,13 +105,6 @@ function harness(overrides: Partial<ReviewActions> = {}, rowList: ChangeRow[] = 
   return { element, calls };
 }
 
-async function settle(flush: () => Promise<void>, ms = 60): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
-  await flush();
-}
-
 async function press(
   mockInput: { pressKey: (key: string) => void },
   flush: () => Promise<void>,
@@ -120,14 +113,14 @@ async function press(
   await act(async () => {
     mockInput.pressKey(key);
   });
-  await settle(flush);
+  await flush();
 }
 
 describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('renders one row per change request with its number, title, status and age', async () => {
     const { element } = harness();
     const { captureCharFrame, flush, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
 
     const frame = captureCharFrame();
     expect(frame).toContain('#12 Tighten the boot path');
@@ -149,12 +142,12 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('Enter opens the diff and s toggles unified/split', async () => {
     const { element, calls } = harness();
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
 
     await act(async () => {
       mockInput.pressEnter();
     });
-    await settle(flush, 150);
+    await flush();
 
     expect(calls.diffs).toEqual(['cr-open']);
     const unified = captureCharFrame();
@@ -178,11 +171,11 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('n and p step through the files of the diff', async () => {
     const { element } = harness();
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
     await act(async () => {
       mockInput.pressEnter();
     });
-    await settle(flush, 150);
+    await flush();
 
     await press(mockInput, flush, 'n');
     expect(captureCharFrame()).toContain('2/2 README.md');
@@ -197,7 +190,7 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('m asks first, then merges through the injected action', async () => {
     const { element, calls } = harness();
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
 
     await press(mockInput, flush, 'm');
     const confirm = captureCharFrame();
@@ -206,7 +199,6 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
     expect(calls.merged).toEqual([]);
 
     await press(mockInput, flush, 'y');
-    await settle(flush, 120);
     expect(calls.merged).toEqual(['cr-open']);
     expect(calls.toasts).toContain('info: Merged #12 as fedcba9');
     renderer.destroy();
@@ -216,7 +208,7 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
     const { element, calls } = harness();
     const { flush, mockInput, renderer } = await testRender(element, SIZE);
     try {
-      await settle(flush);
+      await flush();
       await press(mockInput, flush, 'x');
       expect(calls.closed).toEqual([]);
       await press(mockInput, flush, 'y');
@@ -239,7 +231,7 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
       });
       const { flush, mockInput, renderer } = await testRender(element, SIZE);
       try {
-        await settle(flush);
+        await flush();
         const key = action === 'merge' ? 'm' : 'x';
         await press(mockInput, flush, key);
         await press(mockInput, flush, 'y');
@@ -257,7 +249,7 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('Esc cancels the confirm without writing', async () => {
     const { element, calls } = harness();
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
 
     await press(mockInput, flush, 'x');
     expect(captureCharFrame()).toContain('Close change request');
@@ -274,7 +266,7 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('a says approve is merge and writes nothing', async () => {
     const { element, calls } = harness();
     const { flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
 
     await press(mockInput, flush, 'a');
     expect(calls.merged).toEqual([]);
@@ -288,7 +280,7 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('m on a merged change request refuses instead of calling the SDK', async () => {
     const { element, calls } = harness();
     const { flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
 
     await press(mockInput, flush, 'j');
     await press(mockInput, flush, 'm');
@@ -300,7 +292,7 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('o hands the origin session to the host, and says so when there is none', async () => {
     const { element, calls } = harness();
     const { flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
 
     await press(mockInput, flush, 'o');
     expect(calls.sessions).toEqual(['sess-1111-2222']);
@@ -319,11 +311,11 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
       },
     });
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
     await act(async () => {
       mockInput.pressEnter();
     });
-    await settle(flush, 150);
+    await flush();
     expect(captureCharFrame()).toContain('merge base not found');
     renderer.destroy();
   });
@@ -331,7 +323,7 @@ describe('<ReviewView/> through the OpenTUI test renderer', () => {
   test('an empty project says so and Esc leaves the screen', async () => {
     const { element, calls } = harness({}, []);
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush);
+    await flush();
     expect(captureCharFrame()).toContain('No change requests.');
     await act(async () => {
       mockInput.pressEscape();

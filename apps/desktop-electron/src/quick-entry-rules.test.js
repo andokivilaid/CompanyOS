@@ -96,6 +96,14 @@ describe('normalizeTarget', () => {
     expect(normalizeTarget({ projectId: 'p1' })).toEqual({ projectId: 'p1', name: null, sessions: [], composer: null });
   });
 
+  test('agent chats come first and do not use up the places of the sessions', () => {
+    const item = (id) => ({ id, title: id, status: 'done' });
+    const sessions = ['s0', 'agent:a', 's1', 's2', 'agent:b', 's3', 's4', 'agent:c', 'agent:d', 's5'].map(item);
+    expect(normalizeTarget({ projectId: 'p1', sessions })?.sessions.map((s) => s.id)).toEqual([
+      'agent:a', 'agent:b', 'agent:c', 's0', 's1', 's2', 's3', 's4',
+    ]);
+  });
+
   test('keeps the 5 most recent sessions, in the order the web app sent them', () => {
     const sessions = Array.from({ length: 7 }, (_, i) => ({ id: `s${i}`, title: `Task ${i}`, status: 'stopped' }));
     const target = normalizeTarget({ projectId: 'p1', sessions });

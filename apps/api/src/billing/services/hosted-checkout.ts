@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import { BillingError } from "../../errors";
 
 export function createHostedCheckout(
   stripe: Stripe,
@@ -10,6 +11,11 @@ export function createHostedCheckout(
     idempotencyKey?: string;
   } = {},
 ) {
+  const parsedSuccessUrl = URL.parse(params.success_url ?? "");
+  if ((!params.ui_mode || params.ui_mode === "hosted") &&
+      (!parsedSuccessUrl || !["http:", "https:"].includes(parsedSuccessUrl.protocol))) {
+    throw new BillingError("success_url must be an absolute HTTP or HTTPS URL");
+  }
   // Only the server knows the account chosen by an unscoped checkout. Carry
   // that same resolved identity back to Billing, not the browser's selection.
   const accountId = params.metadata?.account_id;

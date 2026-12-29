@@ -52,7 +52,9 @@ export async function runTmpReaperSweep(): Promise<void> {
   }
 
   try {
-    const { reapGitCacheOverBudget } = await import('../projects/git/mirror');
+    const { reapGitCacheOverBudget, reapAbandonedSessionBranches } = await import('../projects/git/mirror');
+    const abandoned = await reapAbandonedSessionBranches();
+    if (abandoned) logger.info('[tmp-reaper] reclaimed abandoned git session branches', { count: abandoned });
     const { totalBytes, deleted, freedBytes } = await reapGitCacheOverBudget();
     if (deleted > 0) {
       logger.info('[tmp-reaper] evicted LRU git mirrors over cache budget', {

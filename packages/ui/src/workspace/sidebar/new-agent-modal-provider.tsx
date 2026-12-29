@@ -1,8 +1,8 @@
 'use client';
 
-import { type ReactNode, useCallback, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 
-import { NewAgentContext } from '../../internal/layout/project-capability-nav';
+import { NewAgentContext, onNewAgentRequest } from '../../internal/layout/project-capability-nav';
 import { lazyClient } from '../../lib/lazy-client';
 
 /** Behind an import: it brings the icon registry and the manifest schema, which no page needs before the click. */
@@ -18,6 +18,7 @@ const NewAgentDialog = lazyClient(() => import('../../customize/agents/new-agent
 export function NewAgentModalProvider({ projectId, children }: { projectId: string; children: ReactNode }) {
   const [open, setOpen] = useState<boolean | null>(null);
   const openModal = useCallback(() => setOpen(true), []);
+  useEffect(() => onNewAgentRequest(openModal), [openModal]);
   return (
     <NewAgentContext.Provider value={openModal}>
       {children}

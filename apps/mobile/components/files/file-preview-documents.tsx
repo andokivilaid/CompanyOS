@@ -113,7 +113,16 @@ export function ImagePreview({
  * - iOS: Uses native WebView PDF support with file:// URLs
  * - Android: Uses pdf.js for rendering since Android WebView lacks native PDF support
  */
-export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: string }) {
+export function PdfPreview({
+  blobUrl,
+  fileName,
+  onStatus,
+}: {
+  blobUrl?: string;
+  fileName: string;
+  /** Android: the first page is drawn, or the PDF cannot be. The host then shows its own error. */
+  onStatus?: (status: 'ready' | 'error') => void;
+}) {
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
   const [isLoading, setIsLoading] = useState(true);
@@ -204,6 +213,10 @@ export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: 
     };
   }, [blobUrl, fileName, isAndroid, htmlIsDark]);
 
+  useEffect(() => {
+    if (hasError) onStatus?.('error');
+  }, [hasError, onStatus]);
+
   if (!blobUrl) {
     return (
       <PreviewStatus className="flex-1 items-center justify-center p-8" title="Loading PDF..." />
@@ -251,6 +264,14 @@ export function PdfPreview({ blobUrl, fileName }: { blobUrl?: string; fileName: 
             log.error('WebView PDF error (Android):', e.nativeEvent);
             setHasError(true);
           }}
+          onRenderProcessGone={() => setHasError(true)}
+          onMessage={
+            onStatus &&
+            ((event) => {
+              if (event.nativeEvent.data === 'ready') onStatus('ready');
+              if (event.nativeEvent.data === 'error') setHasError(true);
+            })
+          }
         />
       </View>
     );

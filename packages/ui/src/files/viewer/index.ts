@@ -27,5 +27,7 @@ export { framePolicy, getFileCategory, getLanguageFromExt } from './preview-poli
 export type { FileCategory, FrameContent, FramePolicy } from './preview-policy';
 export { FileViewer } from './file-viewer';
 export { InPanelTabProvider, useInPanelTab } from './in-panel-tab';
+export { useOverPage } from './over-page';
 export { DetailSidebarToggle } from './viewer-chrome';
+export { PanelWidthButton } from './viewer-actions';
 export { type ShowCarouselItem } from '../renderers/show-content-renderer';

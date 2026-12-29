@@ -19,7 +19,7 @@ import {
   readProjectFile,
   searchProjectFiles,
 } from '@kortix/sdk';
-import { getLanguageFromExt } from '../../viewer';
+import { getLanguageFromExt } from '../../viewer/preview-policy';
 import type { FileContentMatch } from '../explorer-source';
 
 // ---------------------------------------------------------------------------

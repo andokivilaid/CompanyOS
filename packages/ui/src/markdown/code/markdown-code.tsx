@@ -167,7 +167,7 @@ export function MarkdownCode({
       );
     }
     return (
-      <CodeBlock code={code} language={language} isStreaming={isStreaming}>
+      <CodeBlock code={code} language={language} isStreaming={isStreaming} foldable>
         <HighlightedCode code={code} language={language || 'text'} isStreaming={isStreaming}>
           {children}
         </HighlightedCode>

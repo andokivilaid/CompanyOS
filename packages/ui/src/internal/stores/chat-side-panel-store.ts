@@ -18,7 +18,7 @@ export type ChatSidePanelTarget =
   | { kind: 'file'; path: string; /** The session whose computer holds it. Absent: a Drive file. */ owner?: FileOwner }
   | { kind: 'artifact'; url: string }
   /** A session the Agent started (My Kortix's started line): its transcript, read from the stored log. */
-  | { kind: 'session'; sessionId: string; title: string };
+  | { kind: 'session'; sessionId: string; title: string; /** A tool of that session's computer (the Agent page's panel only). Absent: the session itself. */ view?: 'terminal' | 'browser' };
 
 interface ChatSidePanelState {
   /** Mounted chats that own a right panel. Usually 0 or 1. */

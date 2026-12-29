@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
-import { browserTabsToStored } from './agent-pins';
+import { browserTabsToStored, pinOf, pinTab } from './agent-pins';
+import { itemTab } from './bot-panel-tabs';
 
 /** The server's tab id rule (`TabIdSchema` in @kortix/api-contract). */
 const TAB_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -32,4 +33,15 @@ describe('browserTabsToStored (the one-time move of browser-kept tabs onto the A
     expect(browserTabsToStored('not json')).toEqual([]);
     expect(browserTabsToStored('{"kind":"goal"}')).toEqual([]);
   });
+});
+
+test('a session, its terminal and its browser are three pins, each opening its own tab again', () => {
+  for (const kind of ['session', 'terminal', 'browser'] as const) {
+    const tab = itemTab({ kind, id: 's1', title: 'Audit' });
+    const pin = pinOf(tab, String);
+    expect(pin).toEqual({ kind, id: 's1', label: 'Audit' });
+    expect(pinTab(pin!)).toEqual(tab);
+  }
+  // The Terminal and Browser sections follow the chat's sessions: they name nothing to keep.
+  for (const key of ['terminal', 'browser']) expect(pinOf({ key }, String)).toBeNull();
 });

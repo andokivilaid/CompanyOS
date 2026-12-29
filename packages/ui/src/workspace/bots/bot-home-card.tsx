@@ -26,7 +26,10 @@ export function BotHomeCard({ projectId, bot, tasks = 0 }: { projectId: string; 
   const href = uiRoutes().bots?.(projectId, bot.bot_id);
   if (!href) return null;
   const lastAt = bot.last_message?.at ?? null;
-  const facts = [tasks > 0 ? `${t('sessions')} ${tasks}` : null, lastAt ? relativeTime(lastAt, locale) : null, bot.description?.trim() || null].filter(Boolean);
+  // While it works, the step it is on stands in place of what it does.
+  const step = bot.current_work?.step ?? null;
+  const stepLine = step && bot.current_work!.steps_total > 1 ? t('step', { title: step, number: bot.current_work!.step_number, total: bot.current_work!.steps_total }) : step;
+  const facts = [tasks > 0 ? `${t('sessions')} ${tasks}` : null, lastAt ? relativeTime(lastAt, locale) : null, stepLine ?? (bot.description?.trim() || null)].filter(Boolean);
   return (
     <article className="group relative flex min-w-0 flex-col gap-3">
       <div className="bg-secondary group-hover:bg-hover group-focus-within:bg-hover duration-fast relative flex aspect-[16/9] items-center justify-center overflow-hidden rounded-2xl transition-colors">

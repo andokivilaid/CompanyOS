@@ -1,6 +1,6 @@
 /**
- * ArtifactActionsSheet — the "artifact ···" sheet: the viewer's `···` and a
- * long press on an Artifacts row open it.
+ * ArtifactActionsSheet — the "artifact ···" sheet: the `···` of the viewer and
+ * of a Library card, and a long press on that card, open it.
  *
  * Layout = the session actions sheet (board 11b): the title row titled with the
  * artifact, one untitled group of Ask AI (when the caller can start a chat) ·

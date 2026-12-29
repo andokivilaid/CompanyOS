@@ -7,6 +7,8 @@
  * the app keep working unchanged.
  */
 
+import type { ReactNode } from 'react';
+
 export type AttachedFile =
   | {
       kind: 'local';
@@ -19,6 +21,8 @@ export type AttachedFile =
       isImage: boolean;
       /** Staged from the project's Drive by an `@` pick: the file's Drive path. */
       drivePath?: string;
+      /** Attached from a picture in the chat: the path its `@` chip names (`label`). */
+      contextPath?: string;
     }
   | {
       kind: 'remote';
@@ -75,4 +79,14 @@ export interface TrackedMention {
   value?: string; // session ID for session mentions, Drive path for drive mentions
   /** A `file` mention that is an artifact: its id and title (`label` is its Files path). */
   artifact?: { id: string; title: string };
+  /** A `file` mention whose file reaches the agent somewhere else than `label` says. */
+  path?: string;
+}
+
+/** A row the host adds to the composer's `+` menu. A pick puts `insertText` before the draft. */
+export interface ComposerMenuRow {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  insertText: string;
 }

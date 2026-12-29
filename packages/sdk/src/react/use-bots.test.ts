@@ -558,6 +558,8 @@ describe('Bots v1 (Bots = Agents)', () => {
     expect(one.queryKey).toEqual(qk.project.needsYou('P1', 'ops'));
     expect([all.enabled, one.enabled]).toEqual([true, true]);
     expect([all.refetchInterval, one.refetchInterval]).toEqual([15_000, 15_000]);
+    // The poll stops while the page is hidden: coming back reads at once, fresh or not.
+    expect([all.refetchOnWindowFocus, (useBots('P1') as any).refetchOnWindowFocus]).toEqual(['always', 'always']);
     expect(await all.queryFn()).toEqual({ items: [], resolved_today: [], by_bot: {} });
     await one.queryFn();
     // The browser's IANA zone rides along, so "Resolved today" starts at the caller's midnight.

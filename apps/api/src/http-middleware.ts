@@ -1,3 +1,4 @@
+import { withCacheLeaseScope } from './shared/cache-leases';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { HTTPException } from 'hono/http-exception';
@@ -186,7 +187,7 @@ app.use('*', async (c, next) => {
 // (auth, route handlers, console.error calls) automatically gets context fields
 // (requestId, userId, accountId, sandboxId) attached to every log.
 app.use('*', async (c, next) => {
-  const withRequestFields = async () => {
+  const withRequestFields = () => withCacheLeaseScope(async () => {
     // Auto-extract common resource IDs from URL patterns for logs/traces.
     const path = c.req.path;
     const projectSessionMatch = path.match(/\/projects\/([^/]+)\/sessions\/([^/]+)/);
@@ -210,7 +211,7 @@ app.use('*', async (c, next) => {
       c.header('X-Request-Id', ctx.requestId);
       c.header('traceparent', ctx.traceparent);
     }
-  };
+  });
   // The server edge (shared/audit-edge.ts) already opened this request's
   // context and its audit scope. Reuse it: a second runWithContext would give
   // the handler a fresh store, and every principal it bound would miss the
@@ -347,6 +348,18 @@ app.use('*', async (c, next) => {
     : {};
   const inRequestContext = AsyncLocalStorage.snapshot();
   completions.set(c, (wireStatus) => inRequestContext(() => {
+    void emitOtelSpan({
+      name: `${method} ${route}`,
+      kind: 'SERVER',
+      startTimeMs: start,
+      endTimeMs: Date.now(),
+      attributes: {
+        'http.method': method,
+        'http.route': route,
+        'http.status_code': wireStatus,
+        'http.response.duration_ms': duration,
+      },
+    });
     // A response that failed after this point is never expected noise.
     if (suppressLog && wireStatus === expectedStatus) return;
     // WARN only for a real failure. A slow-but-successful request stays INFO —
@@ -372,18 +385,6 @@ app.use('*', async (c, next) => {
       // saturation episode is one grep instead of a post-hoc reconstruction.
       ...(serverTiming && dbPoolWaitSuspected(serverTiming) ? { db_pool_wait_suspected: true } : {}),
       ...proxyFields,
-    });
-    void emitOtelSpan({
-      name: `${method} ${route}`,
-      kind: 'SERVER',
-      startTimeMs: start,
-      endTimeMs: Date.now(),
-      attributes: {
-        'http.method': method,
-        'http.route': route,
-        'http.status_code': wireStatus,
-        'http.response.duration_ms': duration,
-      },
     });
   }));
 });

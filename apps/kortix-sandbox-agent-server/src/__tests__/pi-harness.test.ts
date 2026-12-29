@@ -471,7 +471,7 @@ describe('pi harness', () => {
     const health = (await r.bearer('/kortix/health').then((res) => res.json())) as Record<string, unknown>
     expect(health.runtimeReady).toBe(false)
     expect(health.status).toBe('error')
-    expect(health.boot_error).toBe('pi harness needs KORTIX_LLM_BASE_URL and KORTIX_TOKEN (the Kortix LLM gateway)')
+    expect(health.boot_error).toBe('pi harness needs KORTIX_LLM_BASE_URL (the Kortix LLM gateway)')
   })
 
   test('a prompt runs the agent with a real bash tool and lands on the v1 wire', async () => {

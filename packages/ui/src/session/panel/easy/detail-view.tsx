@@ -149,9 +149,11 @@ export interface Detail {
  */
 function DetailNav({ nav }: { nav: NonNullable<Detail['nav']> }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const tWhy = useTranslations('fileActions.why');
   return (
     <div className="border-border flex shrink-0 items-center justify-end gap-0.5 border-t px-2 py-1">
       <span className="text-muted-foreground mr-1 text-xs tabular-nums">{nav.position}</span>
+      <Hint side="top" label={tI18nComplete.raw('texta57b08a480b8')} disabledReason={nav.prev ? null : tWhy('first')}>
       <Button
         variant="ghost"
         size="icon"
@@ -162,6 +164,8 @@ function DetailNav({ nav }: { nav: NonNullable<Detail['nav']> }) {
       >
         <ChevronLeft className="size-4" />
       </Button>
+      </Hint>
+      <Hint side="top" label={tI18nComplete.raw('text1ff57a29d7c9')} disabledReason={nav.next ? null : tWhy('last')}>
       <Button
         variant="ghost"
         size="icon"
@@ -172,6 +176,7 @@ function DetailNav({ nav }: { nav: NonNullable<Detail['nav']> }) {
       >
         <ChevronRight className="size-4" />
       </Button>
+      </Hint>
     </div>
   );
 }

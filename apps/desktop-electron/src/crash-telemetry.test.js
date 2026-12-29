@@ -20,6 +20,8 @@ test('reports sanitized renderer failure with release and writes a private local
     report('renderer', 'crashed (exit 1)');
     expect(options.release).toBe('kortix-desktop@1.2.3');
     expect(options.sendDefaultPii).toBe(false);
+    // An exit code means another thing on each system.
+    expect(options.initialScope).toEqual({ tags: { platform: process.platform, arch: process.arch } });
     expect(options.integrations([{ name: 'SentryMinidump' }, { name: 'OnUncaughtException' }, { name: 'NormalizePaths' }, { name: 'FunctionToString' }])).toEqual([{ name: 'NormalizePaths' }, { name: 'FunctionToString' }]);
     expect(events[0].message).toBe('desktop renderer: crashed (exit 1)');
     expect(readFileSync(join(dir, 'crashes.log'), 'utf8')).toContain('1.2.3 desktop renderer: crashed (exit 1)');

@@ -20,7 +20,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { CommonActions, useNavigation } from 'expo-router/react-navigation';
+import { CommonActions, type NavigationProp, type ParamListBase, useNavigation } from 'expo-router/react-navigation';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { KortixLoader } from '@/components/kortix/kortix-loader';
@@ -70,7 +70,7 @@ function Message({ title, body, children }: { title: string; body?: string; chil
 export default function InviteScreen() {
   const { id = '' } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const navigation = useNavigation();
+  const navigation = useNavigation<NavigationProp<ParamListBase>>();
   const queryClient = useQueryClient();
   const toast = useToast();
   const { t } = useLanguage();
@@ -115,8 +115,10 @@ export default function InviteScreen() {
       }
       useCurrentAccountStore.getState().setSelectedAccountId(landing.accountId);
       log.log(`🚀 invite ${id} → ${projectId ? `/projects/${projectId}` : '/projects'}`);
+      // The router ignores a payload that is not a complete state.
       navigation.dispatch(
         CommonActions.reset({
+          ...navigation.getState(),
           index: 0,
           routes: [projectId ? { name: 'projects/[id]', params: { id: projectId } } : { name: 'projects/index' }],
         })

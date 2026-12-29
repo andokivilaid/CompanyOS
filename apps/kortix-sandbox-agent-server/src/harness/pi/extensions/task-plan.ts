@@ -31,7 +31,12 @@
  * A workspace whose triggers are paused stores the reminder and answers `scheduling.paused`:
  * the tool says so, and the task never claims the reminder will fire.
  *
- * Registered only on a Bot task with a control plane (runtime.ts `multiAgentExtensions`).
+ * Work the agent does itself for a person (an agent chat, a session page; flag `kortix_v2_ux`) gets
+ * the same tool with softer rules (`directPlan`): a plan only for work of three or more steps, never
+ * a refused call, no `schedule`. The API stores the plan of an agent chat's worker; a plain session
+ * has no run to hold one, and its page reads the plan from the call in the transcript.
+ *
+ * Registered with a control plane only (runtime.ts `multiAgentExtensions`).
  */
 import type { ExtensionAPI, InlineExtension } from '@earendil-works/pi-coding-agent'
 import type { KortixCardRow } from '@kortix/api-contract/kortix-tool-card'
@@ -87,6 +92,18 @@ export const TASK_PLAN_SECTION =
   `After each step, call ${TASK_PLAN_TOOL} again: that step completed, the next one in_progress. ` +
   'Before your final report, every step is completed.'
 
+/** The system prompt section of work the agent does itself: a plan for long work, none for an answer. */
+export const DIRECT_PLAN_SECTION =
+  '## Your plan\n' +
+  'The person who asked can watch your work as a short checklist. ' +
+  `When a request needs three or more steps of real work, first call ${TASK_PLAN_TOOL} with the 2-7 steps you will take, each a short verb-first phrase in the person's words, the first one in_progress. ` +
+  `After each step, call ${TASK_PLAN_TOOL} again: that step completed, the next one in_progress. Before your final answer, every step is completed. ` +
+  'For a question, a short answer or a single quick change, write no plan. Never mention the checklist in your answer.'
+
+const DIRECT_DESCRIPTION =
+  'Show the person your steps while you do longer work yourself. Use it for three or more steps of real work, never for a short answer. ' +
+  'Send the whole list every time, 2-7 short verb-first steps in words a non-engineer understands, exactly one in_progress while you work, all completed before your final answer.'
+
 /** The most times the task is told to write its plan first before its other calls go through anyway. */
 export const PLAN_FIRST_REFUSALS = 2
 
@@ -106,6 +123,27 @@ export function planFirstGate(): (toolName: string) => string | null {
     if (tried || refused >= PLAN_FIRST_REFUSALS) return null
     refused += 1
     return `Write your plan first: call ${TASK_PLAN_TOOL} with the 2-7 steps you will take, the first one in_progress. Then make this call again.`
+  }
+}
+
+/** `update_plan` for work the agent does itself (`DIRECT_PLAN_SECTION`): it never blocks another call. */
+export function directPlan(host: { controlPlane(): ControlPlane | null }): InlineExtension {
+  return {
+    name: 'kortix-direct-plan',
+    factory: (pi: ExtensionAPI) => {
+      pi.on('before_agent_start', (event) => ({ systemPrompt: `${event.systemPrompt}\n\n${DIRECT_PLAN_SECTION}` }))
+      pi.on('session_start', () => {
+        pi.registerTool({
+          name: TASK_PLAN_TOOL,
+          label: TASK_PLAN_TOOL,
+          description: DIRECT_DESCRIPTION,
+          parameters: parameters as never,
+          executionMode: 'parallel' as const,
+          execute: async (_id: string, params: { steps?: unknown }, signal: AbortSignal | undefined) =>
+            toolReturn(await updatePlan(host.controlPlane(), params?.steps, signal, { stored: false })),
+        })
+      })
+    },
   }
 }
 
@@ -165,7 +203,8 @@ export function planSteps(raw: unknown): BotRunStep[] | null {
 const BADGE: Record<BotRunStepStatus, string> = { pending: 'to do', in_progress: 'in progress', completed: 'done' }
 const row = (step: BotRunStep): KortixCardRow => ({ title: step.title, badge: BADGE[step.status] })
 
-export async function updatePlan(plane: ControlPlane | null, raw: unknown, signal?: AbortSignal): Promise<MultiAgentToolResult> {
+/** `stored: false`: a session with no run to hold a plan (404) is no failure, the transcript has the call. */
+export async function updatePlan(plane: ControlPlane | null, raw: unknown, signal?: AbortSignal, options: { stored?: boolean } = {}): Promise<MultiAgentToolResult> {
   const steps = planSteps(raw)
   if (!steps) return failure(TASK_PLAN_TOOL, 'update', 'Plan not saved', { kind: 'invalid', message: 'Send steps: a list of { title, status } with a non-empty title and status pending, in_progress or completed.' })
   if (!plane) return failure(TASK_PLAN_TOOL, 'update', 'Plan not saved', { kind: 'failed', message: 'This session has no Kortix control plane, so it cannot save a plan.' })
@@ -176,7 +215,7 @@ export async function updatePlan(plane: ControlPlane | null, raw: unknown, signa
   } catch (err) {
     return failure(TASK_PLAN_TOOL, 'update', 'Plan not saved', { kind: 'failed', message: `The Kortix API could not be reached: ${err instanceof Error ? err.message : String(err)}` })
   }
-  if (answer.status !== 200) return failure(TASK_PLAN_TOOL, 'update', 'Plan not saved', { kind: errorKind(answer.status), message: apiErrorMessage(answer, 'The plan was not saved') })
+  if (answer.status !== 200 && !(options.stored === false && answer.status === 404)) return failure(TASK_PLAN_TOOL, 'update', 'Plan not saved', { kind: errorKind(answer.status), message: apiErrorMessage(answer, 'The plan was not saved') })
   const done = steps.filter((step) => step.status === 'completed').length
   const current = steps.find((step) => step.status === 'in_progress')
   return {

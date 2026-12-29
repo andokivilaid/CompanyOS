@@ -7,7 +7,7 @@ import { useId, useRef, useState, useSyncExternalStore } from 'react';
 
 import { MarketingButton } from '@/features/marketing/kit/marketing-button';
 
-import { bookingEmailError } from './demo-booking';
+import type { bookingEmailError } from './demo-booking';
 import { useWorkingSessionCopy } from './working-session-copy';
 
 // A server-rendered form has no submit handler until hydration. Do not let
@@ -30,23 +30,35 @@ export function WorkEmailForm({
     () => true,
     () => false,
   );
-  const [error, setError] = useState<ReturnType<typeof bookingEmailError>>(null);
+  const [error, setError] = useState<ReturnType<typeof bookingEmailError> | 'saveError'>(null);
+  const [checking, setChecking] = useState(false);
 
   return (
     <form
       noValidate
-      onSubmit={(event) => {
+      onSubmit={async (event) => {
         event.preventDefault();
         const input = emailInput.current;
-        if (!input) return;
-        // Read the field, not React state: text typed before hydration is only in the DOM.
-        const found = input.validity.valid ? bookingEmailError(input.value) : 'errorEmail';
+        if (!input || checking) return;
+        if (!input.validity.valid) {
+          setError('errorEmail');
+          input.focus();
+          return;
+        }
+        // Keep the domain list off the initial load. An edit during the
+        // download must not submit or report errors for the previous address.
+        const email = input.value;
+        setChecking(true);
+        const booking = await import('./demo-booking').catch(() => null);
+        setChecking(false);
+        if (emailInput.current !== input || input.value !== email) return;
+        const found = booking ? booking.bookingEmailError(email) : 'saveError';
         if (found) {
           setError(found);
           input.focus();
           return;
         }
-        onSubmit(input.value.trim());
+        onSubmit(email.trim());
       }}
     >
       <Field className="min-w-0 gap-2" data-invalid={error ? true : undefined}>
@@ -64,7 +76,7 @@ export function WorkEmailForm({
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? `${id}-error` : undefined}
           />
-          <MarketingButton type="submit" disabled={!hydrated} size="md" className="w-full sm:w-auto">
+          <MarketingButton type="submit" disabled={!hydrated || checking} size="md" className="w-full sm:w-auto">
             {submitLabel}
             <ArrowRightIcon aria-hidden />
           </MarketingButton>

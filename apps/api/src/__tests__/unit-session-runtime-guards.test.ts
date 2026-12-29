@@ -2644,6 +2644,39 @@ describe('project session runtime guards', () => {
     });
   });
 
+  test('My Kortix reads the workspace without compiling an undeclared agent', async () => {
+    manifestYaml = `${REVIEWER_MANIFEST}
+default_environment: base
+environments:
+  base:
+    setup: [echo synthetic-workspace]
+`;
+    const { logger } = await import('../lib/logger');
+    const warn = spyOn(logger, 'warn');
+    try {
+      const env = await realBuildSessionSandboxEnvVars({
+        accountId: ACCOUNT_ID,
+        projectId: PROJECT_ID,
+        sessionId: SESSION_ID,
+        userId: USER_ID,
+        repoUrl: projectRow.repoUrl,
+        baseRef: 'main',
+        defaultBranch: 'main',
+        agentName: 'mykortix',
+        repositoryAccess: false,
+      });
+      expect(env.KORTIX_META_AGENT).toBe('1');
+      const workspaceSetup = env.KORTIX_WORKSPACE_SETUP;
+      if (typeof workspaceSetup !== 'string') throw new Error('Expected workspace setup');
+      expect(JSON.parse(Buffer.from(workspaceSetup, 'base64').toString())).toMatchObject({
+        setup: [{ run: 'echo synthetic-workspace' }],
+      });
+      expect(warn.mock.calls.filter(([message]) => message === '[session-env] My Kortix could not read the workspace environment')).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   test('restart of a meta session keeps the meta runtime env', async () => {
     const app = createApp();
     sessionRow = {

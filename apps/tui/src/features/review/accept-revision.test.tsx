@@ -267,12 +267,12 @@ async function settle(rendered: Rendered, ms = 80): Promise<void> {
   await rendered.flush();
 }
 
-async function press(rendered: Rendered, key: string, ms = 80): Promise<void> {
+async function press(rendered: Rendered, key: string): Promise<void> {
   await act(async () => {
     if (key === 'return') rendered.mockInput.pressEnter();
     else rendered.mockInput.pressKey(key);
   });
-  await settle(rendered, ms);
+  await rendered.flush();
 }
 
 /** Waits until `check` holds: the SDK reads go over a real socket. */

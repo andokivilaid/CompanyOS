@@ -16,19 +16,29 @@
  * answer by construction.
  */
 
+import { createContext, useContext, type ComponentType } from 'react';
+
 import { useIsMobile } from '../../internal/hooks';
 
 import { planBelongsToChat } from '../turn/plan-anchor';
 
 /**
+ * A host with no Easy panel beside the session (the Agent's panel of tabs)
+ * says how the plan is drawn, and the transcript shows it under the message
+ * that asked for the work. Null: the rule above.
+ */
+export const TranscriptPlanContext = createContext<ComponentType<{ sessionId: string }> | null>(null);
+
+/**
  * True when the TRANSCRIPT owns the plan, false when the Easy panel does.
  *
- * Subscribes to viewport width and nothing else. It deliberately does NOT read
+ * Subscribes to viewport width and the host, and nothing else. It deliberately does NOT read
  * `isActionPanelOpen` / `isSidePanelOpen` / `panelMode`: those made the plan
  * hop surfaces on every panel toggle, and they also re-rendered the whole
  * transcript each time one of them changed.
  * @deprecated Renders an OpenCode-only tool or todo list (pi has none). Only a transcript OpenCode wrote holds one; this keeps it readable. No new code.
  */
 export function usePlanInChat(): boolean {
-  return planBelongsToChat({ isMobile: useIsMobile() });
+  const hosted = useContext(TranscriptPlanContext) !== null;
+  return planBelongsToChat({ isMobile: useIsMobile() }) || hosted;
 }

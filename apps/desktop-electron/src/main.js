@@ -16,7 +16,7 @@
 // `window.__TAURI__` bridge shape (see preload.js) so the web app's desktop
 // bridge (apps/web/src/lib/desktop.ts) runs UNCHANGED.
 
-const { app, BrowserWindow, Menu, dialog, shell, ipcMain, nativeImage, nativeTheme, safeStorage, clipboard, globalShortcut, session } = require('electron');
+const { app, BrowserWindow, Menu, Notification, ShareMenu, dialog, shell, ipcMain, nativeImage, nativeTheme, safeStorage, clipboard, globalShortcut, powerMonitor, session } = require('electron');
 const path = require('node:path');
 
 // Name comes from the bundle (productName): "Kortix" for prod, "Kortix Dev" for
@@ -44,7 +44,14 @@ if (!gotLock) {
 
 function boot() {
 const fs = require('node:fs');
-const { configureAutoUpdater, setupAutoUpdates, checkForUpdatesInteractive } = require('./updater');
+const {
+  configureAutoUpdater,
+  setupAutoUpdates,
+  checkForUpdatesInteractive,
+  installUpdate,
+  pageGone,
+  pageUpdateState,
+} = require('./updater');
 const { createSerializedFileWriter } = require('./state-writer');
 const { showMessage } = require('./message-box');
 const basicAuth = require('./basic-auth');
@@ -56,14 +63,20 @@ const { decidePopup, isAllowedPopupNavigation } = require('./popup-rules');
 const { backgroundForTheme, normalizeChoice, normalizeTheme } = require('./theme-state');
 const { DEFAULT_ZOOM_FACTOR, MIN_HEIGHT, MIN_WIDTH, normalizeZoomFactor, restoreWindowState } = require('./window-state');
 const { buildFrontendMenu } = require('./frontend-menu');
-const { buildAppMenuTemplate } = require('./app-menu');
-const { resolveChannel } = require('./update-channel');
+const { FILE_MENU_IDS, buildAppMenuTemplate, fileMenuState } = require('./app-menu');
+const { createNativeFiles } = require('./native-files');
+const { createNativeNotifications } = require('./native-notifications');
+const { copyFileToClipboard } = require('./clipboard-file');
+const { installSendTo, sendToFiles, sendToShortcut } = require('./send-to');
+const { placeAfter, startUrl } = require('./last-place');
+const { EMPTY, appPath, dockMenuTemplate, jumpListTasks, normalizeActivity, workMenuItems } = require('./shell-activity');
+const { appUserModelId, resolveChannel } = require('./update-channel');
 const { openInstanceChooser, focusInstanceChooser } = require('./instance-chooser');
 const { explainNetError, hostOf, normalizeInstanceUrl } = require('./instance-rules');
 const { createInstanceStore } = require('./instance-store');
 const { isConfiguredAppUrl, isTrustedAppSender } = require('./native-sender');
 const { isAppPath, isPreviewHost, isStripeHostedPage } = require('./nav-rules');
-const { rendererGoneNeedsRecovery } = require('./renderer-recovery');
+const { rendererGoneDetail, rendererGoneNeedsRecovery, watchHeapUse } = require('./renderer-recovery');
 const { ignoreClosedOutput, setupCrashTelemetry } = require('./crash-telemetry');
 const { NAVIGATION_SHORTCUTS, historyTarget } = require('./navigation');
 const {
@@ -75,7 +88,7 @@ const {
 } = require('./window-chrome');
 const { setupComputer } = require('./computer-tray');
 const { setAttentionBadge } = require('./attention-badge');
-const { setupQuickEntry } = require('./quick-entry');
+const { isWayland, setupQuickEntry } = require('./quick-entry');
 const { installMediaPermissionPolicy } = require('./media-permission');
 const { attachContextMenu } = require('./context-menu');
 const { SHORTCUTS, shortcutLabel } = require('./quick-entry-rules');
@@ -112,6 +125,7 @@ const DEFAULT_URL = process.env.KORTIX_DESKTOP_DEFAULT_URL || bakedDefaultUrl() 
 // menu is the developer preset switcher or the single production
 // "Change Kortix Instance…" entry (frontend-menu.js).
 const CHANNEL = resolveChannel(require('../package.json'));
+if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId(appUserModelId(CHANNEL));
 
 const URL_SCHEME = 'kortix';
 // Matches DESKTOP_UA_TOKEN in packages/ui/src/internal/lib/desktop.ts and the
@@ -209,12 +223,12 @@ function flushDirtyStateSync() {
 /** Window background and, on Windows, the caption-button glyphs follow the theme. */
 function syncWindowTheme() {
   const background = currentBackgroundColor();
-  for (const win of [mainWindow, splashWindow]) {
+  for (const win of [mainWindow, splashWindow, ...extraWindows]) {
     if (!win || win.isDestroyed()) continue;
     win.setBackgroundColor(background);
   }
-  if (process.platform === 'win32' && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setTitleBarOverlay(winTitleBarOverlay(nativeTheme.shouldUseDarkColors));
+  if (process.platform === 'win32') {
+    for (const win of appWindows()) win.setTitleBarOverlay(winTitleBarOverlay(nativeTheme.shouldUseDarkColors));
   }
 }
 
@@ -320,7 +334,57 @@ let splashWindow = null;
 configureAutoUpdater({
   getSplashWindow: () => splashWindow,
   getMainWindow: () => mainWindow,
+  notifyPage: (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('kortix:update', state);
+  },
 });
+
+/** Windows the person opened beside the main one ("Open in New Window"). */
+const extraWindows = new Set();
+/** Every window that shows the app itself, the main one first. */
+const appWindows = () => [mainWindow, ...extraWindows].filter((win) => win && !win.isDestroyed());
+/** The app window in front, else the main one. */
+function frontWindow() {
+  const focused = BrowserWindow.getFocusedWindow();
+  return appWindows().find((win) => win === focused) ?? (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null);
+}
+
+/** Downloads, and copies of a file for the system (src/native-files.js). */
+const nativeFiles = createNativeFiles({
+  platform: process.platform,
+  app,
+  shell,
+  clipboard,
+  fs,
+  // What the pointer carries: the system's own icon for the file type.
+  fileIcon: (filePath) =>
+    app
+      .getFileIcon(filePath, { size: 'normal' })
+      .catch(() => nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'tray', 'tray.png'))),
+  popupShare: (filePath, window) => new ShareMenu({ filePaths: [filePath] }).popup({ window }),
+  copyFile: (filePath) =>
+    copyFileToClipboard(filePath, {
+      platform: process.platform,
+      clipboard,
+      env: process.env,
+      run: require('node:util').promisify(require('node:child_process').execFile),
+    }),
+  getWindow: frontWindow,
+});
+
+/** System notifications with a reason, answered from the notification (src/native-notifications.js). */
+const nativeNotifications = createNativeNotifications({
+  platform: process.platform,
+  Notification,
+  isLocked: () => powerMonitor.getSystemIdleState(1) === 'locked',
+});
+
+/** What the Dock menu, the jump list and the tray list (src/shell-activity.js). */
+let shellActivity = EMPTY;
+/** The page's open file per window (`webContents.id`), for the File menu. */
+const openFiles = new Map();
+/** The page to reopen on the next launch (src/last-place.js). */
+let lastPlace = readWindowState()?.lastPlace ?? null;
 /** This computer as a Kortix account (computer-tray.js). Set once the app is ready. */
 let computerShell = null;
 /** The global-shortcut prompt bar (quick-entry.js). Set once the app is ready. */
@@ -402,6 +466,172 @@ function dismissSplash() {
   splashWindow = null;
 }
 
+/**
+ * What a window showing the app may load, and where everything else opens:
+ * the same gate for the main window and every extra one.
+ */
+function guardContent(win) {
+  // Navigation gate — top-frame only. Anything that isn't a logged-in product/
+  // auth page or a sandbox preview opens in the user's real browser. Iframes
+  // are NOT gated and load freely in-app.
+  const gateTopNavigation = (event, url) => {
+    if (shouldLoadInApp(url)) return;
+    event.preventDefault();
+    shell.openExternal(url);
+  };
+  win.webContents.on('will-navigate', gateTopNavigation);
+  // `will-navigate` does not fire for a server redirect (an in-app route that
+  // 30x-redirects to another site). Without this the app window, which has no
+  // address bar, would render that site as if it were Kortix.
+  win.webContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+    if (isMainFrame) gateTopNavigation(event, url);
+  });
+
+  // window.open(...) / <a target="_blank">.
+  //
+  // This is the crux of why Electron beats Tauri for the connectors flow.
+  // Connector sign-in (and other OAuth flows) opens the provider in a REAL
+  // popup and relies on `window.opener` + postMessage back into the page. Tauri
+  // forces `window.open` to return `null` (everything is punted to the system
+  // browser, no second window can exist) → the sign-in reports its popup as
+  // blocked. Here we ALLOW genuine popups as child windows so the
+  // popup → OAuth → postMessage-back handshake completes like a normal browser,
+  // and only send plain "open in new tab" links to the system browser.
+  win.webContents.setWindowOpenHandler(({ url, disposition, features }) => {
+    const decision = decidePopup({ url, disposition, features });
+    if (decision === 'popup') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 720,
+          minimizable: false,
+          fullscreenable: false,
+          backgroundColor: currentBackgroundColor(),
+          autoHideMenuBar: true,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+          },
+        },
+      };
+    }
+    if (decision === 'external') shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  win.webContents.on('did-create-window', (child) => {
+    const keepPopupNavigationSafe = (event, url) => {
+      if (isAllowedPopupNavigation(url)) return;
+      event.preventDefault();
+    };
+    child.webContents.on('will-navigate', keepPopupNavigationSafe);
+    child.webContents.on('will-redirect', keepPopupNavigationSafe);
+  });
+}
+
+/** Open an app page in a window of its own, beside the main one. */
+function openExtraWindow(target) {
+  const appOrigin = instanceStore.appOrigin();
+  if (!target || !appOrigin) return false;
+  const isMac = process.platform === 'darwin';
+  const base = frontWindow()?.getNormalBounds();
+  const win = new BrowserWindow({
+    width: Math.max(MIN_WIDTH, Math.min(1100, base?.width ?? 1100)),
+    height: Math.max(MIN_HEIGHT, Math.min(820, base?.height ?? 820)),
+    ...(base ? { x: base.x + 40, y: base.y + 40 } : {}),
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
+    show: false,
+    backgroundColor: currentBackgroundColor(),
+    title: 'Kortix CompanyOS',
+    ...(isMac
+      ? { titleBarStyle: 'hidden', trafficLightPosition: macTrafficLightPosition() }
+      : process.platform === 'win32'
+        ? { titleBarStyle: 'hidden', titleBarOverlay: winTitleBarOverlay(nativeTheme.shouldUseDarkColors) }
+        : { autoHideMenuBar: true }),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      zoomFactor: currentZoomFactor,
+      backgroundThrottling: false,
+    },
+  });
+  extraWindows.add(win);
+  const { id } = win.webContents;
+  configureNativeWindowControls(win, isMac);
+  if (process.platform === 'win32') watchAltForAppMenu(win);
+  watchPanelToggleInFrames(win);
+  guardContent(win);
+  attachContextMenu(win.webContents, {
+    Menu,
+    shell,
+    clipboard,
+    getWindow: () => win,
+    saveAs: () => nativeFiles.invoke('file_expect_download', { saveAs: true }),
+  });
+  win.once('ready-to-show', () => win.show());
+  win.webContents.on('dom-ready', () => win.webContents.insertCSS(DESKTOP_CHROME_CSS).catch(() => {}));
+  win.webContents.on('did-navigate', () => setOpenFile(id, null));
+  win.on('enter-full-screen', () => win.webContents.send('kortix:fullscreen', true));
+  win.on('leave-full-screen', () => win.webContents.send('kortix:fullscreen', false));
+  win.on('focus', refreshFileMenu);
+  win.on('closed', () => {
+    extraWindows.delete(win);
+    setOpenFile(id, null);
+  });
+  win.loadURL(`${appOrigin}${target}`).catch(() => {});
+  return true;
+}
+
+/** The file open in a window, or null. The File menu follows the window in front. */
+function setOpenFile(webContentsId, file) {
+  if (file) openFiles.set(webContentsId, { link: file.link === true, print: file.print === true });
+  else openFiles.delete(webContentsId);
+  refreshFileMenu();
+}
+
+/** Turn the File menu's file rows on for the window in front. */
+function refreshFileMenu() {
+  const menu = Menu.getApplicationMenu();
+  const win = frontWindow();
+  if (!menu) return;
+  const state = fileMenuState((win && openFiles.get(win.webContents.id)) ?? null);
+  for (const id of FILE_MENU_IDS) {
+    const item = menu.getMenuItemById(id);
+    if (item) item.enabled = state[id];
+  }
+  const keep = menu.getMenuItemById('kx-window-keep-on-top');
+  if (keep) keep.checked = Boolean(win?.isAlwaysOnTop());
+}
+
+/** Open an app page in the main window, from the Dock menu, the tray or a drop. */
+function openInMainWindow(target) {
+  if (needsMainWindow(mainWindow)) {
+    lastPlace = { origin: instanceStore.appOrigin(), path: target.split('?')[0] };
+    openMainWindow();
+    return;
+  }
+  revealMainWindow(mainWindow);
+  // The page routes there itself, so nothing reloads.
+  mainWindow.webContents.send('kortix:command', `open:${target}`);
+}
+
+/** Redraw the Dock menu or the jump list, and the tray. */
+function renderShellActivity() {
+  if (process.platform === 'darwin') {
+    app.dock?.setMenu(Menu.buildFromTemplate(dockMenuTemplate(shellActivity, openInMainWindow)));
+  } else if (process.platform === 'win32') {
+    app.setUserTasks(
+      jumpListTasks(shellActivity, { program: process.execPath, iconPath: process.execPath, scheme: URL_SCHEME }),
+    );
+  }
+  computerShell?.refreshTray?.();
+}
+
 function createMainWindow(restored = restoredWindowState()) {
   currentZoomFactor = restored.zoomFactor;
 
@@ -471,7 +701,13 @@ function createMainWindow(restored = restoredWindowState()) {
   watchPanelToggleInFrames(mainWindow);
 
   // Right-click: the menu every browser and text field has (KRTX-2555).
-  attachContextMenu(mainWindow.webContents, { Menu, shell, clipboard, getWindow: () => mainWindow });
+  attachContextMenu(mainWindow.webContents, {
+    Menu,
+    shell,
+    clipboard,
+    getWindow: () => mainWindow,
+    saveAs: () => nativeFiles.invoke('file_expect_download', { saveAs: true }),
+  });
 
   const syncRendererWindowState = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -531,6 +767,7 @@ function createMainWindow(restored = restoredWindowState()) {
       bounds: lastNormalBounds,
       maximized: mainWindow.isMaximized(),
       zoomFactor: currentZoomFactor,
+      lastPlace,
     });
   };
   const schedulePersist = () => {
@@ -560,75 +797,33 @@ function createMainWindow(restored = restoredWindowState()) {
     else sendDesktopCommand('window-close-cancelled');
   });
 
-  // Navigation gate — top-frame only. Anything that isn't a logged-in product/
-  // auth page or a sandbox preview opens in the user's real browser. Iframes
-  // are NOT gated and load freely in-app.
-  const gateTopNavigation = (event, url) => {
-    if (shouldLoadInApp(url)) return;
-    event.preventDefault();
-    shell.openExternal(url);
+  // The page to reopen next time.
+  const rememberPlace = (url) => {
+    const place = placeAfter(url, instanceStore.appOrigin());
+    if (place === undefined || place?.path === lastPlace?.path) return;
+    lastPlace = place;
+    schedulePersist();
   };
-  mainWindow.webContents.on('will-navigate', gateTopNavigation);
-  // `will-navigate` does not fire for a server redirect (an in-app route that
-  // 30x-redirects to another site). Without this the app window, which has no
-  // address bar, would render that site as if it were Kortix.
-  mainWindow.webContents.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
-    if (isMainFrame) gateTopNavigation(event, url);
-  });
+
+  guardContent(mainWindow);
 
   // Go menu state follows every committed navigation, including the App
   // Router's same-document ones.
-  mainWindow.webContents.on('did-navigate', () => {
+  const contentsId = mainWindow.webContents.id;
+  mainWindow.webContents.on('did-navigate', (_event, url) => {
     desktopTabsActive = false;
     refreshNavigationMenu();
+    setOpenFile(contentsId, null);
+    pageGone();
+    rememberPlace(url);
   });
+  mainWindow.on('focus', refreshFileMenu);
   // A new document starts with nothing unseen; its page re-sends the count.
   mainWindow.webContents.on('did-navigate', clearAttentionBadge);
-  mainWindow.webContents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
-    if (isMainFrame) refreshNavigationMenu();
-  });
-
-  // window.open(...) / <a target="_blank">.
-  //
-  // This is the crux of why Electron beats Tauri for the connectors flow.
-  // Connector sign-in (and other OAuth flows) opens the provider in a REAL
-  // popup and relies on `window.opener` + postMessage back into the page. Tauri
-  // forces `window.open` to return `null` (everything is punted to the system
-  // browser, no second window can exist) → the sign-in reports its popup as
-  // blocked. Here we ALLOW genuine popups as child windows so the
-  // popup → OAuth → postMessage-back handshake completes like a normal browser,
-  // and only send plain "open in new tab" links to the system browser.
-  mainWindow.webContents.setWindowOpenHandler(({ url, disposition, features }) => {
-    const decision = decidePopup({ url, disposition, features });
-    if (decision === 'popup') {
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          width: 520,
-          height: 720,
-          minimizable: false,
-          fullscreenable: false,
-          backgroundColor: currentBackgroundColor(),
-          autoHideMenuBar: true,
-          webPreferences: {
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true,
-          },
-        },
-      };
-    }
-    if (decision === 'external') shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
-  mainWindow.webContents.on('did-create-window', (child) => {
-    const keepPopupNavigationSafe = (event, url) => {
-      if (isAllowedPopupNavigation(url)) return;
-      event.preventDefault();
-    };
-    child.webContents.on('will-navigate', keepPopupNavigationSafe);
-    child.webContents.on('will-redirect', keepPopupNavigationSafe);
+  mainWindow.webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    if (!isMainFrame) return;
+    refreshNavigationMenu();
+    rememberPlace(url);
   });
 
   // Electron ships no network error page: a dead app origin paints only the
@@ -646,10 +841,14 @@ function createMainWindow(restored = restoredWindowState()) {
 
   // A renderer that crashes, is killed, or runs out of memory leaves only the
   // window background: no page, no script, no in-app exit. Offer a way back.
+  const takeHeapUse = watchHeapUse(mainWindow.webContents);
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     if (!rendererGoneNeedsRecovery(details)) return;
     console.warn(`[kortix] renderer gone: ${details?.reason} (exit ${details?.exitCode}).`);
-    reportCrash?.('renderer', `${details?.reason || 'unknown'} (exit ${details?.exitCode ?? 'unknown'})`);
+    // A page that cannot render must not be the page the next launch opens.
+    lastPlace = null;
+    schedulePersist();
+    reportCrash?.('renderer', rendererGoneDetail(details, takeHeapUse()));
     if (!mainWindow || mainWindow.isDestroyed()) return;
     void dialog
       .showMessageBox(mainWindow, {
@@ -672,13 +871,16 @@ function createMainWindow(restored = restoredWindowState()) {
     if (safetyRevealTimer) clearTimeout(safetyRevealTimer);
     if (scheduleMainWindowPersist === schedulePersist) scheduleMainWindowPersist = null;
     clearAttentionBadge();
+    setOpenFile(contentsId, null);
     mainWindow = null;
     deepLinks.windowClosed();
     quickEntry?.close();
   });
 
   // did-fail-load reports failures; the rejected promise carries nothing more.
-  mainWindow.loadURL(instanceStore.homeUrl()).catch(() => {});
+  mainWindow
+    .loadURL(startUrl(lastPlace, instanceStore.appOrigin(), instanceStore.homeUrl()))
+    .catch(() => {});
 }
 
 /**
@@ -787,8 +989,8 @@ function refreshNavigationMenu() {
 }
 
 function sendDesktopCommand(command) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send('kortix:command', command);
+  // The window in front takes it: a menu item acts on what the person sees.
+  frontWindow()?.webContents.send('kortix:command', command);
 }
 
 /** Mod+W, as in a browser: a focused popup closes itself, the app window its tab. */
@@ -821,7 +1023,11 @@ function goHome() {
 /** Save a choice (menu, web bridge) and load the app onto it. Returns the save error, or null. */
 function switchInstance(choice) {
   const error = instanceStore.save(choice);
-  if (!error) navigateMainWindow(instanceStore.homeUrl());
+  if (!error) {
+    // The other windows show the previous instance, which is no longer trusted.
+    for (const win of extraWindows) win.close();
+    navigateMainWindow(instanceStore.homeUrl());
+  }
   return error;
 }
 
@@ -1107,13 +1313,17 @@ function buildMenu() {
       showQuickEntry: () => quickEntry?.show(),
       chooseQuickEntryShortcut,
       closeTab: closeTabOrWindow,
-      closeWindow: () => mainWindow?.close(),
+      closeWindow: (window) => (window ?? mainWindow)?.close(),
       back: () => goBackInApp(),
       forward: () => navigateWindow('forward'),
       home: () => navigateWindow('home'),
       copyUrl: () => {
-        const url = copyableUrl(mainWindow?.webContents.getURL() || '');
+        const url = copyableUrl(frontWindow()?.webContents.getURL() || '');
         if (url) clipboard.writeText(url);
+      },
+      keepOnTop: (on, window) => {
+        const win = window ?? frontWindow();
+        win?.setAlwaysOnTop(on, 'floating');
       },
     },
   });
@@ -1185,8 +1395,9 @@ function watchPanelToggleInFrames(win) {
 
 /** Settings ▸ Preferences: the Quick Entry shortcut, its choices, and whether another app holds it. */
 function quickEntryShortcutState() {
-  const { accelerator, registered } = quickEntry?.shortcut() ?? { accelerator: null, registered: null };
+  const { accelerator, registered, wayland } = quickEntry?.shortcut() ?? { accelerator: null, registered: null, wayland: false };
   return {
+    unsupported: wayland,
     shortcut: accelerator,
     inUse: Boolean(accelerator) && registered === false,
     choices: SHORTCUTS.map((value) => ({ value, label: shortcutLabel(value, process.platform) })),
@@ -1215,10 +1426,11 @@ function chooseQuickEntryShortcut(accelerator) {
 // permanently repoint the whole desktop app at an attacker origin. Derive the
 // sender's current origin from the configured frontend URL. Custom frontends
 // need the same bridge as kortix.com. Only the main frame of the main window
-// may call it; embedded previews and other windows do not inherit that trust.
+// (or of a window opened with "Open in New Window") may call it; embedded
+// previews and sign-in popups do not inherit that trust.
 function isTrustedSender(event) {
   try {
-    return isTrustedAppSender(event, mainWindow?.webContents, instanceStore.appUrl());
+    return appWindows().some((win) => isTrustedAppSender(event, win.webContents, instanceStore.appUrl()));
   } catch {
     return false;
   }
@@ -1232,7 +1444,18 @@ function clearAttentionBadge() {
   showAttentionBadge(0);
 }
 
+/** Commands only the main window's page may run; another window's call does nothing. */
+const MAIN_WINDOW_COMMANDS = new Set([
+  'set_badge_count',
+  'set_shell_activity',
+  'quick_entry_take',
+  'quick_entry_set_target',
+  'update_state',
+]);
+
 function registerIpc() {
+  session.defaultSession.on('will-download', nativeFiles.onWillDownload);
+
   // Single funnel matching the Tauri `core.invoke(cmd, args)` contract so the
   // web app's existing calls (set_zoom / open_external / get_frontend_url /
   // set_frontend_url) work unchanged.
@@ -1240,7 +1463,48 @@ function registerIpc() {
     if (!isTrustedSender(event)) {
       throw new Error('Unauthorized IPC sender');
     }
+    if (nativeFiles.handles(cmd)) return nativeFiles.invoke(cmd, args, event.sender);
+    // One window speaks for the app: the badge, Quick Entry, the Dock menu and
+    // the update row belong to the main one.
+    if (event.sender !== mainWindow?.webContents && MAIN_WINDOW_COMMANDS.has(cmd)) return null;
     switch (cmd) {
+      case 'set_open_file':
+        // The file the page shows, for the File menu: `{ link, print } | null`.
+        setOpenFile(event.sender.id, args.file ?? null);
+        return null;
+      case 'open_window':
+        return openExtraWindow(appPath(args.path));
+      case 'focus_window': {
+        // A click on a notification: the window comes to the front.
+        const win = BrowserWindow.fromWebContents(event.sender);
+        if (win) revealMainWindow(win);
+        app.focus({ steal: true });
+        return null;
+      }
+      case 'notify':
+        // `{ shown }`. False: the system refused it, and the page shows its own.
+        return { shown: await nativeNotifications.show(args, event.sender) };
+      case 'notify_close':
+        // Answered in the page: nothing waits any more.
+        nativeNotifications.close(args.id);
+        return null;
+      case 'set_shell_activity':
+        shellActivity = normalizeActivity(args.activity);
+        renderShellActivity();
+        return null;
+      case 'update_state':
+        return pageUpdateState();
+      case 'update_install':
+        return installUpdate();
+      case 'login_item': {
+        // Settings ▸ Preferences: open Kortix at login. Null where the system has no such setting.
+        if (process.platform !== 'darwin' && process.platform !== 'win32') return null;
+        if (typeof args.openAtLogin === 'boolean') {
+          app.setLoginItemSettings({ openAtLogin: args.openAtLogin });
+          computerShell?.refreshTray?.();
+        }
+        return { openAtLogin: app.getLoginItemSettings().openAtLogin };
+      }
       case 'set_zoom': {
         const scale = Math.min(3, Math.max(0.5, Number(args.scale) || 1));
         const wc = BrowserWindow.fromWebContents(event.sender)?.webContents;
@@ -1388,6 +1652,29 @@ function applyUserAgent() {
   app.userAgentFallback = `${ua} ${UA_TOKEN}`;
 }
 
+/** Files dropped on the Dock icon, or sent from Explorer, waiting for the app window. */
+let droppedFiles = [];
+let droppedFilesTimer;
+
+function takeFiles(paths) {
+  if (!paths.length) return;
+  droppedFiles.push(...paths);
+  // macOS sends one event per file: take them together.
+  clearTimeout(droppedFilesTimer);
+  droppedFilesTimer = setTimeout(takeDroppedFiles, 150);
+}
+
+function takeDroppedFiles() {
+  // Dropped on a closed app: the window comes first.
+  if (!quickEntry) {
+    droppedFilesTimer = setTimeout(takeDroppedFiles, 500);
+    return;
+  }
+  const paths = droppedFiles;
+  droppedFiles = [];
+  quickEntry.attachFiles(paths);
+}
+
 /* ─── App lifecycle ───────────────────────────────────────────────────────*/
 
 /** Show the app window, recreating it when only the tray is left. */
@@ -1433,6 +1720,7 @@ function openMainWindow() {
 
   app.on('second-instance', (_event, argv) => {
     const deepLink = argv.find((a) => a.startsWith(`${URL_SCHEME}://`));
+    takeFiles(sendToFiles(argv));
     // Running in the tray with no window (a paired computer): open one again.
     // Not during first-launch setup, where the chooser is the only window.
     const reopened = needsMainWindow(mainWindow) && app.isReady() && !instanceStore.needsSetup();
@@ -1481,13 +1769,22 @@ function openMainWindow() {
       shouldLoadInApp,
       getMainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
       openMainWindow,
+      activityItems: () => workMenuItems(shellActivity, openInMainWindow),
       backgroundColor: currentBackgroundColor,
     });
     quickEntry = setupQuickEntry({
       dir: app.getPath('userData'),
       openMainWindow,
       getMainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+      wayland: isWayland(process.platform, process.env),
     });
+    // The machine's own folder, so an isolated or unpackaged run leaves it alone.
+    if (app.isPackaged && !process.env.KORTIX_DESKTOP_USER_DATA) {
+      installSendTo(
+        sendToShortcut({ platform: process.platform, appData: app.getPath('appData'), appName: app.getName(), execPath: process.execPath }),
+        shell,
+      );
+    }
     registerIpc();
     nativeTheme.themeSource = readTheme();
     nativeTheme.on('updated', syncWindowTheme);
@@ -1518,6 +1815,8 @@ function openMainWindow() {
     const firstArgvDeepLink = process.argv.find((a) => a.startsWith(`${URL_SCHEME}://`));
     if (firstArgvDeepLink && !deepLinks.hasPending()) deepLinks.receive(firstArgvDeepLink);
 
+    takeFiles(sendToFiles(process.argv));
+
     app.on('activate', openMainWindow);
 
     // Fallback in case the main window takes longer than 2 s to show: start
@@ -1531,6 +1830,13 @@ function openMainWindow() {
     if (process.platform !== 'darwin' && !computerShell?.keepRunning()) app.quit();
   });
 
+  // macOS: files dropped on the Dock icon, or opened with Kortix from Finder.
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    takeFiles([filePath]);
+  });
+
   app.on('before-quit', flushDirtyStateSync);
+  app.on('quit', () => nativeFiles.dispose());
   app.on('will-quit', () => globalShortcut.unregisterAll());
 }

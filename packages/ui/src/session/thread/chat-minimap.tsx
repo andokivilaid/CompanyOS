@@ -19,6 +19,7 @@ import {
   downsampleDashes,
   extractMinimapItem,
   nearestDashRow,
+  turnTone,
   type MinimapItem,
 } from './chat-minimap-items';
 import { prefersReducedMotion } from '../../internal/hooks/use-reduced-motion';
@@ -54,9 +55,8 @@ function MinimapCard({ item }: { item: MinimapItem }) {
   );
 }
 
+/** The session page's rail: one dash per message of the person. */
 export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, contentRef }: ChatMinimapProps) {
-  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const [activeId, setActiveId] = useState<string | null>(null);
 
   // The rail lives in the chat's left gutter, and that gutter only exists
   // while the chat owns the whole column. The moment a detail opens on the
@@ -71,17 +71,6 @@ export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, content
   // not hide the rail).
   const sidePanelOpen = useIsSidePanelOpen();
 
-  // Which row the pointer (or keyboard focus) is on, and which row the card is
-  // showing. They differ only while the card fades out — the card keeps its
-  // last message so it dissolves in place instead of blanking first.
-  const [hoverRow, setHoverRow] = useState<number | null>(null);
-  const [shownRow, setShownRow] = useState(0);
-
-  const focusRow = useCallback((row: number | null) => {
-    setHoverRow(row);
-    if (row !== null) setShownRow(row);
-  }, []);
-
   // One entry per user turn that has something to preview. A message's content
   // never changes after it is sent, so extract once per message id rather than
   // re-parsing every turn on every streaming update.
@@ -95,10 +84,53 @@ export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, content
         item = extractMinimapItem(turn);
         itemCache.set(id, item);
       }
-      if (item) result.push(item);
+      // What it is about never changes; how it ended does.
+      const tone = item ? turnTone(turn) : undefined;
+      if (item) result.push(tone ? { ...item, tone } : item);
     }
     return result;
   }, [turns, itemCache]);
+
+  if (sidePanelOpen) return null;
+  return <MessageRail items={items} attribute="data-turn-id" scrollRef={scrollRef} contentRef={contentRef} className="lg:block" />;
+});
+
+/** The hue of a dash that waits on the reader or failed; the others are ink. */
+const TONE = { warning: 'bg-kortix-orange', destructive: 'bg-destructive' } as const;
+
+/**
+ * Small marks beside a conversation, one per message: hover previews it, a
+ * click scrolls to it. A question reads amber and a failure red, so both are
+ * found without reading. `attribute` names the DOM attribute that holds an
+ * item's id inside `contentRef`.
+ */
+export function MessageRail({
+  items,
+  attribute,
+  scrollRef,
+  contentRef,
+  className,
+}: {
+  items: MinimapItem[];
+  attribute: string;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  contentRef: React.RefObject<HTMLDivElement | null>;
+  /** When the rail shows: its gutter must exist. */
+  className?: string;
+}) {
+  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const [activeId, setActiveId] = useState<string | null>(null);
+
+  // Which row the pointer (or keyboard focus) is on, and which row the card is
+  // showing. They differ only while the card fades out — the card keeps its
+  // last message so it dissolves in place instead of blanking first.
+  const [hoverRow, setHoverRow] = useState<number | null>(null);
+  const [shownRow, setShownRow] = useState(0);
+
+  const focusRow = useCallback((row: number | null) => {
+    setHoverRow(row);
+    if (row !== null) setShownRow(row);
+  }, []);
 
   const dashes = useMemo(() => downsampleDashes(items), [items]);
 
@@ -126,7 +158,7 @@ export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, content
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          const id = (entry.target as HTMLElement).getAttribute('data-turn-id');
+          const id = (entry.target as HTMLElement).getAttribute(attribute);
           if (!id) continue;
           visibleMap.set(id, entry.intersectionRatio);
         }
@@ -143,20 +175,20 @@ export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, content
       { root: scrollEl, threshold: [0, 0.25, 0.5, 0.75, 1] },
     );
 
-    contentEl.querySelectorAll<HTMLElement>('[data-turn-id]').forEach((el) => {
-      const id = el.getAttribute('data-turn-id');
+    contentEl.querySelectorAll<HTMLElement>(`[${attribute}]`).forEach((el) => {
+      const id = el.getAttribute(attribute);
       if (id && ids.has(id)) observer.observe(el);
     });
 
     return () => observer.disconnect();
-  }, [scrollRef, contentRef, idsKey]);
+  }, [scrollRef, contentRef, idsKey, attribute]);
 
   const handleJump = useCallback(
     (id: string) => {
       const contentEl = contentRef.current;
       const scrollEl = scrollRef.current;
       if (!contentEl || !scrollEl) return;
-      const target = contentEl.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(id)}"]`);
+      const target = contentEl.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
       if (!target) return;
       const offset =
         target.getBoundingClientRect().top -
@@ -166,10 +198,10 @@ export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, content
       const reduceMotion = prefersReducedMotion();
       scrollEl.scrollTo({ top: Math.max(0, offset), behavior: reduceMotion ? 'auto' : 'smooth' });
     },
-    [contentRef, scrollRef],
+    [contentRef, scrollRef, attribute],
   );
 
-  if (items.length < 3 || sidePanelOpen) return null;
+  if (items.length < 3) return null;
 
   const shown = dashes[shownRow]?.item ?? dashes[0].item;
   const open = hoverRow !== null;
@@ -180,7 +212,7 @@ export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, content
       // Desktop only. On phone and tablet the rail is a 3px pointer target
       // sitting on top of the chat — there is no hover, and the gutter it needs
       // does not exist.
-      className="pointer-events-none absolute top-1/2 left-2 z-10 hidden -translate-y-1/2 lg:block"
+      className={cn('pointer-events-none absolute top-1/2 left-2 z-10 hidden -translate-y-1/2', className)}
     >
       {/* Preview opens toward the chat (right of the rail). */}
       <div
@@ -246,13 +278,14 @@ export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, content
                 style={{
                   width: dashWidth(distance),
                   height: DASH_THICKNESS,
-                  opacity: dashOpacity(distance),
+                  // A toned dash stays readable at rest.
+                  opacity: item.tone ? 1 : dashOpacity(distance),
                 }}
                 className={cn(
                   'rounded-full',
                   'transition-[width,opacity,background-color] duration-200 ease-out',
                   'motion-reduce:transition-[opacity,background-color]',
-                  isFocused ? 'bg-foreground' : 'bg-muted-foreground',
+                  item.tone ? TONE[item.tone] : isFocused ? 'bg-foreground' : 'bg-muted-foreground',
                 )}
               />
             </button>
@@ -261,4 +294,4 @@ export const ChatMinimap = memo(function ChatMinimap({ turns, scrollRef, content
       </div>
     </nav>
   );
-});
+}

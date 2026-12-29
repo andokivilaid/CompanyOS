@@ -1,3 +1,5 @@
+import { repoCachePath } from './mirror';
+import { withCacheLease, retainCachePath } from '../../shared/cache-leases';
 // File-tree reads over the bare mirror: listing, name/content search, single
 // file reads, subtree archive streaming, and per-file/at-ref history.
 
@@ -81,38 +83,41 @@ export async function listRepoFiles(
   path?: string | null,
   opts?: FreshOnMiss,
 ): Promise<ProjectFileEntry[]> {
-  const treeRef = validateRef(ref || project.defaultBranch);
-  const treePath = normalizeTreePath(path);
-  const list = async (repoPath: string): Promise<ProjectFileEntry[]> => {
-    // Keyed by the commit the ref points at now (see read-cache.ts).
-    const sha = await resolveRefSha(repoPath, treeRef);
-    const listTree = (at: string) => {
-      // -z: NUL-separated, unquoted paths (a unicode name is not octal-escaped).
-      // Literal: the requested folder is never a pathspec (`:(top)…`).
-      const args = ['--literal-pathspecs', 'ls-tree', '-r', '-z', at, '--'];
-      if (treePath) args.push(treePath);
-      return runGit(args, repoPath, false).then((result) => result.stdout);
+  return withCacheLease(repoCachePath(project), async () => {
+    const treeRef = validateRef(ref || project.defaultBranch);
+    const treePath = normalizeTreePath(path);
+    const list = async (repoPath: string): Promise<ProjectFileEntry[]> => {
+      // Keyed by the commit the ref points at now (see read-cache.ts).
+      const sha = await resolveRefSha(repoPath, treeRef);
+      const listTree = (at: string) => {
+        // -z: NUL-separated, unquoted paths (a unicode name is not octal-escaped).
+        // Literal: the requested folder is never a pathspec (`:(top)…`).
+        const args = ['--literal-pathspecs', 'ls-tree', '-r', '-z', at, '--'];
+        if (treePath) args.push(treePath);
+        return runGit(args, repoPath, false).then((result) => result.stdout);
+      };
+      const stdout = sha
+        ? await cachedGitRead(repoPath, sha, 'ls-tree-r', treePath ?? '', () => listTree(sha))
+        : await listTree(treeRef);
+      if (!stdout.trim()) return [];
+      return stdout
+        .split('\0')
+        .map<ProjectFileEntry | null>((line) => {
+          const match = line.match(/^\d+\s+(\w+)\s+[0-9a-f]+\t([\s\S]+)$/);
+          if (!match || match[1] !== 'blob') return null;
+          return { path: match[2] || '', type: 'file', size: null };
+        })
+        .filter((entry): entry is ProjectFileEntry => Boolean(entry));
     };
-    const stdout = sha
-      ? await cachedGitRead(repoPath, sha, 'ls-tree-r', treePath ?? '', () => listTree(sha))
-      : await listTree(treeRef);
-    if (!stdout.trim()) return [];
-    return stdout
-      .split('\0')
-      .map<ProjectFileEntry | null>((line) => {
-        const match = line.match(/^\d+\s+(\w+)\s+[0-9a-f]+\t([\s\S]+)$/);
-        if (!match || match[1] !== 'blob') return null;
-        return { path: match[2] || '', type: 'file', size: null };
-      })
-      .filter((entry): entry is ProjectFileEntry => Boolean(entry));
-  };
-  const first = await list(await refreshMirror(project, false, { freshRef: treeRef })).catch((err) => {
-    if (isMissingAtRef(err) && isExplicitBranch(project, ref, opts)) return null;
-    throw err;
+    const first = await list(await refreshMirror(project, false, { freshRef: treeRef })).catch((err) => {
+      if (isMissingAtRef(err) && isExplicitBranch(project, ref, opts)) return null;
+      throw err;
   });
   if (first?.length || !isExplicitBranch(project, ref, opts)) return first ?? [];
   // Empty or unresolvable at an explicit branch: a push may not be fetched yet.
   return list(await refreshMirror(project, true, { freshRef: treeRef }));
+
+  });
 }
 
 /** One entry of a folder listing. */
@@ -228,75 +233,77 @@ export async function listRepoDirectory(
   /** The key the next page starts after, while entries remain. */
   nextKey: string | null;
 }> {
-  const treeRef = validateRef(ref || project.defaultBranch);
-  const treePath = normalizeTreePath(path);
-  const limit = opts?.limit ?? DIRECTORY_LISTING_LIMIT;
-  const list = async (repoPath: string, pinned?: string) => {
-    const sha = pinned ?? (await resolveRefSha(repoPath, treeRef));
-    // A page can name a commit this store has not read yet (another replica served the first page).
-    if (pinned) await ensureRefTrees(repoPath, pinned);
-    const listLevel = (at: string) => {
-      // The trailing slash lists the folder's children, not the folder itself.
-      // -l adds each blob's size, read from the blob itself: a file the store
-      // has not fetched prints `BAD`, and the listing omits its size rather
-      // than download it. Literal: the requested folder is never a pathspec.
-      const args = ['--literal-pathspecs', 'ls-tree', '-z', '-l', at, '--'];
-      if (treePath) args.push(`${treePath}/`);
-      return runGit(args, repoPath, false).then((result) => result.stdout);
-    };
-    const stdout = sha
-      ? await cachedGitRead(repoPath, sha, 'ls-tree-1l', treePath ?? '', () => listLevel(sha), {
-          maxEntryBytes: DIRECTORY_CACHE_MAX_BYTES,
+  return withCacheLease(repoCachePath(project), async () => {
+    const treeRef = validateRef(ref || project.defaultBranch);
+    const treePath = normalizeTreePath(path);
+    const limit = opts?.limit ?? DIRECTORY_LISTING_LIMIT;
+    const list = async (repoPath: string, pinned?: string) => {
+      const sha = pinned ?? (await resolveRefSha(repoPath, treeRef));
+      // A page can name a commit this store has not read yet (another replica served the first page).
+      if (pinned) await ensureRefTrees(repoPath, pinned);
+      const listLevel = (at: string) => {
+        // The trailing slash lists the folder's children, not the folder itself.
+        // -l adds each blob's size, read from the blob itself: a file the store
+        // has not fetched prints `BAD`, and the listing omits its size rather
+        // than download it. Literal: the requested folder is never a pathspec.
+        const args = ['--literal-pathspecs', 'ls-tree', '-z', '-l', at, '--'];
+        if (treePath) args.push(`${treePath}/`);
+        return runGit(args, repoPath, false).then((result) => result.stdout);
+      };
+      const stdout = sha
+        ? await cachedGitRead(repoPath, sha, 'ls-tree-1l', treePath ?? '', () => listLevel(sha), {
+            maxEntryBytes: DIRECTORY_CACHE_MAX_BYTES,
+          })
+        : await listLevel(treeRef);
+      const entries = stdout
+        .split('\0')
+        .map<ProjectDirectoryEntry | null>((line) => {
+          const match = line.match(/^\d+\s+(\w+)\s+[0-9a-f]+\s+(\d+|-|BAD)\t([\s\S]+)$/);
+          if (!match) return null;
+          if (match[1] === 'blob') {
+            return /^\d+$/.test(match[2]!) ? { path: match[3]!, type: 'file', size: Number(match[2]) } : { path: match[3]!, type: 'file' };
+          }
+          if (match[1] === 'tree') return { path: match[3]!, type: 'directory' };
+          return null;
         })
-      : await listLevel(treeRef);
-    const entries = stdout
-      .split('\0')
-      .map<ProjectDirectoryEntry | null>((line) => {
-        const match = line.match(/^\d+\s+(\w+)\s+[0-9a-f]+\s+(\d+|-|BAD)\t([\s\S]+)$/);
-        if (!match) return null;
-        if (match[1] === 'blob') {
-          return /^\d+$/.test(match[2]!) ? { path: match[3]!, type: 'file', size: Number(match[2]) } : { path: match[3]!, type: 'file' };
-        }
-        if (match[1] === 'tree') return { path: match[3]!, type: 'directory' };
-        return null;
-      })
-      .filter((entry): entry is ProjectDirectoryEntry => Boolean(entry));
-    return { sha, entries };
-  };
-  const listAtRef = async () => {
-    let read = await list(await refreshMirror(project, false, { freshRef: treeRef })).catch((err) => {
-      if (isMissingAtRef(err) && isExplicitBranch(project, ref, opts)) return null;
-      throw err;
-    });
-    if (!read?.entries.length && isExplicitBranch(project, ref, opts)) {
-      // Empty or unresolvable at an explicit branch: a push may not be fetched yet.
-      read = await list(await refreshMirror(project, true, { freshRef: treeRef }));
-    }
-    return read ?? { sha: null, entries: [] };
-  };
-  // Each API replica keeps its own mirror, so the next page can land on one
-  // that has not fetched the first page's commit yet: fetch once (skipped when
-  // the ref has not moved upstream). A commit the remote no longer has (a
-  // force-push) falls back to the ref's tip, from the same key.
-  const listAtCommit = async (commit: string) => {
-    for (const force of [false, true]) {
-      try {
-        return await list(await refreshMirror(project, force, { freshRef: treeRef }), commit);
-      } catch (err) {
-        if (!isUnknownCommit(err)) throw err;
+        .filter((entry): entry is ProjectDirectoryEntry => Boolean(entry));
+      return { sha, entries };
+    };
+    const listAtRef = async () => {
+      let read = await list(await refreshMirror(project, false, { freshRef: treeRef })).catch((err) => {
+        if (isMissingAtRef(err) && isExplicitBranch(project, ref, opts)) return null;
+        throw err;
+      });
+      if (!read?.entries.length && isExplicitBranch(project, ref, opts)) {
+        // Empty or unresolvable at an explicit branch: a push may not be fetched yet.
+        read = await list(await refreshMirror(project, true, { freshRef: treeRef }));
       }
-    }
-    return null;
-  };
-  const read = (opts?.after && (await listAtCommit(opts.after.commit))) || (await listAtRef());
-  let all = read.entries;
-  if (opts?.visible) all = all.filter((entry) => opts.visible!(entry.path));
-  const visibleAtRead = opts?.visibleAt && all.length > 0 ? await opts.visibleAt(read.sha) : null;
-  if (visibleAtRead) all = all.filter((entry) => visibleAtRead(entry.path));
-  if (opts?.after) all = all.slice(pageStart(all, opts.after.key));
-  const entries = all.slice(0, limit);
-  const truncated = all.length > limit;
-  return { entries, truncated, commit: read.sha, nextKey: truncated ? entryKey(entries.at(-1)!) : null };
+      return read ?? { sha: null, entries: [] };
+    };
+    // Each API replica keeps its own mirror, so the next page can land on one
+    // that has not fetched the first page's commit yet: fetch once (skipped when
+    // the ref has not moved upstream). A commit the remote no longer has (a
+    // force-push) falls back to the ref's tip, from the same key.
+    const listAtCommit = async (commit: string) => {
+      for (const force of [false, true]) {
+        try {
+          return await list(await refreshMirror(project, force, { freshRef: treeRef }), commit);
+        } catch (err) {
+          if (!isUnknownCommit(err)) throw err;
+        }
+      }
+      return null;
+    };
+    const read = (opts?.after && (await listAtCommit(opts.after.commit))) || (await listAtRef());
+    let all = read.entries;
+    if (opts?.visible) all = all.filter((entry) => opts.visible!(entry.path));
+    const visibleAtRead = opts?.visibleAt && all.length > 0 ? await opts.visibleAt(read.sha) : null;
+    if (visibleAtRead) all = all.filter((entry) => visibleAtRead(entry.path));
+    if (opts?.after) all = all.slice(pageStart(all, opts.after.key));
+    const entries = all.slice(0, limit);
+    const truncated = all.length > limit;
+    return { entries, truncated, commit: read.sha, nextKey: truncated ? entryKey(entries.at(-1)!) : null };
+  });
 }
 
 /**
@@ -310,8 +317,10 @@ export async function searchRepoFileNames(
   ref?: string,
   limit = 50,
 ): Promise<ProjectFileEntry[]> {
-  if (!query.trim()) return [];
-  return rankFileNameMatches(await listRepoFiles(project, ref), query, limit);
+  return withCacheLease(repoCachePath(project), async () => {
+    if (!query.trim()) return [];
+    return rankFileNameMatches(await listRepoFiles(project, ref), query, limit);
+  });
 }
 
 /**
@@ -350,35 +359,37 @@ export async function grepRepoFiles(
   ref?: string,
   limit = 50,
 ): Promise<RepoGrepMatch[]> {
-  const q = pattern.trim();
-  if (!q) return [];
-  const treeRef = validateRef(ref || project.defaultBranch);
-  const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
-  await fetchSearchableFiles(repoPath, treeRef);
-  // A file the store does not hold prints "unable to read" on stderr; git grep
-  // still searches the rest and exits 0 or 1.
-  const result = await runGitCapture(
-    ['grep', '-n', '-I', '-i', '-F', '-m', '10', '-e', q, treeRef],
-    repoPath,
-  );
-  if (!result.stdout.trim()) return [];
-  const matches: RepoGrepMatch[] = [];
-  const prefix = `${treeRef}:`;
-  for (const line of result.stdout.split('\n')) {
-    if (!line.trim()) continue;
-    // With a tree ref, git grep prints "<ref>:<path>:<lineno>:<text>".
-    const m = line.match(/^(.+?):(\d+):(.*)$/);
-    if (!m) continue;
-    let path = m[1];
-    if (path.startsWith(prefix)) path = path.slice(prefix.length);
-    matches.push({
-      path,
-      line_number: Number(m[2]),
-      line_text: (m[3] || '').slice(0, 400),
-    });
-    if (matches.length >= limit) break;
-  }
-  return matches;
+  return withCacheLease(repoCachePath(project), async () => {
+    const q = pattern.trim();
+    if (!q) return [];
+    const treeRef = validateRef(ref || project.defaultBranch);
+    const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
+    await fetchSearchableFiles(repoPath, treeRef);
+    // A file the store does not hold prints "unable to read" on stderr; git grep
+    // still searches the rest and exits 0 or 1.
+    const result = await runGitCapture(
+      ['grep', '-n', '-I', '-i', '-F', '-m', '10', '-e', q, treeRef],
+      repoPath,
+    );
+    if (!result.stdout.trim()) return [];
+    const matches: RepoGrepMatch[] = [];
+    const prefix = `${treeRef}:`;
+    for (const line of result.stdout.split('\n')) {
+      if (!line.trim()) continue;
+      // With a tree ref, git grep prints "<ref>:<path>:<lineno>:<text>".
+      const m = line.match(/^(.+?):(\d+):(.*)$/);
+      if (!m) continue;
+      let path = m[1];
+      if (path.startsWith(prefix)) path = path.slice(prefix.length);
+      matches.push({
+        path,
+        line_number: Number(m[2]),
+        line_text: (m[3] || '').slice(0, 400),
+      });
+      if (matches.length >= limit) break;
+    }
+    return matches;
+  });
 }
 
 /**
@@ -416,21 +427,23 @@ const SEARCH_FETCH_BATCH = 500;
  * the reads that follow fetch their own file, as before.
  */
 export async function prefetchRepoFiles(project: GitBackedProject, paths: readonly string[], ref?: string): Promise<void> {
-  try {
-    // A whole-history store holds every file already.
-    if (!(await partialStoresEnabled())) return;
-    const normalized = paths.map((path) => normalizeTreePath(path)).filter((path): path is string => Boolean(path));
-    if (normalized.length === 0) return;
-    const treeRef = validateRef(ref || project.defaultBranch);
-    const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
-    const sha = await resolveRefSha(repoPath, treeRef);
-    const fetch = () => ensurePathObjects(repoPath, sha ?? treeRef, normalized, { maxBytes: FILE_READ_MAX_BYTES }).then(() => true);
-    // Once per commit and path set: a warm read spawns no git process.
-    if (sha) await cachedGitRead(repoPath, sha, 'prefetch-files', normalized.join('\0'), fetch);
-    else await fetch();
-  } catch {
-    // The per-file reads fetch what is missing.
-  }
+  return withCacheLease(repoCachePath(project), async () => {
+    try {
+      // A whole-history store holds every file already.
+      if (!(await partialStoresEnabled())) return;
+      const normalized = paths.map((path) => normalizeTreePath(path)).filter((path): path is string => Boolean(path));
+      if (normalized.length === 0) return;
+      const treeRef = validateRef(ref || project.defaultBranch);
+      const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
+      const sha = await resolveRefSha(repoPath, treeRef);
+      const fetch = () => ensurePathObjects(repoPath, sha ?? treeRef, normalized, { maxBytes: FILE_READ_MAX_BYTES }).then(() => true);
+      // Once per commit and path set: a warm read spawns no git process.
+      if (sha) await cachedGitRead(repoPath, sha, 'prefetch-files', normalized.join('\0'), fetch);
+      else await fetch();
+    } catch {
+      // The per-file reads fetch what is missing.
+    }
+  });
 }
 
 export async function readRepoFile(
@@ -439,24 +452,26 @@ export async function readRepoFile(
   ref?: string,
   opts?: FreshOnMiss,
 ): Promise<string> {
-  const normalized = normalizeTreePath(filePath);
-  if (!normalized) throw new Error('File path is required');
-  const treeRef = validateRef(ref || project.defaultBranch);
-  const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
-  try {
-    return await readFileAt(repoPath, treeRef, normalized);
-  } catch (err) {
-    // A branch that a push created or moved since the last fetch reads as
-    // "not found" until the 60 s refresh interval passes. One ref-scoped fetch
-    // settles it. Default-branch reads and sha reads keep the cached answer.
-    if (!(isMissingAtRef(err) && isExplicitBranch(project, ref, opts))) throw missingFileError(err, normalized, treeRef);
-    const fresh = await refreshMirror(project, true, { freshRef: treeRef });
+  return withCacheLease(repoCachePath(project), async () => {
+    const normalized = normalizeTreePath(filePath);
+    if (!normalized) throw new Error('File path is required');
+    const treeRef = validateRef(ref || project.defaultBranch);
+    const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
     try {
-      return await readFileAt(fresh, treeRef, normalized);
-    } catch (retryErr) {
-      throw missingFileError(retryErr, normalized, treeRef);
+      return await readFileAt(repoPath, treeRef, normalized);
+    } catch (err) {
+      // A branch that a push created or moved since the last fetch reads as
+      // "not found" until the 60 s refresh interval passes. One ref-scoped fetch
+      // settles it. Default-branch reads and sha reads keep the cached answer.
+      if (!(isMissingAtRef(err) && isExplicitBranch(project, ref, opts))) throw missingFileError(err, normalized, treeRef);
+      const fresh = await refreshMirror(project, true, { freshRef: treeRef });
+      try {
+        return await readFileAt(fresh, treeRef, normalized);
+      } catch (retryErr) {
+        throw missingFileError(retryErr, normalized, treeRef);
+      }
     }
-  }
+  });
 }
 
 const isMissingAtRef = (err: unknown) => isGitPathNotFoundError(err) || isGitRefNotFoundError(err);
@@ -482,11 +497,13 @@ export async function resolveServedCommit(
   ref?: string,
   opts?: FreshOnMiss & { path?: string | null },
 ): Promise<string | null> {
-  const treeRef = validateRef(ref || project.defaultBranch);
-  const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
-  const at = await resolveRefSha(repoPath, treeRef);
-  if (!isExplicitBranch(project, ref, opts) || (at && (await treeHoldsPath(repoPath, at, opts?.path)))) return at;
-  return resolveRefSha(await refreshMirror(project, true, { freshRef: treeRef }), treeRef);
+  return withCacheLease(repoCachePath(project), async () => {
+    const treeRef = validateRef(ref || project.defaultBranch);
+    const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
+    const at = await resolveRefSha(repoPath, treeRef);
+    if (!isExplicitBranch(project, ref, opts) || (at && (await treeHoldsPath(repoPath, at, opts?.path)))) return at;
+    return resolveRefSha(await refreshMirror(project, true, { freshRef: treeRef }), treeRef);
+  });
 }
 
 /** Does `commit` hold `path` (the root when absent) with content? A failed check answers true: the read then answers for itself. */
@@ -520,54 +537,56 @@ export async function readRepoFileBytes(
   ref?: string,
   opts?: FreshOnMiss,
 ): Promise<Buffer> {
-  const normalized = normalizeTreePath(filePath);
-  if (!normalized) throw new Error('File path is required');
-  const treeRef = validateRef(ref || project.defaultBranch);
-  const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
-  const cat = async (at: string) => {
-    const object = `${at}:${normalized}`;
-    await fetchFileForRead(repoPath, at, normalized);
-    try {
-      return await runGitBuffer(
-        ['cat-file', 'blob', object],
-        repoPath,
-        false,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        FILE_READ_MAX_BYTES,
-      );
-    } catch (err) {
-      if (isGitOperationError(err) && err.outputTooLarge) throw new RepoContentTooLargeError(FILE_READ_MAX_BYTES);
-      // cat-file reports a tree as "bad file", not "path does not exist".
-      // Check the object type rather than hiding corruption with the same wording.
-      if (isGitOperationError(err) && err.kind === 'failed') {
-        const type = await runGitCapture(['cat-file', '-t', object], repoPath);
-        if (type.exitCode === 0 && ['tree', 'commit'].includes(type.stdout.trim())) {
-          throw new RepoFileNotFoundError(normalized, treeRef, err);
+  return withCacheLease(repoCachePath(project), async () => {
+    const normalized = normalizeTreePath(filePath);
+    if (!normalized) throw new Error('File path is required');
+    const treeRef = validateRef(ref || project.defaultBranch);
+    const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
+    const cat = async (at: string) => {
+      const object = `${at}:${normalized}`;
+      await fetchFileForRead(repoPath, at, normalized);
+      try {
+        return await runGitBuffer(
+          ['cat-file', 'blob', object],
+          repoPath,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          FILE_READ_MAX_BYTES,
+        );
+      } catch (err) {
+        if (isGitOperationError(err) && err.outputTooLarge) throw new RepoContentTooLargeError(FILE_READ_MAX_BYTES);
+        // cat-file reports a tree as "bad file", not "path does not exist".
+        // Check the object type rather than hiding corruption with the same wording.
+        if (isGitOperationError(err) && err.kind === 'failed') {
+          const type = await runGitCapture(['cat-file', '-t', object], repoPath);
+          if (type.exitCode === 0 && ['tree', 'commit'].includes(type.stdout.trim())) {
+            throw new RepoFileNotFoundError(normalized, treeRef, err);
+          }
         }
+        throw err;
       }
-      throw err;
-    }
-  };
-  try {
-    const sha = await resolveRefSha(repoPath, treeRef);
-    return sha ? (await cat(sha)).stdout : (await cat(treeRef)).stdout;
-  } catch (err) {
-    // Same fresh-on-miss retry as the string read: a branch that a push created
-    // or moved since the last fetch reads as "not found" until the refresh
-    // interval passes; one ref-scoped fetch settles it.
-    if (!(isMissingAtRef(err) && isExplicitBranch(project, ref, opts))) throw missingFileError(err, normalized, treeRef);
-    const fresh = await refreshMirror(project, true, { freshRef: treeRef });
+    };
     try {
-      const sha = await resolveRefSha(fresh, treeRef);
+      const sha = await resolveRefSha(repoPath, treeRef);
       return sha ? (await cat(sha)).stdout : (await cat(treeRef)).stdout;
-    } catch (retryErr) {
-      throw missingFileError(retryErr, normalized, treeRef);
+    } catch (err) {
+      // Same fresh-on-miss retry as the string read: a branch that a push created
+      // or moved since the last fetch reads as "not found" until the refresh
+      // interval passes; one ref-scoped fetch settles it.
+      if (!(isMissingAtRef(err) && isExplicitBranch(project, ref, opts))) throw missingFileError(err, normalized, treeRef);
+      const fresh = await refreshMirror(project, true, { freshRef: treeRef });
+      try {
+        const sha = await resolveRefSha(fresh, treeRef);
+        return sha ? (await cat(sha)).stdout : (await cat(treeRef)).stdout;
+      } catch (retryErr) {
+        throw missingFileError(retryErr, normalized, treeRef);
+      }
     }
-  }
+  });
 }
 
 async function readFileAt(repoPath: string, treeRef: string, normalized: string): Promise<string> {
@@ -703,111 +722,113 @@ export async function readManifestFromRepo(
   /** Set when the file is a legacy format (`kortix_version` 1 or 2, or `kortix.toml`): `content` is its conversion. */
   legacy?: ManifestLegacy;
 } | null> {
-  const normalized = candidatePaths
-    .map((p) => normalizeTreePath(p))
-    .filter((p): p is string => !!p);
-  if (normalized.length === 0) return null;
-  // A legacy `kortix.toml` is read only when no YAML manifest exists.
-  const tomlPath = /\.ya?ml$/i.test(normalized[0]!) ? normalized[0]!.replace(/\.ya?ml$/i, '.toml') : null;
-  const lookup = tomlPath ? [...normalized, tomlPath] : normalized;
-  const treeRef = validateRef(ref || project.defaultBranch);
-  // A forced refresh here exists to make THIS ref's manifest current (the
-  // per-prompt grant read is the hot caller), so the mirror only has to prove
-  // that one branch is at the remote's tip. When it is, the fetch is skipped;
-  // when it moved, or the ref is a sha, the full fetch runs as before.
-  const repoPath = await refreshMirror(project, opts?.forceRefresh, { freshRef: treeRef });
-  // A pathspec-scoped ls-tree prints only the candidates present at this ref
-  // (order-agnostic), so we pick the highest-priority one ourselves.
-  const treeSha = await resolveRefSha(repoPath, treeRef);
-  const listed = treeSha
-    ? await cachedGitRead(repoPath, treeSha, 'ls-tree-candidates-z', normalized.join('\u0000'), async () => {
-        const captured = await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', treeSha, '--', ...lookup], repoPath);
-        if (captured.exitCode !== 0) throw new Error(captured.stderr || 'ls-tree failed');
-        return captured;
-      }).catch(() => runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', treeRef, '--', ...lookup], repoPath))
-    : await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', treeRef, '--', ...lookup], repoPath);
-  if (listed.exitCode !== 0 && opts?.strictRef) {
-    // A ref that does not resolve is NOT "the manifest is absent". Returning
-    // null here made an unreadable mirror indistinguishable from a blank
-    // project, which callers answer with a synthesized permissive manifest.
-    if (/fatal: (?:not a valid|invalid) object name /i.test(listed.stderr)) throw new ManifestRefNotFoundError(treeRef);
-    throw new Error(
-      `git ls-tree ${treeRef} failed (exit ${listed.exitCode}): ${listed.stderr.trim() || 'no output'}`,
-    );
-  }
-  const revisions = new Map(lsTreeBlobs(listed.stdout).map((entry) => [entry.path, entry.revision]));
-  const withFile = opts?.withFile ? { path: normalizeTreePath(opts.withFile.path), content: opts.withFile.content } : null;
-  if (withFile?.path && lookup.includes(withFile.path)) revisions.set(withFile.path, WITH_FILE_REVISION);
-  const winner = normalized.find((p) => revisions.has(p)) ?? (tomlPath && revisions.has(tomlPath) ? tomlPath : undefined);
-  if (!winner) return null;
-  const revision = revisions.get(winner);
-  if (!revision) return null;
-  // A blob is addressed by its own id: the same bytes at every commit.
-  const shown =
-    revision === WITH_FILE_REVISION
-      ? { stdout: withFile!.content }
-      : await cachedGitRead(repoPath, revision, 'blob', winner, async () => {
-          await ensureStoreObjects(repoPath, [revision], { maxBytes: FILE_READ_MAX_BYTES });
-          return runGit(['show', `${treeSha ?? treeRef}:${winner}`], repoPath, false);
-        });
-  const resolveCommit = () =>
-    runGitCapture(['rev-parse', '--verify', '--quiet', `${treeSha ?? treeRef}^{commit}`], repoPath);
-  const resolved = treeSha
-    ? await cachedGitRead(repoPath, treeSha, 'commit', '', resolveCommit)
-    : await resolveCommit();
-  const commit = resolved.exitCode === 0 ? resolved.stdout.trim() || null : null;
-  const found = {
-    path: winner,
-    content: shown.stdout,
-    sha: revision,
-    candidatePaths: normalized,
-    commit,
-    rootContent: shown.stdout,
-  };
-  const legacyFrom = winner === tomlPath ? 1 : legacyVersionLine(shown.stdout);
-  // `imports` is a top-level key, so a manifest without that line cannot use
-  // the feature — skip the extra YAML parse on the (hot) common path.
-  if (
-    opts?.resolveImports === false ||
-    winner === tomlPath ||
-    !/^imports\s*:/m.test(shown.stdout)
-  ) {
-    return legacyFrom ? convertLegacyRead(found, legacyFrom, repoPath, commit ?? treeRef, undefined, withFile) : found;
-  }
-  let rootRaw: Record<string, unknown>;
-  try {
-    rootRaw = parseManifestText(shown.stdout);
-  } catch {
-    // A root syntax error is the caller's to report, from the same text.
-    return found;
-  }
-  if (!hasManifestImports(rootRaw)) return legacyFrom ? convertLegacyRead(found, legacyFrom, repoPath, commit ?? treeRef, undefined, withFile) : found;
-  const mergeImports = async () => {
-    // Read imports at the commit the root was read at, not the branch name: a
-    // push landing between the two reads would otherwise mix two revisions.
-    await prefetchDeclaredImports(repoPath, commit ?? treeRef, rootRaw);
-    // The root's text counts toward the characters the root and its imports may hold together.
-    const reader = gitManifestImportReader(repoPath, commit ?? treeRef);
-    const imports = await resolveManifestImports(
-      { path: winner, raw: rootRaw, revision: withFile ? null : revision, text: shown.stdout },
-      withFile?.path ? readerWithFile(reader, { path: withFile.path, content: withFile.content }) : reader,
-    );
-    const content = serializeManifestObject(imports.raw);
-    // Every reader parses `content` or reads `imports.raw`: past the parse bound, none of them reads it.
-    if (content.length > YAML_TEXT_MAX_CHARS) {
-      throw new ManifestImportError(`${winner} with its imports merged holds more than ${YAML_TEXT_MAX_CHARS.toLocaleString('en-US')} characters, the most Kortix reads`);
+  return withCacheLease(repoCachePath(project), async () => {
+    const normalized = candidatePaths
+      .map((p) => normalizeTreePath(p))
+      .filter((p): p is string => !!p);
+    if (normalized.length === 0) return null;
+    // A legacy `kortix.toml` is read only when no YAML manifest exists.
+    const tomlPath = /\.ya?ml$/i.test(normalized[0]!) ? normalized[0]!.replace(/\.ya?ml$/i, '.toml') : null;
+    const lookup = tomlPath ? [...normalized, tomlPath] : normalized;
+    const treeRef = validateRef(ref || project.defaultBranch);
+    // A forced refresh here exists to make THIS ref's manifest current (the
+    // per-prompt grant read is the hot caller), so the mirror only has to prove
+    // that one branch is at the remote's tip. When it is, the fetch is skipped;
+    // when it moved, or the ref is a sha, the full fetch runs as before.
+    const repoPath = await refreshMirror(project, opts?.forceRefresh, { freshRef: treeRef });
+    // A pathspec-scoped ls-tree prints only the candidates present at this ref
+    // (order-agnostic), so we pick the highest-priority one ourselves.
+    const treeSha = await resolveRefSha(repoPath, treeRef);
+    const listed = treeSha
+      ? await cachedGitRead(repoPath, treeSha, 'ls-tree-candidates-z', normalized.join('\u0000'), async () => {
+          const captured = await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', treeSha, '--', ...lookup], repoPath);
+          if (captured.exitCode !== 0) throw new Error(captured.stderr || 'ls-tree failed');
+          return captured;
+        }).catch(() => runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', treeRef, '--', ...lookup], repoPath))
+      : await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', treeRef, '--', ...lookup], repoPath);
+    if (listed.exitCode !== 0 && opts?.strictRef) {
+      // A ref that does not resolve is NOT "the manifest is absent". Returning
+      // null here made an unreadable mirror indistinguishable from a blank
+      // project, which callers answer with a synthesized permissive manifest.
+      if (/fatal: (?:not a valid|invalid) object name /i.test(listed.stderr)) throw new ManifestRefNotFoundError(treeRef);
+      throw new Error(
+        `git ls-tree ${treeRef} failed (exit ${listed.exitCode}): ${listed.stderr.trim() || 'no output'}`,
+      );
     }
-    return { content, imports };
-  };
-  // A commit names every imported file's bytes, so the merge at one commit is the same on every read.
-  // The session grant reconcile reads the manifest on every connector call and every prompt: a
-  // workspace with 13 imports (~280 KB) spent ~25 ms of merge and re-serialization on each (dev
-  // 2026-12-07). A failed merge is not kept: the next read merges again.
-  const { content, imports } = commit && !withFile
-    ? await cachedGitRead(repoPath, commit, 'manifest-imports', winner, mergeImports, { maxEntryBytes: MERGED_MANIFEST_CACHE_BYTES })
-    : await mergeImports();
-  const merged = { ...found, content, imports };
-  return legacyFrom ? convertLegacyRead(merged, legacyFrom, repoPath, commit ?? treeRef, imports.raw, withFile) : merged;
+    const revisions = new Map(lsTreeBlobs(listed.stdout).map((entry) => [entry.path, entry.revision]));
+    const withFile = opts?.withFile ? { path: normalizeTreePath(opts.withFile.path), content: opts.withFile.content } : null;
+    if (withFile?.path && lookup.includes(withFile.path)) revisions.set(withFile.path, WITH_FILE_REVISION);
+    const winner = normalized.find((p) => revisions.has(p)) ?? (tomlPath && revisions.has(tomlPath) ? tomlPath : undefined);
+    if (!winner) return null;
+    const revision = revisions.get(winner);
+    if (!revision) return null;
+    // A blob is addressed by its own id: the same bytes at every commit.
+    const shown =
+      revision === WITH_FILE_REVISION
+        ? { stdout: withFile!.content }
+        : await cachedGitRead(repoPath, revision, 'blob', winner, async () => {
+            await ensureStoreObjects(repoPath, [revision], { maxBytes: FILE_READ_MAX_BYTES });
+            return runGit(['show', `${treeSha ?? treeRef}:${winner}`], repoPath, false);
+          });
+    const resolveCommit = () =>
+      runGitCapture(['rev-parse', '--verify', '--quiet', `${treeSha ?? treeRef}^{commit}`], repoPath);
+    const resolved = treeSha
+      ? await cachedGitRead(repoPath, treeSha, 'commit', '', resolveCommit)
+      : await resolveCommit();
+    const commit = resolved.exitCode === 0 ? resolved.stdout.trim() || null : null;
+    const found = {
+      path: winner,
+      content: shown.stdout,
+      sha: revision,
+      candidatePaths: normalized,
+      commit,
+      rootContent: shown.stdout,
+    };
+    const legacyFrom = winner === tomlPath ? 1 : legacyVersionLine(shown.stdout);
+    // `imports` is a top-level key, so a manifest without that line cannot use
+    // the feature — skip the extra YAML parse on the (hot) common path.
+    if (
+      opts?.resolveImports === false ||
+      winner === tomlPath ||
+      !/^imports\s*:/m.test(shown.stdout)
+    ) {
+      return legacyFrom ? convertLegacyRead(found, legacyFrom, repoPath, commit ?? treeRef, undefined, withFile) : found;
+    }
+    let rootRaw: Record<string, unknown>;
+    try {
+      rootRaw = parseManifestText(shown.stdout);
+    } catch {
+      // A root syntax error is the caller's to report, from the same text.
+      return found;
+    }
+    if (!hasManifestImports(rootRaw)) return legacyFrom ? convertLegacyRead(found, legacyFrom, repoPath, commit ?? treeRef, undefined, withFile) : found;
+    const mergeImports = async () => {
+      // Read imports at the commit the root was read at, not the branch name: a
+      // push landing between the two reads would otherwise mix two revisions.
+      await prefetchDeclaredImports(repoPath, commit ?? treeRef, rootRaw);
+      // The root's text counts toward the characters the root and its imports may hold together.
+      const reader = gitManifestImportReader(repoPath, commit ?? treeRef);
+      const imports = await resolveManifestImports(
+        { path: winner, raw: rootRaw, revision: withFile ? null : revision, text: shown.stdout },
+        withFile?.path ? readerWithFile(reader, { path: withFile.path, content: withFile.content }) : reader,
+      );
+      const content = serializeManifestObject(imports.raw);
+      // Every reader parses `content` or reads `imports.raw`: past the parse bound, none of them reads it.
+      if (content.length > YAML_TEXT_MAX_CHARS) {
+        throw new ManifestImportError(`${winner} with its imports merged holds more than ${YAML_TEXT_MAX_CHARS.toLocaleString('en-US')} characters, the most Kortix reads`);
+      }
+      return { content, imports };
+    };
+    // A commit names every imported file's bytes, so the merge at one commit is the same on every read.
+    // The session grant reconcile reads the manifest on every connector call and every prompt: a
+    // workspace with 13 imports (~280 KB) spent ~25 ms of merge and re-serialization on each (dev
+    // 2026-12-07). A failed merge is not kept: the next read merges again.
+    const { content, imports } = commit && !withFile
+      ? await cachedGitRead(repoPath, commit, 'manifest-imports', winner, mergeImports, { maxEntryBytes: MERGED_MANIFEST_CACHE_BYTES })
+      : await mergeImports();
+    const merged = { ...found, content, imports };
+    return legacyFrom ? convertLegacyRead(merged, legacyFrom, repoPath, commit ?? treeRef, imports.raw, withFile) : merged;
+  });
 }
 
 /** A merged `imports:` manifest kept per commit (`readManifestFromRepo`): its text and its merged tree, both counted. */
@@ -832,33 +853,35 @@ export async function findLastGoodManifestCommit(
   headCommit: string,
   isGood: (content: string) => boolean,
 ): Promise<string | null> {
-  const normalized = normalizeTreePath(path);
-  if (!normalized) return null;
-  const repoPath = await refreshMirror(project);
-  const listed = await runGitCapture(
-    ['rev-list', '--first-parent', `--max-count=${LAST_GOOD_MANIFEST_COMMITS}`, headCommit],
-    repoPath,
-  );
-  if (listed.exitCode !== 0) throw new Error(listed.stderr.trim() || `git rev-list ${headCommit} failed`);
-  const commits = listed.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
-  await ensureCommitTrees(repoPath, commits);
-  const checked = new Set<string>();
-  for (const commit of commits) {
-    // A nested manifest path needs the trees that lead to it.
-    if (normalized.includes('/')) await ensurePathObjects(repoPath, commit, [normalized]);
-    const tree = await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', commit, '--', normalized], repoPath);
-    if (tree.exitCode !== 0) throw new Error(tree.stderr.trim() || `git ls-tree ${commit} failed`);
-    const blob = lsTreeBlobs(tree.stdout).find((entry) => entry.path === normalized)?.revision;
-    if (!blob) return null;
-    if (checked.has(blob)) continue;
-    if (checked.size >= LAST_GOOD_MANIFEST_VERSIONS) return null;
-    checked.add(blob);
-    await ensureStoreObjects(repoPath, [blob], { maxBytes: FILE_READ_MAX_BYTES });
-    const shown = await runGitCapture(['cat-file', 'blob', blob], repoPath);
-    if (shown.exitCode !== 0) throw new Error(shown.stderr.trim() || `git cat-file ${blob} failed`);
-    if (isGood(shown.stdout)) return commit;
-  }
-  return null;
+  return withCacheLease(repoCachePath(project), async () => {
+    const normalized = normalizeTreePath(path);
+    if (!normalized) return null;
+    const repoPath = await refreshMirror(project);
+    const listed = await runGitCapture(
+      ['rev-list', '--first-parent', `--max-count=${LAST_GOOD_MANIFEST_COMMITS}`, headCommit],
+      repoPath,
+    );
+    if (listed.exitCode !== 0) throw new Error(listed.stderr.trim() || `git rev-list ${headCommit} failed`);
+    const commits = listed.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+    await ensureCommitTrees(repoPath, commits);
+    const checked = new Set<string>();
+    for (const commit of commits) {
+      // A nested manifest path needs the trees that lead to it.
+      if (normalized.includes('/')) await ensurePathObjects(repoPath, commit, [normalized]);
+      const tree = await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', commit, '--', normalized], repoPath);
+      if (tree.exitCode !== 0) throw new Error(tree.stderr.trim() || `git ls-tree ${commit} failed`);
+      const blob = lsTreeBlobs(tree.stdout).find((entry) => entry.path === normalized)?.revision;
+      if (!blob) return null;
+      if (checked.has(blob)) continue;
+      if (checked.size >= LAST_GOOD_MANIFEST_VERSIONS) return null;
+      checked.add(blob);
+      await ensureStoreObjects(repoPath, [blob], { maxBytes: FILE_READ_MAX_BYTES });
+      const shown = await runGitCapture(['cat-file', 'blob', blob], repoPath);
+      if (shown.exitCode !== 0) throw new Error(shown.stderr.trim() || `git cat-file ${blob} failed`);
+      if (isGood(shown.stdout)) return commit;
+    }
+    return null;
+  });
 }
 
 /** A legacy manifest as the latest shape, and what the conversion read (`legacy`). */
@@ -1043,24 +1066,28 @@ export async function archiveRepoSubtree(
   ref: string | undefined,
   path?: string | null,
 ): Promise<ReadableStream<Uint8Array>> {
-  const treeRef = validateRef(ref || project.defaultBranch);
-  const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
-  const normalized = path ? normalizeTreePath(path) : null;
-  const treeish = normalized ? `${treeRef}:${normalized}` : treeRef;
-  // `git archive` reads every file under `treeish`: fetch them first, bounded.
-  try {
-    await ensureTreeContents(repoPath, treeish, { maxBytes: ARCHIVE_MAX_BYTES, timeoutMs: 600_000 });
-  } catch (err) {
-    if (isObjectFetchTooLargeError(err)) throw new RepoContentTooLargeError(ARCHIVE_MAX_BYTES);
-    throw err;
-  }
+  return withCacheLease(repoCachePath(project), async () => {
+    const treeRef = validateRef(ref || project.defaultBranch);
+    const repoPath = await refreshMirror(project, false, { freshRef: treeRef });
+    const normalized = path ? normalizeTreePath(path) : null;
+    const treeish = normalized ? `${treeRef}:${normalized}` : treeRef;
+    // `git archive` reads every file under `treeish`: fetch them first, bounded.
+    try {
+      await ensureTreeContents(repoPath, treeish, { maxBytes: ARCHIVE_MAX_BYTES, timeoutMs: 600_000 });
+    } catch (err) {
+      if (isObjectFetchTooLargeError(err)) throw new RepoContentTooLargeError(ARCHIVE_MAX_BYTES);
+      throw err;
+    }
 
-  traceGitCall(['archive'], repoPath);
-  const proc = spawn('git', ['archive', '--format=zip', treeish], {
-    cwd: repoPath,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    const release = retainCachePath(repoPath);
+    traceGitCall(['archive'], repoPath);
+    const proc = spawn('git', ['archive', '--format=zip', treeish], {
+      cwd: repoPath,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
 
+  proc.once('close', release);
+  proc.once('error', release);
   let stderr = '';
   proc.stderr.on('data', (chunk: Buffer) => {
     stderr += chunk.toString();
@@ -1098,6 +1125,8 @@ export async function archiveRepoSubtree(
       }
     },
   });
+
+  });
 }
 
 export async function getFileHistory(
@@ -1105,12 +1134,15 @@ export async function getFileHistory(
   filePath: string,
   options: GetFileHistoryOptions = {},
 ): Promise<{ commits: GitLogEntry[]; hasMore: boolean }> {
-  const normalized = normalizeTreePath(filePath);
-  if (!normalized) throw new Error('File path is required');
-  return listCommits(project, {
-    ref: options.ref,
-    path: normalized,
-    limit: options.limit,
-    skip: options.skip,
+  return withCacheLease(repoCachePath(project), async () => {
+    const normalized = normalizeTreePath(filePath);
+    if (!normalized) throw new Error('File path is required');
+    return listCommits(project, {
+      ref: options.ref,
+      path: normalized,
+      limit: options.limit,
+      skip: options.skip,
+  });
+
   });
 }

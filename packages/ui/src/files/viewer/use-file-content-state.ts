@@ -72,10 +72,12 @@ export function useFileContentState({
   readOnly,
   markdownPreview,
   onMarkdownPreviewChange,
+  htmlPreview,
+  onHtmlPreviewChange,
   onStatusChange,
   targetLine,
   lastSaves: [lastSaves, setLastSaves],
- }: Pick<FileContentRendererProps, 'filePath' | 'onSaved' | 'readOnly' | 'markdownPreview' | 'onMarkdownPreviewChange' | 'onStatusChange' | 'targetLine'> & { readOnly: boolean; lastSaves: [LastSaves, Dispatch<SetStateAction<LastSaves>>] }) {
+ }: Pick<FileContentRendererProps, 'filePath' | 'onSaved' | 'readOnly' | 'markdownPreview' | 'onMarkdownPreviewChange' | 'htmlPreview' | 'onHtmlPreviewChange' | 'onStatusChange' | 'targetLine'> & { readOnly: boolean; lastSaves: [LastSaves, Dispatch<SetStateAction<LastSaves>>] }) {
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const tHardcodedUi = useTranslations('hardcodedUi');
   const fileName = filePath.split('/').pop() || '';
@@ -209,12 +211,11 @@ export function useFileContentState({
   // content-search match) defaults to the source: the rendered page has no
   // lines to scroll to. `null` is the default; the header toggle sets a choice.
   const [htmlPreviewChoice, setHtmlPreviewChoice] = useState<boolean | null>(null);
-  const isHtmlPreview = htmlPreviewChoice ?? !targetLine;
-  const setIsHtmlPreview = useCallback<Dispatch<SetStateAction<boolean>>>(
-    (next) =>
-      setHtmlPreviewChoice((choice) => (typeof next === 'function' ? next(choice ?? !targetLine) : next)),
-    [targetLine],
-  );
+  const isHtmlPreview = htmlPreview ?? htmlPreviewChoice ?? !targetLine;
+  const setIsHtmlPreview = (next: boolean) => {
+    onHtmlPreviewChange?.(next);
+    if (htmlPreview === undefined) setHtmlPreviewChoice(next);
+  };
 
   const saveFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 

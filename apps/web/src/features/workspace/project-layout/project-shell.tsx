@@ -6,6 +6,7 @@ import { VoiceCallCard } from '@kortix/ui/session/voice/voice-call-card';
 import { AppPreviewPoolLoader, usePreviewPoolProject } from '@/features/apps/app-preview-pool-loader';
 import { ArtifactFramePreloader } from '@/features/artifacts/artifact-frame-preloader';
 import { isPreviewPoolSurface } from './preview-pool-route';
+import { OfflineBanner } from './offline-banner';
 import { ProjectShellSidebar } from './project-shell-sidebar';
 import { useTranslations } from '@/i18n/use-translations';
 import { useQuery } from '@tanstack/react-query';
@@ -46,6 +47,7 @@ import {
   qk,
   useFeatureFlag,
   useGatewayCatalogSync,
+  useNetworkOnline,
 } from '@kortix/sdk/react';
 import { SidebarGlyph as PanelLeft } from '@kortix/ui/icons';
 import {
@@ -334,10 +336,12 @@ const ProjectSheelLayout = ({
   const tabsEnabled = useDesktopTabsEnabled();
   const tabs = !!desktopShell && tabsEnabled && !stripFailed;
   const tabsVisible = useDesktopTabsVisible(projectId);
+  const online = useNetworkOnline();
   return (
     <div
       // The page's own header moves below the strip only while the strip shows.
       data-kx-desktop-tabs-on={tabs && tabsVisible ? '' : undefined}
+      data-kx-offline={online ? undefined : ''}
       // Typing in the page, or pressing one of its controls, is working in it:
       // the preview tab becomes a kept tab. A link is not: it navigates.
       onInputCapture={tabs ? () => keepActivePreview(projectId) : undefined}
@@ -379,6 +383,7 @@ const ProjectSheelLayout = ({
           </Suspense>
         </DesktopTabsBoundary>
       )}
+      {online ? null : <OfflineBanner />}
       {/* Mobile: the sidebar is a sheet with no docked affordance, and view
           headers come and go (sessions render theirs only once booted) — so
           the opener lives here, always mounted, on every project view. The

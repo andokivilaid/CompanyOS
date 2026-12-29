@@ -290,7 +290,7 @@ export function ShowFileActions({
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
-  const { openPreview, embedded, owner } = useFilePreview();
+  const { openPreview, openInPanel: openPanel, embedded, owner } = useFilePreview();
 
   /**
    * A `show` reads its bytes through one of two caches depending on the file:
@@ -318,12 +318,12 @@ export function ShowFileActions({
   }, [path, openPreview]);
 
   const openFullScreen = useCallback(() => {
-    openPreview(path);
+    openPanel(path);
     // Expand AFTER requesting the open: the detail's own `openDetail` resets
     // the panel split, and `isExpanded` outranks the split, so setting it here
     // survives that reset regardless of which lands first.
     if (!embedded) useKortixComputerStore.getState().setIsExpanded(true);
-  }, [path, openPreview, embedded]);
+  }, [path, openPanel, embedded]);
 
   const previewButton = !inPanel && (
     <Hint label={tI18nComplete.raw('textbb59775ca8ea')} side="top">

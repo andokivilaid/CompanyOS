@@ -23,4 +23,6 @@ const buttons = (node: React.ReactNode) =>
 test('a viewer draws its own close and full screen, except in a tabbed panel', () => {
   expect(buttons(controls)).toBe(2);
   expect(buttons(<InPanelTabProvider>{controls}</InPanelTabProvider>)).toBe(0);
+  // A window opened from the tab closes itself.
+  expect(buttons(<InPanelTabProvider><InPanelTabProvider inTab={false}>{controls}</InPanelTabProvider></InPanelTabProvider>)).toBe(2);
 });

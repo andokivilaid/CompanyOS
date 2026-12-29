@@ -16,6 +16,7 @@ mock.module('../projects/lib/session-token-grant', () => ({ ...grants,
 }));
 const stripeUpdates: Array<{ id: string; cancel_at_period_end: boolean }> = [];
 mock.module('../shared/stripe', () => ({ getStripe: () => ({ subscriptions: {
+  retrieve: async () => ({ schedule: null }),
   update: async (id: string, input: { cancel_at_period_end: boolean }) => {
     stripeUpdates.push({ id, cancel_at_period_end: input.cancel_at_period_end });
     return { status: 'active', cancel_at: 1893456000 };

@@ -13,8 +13,11 @@ import { EmptyState } from '../../primitives/empty-state';
 import { ErrorState } from '../../primitives/error-state';
 import Loading from '../../primitives/loading';
 import { Skeleton } from '../../primitives/skeleton';
+import { usePlanInChat } from '../thread/plan-surface';
 import { SessionTurn } from '../thread/transcript';
 import { SESSION_TRANSCRIPT_CLASS } from '../thread/session-transcript-class';
+import { chatPlanAnchorId } from '../turn/plan-anchor';
+import { usePublishSessionPlan } from '../turn/session-plan';
 import '../tool/tools/register';
 
 /** The live thread is read at most once per this window while a turn streams. */
@@ -61,6 +64,9 @@ export function SessionPeek({
     () => (view.thread ? sessionLogTurns(view.thread, { foldCompactions: true, busy: working }) : []),
     [view.thread, working],
   );
+  const threadId = view.thread?.thread_id ?? sessionId;
+  usePublishSessionPlan(threadId, turns);
+  const planAnchorId = chatPlanAnchorId(turns, usePlanInChat());
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   // Scrolled up by more than half a screen: a round button brings the reader back to the newest message.
@@ -152,10 +158,10 @@ export function SessionPeek({
                       key={turn.id}
                       turn={turn}
                       turnOutcome={TURN_OUTCOME}
-                      sessionId={view.thread?.thread_id ?? sessionId}
+                      sessionId={threadId}
                       sessionStatus={undefined}
                       isLast={last}
-                      ownsPlan={false}
+                      ownsPlan={turn.id === planAnchorId}
                       permissions={NO_REQUESTS}
                       questions={NO_REQUESTS}
                       isFirstTurn={index === 0}

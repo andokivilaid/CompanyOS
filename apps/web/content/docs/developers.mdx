@@ -909,7 +909,7 @@ Access to a folder covers everything inside it. The highest level that reaches a
 - **You give an agent only what you can read.** A change that gives an agent a skill, a prompt file, a tool, an extension or a command you cannot read becomes a suggestion (`skill_not_readable`).
 - **An eval job** runs only agents you may run, on task folders shared with you. `default` is the workspace's default agent when the job starts. A suite whose file or whose `kortix.yaml` is not shared with you answers `404`, and so does a trial of a task folder that is not shared with you. A path that also holds task folders not shared with you answers `403`, unless `task_names` names only tasks you may read. A job of such a suite keeps its status, agents and scores, and says `config_withheld`.
 - **Only a person** shares a path, accepts a suggestion, or moves or deletes a shared Files folder. A session never does.
-- **An agent that saves config** needs write on the path and, on the Kortix connector, the rule **Configure other agents**. Without that rule the save answers `403 agent_boundary`.
+- **An agent that saves config** needs write on the path. When the change also changes another agent's config, it needs the rule **Configure other agents** on the Kortix connector too; without it the save waits for a person (`202`, reason `agent_boundary`). A skill's Markdown files need no rule when a person shared the skill with the agent at **Can edit**.
 - **A revert** undoes a whole version. When the version also changed a file you may not read, it answers `403 config_level_insufficient` and names no file.
 
 `kortix config pull` writes the files you may read. `kortix config push` saves what you may write and sends the rest as a suggestion. The sharing commands and the SDK calls are in [Sharing and suggestions](#sharing-and-suggestions).
@@ -2984,6 +2984,10 @@ read the same rules. A refusal is `403` with `code: "agent_boundary"`.
 
 - Each setting is Allow, Ask (a person approves the one call) or Block. A
   rule for one agent by name decides before the rule for every agent.
+- With Drive-style access on, a person who shares a skill with an agent at
+  **Can edit** lets it save the skill's Markdown files directly, also when
+  other agents hold that skill. A script in the skill still waits for a
+  person. An Ask or Block rule for the other agents still wins.
 - An agent always calls itself. A called agent runs with its own access,
   never its caller's.
 - With a person behind the session, that person's own right to run the

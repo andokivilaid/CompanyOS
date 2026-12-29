@@ -12,7 +12,6 @@ import { SettingsSubsectionHeader } from '@kortix/ui/settings-subsection-header'
 import { CostBreakdown } from './cost-breakdown';
 import { CostRangeTabs } from './cost-range-tabs';
 import { CostSpendCard } from './cost-spend-card';
-import type { CostSummaryTile } from './cost-summary-tiles';
 
 export interface CostLevelShellProps {
   range: CostRange;
@@ -22,8 +21,6 @@ export interface CostLevelShellProps {
   /** Renders the destructive error banner whenever set, independent of
    *  `isSummaryLoading`. The caller decides when it goes away. */
   summaryError: Error | null;
-  /** Kept for callers that still pass it; the spend card has no tile row. */
-  extraTiles?: CostSummaryTile[];
   /** Defaults to shown — pass `false` to hide (e.g. a single-session scope,
    *  where a day-bucketed spend chart has nothing meaningful to show). */
   showChart?: boolean;

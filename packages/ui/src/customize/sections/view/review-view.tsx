@@ -1,6 +1,6 @@
 'use client';
 
-import { ProjectFilesProvider } from '../../../files/project';
+import { ProjectFilesProvider } from '../../../files/project/context';
 import { ReviewCenterConnected } from './review-center-connected';
 import { useProjectName } from '@kortix/sdk/react';
 

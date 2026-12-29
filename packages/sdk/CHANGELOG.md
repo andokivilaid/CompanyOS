@@ -5,6 +5,15 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added (a session's chat, terminal and browser as an Agent page tab)
+- `BotTabKind` takes `'session'`, `'terminal'` and `'browser'`. The tab's `ref` is the session id. An older API answers
+  `400` to `setBotTabs` with one of them. A `switch` over the kinds needs a default.
+
+### Fixed (a new change request waits for the next poll)
+- `useBotChatDrafts` calls `onAsked` when a `kortix` command of a followed session finishes: it may have opened a change
+  request or a review. Before, `useNeedsYou` showed it up to 15 s later.
+- `useNeedsYou` and `useBots` read again when the page comes back to the front. Their poll stops while it is hidden.
+
 ### Added (a link to every ask)
 - `SessionAsk` and `GrantRequest` carry `review_url`: the ask's page in Review, to pass to whoever decides. Absent from an
   older API.

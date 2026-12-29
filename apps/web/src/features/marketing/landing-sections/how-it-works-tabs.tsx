@@ -1,11 +1,20 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { StepConnectors } from '@/features/marketing/how-it-work/step/step-connectors';
-import { StepApps } from '@/features/marketing/how-it-work/step/step-apps';
-import { StepModels } from '@/features/marketing/how-it-work/step/step-models';
 import { StepSourceOfTruth } from '@/features/marketing/how-it-work/step/step-source-of-truth';
-import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Suspense, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+
+const StepConnectors = dynamic(() =>
+  import('@/features/marketing/how-it-work/step/step-connectors').then((mod) => mod.StepConnectors),
+);
+
+const StepApps = dynamic(() =>
+  import('@/features/marketing/how-it-work/step/step-apps').then((mod) => mod.StepApps),
+);
+
+const StepModels = dynamic(() =>
+  import('@/features/marketing/how-it-work/step/step-models').then((mod) => mod.StepModels),
+);
 
 // Tab 4 pulls `@kortix/ui/session` and `@kortix/ui/markdown` (streamdown/katex/shiki).
 // Load its chunk only when the visitor selects that tab.
@@ -149,7 +158,7 @@ export function HowItWorksTabs() {
                   : 'bg-background flex h-96 w-full min-w-0 flex-col overflow-hidden rounded-xl border xl:h-112'
               }
             >
-              {tab.panel()}
+              <Suspense fallback={null}>{tab.panel()}</Suspense>
             </div>
           </div>
         </div>

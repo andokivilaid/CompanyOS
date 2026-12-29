@@ -14,10 +14,11 @@
  * and through Files (`kortix drive put` and `drive rm` in `/Config`).
  *
  * The session's agent `worker` holds the skills `solo`, `shared` and `notes`;
- * agent `b` holds `shared`. By config grants `worker` has write on
- * `/Config/skills/solo` and `/Config/skills/shared`, read on
- * `/Config/skills`, and nothing on `/Config/agents/b.yaml`. No person allowed
- * "Configure other agents". Every fixture is synthetic.
+ * agent `b` holds `shared`. A person shared `/Config/skills/solo` and
+ * `/Config/skills/shared` with `worker` at write and `/Config/skills` at read,
+ * and nothing on `/Config/agents/b.yaml`. No person allowed "Configure other
+ * agents". A person's write share on a skill is enough to save its Markdown
+ * files, whoever else holds the skill (AD100). Every fixture is synthetic.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import type { Workspace } from './helpers/config-volume-write-refusal';
@@ -77,7 +78,7 @@ const CONFIG: Record<string, string> = {
 };
 
 /** A workspace served from its config volume; `view`: `path_access` on and seeded. No "Configure other agents" rule. */
-async function workspace(view: boolean, extra: Record<string, string> = {}): Promise<Workspace> {
+async function workspace(view: boolean, extra: Record<string, string> = {}, opts: { sharedSource?: 'manual' | 'seed' } = {}): Promise<Workspace> {
   const files = { ...CONFIG, ...extra };
   const w = await fx.workspace('on', { main: files, volume: files });
   const experimental = { config_volume: true, change_request_automerge: true, ...(view ? { path_access: true } : {}) };
@@ -88,7 +89,7 @@ async function workspace(view: boolean, extra: Record<string, string> = {}): Pro
   if (kortix.length) await db.delete(connectorPolicies).where(and(inArray(connectorPolicies.connectorId, kortix.map((k) => k.id)), eq(connectorPolicies.match, '@agents')));
   const worker = { type: 'service_account' as const, id: await ensureAgentServiceAccount({ accountId: w.accountId, projectId: w.projectId, agentName: 'worker' }) };
   await storeGrant(w, 'config', '/Config/skills/solo', worker, 'write');
-  await storeGrant(w, 'config', '/Config/skills/shared', worker, 'write');
+  await storeGrant(w, 'config', '/Config/skills/shared', worker, 'write', opts.sharedSource);
   await storeGrant(w, 'config', '/Config/skills', worker, 'read');
   return w;
 }
@@ -150,8 +151,19 @@ describe('view mode: a session config write configures the agents its paths name
     expect(fx.fileAtHead(w, 'skills/solo/probe.md')).toBe('put\n');
   });
 
-  test('write on a skill another agent holds too: held for a person (agent_boundary), never a 403; the head is unchanged', async () => {
+  test('a person\'s write share on a skill another agent holds too: kortix config push and drive put save directly (AD100)', async () => {
     const w = await workspace(true);
+    const s = await fx.agentSession(w, w.owner, LIST, 'worker', VIEW_SESSION);
+    const pushed = await push(w, s.bearer.token, [{ path: 'skills/shared/SKILL.md', content: skillFile('shared', 'edited') }]);
+    expect([pushed.status, pushed.body.status], JSON.stringify(pushed.body)).toEqual([200, 'applied']);
+    const put = await drivePut(w, s.bearer.token, '/Config/skills/shared/probe.md', 'put\n');
+    expect(put.status, JSON.stringify(put.body)).toBe(200);
+    expect([fx.fileAtHead(w, 'skills/shared/SKILL.md'), fx.fileAtHead(w, 'skills/shared/probe.md')]).toEqual([skillFile('shared', 'edited'), 'put\n']);
+    expect(await fx.requestsOf(w)).toEqual([]);
+  });
+
+  test('write the switch derived (a seed grant), no person\'s share: a skill another agent holds is held for a person (agent_boundary), never a 403', async () => {
+    const w = await workspace(true, {}, { sharedSource: 'seed' });
     const s = await fx.agentSession(w, w.owner, LIST, 'worker', VIEW_SESSION);
     const pushed = await push(w, s.bearer.token, [{ path: 'skills/shared/SKILL.md', content: skillFile('shared', 'edited') }]);
     expect(heldOf(pushed), JSON.stringify(pushed.body)).toEqual([202, 'held', 'agent_boundary']);
@@ -165,9 +177,30 @@ describe('view mode: a session config write configures the agents its paths name
     for (const text of [pushed.body.message, put.body.message, ...requests.flatMap((r) => [r.title, r.description])]) expect(String(text)).not.toMatch(/\bb\b/);
   });
 
+  test('one change with a shared skill and another agent\'s own file: the share covers the skill alone, so the whole change is held', async () => {
+    const w = await workspace(true);
+    const worker = { type: 'service_account' as const, id: await ensureAgentServiceAccount({ accountId: w.accountId, projectId: w.projectId, agentName: 'worker' }) };
+    await storeGrant(w, 'config', '/Config/agents/b.yaml', worker, 'write');
+    const s = await fx.agentSession(w, w.owner, LIST, 'worker', VIEW_SESSION);
+    const pushed = await push(w, s.bearer.token, [
+      { path: 'skills/shared/SKILL.md', content: skillFile('shared', 'edited') },
+      { path: 'agents/b.yaml', content: `${agentFile('b', '[shared]')}# edited\n` },
+    ]);
+    expect(heldOf(pushed), JSON.stringify(pushed.body)).toEqual([202, 'held', 'agent_boundary']);
+    expect([fx.fileAtHead(w, 'skills/shared/SKILL.md'), fx.fileAtHead(w, 'agents/b.yaml')]).toEqual([skillFile('shared'), agentFile('b', '[shared]')]);
+  });
+
+  test('a script in a shared skill stays every agent\'s: held for a person, the share covers Markdown only', async () => {
+    const w = await workspace(true);
+    const s = await fx.agentSession(w, w.owner, LIST, 'worker', VIEW_SESSION);
+    const pushed = await push(w, s.bearer.token, [{ path: 'skills/shared/run.sh', content: 'echo synthetic\n' }]);
+    expect(heldOf(pushed), JSON.stringify(pushed.body)).toEqual([202, 'held', 'agent_boundary']);
+    expect(fx.fileAtHead(w, 'skills/shared/run.sh')).toBeNull();
+  });
+
   test('a path the change plan normalizes names the agents of the path it saves: skills/./shared, skills//shared → held (b holds shared)', async () => {
     for (const path of ['skills/./shared/SKILL.md', 'skills//shared/SKILL.md']) {
-      const w = await workspace(true);
+      const w = await workspace(true, {}, { sharedSource: 'seed' });
       const s = await fx.agentSession(w, w.owner, LIST, 'worker', VIEW_SESSION);
       const pushed = await push(w, s.bearer.token, [{ path, content: skillFile('shared', 'edited') }]);
       expect(heldOf(pushed), `${path}: ${JSON.stringify(pushed.body)}`).toEqual([202, 'held', 'agent_boundary']);
@@ -205,12 +238,12 @@ describe('view mode: a session config write configures the agents its paths name
     expect([solo.status, solo.body.status], JSON.stringify(solo.body)).toEqual([200, 'applied']);
   });
 
-  test('write on a skill a skills: all agent holds: held for a person, not 403', async () => {
+  test('a person\'s write share on a skill a skills: all agent holds: saved directly', async () => {
     const w = await workspace(true, { 'agents/wide.yaml': agentFile('wide', 'all') });
     const s = await fx.agentSession(w, w.owner, LIST, 'worker', VIEW_SESSION);
     const pushed = await push(w, s.bearer.token, [{ path: 'skills/solo/guide.md', content: 'pushed\n' }]);
-    expect(heldOf(pushed), JSON.stringify(pushed.body)).toEqual([202, 'held', 'agent_boundary']);
-    expect(fx.fileAtHead(w, 'skills/solo/guide.md')).toBeNull();
+    expect([pushed.status, pushed.body.status], JSON.stringify(pushed.body)).toEqual([200, 'applied']);
+    expect(fx.fileAtHead(w, 'skills/solo/guide.md')).toBe('pushed\n');
   });
 
   test('a file in a skill folder that another agent names (b\'s prompt_file: skills/solo/prompt.md): held for a person, b\'s prompt stays', async () => {

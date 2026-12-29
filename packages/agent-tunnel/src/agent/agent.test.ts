@@ -9,49 +9,6 @@ afterEach(() => {
   globalThis.WebSocket = RealWebSocket;
 });
 
-/** Node 22's built-in WebSocket on a refused connection: 'error', and no 'close'. */
-class ErrorOnlyWebSocket extends EventTarget {
-  static OPEN = 1;
-  static created = 0;
-  readyState = 3;
-  constructor(_url: URL) {
-    super();
-    ErrorOnlyWebSocket.created++;
-    setTimeout(() => this.dispatchEvent(new Event('error')), 5);
-  }
-  close() {}
-  send() {}
-}
-
-describe('TunnelAgent connection status', () => {
-  test('reconnects and reports offline when the relay is unreachable and no close event follows', async () => {
-    globalThis.WebSocket = ErrorOnlyWebSocket as unknown as typeof WebSocket;
-    ErrorOnlyWebSocket.created = 0;
-    const statuses: TunnelAgentStatus[] = [];
-    const agent = new TunnelAgent(
-      loadConfig({
-        apiUrl: 'http://127.0.0.1:9/v1/tunnel',
-        token: 'kortix_tnl_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
-        tunnelId: '00000000-0000-4000-8000-000000000001',
-      }),
-      new CapabilityRegistry(),
-      { onStatus: (status) => statuses.push(status) },
-    );
-    const originalWrite = process.stdout.write;
-    process.stdout.write = (() => true) as typeof process.stdout.write;
-    try {
-      agent.connect();
-      // error at 5 ms, stand-in close at ~1 s, reconnect after the 1 s backoff.
-      await Bun.sleep(2_300);
-    } finally {
-      agent.disconnect();
-      process.stdout.write = originalWrite;
-    }
-    expect(ErrorOnlyWebSocket.created).toBeGreaterThanOrEqual(2);
-    expect(statuses.slice(0, 3)).toEqual(['connecting', 'offline', 'connecting']);
-  });
-});
-
 /** Opens, then closes with the given code/reason once the agent sends auth. */
 function closingWebSocket(code: number, reason: string) {
   return class extends EventTarget {
@@ -144,73 +101,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reconnectDelay } from './agent';
 import { applyAccess, writeAccess, accessRequestPath, readAccess, readAccessRequest } from './access';
-import { signMessage } from '../shared/crypto';
-
-const SIGNING_KEY = 'test-signing-key';
-
-/** A relay that authenticates, then lets the test push signed messages. */
-class FakeRelay extends EventTarget {
-  static OPEN = 1;
-  static sockets: FakeRelay[] = [];
-  readyState = 1;
-  sent: any[] = [];
-  closedWith: { code?: number; reason?: string } | null = null;
-  private nonce = 0;
-  constructor(_url: URL) {
-    super();
-    FakeRelay.sockets.push(this);
-    setTimeout(() => this.dispatchEvent(new Event('open')), 1);
-  }
-  send(raw: string) {
-    const msg = JSON.parse(raw);
-    this.sent.push(msg);
-    if (msg.type === 'auth') this.deliverRaw({ type: 'auth_ok', signingKey: SIGNING_KEY });
-  }
-  close(code?: number, reason?: string) {
-    if (this.readyState === 3) return;
-    this.readyState = 3;
-    this.closedWith = { code, reason };
-  }
-  deliverRaw(msg: unknown) {
-    setTimeout(() => this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(msg) })), 1);
-  }
-  deliverSigned(msg: Record<string, unknown>) {
-    const nonce = ++this.nonce;
-    this.deliverRaw({ ...msg, _sig: signMessage(SIGNING_KEY, JSON.stringify(msg), nonce), _nonce: nonce });
-  }
-  serverClose(code: number, reason = '') {
-    this.readyState = 3;
-    this.dispatchEvent(Object.assign(new Event('close'), { code, reason }));
-  }
-  responses(id: string) {
-    return this.sent.filter((m) => m.id === id);
-  }
-  notifications(method: string) {
-    return this.sent.filter((m) => m.method === method);
-  }
-}
-
-const TEST_CONFIG = {
-  apiUrl: 'http://127.0.0.1:9/v1/tunnel',
-  token: 'kortix_tnl_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
-  tunnelId: '00000000-0000-4000-8000-000000000001',
-};
-
-function quiet<T>(fn: () => Promise<T>): Promise<T> {
-  const originalWrite = process.stdout.write;
-  process.stdout.write = (() => true) as typeof process.stdout.write;
-  return fn().finally(() => {
-    process.stdout.write = originalWrite;
-  });
-}
-
-async function until(check: () => boolean, timeoutMs = 3_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error('condition not met in time');
-    await Bun.sleep(5);
-  }
-}
+import { FakeRelay, TEST_CONFIG, quiet, until } from './agent-fixtures';
 
 describe('reconnect backoff (R4)', () => {
   test('doubles from 1 s with ±20 % jitter and never exceeds 30 s', () => {
@@ -321,82 +212,6 @@ describe('service mode never gives up (R2)', () => {
       }
     });
     expect(statuses).toContain('standby');
-  });
-});
-
-describe('liveness watchdog (R1)', () => {
-  test('no relay ping for the liveness window closes the socket with 4000 and reconnects', async () => {
-    FakeRelay.sockets = [];
-    globalThis.WebSocket = FakeRelay as unknown as typeof WebSocket;
-    const statuses: TunnelAgentStatus[] = [];
-    const agent = new TunnelAgent(loadConfig(TEST_CONFIG), new CapabilityRegistry(), { onStatus: (s) => statuses.push(s) }, {
-      livenessTimeoutMs: 150,
-      watchdogIntervalMs: 20,
-      home: mkdtempSync(join(tmpdir(), 'agent-tunnel-watchdog-')),
-    });
-    await quiet(async () => {
-      try {
-        agent.connect();
-        await until(() => statuses.includes('online'));
-        await until(() => FakeRelay.sockets.length >= 2, 4_000);
-      } finally {
-        agent.disconnect();
-      }
-    });
-    expect(FakeRelay.sockets[0]!.closedWith).toEqual({ code: 4000, reason: 'liveness timeout' });
-  });
-
-  test('pings keep the connection; a wall-clock jump (sleep/wake) forces a reconnect', async () => {
-    FakeRelay.sockets = [];
-    globalThis.WebSocket = FakeRelay as unknown as typeof WebSocket;
-    let clock = Date.now();
-    const statuses: TunnelAgentStatus[] = [];
-    const agent = new TunnelAgent(loadConfig(TEST_CONFIG), new CapabilityRegistry(), { onStatus: (s) => statuses.push(s) }, {
-      livenessTimeoutMs: 10_000,
-      watchdogIntervalMs: 20,
-      now: () => clock,
-      home: mkdtempSync(join(tmpdir(), 'agent-tunnel-watchdog-')),
-    });
-    await quiet(async () => {
-      try {
-        agent.connect();
-        await until(() => statuses.includes('online'));
-        FakeRelay.sockets[0]!.deliverSigned({ jsonrpc: '2.0', method: 'tunnel.ping', params: {} });
-        await until(() => FakeRelay.sockets[0]!.notifications('tunnel.pong').length === 1);
-        await Bun.sleep(100);
-        expect(FakeRelay.sockets).toHaveLength(1);
-        clock += 60_000; // the machine slept for a minute
-        await until(() => FakeRelay.sockets.length >= 2, 4_000);
-      } finally {
-        agent.disconnect();
-      }
-    });
-    expect(FakeRelay.sockets[0]!.closedWith?.code).toBe(4000);
-  });
-
-  test('after a sleep the agent reconnects at once, whatever backoff it had built up before', async () => {
-    FakeRelay.sockets = [];
-    globalThis.WebSocket = FakeRelay as unknown as typeof WebSocket;
-    let clock = Date.now();
-    const statuses: TunnelAgentStatus[] = [];
-    const agent = new TunnelAgent(loadConfig(TEST_CONFIG), new CapabilityRegistry(), { onStatus: (s) => statuses.push(s) }, {
-      livenessTimeoutMs: 10_000,
-      watchdogIntervalMs: 20,
-      now: () => clock,
-      home: mkdtempSync(join(tmpdir(), 'agent-tunnel-watchdog-')),
-    });
-    await quiet(async () => {
-      try {
-        agent.connect();
-        await until(() => statuses.includes('online'));
-        // Flapping before the sleep left the backoff at its 30 s cap.
-        (agent as unknown as { reconnectAttempts: number }).reconnectAttempts = 12;
-        clock += 120_000;
-        await until(() => FakeRelay.sockets.length >= 2, 2_000);
-      } finally {
-        agent.disconnect();
-      }
-    });
   });
 });
 

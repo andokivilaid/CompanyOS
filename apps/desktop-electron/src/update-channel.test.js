@@ -1,5 +1,5 @@
 const { describe, it, expect } = require('bun:test');
-const { resolveChannel, isDevChannel, isUpdaterSupported } = require('./update-channel');
+const { resolveChannel, isDevChannel, isUpdaterSupported, appUserModelId } = require('./update-channel');
 
 describe('resolveChannel', () => {
   it('defaults to stable when unset', () => {
@@ -33,5 +33,12 @@ describe('isUpdaterSupported', () => {
 
   it('disables the dev channel even when packaged', () => {
     expect(isUpdaterSupported({ isPackaged: true, channel: 'dev' })).toBe(false);
+  });
+});
+
+describe('appUserModelId', () => {
+  it('is the id the installer gives the shortcut, one per channel', () => {
+    expect(appUserModelId('stable')).toBe('com.kortix.desktop');
+    expect(appUserModelId('dev')).toBe('com.kortix.desktop.dev');
   });
 });

@@ -1,5 +1,5 @@
 /**
- * Dropdown menus (root and submenu), selects, popovers and tooltips open and
+ * Dropdown and context menus (root and submenu), selects, popovers and tooltips open and
  * close with no animation (COR-74, KRTX-189). Base UI keeps a closing panel
  * mounted until the exit animation it detects ends, so any enter or exit
  * animation makes every open AND every close wait on it.
@@ -10,8 +10,8 @@
  * `FLOATING_PANEL_MOTION`) fails here as surely as one that spells
  * `animate-in` out.
  *
- * Out of scope on purpose: the context menu, the hover card and dialogs keep
- * their motion. Changing those is a product decision.
+ * Out of scope on purpose: the hover card and dialogs keep their motion. Changing
+ * those is a product decision.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import React, { act } from 'react';
@@ -40,6 +40,8 @@ for (const key of ['Event', 'CustomEvent', 'FocusEvent', 'KeyboardEvent', 'Mouse
 
 const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } =
   await import('./dropdown-menu');
+const { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } =
+  await import('./context-menu');
 const { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } = await import('./select');
 const { Popover, PopoverContent, PopoverTrigger } = await import('./popover');
 const { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } = await import('./tooltip');
@@ -117,6 +119,27 @@ describe('floating panels open and close with no animation', () => {
     );
     expect(classes).toContain('bg-popover');
     expect(motionIn(classes)).toEqual([]);
+  });
+
+  test('ContextMenuContent and ContextMenuSubContent', async () => {
+    const menu = (
+      <ContextMenu open>
+        <ContextMenuTrigger>Picture</ContextMenuTrigger>
+        <ContextMenuContent data-testid="panel">
+          <ContextMenuSub open>
+            <ContextMenuSubTrigger>Copy</ContextMenuSubTrigger>
+            <ContextMenuSubContent data-testid="subpanel">
+              <ContextMenuItem>File name</ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        </ContextMenuContent>
+      </ContextMenu>
+    );
+    for (const id of ['panel', 'subpanel']) {
+      const classes = await renderedClasses(menu, id);
+      expect(classes).toContain('bg-popover');
+      expect(motionIn(classes)).toEqual([]);
+    }
   });
 
   test('SelectContent', async () => {

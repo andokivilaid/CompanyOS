@@ -8,6 +8,7 @@ import { isQuestionTool, type ChangeRequest } from '@kortix/sdk';
 import { SessionAccessPrompt } from '../prompts/session-access-prompt';
 import { SessionApprovalPrompt } from '../prompts/session-approval-prompt';
 import { UndoMergeHost } from '../prompts/session-change-request-prompt';
+import { reviewOfOutput, reviewOfRequest, useAskingReviews, useReviewCardStore } from '../prompts/review-card-store';
 import { SessionReviewPrompt } from '../prompts/session-review-prompt';
 import { useWaitingOutputs } from '../prompts/use-waiting-outputs';
 import { askPreview } from '../prompts/ask-preview';
@@ -71,6 +72,7 @@ import {
 } from '../../providers/ui-provider';
 import { Fragment, memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react';
 import { TranscriptRowsContext, type TranscriptRows } from './transcript-rows';
+import { TranscriptFloatContext } from './transcript-float';
 import { AgentBusyRow, PendingPromptRows } from './thread-boot-rows';
 import { createPortal } from 'react-dom';
 import {
@@ -109,6 +111,8 @@ import { useQueuedPromptEdit } from '../composer/queued-prompt-edit';
 import { createQueueUndoAction } from '../composer/queued-message-restore';
 import { CompactionMarker, CompactionSummaryBody } from '../turn/compaction-card';
 import { chatPlanAnchorId } from '../turn/plan-anchor';
+import { SessionNewLine, SessionNewLineContext, useSessionNewLine } from './session-new-line';
+import { usePublishSessionPlan } from '../turn/session-plan';
 import { ThrottledMarkdown } from '../turn/throttled-markdown';
 import { TurnScrollContainerContext, TurnViewport } from '../turn/turn-viewport';
 import { PastedTextBody, PastedTextCopy, PastedTextMeta } from '../composer/pasted-text';
@@ -178,6 +182,8 @@ import {
 import { SESSION_TRANSCRIPT_CLASS, SessionBodyRow } from './session-body';
 import { SessionTip } from './session-tip';
 import type { AttachedFile, TrackedMention } from '../composer/session-chat-input';
+import { useOpensInPanel } from '../../files/viewer/over-page';
+import { postedSession } from '../../internal/stores/file-over-page-store';
 import { SessionContextModal } from './session-context-modal';
 import { TurnErrorDisplay } from '../status/session-error-banner';
 import {
@@ -241,9 +247,11 @@ import { useChatSendStore } from '../../internal/stores/chat-send-store';
 import { useKortixComputerStore } from '../../internal/stores/kortix-computer-store';
 import { useMessageJumpStore } from '../../internal/stores/message-jump-store';
 import { useOnboardingModeStore } from '../../internal/stores/onboarding-mode-store';
-import { useSessionBrowserStore } from '../../internal/stores/session-browser-store';
+import { SESSION_FILE_PARAM } from '../../files/actions/file-paths';
+import { openFileInSessionPanel, useSessionBrowserStore } from '../../internal/stores/session-browser-store';
 import {
   retryHeldSend,
+  firstTurnPrompts,
   useFirstPromptPreviewStore,
   useHeldSendFailureStore,
   type HeldSend,
@@ -779,6 +787,7 @@ function renderTranscriptTurnEntry(
 
   return (
     <Fragment key={renderKey}>
+      <SessionNewLine turnId={turn.id} />
       {switchesBefore ? (
         <ModelSwitchMarkers switches={switchesBefore} models={ctx.localModelList} className={turnGap} />
       ) : null}
@@ -989,6 +998,7 @@ export function SessionChat({
   const tQuestionPrompt = useTranslations('questionPrompt');
   // A channel's thread panel: turns are message rows, full width, end-anchored.
   const rowsContext = useContext(TranscriptRowsContext);
+  const transcriptFloat = useContext(TranscriptFloatContext);
   const composerAutoFocus = useContext(ComposerAutoFocusContext);
   const transcriptRows = rowsContext !== null;
   const isMobile = useIsMobile();
@@ -1169,6 +1179,8 @@ export function SessionChat({
   // runtime is connected + healthy). We need it here too so the render logic
   // can tell "still booting" apart from "genuinely gone".
   const runtimeReady = useRuntimeReady();
+  // In a right panel a link opens in that panel: this chat hands nothing over the page.
+  const inPanel = useOpensInPanel();
   // The model gate holds during boot too (KRTX-1667): a pre-ready send becomes a
   // durable inbox row nobody re-checks, so a Free plan's queued prompt died at the
   // gateway. The served catalog (`GET /model-picker`) answers before the boot
@@ -1335,11 +1347,9 @@ export function SessionChat({
   );
   // The user messages on screen when this session's first authors read
   // landed. A message after them arrived live: the drain may re-mint its id
-  // and the ledger records it a moment later, so its avatar slot is held.
+  // and the ledger records it a moment later, so its avatar slot is held. Set
+  // below, once `working` is known.
   const [loadedUserIds, setLoadedUserIds] = useState<{ sessionId: string; ids: ReadonlySet<string> } | null>(null);
-  if (messageAuthors && loadedUserIds?.sessionId !== sessionId) {
-    setLoadedUserIds({ sessionId, ids: new Set(userMessageIds) });
-  }
   // Names a queued prompt's sender before the authors read lists it. Same
   // cache as the header.
   const { data: sessionParticipants } = useSessionParticipants(projectId, projectSessionId);
@@ -1763,6 +1773,11 @@ export function SessionChat({
     runtimeSessionId: sessionId,
   });
   const isServerBusy = working.state === 'working';
+  // A running turn's message is live too: a session reopened mid-turn paints it
+  // from its first render (KRTX-6064).
+  if (messageAuthors && loadedUserIds?.sessionId !== sessionId) {
+    setLoadedUserIds({ sessionId, ids: new Set(isServerBusy ? userMessageIds.slice(0, -1) : userMessageIds) });
+  }
   // In a shared session only the member who started the run, the session owner
   // or a project manager may stop it. Without it: no Stop, no Esc×3, no "Stop
   // and send" — a send queues behind the turn.
@@ -2823,11 +2838,13 @@ export function SessionChat({
    * pin the route's shell, cannot outlive a navigation, and is invisible to
    * every other reader of the store.
    */
-  // SETTLED: answered, or the session is finished with it (idle, nothing left
-  // in the inbox — Stop, a failure, a delivery that never ran).
+  // SETTLED: shown and answered (a fast answer can land before the text of its
+  // prompt, KRTX-6064), or the session is finished with it (idle, nothing
+  // left in the inbox — Stop, a failure, a delivery that never ran).
   const firstPromptSettled =
     turns.length > 0 &&
-    (turns[0].assistant.some((reply) => reply.completed_at !== null) ||
+    (((transcriptShowsFirstPrompt || turns[0].user.blocks.some((block) => block.type === 'attachment')) &&
+      turns[0].assistant.some((reply) => reply.completed_at !== null)) ||
       (!isBusy && promptInbox.prompts.length === 0));
   // Guarded render-phase updates, the same shape as `contentPainted` below:
   // mirror the store's copy while the prompt is live, drop it once settled. The
@@ -2867,7 +2884,7 @@ export function SessionChat({
    *  the prompt's text and its files' identities and names, so it keeps
    *  drawing the bubble and its tiles through any frame where its own parts
    *  are still streaming. Nothing once the transcript carries the files itself. */
-  const firstTurnHandover = useMemo(
+  const mountedTurnHandover = useMemo(
     (): { text: string; attachments: ReadonlyArray<SentAttachment> } | undefined => {
       if (!firstPromptSource || !handover.handOverToRealTurn) return undefined;
       return {
@@ -2877,6 +2894,18 @@ export function SessionChat({
     },
     [firstPromptSource, handover.handOverToRealTurn],
   );
+  // After a remount: what the chat knew of the first prompt, for that same message only.
+  const leftFirstTurn = projectSessionId ? firstTurnPrompts.get(projectSessionId) : undefined;
+  const firstTurnId = turns[0]?.id;
+  const firstTurnHandover =
+    mountedTurnHandover ??
+    (!firstPromptSource && !transcriptShowsFirstPrompt && leftFirstTurn?.turnId === firstTurnId ? leftFirstTurn : undefined);
+  useEffect(() => {
+    if (!projectSessionId || !firstTurnId) return;
+    if (firstPromptSource) {
+      firstTurnPrompts.set(projectSessionId, { turnId: firstTurnId, text: firstPromptSource.text, attachments: sentAttachmentsOf(firstPromptSource.files) });
+    } else if (firstPromptSettled && transcriptShowsFirstPrompt) firstTurnPrompts.delete(projectSessionId);
+  }, [projectSessionId, firstTurnId, firstPromptSource, firstPromptSettled, transcriptShowsFirstPrompt]);
 
   /**
    * Which turn, if any, draws the plan.
@@ -2893,6 +2922,7 @@ export function SessionChat({
    * inspections per frame for a long session.
    */
   const planInChat = usePlanInChat();
+  usePublishSessionPlan(sessionId, turns);
   const planAnchorId = useMemo(() => chatPlanAnchorId(turns, planInChat), [turns, planInChat]);
   const lastUserMessageId = useMemo(() => {
     if (!messages) return null;
@@ -3069,6 +3099,12 @@ export function SessionChat({
   // What the scroll-to-latest button says while the reader is scrolled up.
   // The outputs it submitted for review wait in the same card, before them.
   const waitingOutputs = useWaitingOutputs(projectId, projectSessionId, { enabled: !readOnly, busy: isBusy });
+  // Finished work asks once: a new message, or the card's ×, puts it away. Review keeps it.
+  // A user message that a trigger, a sub-agent or a notice sent is not the person's.
+  const wroteAt = messages?.findLast((message) => message.role === 'user' && !['automation', 'subagent', 'notification'].includes(message.origin ?? ''))?.created_at || null;
+  const askingOutputs = useAskingReviews(waitingOutputs, reviewOfOutput, wroteAt);
+  const askingCrs = useAskingReviews(waitingCrs, reviewOfRequest, wroteAt);
+  const hideReviews = useReviewCardStore((state) => state.hide);
   // A live ask (the run is blocked on it) outranks the work streaming below;
   // a parked question only shows once nothing else is going on.
   const scrollToLatestQuestion = liveQuestions[0] ?? (lastTurnWorking ? null : activePendingQuestion);
@@ -3084,11 +3120,13 @@ export function SessionChat({
           ? 'working'
           : scrollToLatestQuestion
             ? 'question'
-            : pendingPermissions.length || approvalShown || waitingOutputs.length + waitingCrs.length > 0
+            : pendingPermissions.length || approvalShown
               ? 'permission'
               : accessShown
                 ? 'access'
-                : 'idle';
+                : askingOutputs.length + askingCrs.length > 0
+                  ? 'review'
+                  : 'idle';
   // Every live ask counts toward "Answer # questions", not only the first.
   const scrollToLatestQuestionCount = liveQuestions.length
     ? Math.max(1, liveQuestions.reduce((total, ask) => total + ask.questions.length, 0))
@@ -5487,6 +5525,18 @@ export function SessionChat({
     },
     [readOnly, pathname, searchParams, shallowNavigate],
   );
+  // A copied file link (`?file=<path>`): the file opens beside the chat once the panel is there, then the URL is the
+  // session's own again.
+  const linkedFile = readOnly ? null : (searchParams?.get(SESSION_FILE_PARAM) ?? null);
+  const panelSessionId = useSessionBrowserStore((s) => s.activeSessionId);
+  useEffect(() => {
+    if (!linkedFile || !panelSessionId) return;
+    openFileInSessionPanel(panelSessionId, linkedFile);
+    const params = new URLSearchParams(searchParams?.toString());
+    params.delete(SESSION_FILE_PARAM);
+    const qs = params.toString();
+    shallowNavigate(qs ? `${pathname}?${qs}` : pathname, { replace: true });
+  }, [linkedFile, panelSessionId, searchParams, pathname, shallowNavigate]);
   const handleAwaitingCrs = useCallback(
     (requests: ChangeRequest[]) =>
       setAwaitingCrs((prev) =>
@@ -5496,16 +5546,17 @@ export function SessionChat({
   );
   const reviewCard = useMemo(
     () =>
-      projectId && waitingOutputs.length + waitingCrs.length > 0 ? (
+      projectId && askingOutputs.length + askingCrs.length > 0 ? (
         <SessionReviewPrompt
           key={projectSessionId}
           projectId={projectId}
-          outputs={waitingOutputs}
-          requests={waitingCrs}
+          outputs={askingOutputs}
+          requests={askingCrs}
           onOpenChange={setOpenCrId}
+          onHide={() => hideReviews([...askingOutputs.map(reviewOfOutput), ...askingCrs.map(reviewOfRequest)])}
         />
       ) : undefined,
-    [projectId, projectSessionId, waitingOutputs, waitingCrs, setOpenCrId],
+    [projectId, projectSessionId, askingOutputs, askingCrs, setOpenCrId, hideReviews],
   );
   // A session tab stays mounted, so a later `?cr=` (the turn-done toast's
   // Review) must open the dialog too, not only the one read at mount.
@@ -5523,6 +5574,8 @@ export function SessionChat({
   useEffect(() => {
     linkTurnsRef.current = turns;
   }, [turns]);
+  const turnStarts = useMemo(() => turns.map((turn) => ({ id: turn.id, at: Date.parse(turn.user?.created_at ?? turn.assistant[0]?.created_at ?? '') || 0 })), [turns]);
+  const newLineTurn = useSessionNewLine(sessionId, turnStarts, !isDataLoading);
   const jumpedLinkRef = useRef<string | null>(null);
   useEffect(() => {
     if (!messageLink || !messageLinkKey || isDataLoading || turns.length === 0 || !allTurnsRendered) return;
@@ -5695,6 +5748,7 @@ export function SessionChat({
           shouldShowWelcomeOverlay || transparent ? 'bg-transparent' : 'bg-background',
         )}
         data-testid="session-chat"
+        {...postedSession(inPanel ? undefined : projectSessionId)}
       >
         {/* Cmd+P drains the whole history before the print dialog opens. On a
             long session that is a visible pause, and a keystroke that appears
@@ -5801,6 +5855,7 @@ export function SessionChat({
             <div ref={chatAreaRef} className="relative z-10 min-h-0 flex-1">
               <div
                 ref={scrollContainerCallbackRef}
+                data-reopen-scroll={`chat:${sessionId}`}
                 className={cn(
                   // overflow-anchor:none — this scroll area does ALL of its own
                   // anchoring (useAutoScroll's follow at the end, and the
@@ -5969,6 +6024,7 @@ export function SessionChat({
                               className={cn('mt-0', turns.length > 0 && 'mb-2.5')}
                             />
                           )}
+                        <SessionNewLineContext.Provider value={newLineTurn}>
                         <AgentsWorkingContext.Provider value={workingAgents}>
                         <AgentHandlesContext.Provider value={agentHandles}>
                         <ParkedAnswersContext.Provider value={parkedAnswers}>
@@ -6062,6 +6118,7 @@ export function SessionChat({
                         </ParkedAnswersContext.Provider>
                         </AgentHandlesContext.Provider>
                         </AgentsWorkingContext.Provider>
+                        </SessionNewLineContext.Provider>
                         {modelSwitches.atEnd.length > 0 && (
                           <ModelSwitchMarkers
                             switches={modelSwitches.atEnd}
@@ -6197,6 +6254,8 @@ export function SessionChat({
                         messages-only thread waits in the agent's answer row. */}
                     {showFallbackBusyRow && fallbackBusyRowTurnId === null && <AgentBusyRow working={!working.pendingDelivery} />}
                   </div>
+                  {/* The last words clear what floats over the end (`TranscriptFloatContext`). */}
+                  {transcriptFloat ? <div aria-hidden className="h-6" /> : null}
                   {/* The room under the last turn (`roomUnderSent`, written by
                       use-auto-scroll.ts): one page under a message sent from here,
                       else the bottom gap. A turn start or end never changes it.
@@ -6237,13 +6296,14 @@ export function SessionChat({
                 />
               )}
 
-              <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center">
+              <div className={cn('pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center gap-2', transcriptFloat ? 'bottom-2' : 'bottom-4')}>
                 <ScrollToLatestChevron
                   chevron={chevron}
                   status={scrollToLatestStatus}
                   questionCount={scrollToLatestQuestionCount}
                   onClick={smoothScrollToAbsoluteBottom}
                 />
+                {transcriptFloat}
               </div>
             </div>
           )}
@@ -6258,7 +6318,8 @@ export function SessionChat({
               {/* The browser has no network: a send waits for it, and the work
                   timer is not live. One quiet line says so (finding 07). */}
               {!networkOnline && (
-                <div className={cn(COMPOSER_SHELL_CLASS, 'pb-1.5')}>
+                // `data-offline-line`: a host with a banner of its own hides this line (apps/web, globals.css).
+                <div data-offline-line="" className={cn(COMPOSER_SHELL_CLASS, 'pb-1.5')}>
                   <p role="status" aria-live="polite" className="text-muted-foreground text-xs">
                     {tQueue('offlineReconnecting')}
                   </p>

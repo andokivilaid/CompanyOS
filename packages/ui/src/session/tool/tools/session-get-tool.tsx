@@ -13,6 +13,7 @@ import {
 import { OutputBlock } from '../shared/output-block';
 import { ToolRegistry } from '../shared/registry';
 import type { ToolProps } from '../shared/types';
+import { DONE_ROW, DONE_TEXT } from '../../../lib/done-text';
 import { cn } from '../../../lib/utils';
 import {
   BookOpenIcon as BookOpen,
@@ -124,7 +125,7 @@ export function SessionGetTool({ call, defaultOpen, forceOpen, locked }: ToolPro
                     const isComplete = todo.status === 'completed';
                     const isProgress = todo.status === 'in_progress';
                     return (
-                      <div key={todo.text} className="flex items-start gap-2 text-xs">
+                      <div key={todo.text} className={cn('flex items-start gap-2 text-xs', DONE_ROW)}>
                         <div
                           className={cn(
                             'mt-[2px] flex h-3 w-3 shrink-0 items-center justify-center rounded border',
@@ -139,7 +140,7 @@ export function SessionGetTool({ call, defaultOpen, forceOpen, locked }: ToolPro
                         <span
                           className={cn(
                             'leading-snug',
-                            isComplete && 'text-muted-foreground line-through',
+                            isComplete && DONE_TEXT,
                             isProgress && 'font-medium',
                           )}
                         >

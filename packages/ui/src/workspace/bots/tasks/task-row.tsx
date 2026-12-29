@@ -11,6 +11,7 @@ import { InlineMetaTime } from '../../../primitives/inline-meta';
 import { Skeleton, SkeletonText } from '../../../primitives/skeleton';
 import { TextShimmer } from '../../../primitives/text-shimmer';
 import { shortAge } from './task-model';
+import { planPlace } from '../work-progress';
 import { TaskStatusGlyph, useTaskWhen } from './task-status';
 
 /** The one leading slot of every row: all text starts on one x. The glyph and the checkbox have a `p-1` of room around them; `-my-1` keeps them level with the title's line. */
@@ -121,7 +122,9 @@ function rowDetail(
   if (task.kind === 'reminder' && task.status === 'done') return { text: when(task.done_at, now) };
   if (task.kind === 'reminder' || task.status === 'scheduled') return { text: task.next_at ? when(task.next_at, now) : (task.current_step ?? '') };
   if (task.status === 'working') {
-    if (task.current_step) return { text: task.current_step, shimmer: true };
+    // The step, and where it stands in the plan.
+    const place = planPlace(task.steps);
+    if (task.current_step) return { text: place && place.total > 1 ? t('row.step', { title: task.current_step, number: place.number, total: place.total }) : task.current_step, shimmer: true };
     return task.steps.length === 0 ? { text: t('planning'), shimmer: true } : { text: '' };
   }
   if (task.status === 'needs_you') return { text: task.current_step ?? task.summary ?? t('row.waiting') };

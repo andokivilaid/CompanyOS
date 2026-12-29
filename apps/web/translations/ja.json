@@ -684,6 +684,7 @@
       "quickEntryDescription": "どのアプリからでもプロンプトバーを開くショートカット。",
       "quickEntryOff": "オフ",
       "quickEntryInUse": "このショートカットは別のアプリが使用しているため、バーは開きません。別のものを選んでください。",
+      "quickEntryWayland": "この Linux デスクトップ（Wayland）では、アプリが全体で使えるショートカットを持てません。File の Open Quick Entry からバーを開いてください。",
       "shortcuts": {
         "newTab": "新しいタブ",
         "closeActiveTab": "アクティブなタブを閉じる",
@@ -1730,18 +1731,6 @@
     }
   },
   "sidebar": {
-    "customizeSidebar": "サイドバーをカスタマイズ",
-    "customizeSidebarDescription": "2つのグループ間で項目をドラッグします。",
-    "resetSidebar": "デフォルトに戻す",
-    "reorderItem": "{name} を並べ替え",
-    "reorderHint": "ドラッグして並べ替えます。上下の矢印キーでも移動でき、「その他」の区切りを越えるとサイドバーから非表示になります。",
-    "reorderAnnouncement": "{name}：{group}、{total} 件中 {position} 番目",
-    "more": "その他",
-    "inSidebar": "サイドバー",
-    "underMore": "その他",
-    "sidebarEmpty": "ここに項目をドラッグするとサイドバーに表示されます。",
-    "moreEmpty": "ここに項目をドラッグすると「その他」に移動します。",
-    "moreCaption": "「その他」の項目は、ナビゲーション下の「その他」メニューから開けます。",
     "goals": "ゴール",
     "evals": "Evals",
     "referAndEarn": "紹介して獲得",
@@ -2440,7 +2429,10 @@
       "uploadFiles": "ファイルをアップロード",
       "attachOrMention": "添付またはメンション",
       "catGoals": "ゴール",
-      "catReview": "レビュー"
+      "catReview": "レビュー",
+      "agentWorking": "作業中",
+      "pastedAsFile": "長いテキストをファイルとして貼り付けました",
+      "keepAsText": "テキストのまま使う"
     },
     "history": {
       "restoreTitle": "以前の内容の一部を復元できませんでした",
@@ -2537,7 +2529,16 @@
       "autoDismissed": "{days, plural, other {# 日}}後に自動で却下",
       "reopenFailed": "変更リクエストを復元できませんでした。",
       "approveAsk": "この変更を承認しますか？",
+      "hideCard": "チャットで非表示にする",
       "waitingOnOthers": "このワークスペースでマージできる人を待っています。"
+    },
+    "codeBlock": {
+      "wrap": "行を折り返す",
+      "unwrap": "行を折り返さない",
+      "showAll": "{count} 行すべて表示",
+      "showLess": "折りたたむ",
+      "copyTable": "表をコピー",
+      "tableCopied": "コピーしました"
     }
   },
   "agents": {
@@ -2662,6 +2663,7 @@
     "scrollToLatestAnswer": "{count, plural, =1 {質問に回答} other {質問に回答 (#)}}",
     "scrollToLatestPermission": "操作を承認",
     "scrollToLatestAccess": "アクセスを許可",
+    "scrollToLatestReview": "レビュー待ち",
     "scrollToLatestWorking": "最新へスクロール。エージェントが作業中です",
     "newThread": "新しいスレッド",
     "sendMessage": "メッセージを送信",
@@ -2746,7 +2748,8 @@
     "expandQueue": "待機中のメッセージを展開",
     "chatInputReset": "Reset",
     "queuedDisconnected": "このセッションは Kortix への接続を失いました。続けるには新しいセッションを開始してください。",
-    "chatReachTitle": "このチャットがアクセスできるもの"
+    "chatReachTitle": "このチャットがアクセスできるもの",
+    "sendWhileBusy": "今すぐ送信します。作業は続きます。"
   },
   "billing": {
     "ledger": {
@@ -3949,6 +3952,17 @@
       "unmute": "通知のミュートを解除",
       "muted": "通知をミュートしました",
       "unmuted": "通知のミュートを解除しました"
+    },
+    "system": {
+      "needsOk": "{agent} が承認を求めています",
+      "hasQuestion": "{agent} から質問があります",
+      "finished": "{agent} が完了しました",
+      "stopped": "{agent} がエラーで停止しました",
+      "allow": "許可",
+      "deny": "拒否",
+      "reply": "返信",
+      "notSent": "回答を送信できませんでした",
+      "notSentBody": "チャットを開いて回答してください。"
     }
   },
   "modes": {
@@ -9427,10 +9441,8 @@
     },
     "featuresProjectFilesComponentsDriveGridView": {
       "line209JsxTextOpenFolder": "フォルダーを開く",
-      "line231JsxTextCopyPath": "パスをコピー",
       "line390JsxTextOpenInTab": "タブで開く",
       "line402JsxTextCheckpointHistory": "バージョン履歴",
-      "line420JsxTextCopyPath": "パスをコピー",
       "line604JsxTextThisFolderIsEmpty": "このフォルダーは空です",
       "line606JsxTextNoFilesOrSubfoldersAtThisPathIn": "現在のバージョンでは、このパスにファイルやサブフォルダーはありません。"
     },
@@ -13171,7 +13183,7 @@
       "text40e5d3da0f35": "cta + isIconHidden + 長い本文",
       "text40e953f91129": "318,700",
       "text40f531d6cd85": "続行するにはもう一度サインインしてください。",
-      "texte3b9f31f9549": "コネクター 接続 mcp openapi postman コレクション コネクター",
+      "texte3b9f31f9549": "コネクター 接続 mcp openapi postman コレクション コネクター integrations gmail google calendar notion github",
       "text410083735735": "許可",
       "text41089bf34bc8": "同じコネクターでも、あるエージェントには見え、別のエージェントには見えません。",
       "text41112adcd22c": "Provision",
@@ -13333,7 +13345,7 @@
       "text45989de49fb7": "詳細",
       "text459a23a5980f": "ゆったり",
       "text459ff8f45278": "グループを自動プロビジョニング",
-      "text45a12827a72e": "サポート ヘルプ faq 問い合わせ 返金 バグ報告 問題 質問",
+      "text45a12827a72e": "サポート ヘルプ faq 問い合わせ 返金 バグ報告 問題 質問 feedback",
       "text45afe4152eb7": "マッピングを削除しますか？",
       "text45b37f9e9c85": "PageShell",
       "text45b895cb8502": "IdPが送信するグループクレームのエントリと、大文字と小文字を区別して完全一致します。",
@@ -20916,7 +20928,6 @@
       "textffeb0c99532f": "スナップショットを {value0} 日保持",
       "text6f52b07880a0": "今すぐスナップショット",
       "text91dc861375bc": "モバイルのリリースポリシーを表示しました",
-      "texta37dd5ef6ef2": "サイドバーをカスタマイズ",
       "text8c712bd7c1ec": "サイドバー カスタマイズ 並べ替え 非表示 表示 ナビゲーション sidebar",
       "text2313fe21ea84": "{name}を編集",
       "text2b2c3ec032a6": "ワークスペースを移管しました",
@@ -21757,7 +21768,7 @@
       "textba98740fde39": "ChatGPTサブスクリプションの使用量",
       "text856bf8853b69": "Claudeサブスクリプションの使用量",
       "text116cd3982a9b": "ゴール",
-      "textb9956d5895ce": "agents agent all agents bots bot assistant teammate chat needs you sessions point of contact",
+      "textb9956d5895ce": "agents agent all agents bots bot assistant teammate chat needs you sessions point of contact tasks",
       "textb0571ad96905": "ゴール 目標 目的 成果",
       "text20d55e8c3373": "解約予定",
       "text3bd428ea044b": "クレジットコードを作成しました",
@@ -21938,7 +21949,9 @@
       "textcee36c8326dc": "セッショントリガーを作成しました",
       "textbfe2a37f3dad": "セッショントリガーをオンまたはオフにしました",
       "textce08d1b39568": "セッショントリガーを今すぐ実行しました",
-      "textf187e0cb213a": "セッショントリガーを削除しました"
+      "textf187e0cb213a": "セッショントリガーを削除しました",
+      "text98a23e6db343": "新しいエージェント",
+      "textab9963284132": "エージェント 作成 追加 新規 ボット"
     },
     "publicShareConfirm": {
       "title": "公開リンクを作成しますか？",
@@ -22766,7 +22779,10 @@
     "themesHeading": "テーマ",
     "wallpapersHeading": "壁紙",
     "appearanceSettings": "外観の設定",
-    "searchWallpapers": "壁紙を検索…"
+    "searchWallpapers": "壁紙を検索…",
+    "autoReview": "自動レビュー",
+    "agentSettings": "エージェントの設定",
+    "downloadApps": "アプリをダウンロード"
   },
   "personalWelcome": {
     "dismiss": "閉じる",
@@ -29086,6 +29102,15 @@
       "no": "いいえ"
     }
   },
+  "imageMenu": {
+    "copyImage": "画像をコピー",
+    "saveImage": "画像を保存",
+    "copy": "コピー",
+    "filename": "ファイル名",
+    "imageCopyFailed": "画像をコピーできませんでした",
+    "imageSaveFailed": "画像を保存できませんでした",
+    "attachAsContext": "コンテキストとして添付"
+  },
   "mediaViewer": {
     "title": "プレビュー",
     "close": "プレビューを閉じる",
@@ -29095,7 +29120,11 @@
     "loading": "読み込み中",
     "imageUnavailable": "この画像はここでは表示できません。",
     "videoUnavailable": "この動画はここでは再生できません。",
-    "download": "ダウンロード"
+    "download": "ダウンロード",
+    "open": "{name} を開く",
+    "downloadName": "{name} をダウンロード",
+    "downloadAll": "すべてダウンロード",
+    "openInPanel": "右パネルで開く"
   },
   "imageGen": {
     "generating": "画像を生成中",
@@ -31059,11 +31088,9 @@
       "modelLabel": "モデル",
       "modelDefault": "ワークスペースの既定",
       "accessLabel": "アクセス",
-      "addPeople": "メンバーまたはグループを追加",
       "searchPeople": "メンバーとグループを検索",
       "loadingPeople": "メンバーを読み込み中",
       "noPeople": "メンバーまたはグループが見つかりません",
-      "owner": "オーナー",
       "addPeopleFailed": "エージェントは作成されましたが、次のメンバーを追加できませんでした: {names}"
     },
     "chat": {
@@ -31099,7 +31126,6 @@
       "copy": "コピー",
       "copied": "コピーしました",
       "moreActions": "その他の操作",
-      "copyMarkdown": "Markdown としてコピー",
       "jumpToLatest": "最新へ移動",
       "unread": "新着",
       "replyFailed": "返信に失敗しました。",
@@ -31249,12 +31275,75 @@
         "task": "タスク",
         "reminder": "リマインダー",
         "trigger": "トリガー",
+        "schedule": "スケジュール",
+        "webhook": "Webhook",
+        "monitor": "モニター",
+        "event": "アプリイベント",
         "channel": "チャンネル",
         "email": "メール",
         "phone": "電話",
         "changeRequest": "変更リクエスト #{number}",
         "changeRequestPlain": "変更リクエスト"
-      }
+      },
+      "progress": {
+        "stillOnStep": "まだこのステップです",
+        "place": "{number}/{total}",
+        "more": "{count, plural, other {他 # 件}}"
+      },
+      "stepOn": {
+        "read": "{name} を読んでいます",
+        "change": "{name} を変更しています",
+        "search": "{name} を検索しています"
+      },
+      "backToPlace": "元の位置に戻る",
+      "dayToday": "今日",
+      "dayYesterday": "昨日",
+      "placeholderWorking": "追加で伝える（作業は続きます）",
+      "placeholderAsk": "回答するか、別のことを書く",
+      "stopFailed": "作業を停止できませんでした。もう一度お試しください。",
+      "notRightStart": "ここが違います:",
+      "aboutFile": "{name} について:",
+      "copyLink": "リンクをコピー",
+      "useAgain": "もう一度使う",
+      "askAgain": "もう一度聞く",
+      "notRight": "違います",
+      "sources": "出典",
+      "sourcesFailed": "出典を読み込めませんでした",
+      "sourcesNone": "このセッションで読んだウェブページやファイルはありません。",
+      "showMore": "もっと見る",
+      "showLess": "折りたたむ",
+      "find": {
+        "title": "チャット内を検索",
+        "placeholder": "メッセージを検索",
+        "filesPlaceholder": "ファイルを検索",
+        "messages": "メッセージ",
+        "files": "ファイル",
+        "close": "閉じる",
+        "none": "一致するメッセージはありません",
+        "noFiles": "このチャットにファイルはありません",
+        "reading": "以前のメッセージを読み込んでいます"
+      },
+      "away": {
+        "done": "{count, plural, other {# 件のタスクが完了}}",
+        "needsYou": "{count, plural, other {# 件が対応待ち}}",
+        "line": "不在の間: {summary}"
+      },
+      "uploads": {
+        "sending": "{count, plural, other {# 件のファイルをアップロード後に送信します}}",
+        "cancel": "キャンセル"
+      },
+      "remindHow": "時刻は英語で入力します。例: /remind tomorrow 9am 請求書を送る",
+      "remindUnread": "リマインダーの時刻が見つかりません",
+      "remindNoChat": "最初のメッセージを送ってからリマインダーを設定してください",
+      "remindThisChat": "このチャット",
+      "stopped": "回答の前に停止しました",
+      "session": {
+        "versions": "{count, plural, other {# 個のバージョン}}",
+        "images": "{count, plural, other {# 枚の画像}}",
+        "files": "{count, plural, other {# 件のファイル}}",
+        "hide": "{name} を非表示"
+      },
+      "sessionsBehind": "{count, plural, other {# 件のセッション}}"
     },
     "add": {
       "tabsLabel": "固定済み",
@@ -31266,7 +31355,9 @@
       "unpin": "固定を解除",
       "unpinned": "{name} の固定を解除しました",
       "morePins": "他 {count} 件の固定項目",
-      "full": "ヘッダーに固定できるのは {count} 件までです。先に 1 件解除してください。"
+      "full": "ヘッダーに固定できるのは {count} 件までです。先に 1 件解除してください。",
+      "changed": "前回開いてから変更あり",
+      "rename": "名前を変更"
     },
     "panel": {
       "label": "{name} の詳細",
@@ -31284,6 +31375,7 @@
       "noArtifacts": "公開されたものはまだありません。",
       "artifactsFailed": "アーティファクトを読み込めませんでした",
       "noTerminal": "エージェントが作業を始めるとターミナルを開けます。",
+      "sessionFailed": "このセッションを開けませんでした。",
       "tab": {
         "review": "レビュー",
         "artifacts": "アーティファクト",
@@ -31344,7 +31436,10 @@
         "search": "検索または開く…",
         "sections": "セクション",
         "recent": "最近",
-        "matches": "結果"
+        "matches": "結果",
+        "working": "{count, plural, other {# 件が作業中}}",
+        "open": "開いています",
+        "closed": "最近閉じたタブ"
       },
       "editSkills": "スキルを編集",
       "noSkills": "スキルはまだありません。",
@@ -31365,7 +31460,10 @@
         "access": "アクセス",
         "goal": "ゴール",
         "task": "タスク"
-      }
+      },
+      "askAbout": "これについて聞く",
+      "session": "セッション",
+      "sessionViews": "このセッションの表示内容"
     },
     "tabs": {
       "work": "タスク",
@@ -31514,7 +31612,23 @@
       "unpinTop": "上部への固定を解除",
       "pinRail": "左のレールに固定",
       "unpinRail": "左のレールから固定を解除",
-      "chatSettings": "チャット設定"
+      "chatSettings": "チャット設定",
+      "step": "{title} · {number}/{total}",
+      "draft": "下書き: {text}",
+      "needs": {
+        "answer": "回答: {title}",
+        "approve": "承認: {title}",
+        "review": "確認: {title}"
+      },
+      "markUnread": "未読にする",
+      "markUnreadFailed": "未読にできませんでした",
+      "quiet": "最近の動きなし",
+      "only": {
+        "needs_you": "対応待ちのエージェントのみ",
+        "unread": "未読のエージェントのみ",
+        "working": "作業中のエージェントのみ"
+      },
+      "clearFilter": "解除"
     },
     "home": {
       "templates": "テンプレートから始める",
@@ -31532,7 +31646,10 @@
       "settings": "設定",
       "archived": "アーカイブ済み",
       "textFromPhone": "スマホからメッセージ",
-      "workingOn": "{count, plural, other {# 件の作業中}}"
+      "changeRequests": "{count, plural, other {# 件の変更リクエスト}}",
+      "workingOn": "{count, plural, other {# 件の作業中}}",
+      "more": "その他",
+      "openAgent": "{name} とのチャットを開く"
     },
     "apps": {
       "search": "アプリを検索",
@@ -31553,7 +31670,9 @@
       "openFile": "{name} を開く",
       "copyLink": "リンクをコピー",
       "copied": "コピーしました",
-      "download": "ダウンロード"
+      "download": "ダウンロード",
+      "openAll": "{count} 件すべて開く",
+      "updated": "更新済み"
     },
     "media": {
       "empty": "{name} はまだ何も共有していません",
@@ -31689,7 +31808,8 @@
       "open": "開く",
       "waiting": "あなたの回答を待っています",
       "cancelReminder": "Cancel reminder",
-      "cancelReminderOf": "Cancel the reminder “{title}”"
+      "cancelReminderOf": "Cancel the reminder “{title}”",
+      "step": "{title} · {number}/{total}"
     },
     "add": {
       "label": "タスクを追加",
@@ -32423,7 +32543,8 @@
       "emptyTeamDescription": "ワークスペースで共有されたエージェントがここに表示されます。",
       "activityLoadFailed": "エージェントのアクティビティを読み込めませんでした",
       "tasksNeedYou": "{count, plural, other {# 件のタスクが対応待ち}}",
-      "openTasks": "タスクを開く"
+      "openTasks": "タスクを開く",
+      "step": "{title} · {number}/{total}"
     },
     "create": {
       "nameTaken": "別のエージェントがこの名前を使っています。別の名前にしてください。",
@@ -32666,6 +32787,53 @@
         "description": "この回答はバックアップモデルによるものです。Kortix が使うモデルを選べます。",
         "cta": "バックアップモデルを選ぶ"
       }
+    }
+  },
+  "fileActions": {
+    "open": "開く",
+    "openInNewWindow": "新しいウインドウで開く",
+    "openInDefaultApp": "デフォルトのアプリで開く",
+    "quickLook": "クイックルック",
+    "copyLink": "リンクをコピー",
+    "copyAbsolutePath": "絶対パス",
+    "copyRelativePath": "相対パス",
+    "copyFile": "ファイルをコピー",
+    "download": "ダウンロード",
+    "downloadAs": "名前を付けてダウンロード…",
+    "showInFinder": "Finderに表示",
+    "showInExplorer": "エクスプローラーで表示",
+    "showInFolder": "フォルダに表示",
+    "share": "共有…",
+    "linkCopied": "リンクをコピーしました",
+    "pathCopied": "パスをコピーしました",
+    "fileCopied": "ファイルをコピーしました",
+    "failed": "うまくいきませんでした",
+    "downloaded": "{name}をダウンロードしました",
+    "downloadFailed": "{name}をダウンロードできませんでした",
+    "copied": "コピーしました",
+    "printInApp": "開いたアプリから印刷してください",
+    "why": {
+      "nothingToDownload": "ダウンロードできるものはまだありません",
+      "nothingToFilter": "絞り込むものはまだありません",
+      "nothingToOpen": "開けるものはまだありません",
+      "first": "これが最初です",
+      "last": "これが最後です",
+      "empty": "ファイルは空です",
+      "loading": "ファイルを読み込み中です"
+    }
+  },
+  "desktopApp": {
+    "restartToUpdate": "再起動してアップデート",
+    "openAtLogin": "ログイン時に開く",
+    "openAtLoginDescription": "このコンピュータにログインするとKortixが起動します。",
+    "offline": "オフラインです。入力した内容は保持されます。",
+    "find": {
+      "placeholder": "このページを検索",
+      "none": "結果なし",
+      "count": "{at} / {count}",
+      "previous": "前の一致",
+      "next": "次の一致",
+      "close": "閉じる"
     }
   }
 }

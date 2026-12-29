@@ -1408,17 +1408,14 @@
       "shared": "Shared with you",
       "pinned": "Pinned"
     },
-    "type": {
-      "doc": "Doc",
-      "html": "HTML",
-      "file": "File"
-    },
     "loadError": "Could not load artifacts.",
     "retry": "Try again",
     "empty": "No artifacts yet",
     "emptyFiltered": "No artifacts match",
     "pin": "Pin",
     "unpin": "Unpin",
+    "pinned": "Pinned",
+    "public": "Public",
     "rename": "Rename",
     "save": "Save",
     "cancel": "Cancel",
@@ -1440,6 +1437,7 @@
     "saving": "Saving…",
     "openError": "Unable to open this artifact",
     "more": "Artifact actions",
+    "actionsFor": "Actions for {{name}}",
     "unavailable": "Artifacts are not available in this workspace",
     "moveToFolder": "Move to folder",
     "folderRoot": "No folder",
@@ -1462,6 +1460,7 @@
     "kind": {
       "all": "All",
       "doc": "Docs",
+      "pdf": "PDF",
       "slides": "Slides",
       "sheet": "Sheets",
       "page": "Pages",

@@ -13,7 +13,7 @@ import { cn } from '../../lib/utils';
 import type { SessionLogMessage } from '@kortix/sdk';
 import type { FlatModel } from '@kortix/sdk/react';
 import { ContextRing } from './context-ring';
-import { formatContextCount, getContextUsage, type ContextUsage } from './context-usage';
+import { CONTEXT_WARNING_RATIO, formatContextCount, getContextUsage, type ContextUsage } from './context-usage';
 import type { ContextBreakdown } from './context-usage';
 
 export {
@@ -31,6 +31,8 @@ interface TokenProgressProps {
   onContextClick?: () => void;
   /** the card in plain words, without token counts. */
   plain?: boolean;
+  /** Shows only from the warning level on. */
+  whenFull?: boolean;
 }
 
 type UsageHeadlineKind = 'healthy' | 'warning' | 'danger';
@@ -241,6 +243,7 @@ export function TokenProgress({
   selectedModel,
   onContextClick,
   plain = false,
+  whenFull = false,
 }: TokenProgressProps) {
   const t = useTranslations('hardcodedUi.featuresSessionComposerTokenProgress');
   const { breakdown, limit: contextLimit, ratio, tone, percent, modelName } = useMemo(
@@ -249,6 +252,7 @@ export function TokenProgress({
   );
   const title = useUsageTitle(tone, plain);
   if (breakdown.total === 0 && !onContextClick) return null;
+  if (whenFull && ratio < CONTEXT_WARNING_RATIO) return null;
 
   // Screen readers get the reading, not just the band — "Getting full" alone
   // omits the one number a sighted user gets from the arc.

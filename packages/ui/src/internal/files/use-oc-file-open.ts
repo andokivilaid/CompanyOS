@@ -1,7 +1,6 @@
 'use client';
 
 import { readRuntimeFileWithRetry } from './runtime-file-read';
-import { useKortixComputerStore } from '../stores/kortix-computer-store';
 import { useFilePreview } from '../stores/file-preview-store';
 import {
   getRuntimePathInfo,
@@ -173,7 +172,6 @@ export async function resolveRuntimePath(filePath: string): Promise<string> {
  * then tries each when converting absolute paths → project-relative paths.
  */
 export function useOcFileOpen() {
-  const openFileInComputer = useKortixComputerStore((s) => s.openFileInComputer);
   const { embedded, openPreview } = useFilePreview();
   const queryClient = useQueryClient();
   const [prefixes, setPrefixes] = useState<string[]>(cachedPrefixes || []);
@@ -235,36 +233,13 @@ export function useOcFileOpen() {
   /** Open a single file — resolves to relative path first */
   const openFile = useCallback(
     async (filePath: string) => {
-      if (embedded) { openPreview(filePath); return; }
-      if (!filePath.startsWith('/')) {
-        openFileInComputer(filePath);
-        return;
-      }
-      const resolved = await resolveAbsPath(filePath);
-      openFileInComputer(resolved);
+      openPreview(embedded || !filePath.startsWith('/') ? filePath : await resolveAbsPath(filePath));
     },
-    [openFileInComputer, resolveAbsPath, embedded, openPreview],
+    [resolveAbsPath, embedded, openPreview],
   );
 
-  /** Open a file with a navigation list */
-  const openFileWithList = useCallback(
-    async (filePath: string, allPaths: string[]) => {
-      if (embedded) { openPreview(filePath); return; }
-      if (!filePath.startsWith('/')) {
-        openFileInComputer(filePath, allPaths);
-        return;
-      }
-      // Resolve the clicked file first (this may discover & cache the prefix)
-      const resolved = await resolveAbsPath(filePath);
-      // Now resolve the rest using (potentially updated) cached prefixes
-      const pfx = cachedPrefixes || [];
-      const resolvedList = allPaths.map((p) =>
-        p.startsWith('/') && pfx.length > 0 ? toRelative(p, pfx) : p,
-      );
-      openFileInComputer(resolved, resolvedList);
-    },
-    [openFileInComputer, resolveAbsPath, embedded, openPreview],
-  );
+  /** Open a file of a list: the viewer shows one file, so the list is not read. */
+  const openFileWithList = useCallback((filePath: string, _allPaths: string[]) => openFile(filePath), [openFile]);
 
   return { openFile, openFileWithList, toDisplayPath };
 }
