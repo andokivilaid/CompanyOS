@@ -92,6 +92,7 @@ export * from './board';
 export * from './needs-you';
 export * from './calendar';
 export * from './goal-file';
+export * from './knowledge';
 export * from './notifications';
 export * from './onboarding-chat';
 export * from './chrome';
