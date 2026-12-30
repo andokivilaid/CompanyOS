@@ -219,7 +219,7 @@ function LoadedDetail({ projectId, task, onBack, close, onDone, onArchive, onSta
       </div>
       {task.session_id && (task.status === 'needs_you' || task.open_ask_ids.length > 0) ? <TaskAsks projectId={projectId} sessionId={task.session_id} /> : null}
       {task.outputs.length > 0 && task.session_id ? <TaskOutputs projectId={projectId} sessionId={task.session_id} outputs={task.outputs} /> : null}
-      <BotTaskSteps steps={steps} fold planning={task.status === 'working'} />
+      <BotTaskSteps steps={steps} fold times planning={task.status === 'working'} />
       <TaskThread projectId={projectId} task={task} live={live} />
       {suggestion ? (
         <div>

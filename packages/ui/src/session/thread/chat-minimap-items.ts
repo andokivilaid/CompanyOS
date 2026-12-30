@@ -34,6 +34,8 @@ export interface MinimapItem {
   /** The message body, split so @mentions can be drawn as chips. */
   segments: MinimapSegment[];
   attachments: MinimapAttachment[];
+  /** `warning`: the reply asked the person something. `destructive`: the reply failed. */
+  tone?: 'warning' | 'destructive';
 }
 
 interface MinimapDash {
@@ -265,6 +267,12 @@ export function extractMinimapItem(turn: SessionLogTurn): MinimapItem | null {
     segments: buildSegments(body, mentions),
     attachments,
   };
+}
+
+/** What a turn's dash says at a glance: the reply failed, or it asked the person something. Pure. */
+export function turnTone(turn: Pick<SessionLogTurn, 'status' | 'blocks'>): MinimapItem['tone'] {
+  if (turn.status === 'error') return 'destructive';
+  return turn.blocks.some((block) => block.type === 'tool_call' && block.kind === 'question') ? 'warning' : undefined;
 }
 
 /** The one-line label for a turn. Empty when the turn has nothing to preview. */

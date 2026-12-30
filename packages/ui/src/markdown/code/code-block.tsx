@@ -1,5 +1,10 @@
 'use client';
 
+import { ArrowElbowDownLeftIcon } from '@phosphor-icons/react';
+
+import { useTranslations } from '../../i18n';
+import { Button } from '../../primitives/button';
+import Hint from '../../primitives/hint';
 import { CopyButton } from '../copy-button';
 import { languageLabel } from '../unified-markdown-utils';
 import { cn } from '../../lib/utils';
@@ -127,20 +132,32 @@ export function HighlightedCode({
   return <code className="font-mono text-sm leading-[1.65] whitespace-pre">{children}</code>;
 }
 
+/** The lines a long block shows before "Show all". */
+const FOLD_LINES = 30;
+
 // Flat code card: rounded-xl surface, dashed header (language + copy), highlighted body.
 export function CodeBlock({
   code,
   language,
   children,
   isStreaming,
+  foldable = false,
   className,
 }: {
   code: string;
   language: string;
   children: React.ReactNode;
   isStreaming?: boolean;
+  /** A reply's block: a long one folds to its first lines, and its lines can wrap. */
+  foldable?: boolean;
   className?: string;
 }) {
+  const t = useTranslations('sessionUi.codeBlock');
+  const [wrap, setWrap] = useState(false);
+  const [open, setOpen] = useState(false);
+  const lines = useMemo(() => (foldable ? code.split('\n').length : 0), [foldable, code]);
+  // While it streams the block follows its newest line instead.
+  const long = foldable && !isStreaming && lines > FOLD_LINES;
   const scrollRef = useRef<HTMLPreElement>(null);
   const pinRaf = useRef<number | null>(null);
 
@@ -185,12 +202,31 @@ export function CodeBlock({
         >
           {languageLabel(language)}
         </span>
-        {code && <CopyButton code={code} />}
+        <span className="flex items-center gap-0.5">
+          {foldable && code ? (
+            <Hint label={t(wrap ? 'unwrap' : 'wrap')} side="top">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('wrap')}
+                aria-pressed={wrap}
+                onClick={() => setWrap(!wrap)}
+                className={cn('text-muted-foreground hover:text-foreground', wrap && 'bg-active text-foreground')}
+              >
+                <ArrowElbowDownLeftIcon />
+              </Button>
+            </Hint>
+          ) : null}
+          {code && <CopyButton code={code} />}
+        </span>
       </figcaption>
       <pre
         ref={scrollRef}
         className={cn(
-          'bg-popover max-h-[520px] overflow-auto px-4 py-2.5 tracking-tight',
+          'bg-popover px-4 py-2.5 tracking-tight',
+          // Folded: 30 lines at 1.65 of the 13px text, no scroller inside the page's own. Open: the whole block.
+          long ? cn('overflow-x-auto', !open && 'max-h-[calc(30*1.65*1em+--spacing(2.5))] overflow-y-hidden') : 'max-h-[520px] overflow-auto',
+          wrap && '[&_code]:!whitespace-pre-wrap [&_code]:[overflow-wrap:anywhere]',
           'text-foreground rounded-t-md font-mono text-xs leading-[1.65]',
           '[&_code]:border-none [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-xs',
           '[&_.shiki]:!bg-transparent [&_span]:border-none [&_span]:!bg-transparent [&_span]:outline-none',
@@ -198,6 +234,16 @@ export function CodeBlock({
       >
         {children}
       </pre>
+      {long ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="bg-popover text-muted-foreground hover:text-foreground focus-visible:ring-ring duration-fast flex h-8 w-full items-center justify-center border-t text-xs tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset"
+        >
+          {open ? t('showLess') : t('showAll', { count: lines })}
+        </button>
+      ) : null}
     </figure>
   );
 }

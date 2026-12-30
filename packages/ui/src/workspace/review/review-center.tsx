@@ -28,6 +28,8 @@ import {
   GitMergeIcon,
 } from '@phosphor-icons/react';
 import {
+  lazy,
+  Suspense,
   type ReactNode,
   useCallback,
   useDeferredValue,
@@ -113,7 +115,7 @@ import { BOT_SIGNAL_TONE } from '../bots/bot-status';
 import { FoldButton } from '../sidebar/fold-button';
 import { ReviewFilterMenu } from './review-filter-menu';
 import { useProjectContext } from '../../files/project/context';
-import { ReviewChat } from './review-chat';
+import { chatAbout } from './review-context';
 import { ActivitySide, ReviewSideButtons, useReviewSide } from './review-side';
 import { REVIEW_PEEK_SEARCH_ID, ReviewListPane, ReviewListToggle, ReviewSidebarTools } from './review-list-peek';
 import type { ReviewOrder } from './review-order';
@@ -165,6 +167,8 @@ import {
   type ReviewStatus,
   segmentForStatus,
 } from './types';
+
+const ReviewChat = lazy(() => import('./review-chat').then((m) => ({ default: m.ReviewChat })));
 
 const SEGMENTS: ReviewSegment[] = ['needs_you', 'waiting', 'done'];
 
@@ -484,6 +488,8 @@ export function ReviewCenter({
     visibleAskIds: readonly string[];
     selectedAskId: string | null;
     onClearSelection?: () => void;
+    /** Shows a session: beside the open ask where there is room, else its page. */
+    onOpenSession: (sessionId: string) => void;
   }) => ReactNode;
   /** The questions, permissions and access asks open sessions wait on. */
   sessionAsks?: readonly SessionAsk[];
@@ -1936,20 +1942,30 @@ export function ReviewCenter({
       </header>,
     );
   // What happened to the work and the session it came from: panels beside it, where there is room for one.
-  const roomForSide = (listPaneShown ? roomForThree : roomForActivity) && !!selected && !approval;
+  // A question and an approval have their session there too: it opens beside them, never in place of them.
+  const openAsk = selectedAskId ? sessionAsks.find((ask) => ask.id === selectedAskId) : undefined;
+  const beside = selected
+    ? { key: selected.id, sessionId: selected.sessionId ?? null, ...chatAbout(selected) }
+    : openAsk
+      ? { key: openAsk.id, sessionId: openAsk.surface_session_id, agent: openAsk.agent_name ?? undefined, about: undefined }
+      : null;
+  const roomForSide = (listPaneShown ? roomForThree : roomForActivity) && !!beside;
   const hasSide = {
-    activity: roomForSide && selected.kind === 'output' && !!selected.detail.work,
-    session: roomForSide && connected && !!selected.sessionId && !!onOpenSession,
+    activity: roomForSide && selected?.kind === 'output' && !!selected.detail.work,
+    session: roomForSide && connected && !!beside.sessionId && !!onOpenSession,
   };
   const side = sideChoice && hasSide[sideChoice] ? sideChoice : null;
   // Once opened, the chat stays mounted behind the other panel or the closed one: a typed reply is not lost.
-  const sideSession = hasSide.session ? (selected?.sessionId ?? null) : null;
+  const sideSession = hasSide.session ? (beside?.sessionId ?? null) : null;
   if (side === 'session' && chatOpened !== sideSession) setChatOpened(sideSession);
   const keepsChat = !!sideSession && (side === 'session' || chatOpened === sideSession);
+  const sideButtons = hasSide.activity || hasSide.session ? <ReviewSideButtons side={side} has={hasSide} onSide={setSideChoice} /> : undefined;
+  // Beside the item where there is room; a narrow page goes to the session.
+  const showSession = (sessionId: string) => (sideSession === sessionId ? setSideChoice('session') : onOpenSession?.(sessionId));
   const detail = selected ? (
     approval ? (
       <div className="flex min-h-full flex-col">
-        {plainBar(selected.title, copyLink)}
+        {plainBar(selected.title, <>{copyLink}{sideButtons}</>)}
         <div className="flex flex-1 items-start justify-center px-6 py-8">
           <ApprovalDecisionPane
             key={selected.id}
@@ -1976,7 +1992,7 @@ export function ReviewCenter({
             }
             onOpenSession={
               selected.sessionId && onOpenSession
-                ? () => onOpenSession(selected.sessionId!)
+                ? () => showSession(selected.sessionId!)
                 : undefined
             }
           />
@@ -2002,7 +2018,7 @@ export function ReviewCenter({
         pageMenu={pageMenuInItem}
         barTarget={barEl}
         activityTarget={!hasSide.activity ? undefined : side === 'activity' ? activityEl : null}
-        sideTools={hasSide.activity || hasSide.session ? <ReviewSideButtons side={side} has={hasSide} onSide={setSideChoice} /> : undefined}
+        sideTools={sideButtons}
         closable={focusCards}
       />
     )
@@ -2109,7 +2125,7 @@ export function ReviewCenter({
 
   const column = (
     <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', reveal)}>
-      {selected ? null : plainBar(barTitle ?? (panel ? tPage(`view.${segment}`) : undefined))}
+      {selected ? null : plainBar(barTitle ?? (panel ? tPage(`view.${segment}`) : undefined), sideButtons)}
       {deckShown && asksShown ? (
         <div className="flex shrink-0 justify-center px-6 pt-4">
           <Tabs value={deckTab} onValueChange={(value) => setDeckTab(value as 'reviews' | 'questions')}>
@@ -2131,6 +2147,7 @@ export function ReviewCenter({
               visibleAskIds,
               selectedAskId,
               onClearSelection: selectedAskId ? () => advanceFrom(selectedAskId) : undefined,
+              onOpenSession: showSession,
             })}
           </div>
         </div>
@@ -2226,14 +2243,16 @@ export function ReviewCenter({
               {column}
               {listAlone ? null : selectionBar}
             </ResizablePanel>
-            {selected && (side || keepsChat) ? (
+            {beside && (side || keepsChat) ? (
               <>
                 <ResizableHandle className={cn('w-0 border-l after:absolute after:inset-y-0 after:-left-1.5 after:w-3', !side && 'hidden')} />
                 <ResizablePanel id="review-side" order={3} minSize={26} maxSize={50} defaultSize={32} className={cn('flex min-w-0 flex-col', !side && 'hidden')} data-testid="review-side-pane">
-                  {side === 'activity' ? <ActivitySide key={selected.id} target={setActivityEl} /> : null}
+                  {side === 'activity' ? <ActivitySide key={beside.key} target={setActivityEl} /> : null}
                   {keepsChat ? (
                     <div hidden={side !== 'session'} className="h-full">
-                      <ReviewChat key={sideSession} projectId={projectId} sessionId={sideSession} item={selected} />
+                      <Suspense fallback={<Loading />}>
+                        <ReviewChat key={sideSession} projectId={projectId} sessionId={sideSession} agent={beside.agent} about={beside.about} onHide={() => setSideChoice(null)} />
+                      </Suspense>
                     </div>
                   ) : null}
                 </ResizablePanel>

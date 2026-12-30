@@ -6,6 +6,7 @@ import {
   changeOutputs,
   matchDiffFile,
   outputPreviewList,
+  outputPreviewMaxBytes,
   outputViewerInput,
   outputViewerKind,
   parseCsv,
@@ -188,6 +189,15 @@ describe('outputViewerKind', () => {
     expect(outputViewerInput('pdf')).toBe('data-url');
     expect(outputViewerInput('native')).toBe('file');
     expect(outputViewerInput('none')).toBe('file');
+  });
+
+  test('a file the page carries as base64 stops at 10 MB on Android, 15 MB on iOS', () => {
+    expect(outputPreviewMaxBytes('data-url', 'android')).toBe(10 * 1024 * 1024);
+    expect(outputPreviewMaxBytes('data-url', 'ios')).toBe(15 * 1024 * 1024);
+    for (const os of ['ios', 'android']) {
+      expect(outputPreviewMaxBytes('text', os)).toBe(5 * 1024 * 1024);
+      expect(outputPreviewMaxBytes('file', os)).toBe(64 * 1024 * 1024);
+    }
   });
 });
 

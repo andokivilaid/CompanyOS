@@ -1,13 +1,16 @@
 'use client';
 
 import type { BotRun, BotRunStep } from '@kortix/sdk';
-import { CaretRightIcon, CircleDashedIcon, XCircleIcon } from '@phosphor-icons/react';
+import { CaretRightIcon, CircleIcon, XCircleIcon } from '@phosphor-icons/react';
+import { useState } from 'react';
 
 import { useTranslations } from '../../i18n';
 import { SolidCheckIcon } from '../../internal/icons/solid-check-icon';
+import { DONE_ROW, DONE_TEXT } from '../../lib/done-text';
 import { cn } from '../../lib/utils';
 import { Disclosure, DisclosureContent, DisclosureTrigger } from '../../primitives/disclosure';
 import Loading from '../../primitives/loading';
+import { elapsedWords } from './work-progress';
 import { TextShimmer } from '../../primitives/text-shimmer';
 
 /** A step as the screen shows it: a finished task has no step in progress. */
@@ -16,6 +19,14 @@ export type ShownStepState = 'done' | 'now' | 'todo' | 'stopped';
 export interface ShownStep {
   title: string;
   state: ShownStepState;
+  /** How long a finished step took (ms). Absent: it is not done, or nobody saw it start. */
+  ms?: number;
+}
+
+/** How long a step took, from the times the API stamped; undefined without both. */
+function stepMs(step: BotRunStep): number | undefined {
+  const ms = Date.parse(step.finished_at ?? '') - Date.parse(step.started_at ?? '');
+  return Number.isNaN(ms) || ms < 1000 ? undefined : ms;
 }
 
 /**
@@ -25,7 +36,10 @@ export interface ShownStep {
  */
 export function shownSteps(run: Pick<BotRun, 'status'> & { steps?: readonly BotRunStep[] }): ShownStep[] {
   return (run.steps ?? []).map((step) => {
-    if (step.status === 'completed') return { title: step.title, state: 'done' };
+    if (step.status === 'completed') {
+      const ms = stepMs(step);
+      return { title: step.title, state: 'done', ...(ms === undefined ? {} : { ms }) };
+    }
     if (step.status === 'pending') return { title: step.title, state: 'todo' };
     if (run.status === 'done') return { title: step.title, state: 'done' };
     return { title: step.title, state: run.status === 'failed' ? 'stopped' : 'now' };
@@ -62,14 +76,33 @@ const GLYPH: Record<ShownStepState, React.ReactNode> = {
   done: <SolidCheckIcon className="text-muted-foreground size-4" />,
   // The step in progress works: the same spinner as "Planning the steps…", so the working mark never changes family.
   now: <Loading className="size-3.5" />,
-  todo: <CircleDashedIcon className="text-muted-foreground/70 size-4" />,
+  todo: <CircleIcon className="text-muted-foreground/70 size-4" />,
   stopped: <XCircleIcon weight="fill" className="text-destructive size-4" />,
 };
+
+/** The mark of a step. The check fades in where the spinner was; a step that is done when the list opens is still. */
+function StepMark({ state }: { state: ShownStepState }) {
+  const [first] = useState(state);
+  const hit = state === 'done' && first !== 'done';
+  return (
+    <span key={state} aria-hidden className={cn('flex', hit && 'motion-safe:animate-in motion-safe:fade-in-0 duration-(--duration-normal) ease-out')}>
+      {GLYPH[state]}
+    </span>
+  );
+}
+
+/** A step's words: full ink in progress, quiet before and after it. */
+const stepText = (state: ShownStepState) =>
+  cn(
+    'block text-sm leading-5 text-pretty break-words',
+    state === 'now' ? 'text-foreground' : 'text-muted-foreground',
+    state === 'done' && DONE_TEXT,
+  );
 
 /**
  * A task's plan as a checklist: done steps checked and quiet, the step in
  * progress in full ink behind the working spinner, with what it waits on beneath it ("1 subagent
- * working"), steps to do behind a dashed circle. Each row keeps its place as
+ * working"), steps to do behind an empty circle. Each row keeps its place as
  * states change (keyed by position and title), so a step that finishes changes
  * its mark in place and nothing moves.
  */
@@ -79,6 +112,8 @@ export function BotTaskSteps({
   className,
   fold = false,
   planning = false,
+  times = false,
+  onOpenStep,
 }: {
   steps: readonly ShownStep[];
   subagents?: number;
@@ -87,6 +122,10 @@ export function BotTaskSteps({
   fold?: boolean;
   /** No plan yet: one "Planning the steps…" row in place of the list. */
   planning?: boolean;
+  /** Each finished step says how long it took, at the row's end. */
+  times?: boolean;
+  /** Opens the work of a step that is done or in progress. Absent: the steps are plain text. */
+  onOpenStep?: () => void;
 }) {
   const t = useTranslations('botPage.tasks');
   if (steps.length === 0) {
@@ -102,24 +141,25 @@ export function BotTaskSteps({
   }
   const { earlier, rest } = fold ? foldSteps(steps) : { earlier: [], rest: [...steps] };
   const row = (step: ShownStep, index: number) => (
-    <li key={`${index}:${step.title}`} className="flex gap-2.5">
+    <li key={`${index}:${step.title}`} className={cn('flex gap-2.5', step.state === 'done' && DONE_ROW)}>
       <span role="img" aria-label={t(`step.${step.state}`)} className="flex h-6 w-4 shrink-0 items-center justify-center">
-        {GLYPH[step.state]}
+        <StepMark state={step.state} />
       </span>
       <div className="min-w-0 flex-1 py-0.5">
-        <p
-          className={cn(
-            'truncate text-sm leading-5 transition-colors duration-(--duration-fast)',
-            step.state === 'now' ? 'text-foreground' : 'text-muted-foreground',
-          )}
-          title={step.title}
-        >
-          {step.title}
-        </p>
+        {onOpenStep && step.state !== 'todo' ? (
+          <button type="button" onClick={onOpenStep} className={cn(stepText(step.state), 'hover:text-foreground focus-visible:ring-ring max-w-full rounded-sm text-left outline-none focus-visible:ring-2')}>
+            {step.title}
+          </button>
+        ) : (
+          <p className={stepText(step.state)}>
+            {step.title}
+          </p>
+        )}
         {step.state === 'now' && subagents > 0 ? (
           <p className="text-foreground/80 text-xs leading-5 tabular-nums">{t('subagents', { count: subagents })}</p>
         ) : null}
       </div>
+      {times && step.ms !== undefined ? <span className="text-muted-foreground flex h-6 shrink-0 items-center text-xs tabular-nums">{elapsedWords(step.ms)}</span> : null}
     </li>
   );
   return (

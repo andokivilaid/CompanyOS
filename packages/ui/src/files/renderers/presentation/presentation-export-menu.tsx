@@ -6,7 +6,7 @@ import {
 } from '@phosphor-icons/react';
 import { useState } from 'react';
 import type { useTranslations } from '../../../i18n';
-import { Download } from '../../../internal/icons/download';
+import { DownloadIcon } from '../../../icons/download';
 import { useDownloadRestriction } from '../../../internal/billing/use-download-restriction';
 import { Button } from '../../../primitives/button';
 import {
@@ -90,7 +90,7 @@ export function PresentationExportMenu({
           {isDownloadingPDF || isDownloadingPPTX ? (
             <KortixLoader customSize={14} />
           ) : (
-            <Download className="h-3.5 w-3.5" />
+            <DownloadIcon className="h-3.5 w-3.5" />
           )}
         </Button>
       </DropdownMenuTrigger>

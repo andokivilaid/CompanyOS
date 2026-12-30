@@ -24,7 +24,7 @@ import { SettingsRow, SettingsRowGroup } from '@kortix/ui/settings-row';
 import { SettingsSubsectionHeader } from '@kortix/ui/settings-subsection-header';
 import { SkeletonText } from '@kortix/ui/skeleton';
 import { SettingsRowsSkeleton } from '@kortix/ui/customize/shared/capability-skeleton';
-import { Download } from '@kortix/ui/internal/icons/download';
+import { DownloadIcon } from '@kortix/ui/icons';
 import { SolidCheckIcon } from '@kortix/ui/internal/icons/solid-check-icon';
 import {
   ComputerCapabilities,
@@ -166,7 +166,7 @@ export function ComputerTab({ projectId }: { projectId: string }) {
                 className="gap-1.5"
                 onClick={() => startDownload(desktopDownloadUrl())}
               >
-                <Download className="size-3.5 shrink-0" />
+                <DownloadIcon className="size-3.5 shrink-0" />
                 {tPage('download')}
               </Button>
             </SettingsRow>

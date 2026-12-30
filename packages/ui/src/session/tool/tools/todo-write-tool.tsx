@@ -12,6 +12,7 @@ import {
 import { ToolRegistry } from '../shared/registry';
 import { parseTodos, TodoStatusIcon } from '../shared/todo-helpers';
 import type { ToolProps } from '../shared/types';
+import { DONE_ROW, DONE_TEXT } from '../../../lib/done-text';
 import { cn } from '../../../lib/utils';
 import { ListChecksIcon as ListTodo } from '@phosphor-icons/react';
 import { useTranslations } from '../../../i18n';
@@ -82,7 +83,7 @@ export function TodoWriteTool({ call, defaultOpen, forceOpen, locked }: ToolProp
           />
           <Stepper orientation="vertical" count={total} className="flex w-full flex-col">
             {keyedTodos.map(({ todo, key }, i) => (
-              <div key={key} className="flex gap-2.5">
+              <div key={key} className={cn('flex gap-2.5', DONE_ROW)}>
                 <StepperItem
                   step={i + 1}
                   completed={todo.status === 'completed'}
@@ -99,10 +100,11 @@ export function TodoWriteTool({ call, defaultOpen, forceOpen, locked }: ToolProp
                   className={cn(
                     'min-w-0 flex-1 text-xs leading-snug text-pretty',
                     i + 1 < total && 'pb-3',
-                    todo.status === 'completed' && 'text-muted-foreground line-through',
+                    todo.status === 'completed' && DONE_TEXT,
+                    // Dropped, not done: the line says that it will not happen.
+                    todo.status === 'cancelled' && 'text-muted-foreground line-through',
                     todo.status === 'in_progress' && 'text-foreground font-medium',
                     todo.status === 'pending' && 'text-muted-foreground',
-                    todo.status === 'cancelled' && 'text-muted-foreground line-through',
                   )}
                 >
                   {todo.content}

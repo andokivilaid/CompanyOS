@@ -7,7 +7,12 @@
  * for every file.
  */
 
-import { type FilePreviewType, isMediaPreview, previewFetchKind } from '@/lib/files/preview-type';
+import {
+  type FilePreviewType,
+  isMediaPreview,
+  previewFetchKind,
+  previewReadsFromFile,
+} from '@/lib/files/preview-type';
 
 const KB = 1024;
 const MB = 1024 * KB;
@@ -20,6 +25,12 @@ export const TEXT_TRUNCATE_MAX_BYTES = 5 * MB;
 export const TEXT_TRUNCATE_DISPLAY_BYTES = 200 * KB;
 /** Binary files (image, PDF, Office, archive, database) at or below this size are previewed. */
 export const BINARY_PREVIEW_MAX_BYTES = 15 * MB;
+/**
+ * The same limit for a file an Android WebView page carries as base64. That
+ * WebView loads no inline page over about 20 MB and reports nothing, and a file
+ * takes about twice its size there: 10 MB draws, 11 MB stays blank.
+ */
+export const ANDROID_PAGE_MAX_BYTES = 10 * MB;
 /**
  * Video and audio at or below this size play in the sheet. They stream to a
  * cache file and never enter JS, so the cap is the download, not memory.
@@ -39,15 +50,19 @@ export type PreviewDecision = 'preview' | 'truncate' | 'too-large';
 export function previewDecision({
   size,
   previewType,
+  os,
 }: {
   size: number | null | undefined;
   previewType: FilePreviewType;
+  os: string;
 }): PreviewDecision {
   if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return 'preview';
 
   if (isMediaPreview(previewType)) return size <= MEDIA_PREVIEW_MAX_BYTES ? 'preview' : 'too-large';
-  if (previewFetchKind(previewType) !== 'text') {
-    return size <= BINARY_PREVIEW_MAX_BYTES ? 'preview' : 'too-large';
+  const kind = previewFetchKind(previewType);
+  if (kind !== 'text') {
+    const inPage = os === 'android' && kind === 'blob' && !previewReadsFromFile(previewType, os);
+    return size <= (inPage ? ANDROID_PAGE_MAX_BYTES : BINARY_PREVIEW_MAX_BYTES) ? 'preview' : 'too-large';
   }
   if (size <= TEXT_PREVIEW_MAX_BYTES) return 'preview';
   if (size <= TEXT_TRUNCATE_MAX_BYTES) return 'truncate';

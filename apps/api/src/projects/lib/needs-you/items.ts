@@ -147,7 +147,10 @@ export function inboxItem(item: InboxItemFields, resolved: boolean): SourceItem 
   const isCall = inboxId.startsWith('call:');
   const { outcome_summary: said, description } = (isCr && item.detail && typeof item.detail === 'object' ? item.detail : {}) as { outcome_summary?: unknown; description?: unknown };
   const reviewKind = !isCr && !isCall && (item.kind === 'output' || item.kind === 'decision' || item.kind === 'batch') ? item.kind : null;
-  const assigned = item.reviewer_id ?? (item.metadata as { work?: { reviewer_id?: string } } | null | undefined)?.work?.reviewer_id ?? null;
+  const work = (item.metadata as { work?: { reviewer_id?: string; events?: { kind: string; at: string }[] } } | null | undefined)?.work;
+  const assigned = item.reviewer_id ?? work?.reviewer_id ?? null;
+  // An output waits from its newest version: the person has not seen that one.
+  const submittedAt = reviewKind === 'output' ? work?.events?.filter((event) => event.kind === 'submitted').at(-1)?.at : undefined;
   return {
     id: isCr || isCall ? inboxId : NEEDS_YOU_ID.review(inboxId),
     kind: isCr ? 'change_request' : isCall ? 'approval' : 'review',
@@ -157,7 +160,7 @@ export function inboxItem(item: InboxItemFields, resolved: boolean): SourceItem 
     ...(item.risk ? { risk: item.risk } : {}),
     reviewer_id: assigned,
     session_id: item.origin_session_id,
-    created_at: isoOf(item.created_at),
+    created_at: isoOf(submittedAt ?? item.created_at),
     resolved_at: resolved && item.acted_at ? isoOf(item.acted_at) : null,
     href: NEEDS_YOU_HREF.review(inboxId),
   };

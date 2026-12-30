@@ -7,12 +7,18 @@ afterAll(() => { fetchSpy.mockRestore(); timeoutSpy.mockRestore(); });
 afterEach(() => { fetchSpy.mockReset(); timeoutSpy.mockClear(); });
 const asset = { name: 'KortixCapture-x64.msi', browser_download_url: 'synthetic/installer' };
 const readers = [getLatestRelease, () => getDesktopRelease('dev'), getLatestCaptureRelease];
+const urls = [
+  'https://api.github.com/repos/kortix-ai/CompanyOS/releases/latest',
+  'https://api.github.com/repos/kortix-ai/CompanyOS/releases/tags/desktop-dev-latest',
+  'https://api.github.com/repos/kortix-ai/CompanyOS/releases?per_page=30',
+];
 
 for (const [index, read] of readers.entries()) {
   test(`reader ${index} filters assets and preserves request options`, async () => {
     const release = { tag_name: 'v1.2.3', assets: [{}, { name: 'missing-url' }, asset] };
     fetchSpy.mockResolvedValue(Response.json(index === 2 ? [release] : release));
     expect(await read()).toEqual({ version: index === 1 ? 'v1.2.3' : '1.2.3', assets: [{ name: asset.name, url: asset.browser_download_url, size: 0 }] });
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([urls[index]]);
     expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({ headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'kortix-download' }, next: { revalidate: 600 } });
     expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     expect(timeoutSpy).toHaveBeenCalledWith(3_000);
@@ -23,10 +29,21 @@ for (const [index, read] of readers.entries()) {
       expect(await read()).toBeNull();
     });
   }
+  test(`reader ${index} degrades for a body that is not a release`, async () => {
+    for (const body of [null, 0, 'rate limited', [null]]) {
+      fetchSpy.mockResolvedValue(Response.json(body));
+      expect(await read()).toBeNull();
+    }
+  });
   for (const failure of ['http', 'json', 'network']) {
     test(`reader ${index} degrades after ${failure} failure`, async () => {
       if (failure === 'network') fetchSpy.mockRejectedValue(new Error('synthetic network failure'));
-      else fetchSpy.mockResolvedValue(new Response(failure === 'json' ? '{' : '', { status: failure === 'http' ? 503 : 200 }));
+      else if (failure === 'json') fetchSpy.mockResolvedValue(new Response('{'));
+      else {
+        // A readable release under an error status: only the status check rejects it.
+        const release = { tag_name: 'v1.2.3', assets: [asset] };
+        fetchSpy.mockResolvedValue(Response.json(index === 2 ? [release] : release, { status: 503 }));
+      }
       expect(await read()).toBeNull();
     });
   }

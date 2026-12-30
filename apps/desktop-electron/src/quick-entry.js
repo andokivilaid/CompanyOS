@@ -38,7 +38,10 @@ const {
   freshPrompt,
   normalizeAttachments,
   normalizeTarget,
+  isAgentTarget,
   keptPick,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
   pickedSession,
   pickerItems,
   quickEntryBounds,
@@ -140,7 +143,7 @@ function overlayWindowOptions(extra = {}) {
  *   getMainWindow: () => BrowserWindow | null,
  * }} deps `dir` is userData, which holds quick_entry.json.
  */
-function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
+function setupQuickEntry({ dir, openMainWindow, getMainWindow, wayland = false }) {
   const settingsPath = path.join(dir, 'quick_entry.json');
   /** @type {BrowserWindow | null} */
   let win = null;
@@ -288,17 +291,19 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
       pickedId = sessionId;
       sendState();
     };
+    const row = (item) => ({
+      label: item.label,
+      sublabel: item.statusText,
+      icon: statusIcon(item.status),
+      type: 'checkbox',
+      checked: item.checked,
+      click: choose(item.sessionId),
+    });
+    const group = (title, items) => (items.length ? [{ type: 'separator' }, { label: title, enabled: false }, ...items.map(row)] : []);
     const template = [
       { label: fresh.label, type: 'checkbox', checked: fresh.checked, click: choose(null) },
-      ...(recent.length ? [{ type: 'separator' }, { label: 'Recent sessions', enabled: false }] : []),
-      ...recent.map((item) => ({
-        label: item.label,
-        sublabel: item.statusText,
-        icon: statusIcon(item.status),
-        type: 'checkbox',
-        checked: item.checked,
-        click: choose(item.sessionId),
-      })),
+      ...group('Agents', recent.filter((item) => isAgentTarget(item.sessionId))),
+      ...group('Recent sessions', recent.filter((item) => !isAgentTarget(item.sessionId))),
     ];
     Menu.buildFromTemplate(template).popup({
       window: win,
@@ -461,7 +466,8 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
 
   function register() {
     registered = false;
-    if (!shortcut) return;
+    // Wayland gives no app a key outside its own windows; the File menu still opens the bar.
+    if (!shortcut || wayland) return;
     try {
       registered = globalShortcut.register(shortcut, toggle);
     } catch (e) {
@@ -482,16 +488,44 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
       const prompt = freshPrompt(pending, Date.now());
       pending = null;
       if (!prompt) return null;
-      const { text, files, projectId, sessionId } = prompt;
-      return { text, files, ...(sessionId ? { projectId, sessionId } : {}) };
+      const { text, files, projectId, sessionId, draft } = prompt;
+      return { text, files, ...(draft ? { draft: true } : {}), ...(sessionId ? { projectId, sessionId } : {}) };
+    },
+    /**
+     * Files dropped on the Dock icon: a new message with them attached, unsent.
+     * Read here, at most 10 files of 20 MB each (`normalizeAttachments`).
+     */
+    attachFiles(paths) {
+      const read = paths.slice(0, MAX_ATTACHMENTS).flatMap((filePath) => {
+        let fd;
+        try {
+          // One open file for the check and the read. O_NONBLOCK (absent on Windows): opening a pipe never waits.
+          fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+          const stat = fs.fstatSync(fd);
+          if (!stat.isFile() || stat.size > MAX_ATTACHMENT_BYTES) return [];
+          return [{ name: path.basename(filePath), bytes: new Uint8Array(fs.readFileSync(fd)) }];
+        } catch {
+          return [];
+        } finally {
+          if (fd !== undefined) fs.closeSync(fd);
+        }
+      });
+      const files = normalizeAttachments(read);
+      openMainWindow();
+      if (!files.length) return;
+      pending = { text: '', files, draft: true, at: Date.now() };
+      getMainWindow()?.webContents.send('kortix:quick-entry');
     },
     /** The project a new session starts in, and its recent sessions, for the picker. */
     setTarget(value) {
       target = normalizeTarget(value);
       sendState();
     },
-    /** `{ accelerator, registered }`. `accelerator` null: Quick Entry is off. `registered` null: not started. */
-    shortcut: () => ({ accelerator: shortcut, registered }),
+    /**
+     * `{ accelerator, registered, wayland }`. `accelerator` null: Quick Entry is off. `registered` null: not
+     * started. `wayland`: this desktop lets no app have a shortcut everywhere.
+     */
+    shortcut: () => ({ accelerator: wayland ? null : shortcut, registered, wayland }),
     /** Save and register a menu choice (null = off). Returns whether it registered. */
     setShortcut(next) {
       if (shortcut && registered) globalShortcut.unregister(shortcut);
@@ -502,7 +536,7 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
         /* best-effort: the choice still applies until quit */
       }
       register();
-      return registered || !shortcut;
+      return registered || !shortcut || wayland;
     },
     /** Mod+W on the bar: hide it as Esc does, the typed text kept. False for any other window. */
     dismissWindow(window) {
@@ -523,4 +557,9 @@ function setupQuickEntry({ dir, openMainWindow, getMainWindow }) {
   };
 }
 
-module.exports = { setupQuickEntry };
+/** A Wayland session, where `globalShortcut` reaches only Kortix's own windows. Pure. */
+function isWayland(platform, env) {
+  return platform === 'linux' && (env.XDG_SESSION_TYPE === 'wayland' || (!env.XDG_SESSION_TYPE && Boolean(env.WAYLAND_DISPLAY)));
+}
+
+module.exports = { isWayland, setupQuickEntry };

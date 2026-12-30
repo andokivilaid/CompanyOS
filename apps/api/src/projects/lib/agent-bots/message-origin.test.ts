@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
+import { channelPromptText, reminderPromptText, slackFollowUpHeader } from '@kortix/shared';
+
 import { originOf, type OriginCommand, type OriginTask, type OriginTurn } from './message-origin';
 
 const CHAT = 'chat-session';
@@ -9,7 +11,7 @@ const CR = '00000000-0000-4000-8000-0000000000d1';
 const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 10, 0, seconds));
 
 const command = (extra: Partial<OriginCommand>): OriginCommand => ({
-  sessionId: CHAT, source: 'ui', key: null, noticeKeys: [], wireIds: [], silent: false, triggerSlug: null, changeRequest: null, createdAt: at(0), ...extra,
+  sessionId: CHAT, source: 'ui', key: null, noticeKeys: [], wireIds: [], silent: false, triggerSlug: null, changeRequest: null, text: null, createdAt: at(0), ...extra,
 });
 const turn = (messageId: string | null, startedAt: Date): OriginTurn => ({ sessionId: CHAT, messageId, startedAt });
 const tasks = new Map<string, OriginTask>([
@@ -63,10 +65,33 @@ describe('originOf', () => {
   test('a reminder, a trigger, a channel and a merged change request', () => {
     const from = (extra: Partial<OriginCommand>) => originOf(post(5), { turns: [turn('m1', at(2))], commands: [command({ wireIds: ['m1'], ...extra })], tasks, people: [] });
     expect(from({ source: 'trigger:reminder' })).toEqual({ kind: 'reminder', id: null, label: null });
-    expect(from({ source: 'trigger:cron', triggerSlug: 'daily-digest' })).toEqual({ kind: 'trigger', id: 'daily-digest', label: 'daily-digest' });
+    expect(from({ source: 'trigger:cron', triggerSlug: 'daily-digest' })).toEqual({ kind: 'trigger', id: 'daily-digest', label: 'daily-digest', trigger_type: 'cron' });
     expect(from({ source: 'slack' })).toEqual({ kind: 'channel', id: 'slack', label: null });
     expect(from({ source: 'system:cr-merged', key: `cr-merged:${CR}`, noticeKeys: [`cr-merged:${CR}`], changeRequest: '151' })).toEqual({ kind: 'change_request', id: CR, label: '151' });
     expect(from({ source: 'system:approval-resume' })).toBeNull();
+  });
+
+  test('a reminder says its first words, on one line and cut; a goal\'s own wake names nothing', () => {
+    const label = (prompt: string) => {
+      const text = reminderPromptText({ id: 'reminder.0123456789ab', recurring: false, prompt });
+      return originOf(post(5), { turns: [turn('m1', at(2))], commands: [command({ wireIds: ['m1'], source: 'trigger:reminder', text })], tasks, people: [] })?.label;
+    };
+    expect(label('Send the\n  sales update')).toBe('Send the sales update');
+    expect(label('😀'.repeat(300))).toBe(`${'😀'.repeat(119)}…`);
+    expect(label('Goal wake: goals/a. Continue goal 1.')).toBeNull();
+    expect(label('  ')).toBeNull();
+  });
+
+  test('a channel message is named by its place, else by its sender, never by an id', () => {
+    const label = (source: string, text: string | null) =>
+      originOf(post(5), { turns: [turn('m1', at(2))], commands: [command({ wireIds: ['m1'], source, text })], tasks, people: [] })?.label;
+    const envelope = { sender: 'Dana Reed', text: 'Hi', reply: 'reply', notes: [] };
+    expect(label('email', channelPromptText({ ...envelope, platform: 'Email', where: 'Invoice 1042' }))).toBe('Invoice 1042');
+    expect(label('telegram', channelPromptText({ ...envelope, platform: 'Telegram', where: 'direct message' }))).toBe('Dana Reed');
+    expect(label('slack', `${slackFollowUpHeader('Priya (U0123456789)', '#launch (C0123456789)', '1.2')}\n\nWhen?`)).toBe('#launch');
+    expect(label('slack', `${slackFollowUpHeader('Priya (U0123456789)', 'D0123456789', '1.2')}\n\nWhen?`)).toBe('Priya');
+    expect(label('imessage', 'When is the launch?')).toBeNull();
+    expect(label('slack', null)).toBeNull();
   });
 
   test('no turn yet, or no session: no origin', () => {

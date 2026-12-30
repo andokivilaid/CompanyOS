@@ -1,15 +1,17 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { notFound, useParams, useRouter } from 'next/navigation';
 import { useEffect } from 'react';
 
-import { SpaceFileView } from '@/features/drives/space-file-view';
-import { SpaceFolderView } from '@/features/drives/space-folder-view';
 import { useProjectSendGate } from '@/hooks/projects/use-project-send-gate';
 import { useFeatureFlag } from '@kortix/sdk/react';
 import { isMyKortixAgentName, MY_KORTIX_AGENT_NAME } from '@kortix/shared';
 import { uiRoutes } from '@kortix/ui';
 import { AgentChatView } from '@kortix/ui/workspace';
+
+const SpaceFileView = dynamic(() => import('@/features/drives/space-file-view').then((m) => m.SpaceFileView), { ssr: false });
+const SpaceFolderView = dynamic(() => import('@/features/drives/space-folder-view').then((m) => m.SpaceFolderView), { ssr: false });
 
 /**
  * /workspaces/[id]/dm/[agent] — an agent's chat (flag `channels`): the

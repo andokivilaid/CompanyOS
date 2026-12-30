@@ -1,11 +1,16 @@
 'use client';
 
 import { isSandboxNotReadyError } from '@kortix/sdk';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 
 import { useTranslations } from '../../i18n';
 import { FileTypeIcon, fileTypeKind } from '../../icons/file-type-icon';
-import { Download } from '../../internal/icons/download';
+import { DownloadIcon } from '../../icons/download';
+import { FileContextMenu } from '../../files/actions/file-menu';
+import { downloadTarget, type FileTarget } from '../../files/actions/file-operations';
+import { useDriveLink } from '../../files/actions/use-drive-link';
+import { sessionFileLink } from '../../files/actions/file-paths';
+import { useDragOut } from '../../files/actions/use-drag-out';
 import { track } from '../../lib/telemetry';
 import { FileAnnotationsProvider } from '../../files/viewer/file-annotations';
 import { HTML_PREVIEW_IFRAME_CLASS } from '../../files/viewer/html-preview';
@@ -17,6 +22,7 @@ import type { FileSource } from '../../files/viewer/file-source';
 import { postedFileOwner, useFilePreview } from '../../internal/stores/file-preview-store';
 import { useNearViewport } from '../../hooks/use-near-viewport';
 import { inertHtmlPage, resultPreview, shownResultGlyph, type BotMediaItem, type ResultPreview } from './bot-media';
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '../../primitives/hover-card';
 import { ChatOutcomeAction, ChatOutcomeCard, ChatOutcomeTile, type ChatOutcomePageState } from '../../internal/components/chat-outcome-card';
 
 type FileResult = Extract<BotMediaItem, { kind: 'file' }>;
@@ -30,12 +36,25 @@ const noAnnotations = () => [];
 const scaled = (scale: number) => ({ transform: `scale(${scale})`, width: `${100 / scale}%`, height: `${100 / scale}%` });
 
 /**
- * A file the Agent made. A file that says something as a small picture (a PDF,
- * an image, an HTML page) is a preview card; any other (Markdown, text, code,
- * a sheet, slides, an archive) is one row with its icon and name. Either opens
- * the file in the side panel on a click, and its one action is Download.
+ * A file the Agent made, as a preview card: its first lines (Markdown, a PDF,
+ * a sheet, code, an HTML page) framed over its icon and name, or its kind's
+ * glyph in the frame when it has nothing to read. A `row` is the icon and name
+ * alone, for a reply with many files. Either opens the file in the side panel
+ * on a click, and its one action is Download.
  */
-export function BotFileCard({ result, shape }: { result: FileResult; shape?: string }) {
+export function BotFileCard({
+  result,
+  row = false,
+  shape,
+  updated,
+}: {
+  result: FileResult;
+  /** One line, with the first page on hover. */
+  row?: boolean;
+  shape?: string;
+  /** The Agent sent this file before: the card says so. */
+  updated?: boolean;
+}) {
   const t = useTranslations('botPage.files');
   const { openPreview, owner: posted } = useFilePreview();
   // A `/workspace` file is on the computer of the session that posted it; a Drive file is the page's own read.
@@ -44,32 +63,89 @@ export function BotFileCard({ result, shape }: { result: FileResult; shape?: str
   const source = owner ? ownerSource : workspaceFileSource;
   const preview = resultPreview(result.path);
   const open = { label: t('openFile', { name: result.name }), title: result.name, onOpen: () => openPreview(result.path) };
-  if (preview !== 'tile') return <FilePreviewCard key={source.id} source={source} result={result} preview={preview} shape={shape} open={open} />;
-  return (
+  const note = updated ? t('updated') : undefined;
+  const driveLink = useDriveLink(result.path);
+  const target: FileTarget = {
+    path: result.path,
+    name: result.path.split('/').pop() || result.name,
+    source,
+    link: owner ? sessionFileLink(owner, result.path) : driveLink,
+  };
+  const tile = (
     <ChatOutcomeTile
+      note={note}
       shape={shape}
       open={open}
       glyph={<FileGlyph result={result} />}
-      title={result.name}
-      action={<DownloadAction source={source} path={result.path} label={t('download')} />}
+      title={<FileName name={result.name} />}
+      action={<DownloadAction target={target} label={t('download')} />}
     />
+  );
+  return (
+    <FileContextMenu target={target} onOpen={open.onOpen}>
+      <DraggableFile target={target}>
+        {!row ? (
+          <FilePreviewCard key={source.id} source={source} result={result} preview={preview} shape={shape} open={open} note={note} target={target} />
+        ) : preview === 'page' ? (
+          // Rest on the row to see the first page: no click, and the panel stays as it is.
+          <HoverCard openDelay={500}>
+            <HoverCardTrigger asChild>
+              <div className="w-72 max-w-full min-w-0">{tile}</div>
+            </HoverCardTrigger>
+            <HoverCardContent side="right" align="start" className="h-80 w-72 overflow-hidden p-0">
+              <div aria-hidden className="pointer-events-none relative size-full">
+                <RendererPage source={source} path={result.path} picture={false} onStatus={noStatus} onFail={noStatus} />
+              </div>
+            </HoverCardContent>
+          </HoverCard>
+        ) : (
+          tile
+        )}
+      </DraggableFile>
+    </FileContextMenu>
   );
 }
 
+/** The card's right-click area, and in the desktop app its drag out to the desktop. */
+function DraggableFile({ target, children, ...menu }: { target: FileTarget; children: ReactNode } & ComponentProps<'div'>) {
+  return (
+    <div {...menu} {...useDragOut(target)} className="max-w-full min-w-0">
+      {children}
+    </div>
+  );
+}
+
+const noStatus = () => {};
+
 /** The kind's coloured glyph; a kind with no colour of its own keeps its muted outline glyph. */
-function FileGlyph({ result }: { result: FileResult }) {
+function FileGlyph({ result, className = 'size-4' }: { result: FileResult; className?: string }) {
   const family = fileTypeKind(result.path);
-  if (family === 'code' || family === 'text') return <span className="text-muted-foreground">{shownResultGlyph(result)}</span>;
-  return <FileTypeIcon name={result.path} className="size-4" />;
+  // A file is never a link: one whose extension has no glyph of its own is a plain page.
+  if (family === 'code' || family === 'text') return <span className="text-muted-foreground">{shownResultGlyph({ ...result, type: 'file' }, className)}</span>;
+  return <FileTypeIcon name={result.path} className={className} />;
+}
+
+/** The letters a long name always keeps: its version and extension tell two files apart. */
+const NAME_END = 9;
+
+/** The file's name. A long one gives way before its ending. */
+function FileName({ name }: { name: string }) {
+  const cut = Math.max(0, name.length - NAME_END);
+  return (
+    <span className="flex min-w-0 whitespace-pre">
+      <span className="min-w-0 truncate">{name.slice(0, cut)}</span>
+      <span className="shrink-0">{name.slice(cut)}</span>
+    </span>
+  );
 }
 
 /** Download: the bytes take a moment to arrive, so the button spins and takes no second click meanwhile. */
-function DownloadAction({ source, path, label }: { source: FileSource; path: string; label: string }) {
+function DownloadAction({ target, label }: { target: FileTarget; label: string }) {
   const [pending, setPending] = useState(false);
   const run = async () => {
     setPending(true);
     try {
-      await source.download(path, path.split('/').pop() || path);
+      await downloadTarget(target);
       track('deliverable_downloaded', { scope: 'one' });
     } catch {
       // The browser reports its own failure; the button recovers.
@@ -79,7 +155,7 @@ function DownloadAction({ source, path, label }: { source: FileSource; path: str
   };
   return (
     <ChatOutcomeAction label={label} busy={pending} onClick={() => void run()}>
-      <Download />
+      <DownloadIcon />
     </ChatOutcomeAction>
   );
 }
@@ -94,13 +170,17 @@ function FilePreviewCard({
   preview,
   shape,
   open,
+  note,
+  target,
 }: {
+  note?: string;
+  target: FileTarget;
   /** Where the file's bytes come from. Fixed per mount (the card is keyed by it). */
   source: FileSource;
   result: FileResult;
-  preview: Exclude<ResultPreview, 'tile'>;
+  preview: ResultPreview;
   shape?: string;
-  open: { label: string; title: string; onOpen: () => void };
+  open: { label: string; onOpen: () => void };
 }) {
   const t = useTranslations('botPage.files');
   const [pageRef, near] = useNearViewport<HTMLDivElement>();
@@ -113,21 +193,22 @@ function FilePreviewCard({
   const ready = useCallback(() => setStatus('ready'), []);
   const fail = useCallback(() => setFailed(true), []);
   const onRendererStatus = useCallback((next: 'loading' | 'ready' | 'error') => setStatus(next === 'error' ? 'failed' : next), []);
-  const state: ChatOutcomePageState = failed || (fromText && unreadable) ? 'failed' : status;
+  const state: ChatOutcomePageState = preview === 'glyph' || failed || (fromText && unreadable) ? 'failed' : status;
 
   return (
     <ChatOutcomeCard
       shape={shape}
       open={open}
       glyph={<FileGlyph result={result} />}
-      title={result.name}
+      note={note}
+      title={<FileName name={result.name} />}
       titleText={result.name}
-      action={<DownloadAction source={source} path={result.path} label={t('download')} />}
+      action={<DownloadAction target={target} label={t('download')} />}
       state={state}
-      fallback={<FileTypeIcon name={result.path} className="size-8" />}
+      fallback={<FileGlyph result={result} className="size-8" />}
       pageRef={pageRef}
     >
-      {!near ? null : fromText ? (
+      {!near || preview === 'glyph' ? null : fromText ? (
         text === null ? null : preview === 'html' ? (
           <HtmlPage html={text} title={result.name} onLoad={ready} />
         ) : (

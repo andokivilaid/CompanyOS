@@ -45,6 +45,8 @@ import {
   type SessionStackItem,
 } from '../notifications/session-toast-cards';
 import { decodeSpaceSegment } from '../../lib/routes';
+import { desktopNotifies, focusDesktopWindow, isDesktop } from './desktop';
+import { notifyOnDesktop } from './desktop-notifications';
 import { logger } from './logger';
 import { softNavigate } from './navigation/router-bridge';
 import { projectSessionHref } from './navigation/session-href';
@@ -407,6 +409,20 @@ export function notificationChannels(input: {
   };
 }
 
+/** Whether the person's settings and the screen let the system show this one. */
+function allowsOsNotification(payload: WebNotificationPayload, onScreenAllows: boolean): boolean {
+  const { preferences } = useWebNotificationStore.getState();
+  if (!isNotificationSupported() || Notification.permission !== 'granted') return false;
+  if (!preferences.enabled) return false;
+  // The person's Push choice for the kind, the same one the phone obeys.
+  if (!serverPushAllows(payload.type)) return false;
+  // On screen, or another project: see `notificationChannels`.
+  if (!onScreenAllows) return false;
+  // Questions and permissions always show: the agent is blocked waiting for the person.
+  const isBlocking = payload.type === 'question' || payload.type === 'permission';
+  return isBlocking || !preferences.onlyWhenHidden || isTabHidden();
+}
+
 /**
  * Send a browser web notification, respecting user preferences.
  *
@@ -430,6 +446,36 @@ export function sendWebNotification(
     otherProject: !force && isOtherProject(payload.projectId),
   });
 
+  // The desktop app: the system shows it and plays its sound, so Focus and Do
+  // Not Disturb hold both back. The app adds neither a sound nor, while its
+  // window is in the background, a toast. The badge still counts.
+  if (desktopNotifies() && (force || allowsOsNotification(payload, channels.os))) {
+    const inApp = () => {
+      if (channels.toast) showInAppToast(payload);
+    };
+    const focused = !isTabHidden();
+    if (focused) inApp();
+    if (channels.attention && sessionId) useTurnAttentionStore.getState().markTurnComplete(sessionId);
+    void notifyOnDesktop(payload, {
+      projectId: payload.projectId ?? currentProjectId(),
+      silent: !force && preferences.playSound === false,
+      open: () => {
+        window.focus();
+        void focusDesktopWindow();
+        openPayload(payload);
+        payload.onClick?.();
+      },
+    })
+      .catch(() => false)
+      .then((ok) => {
+        if (ok) return;
+        // The system refused it (its settings, an unsigned build): the app's own channels.
+        if (!focused) inApp();
+        if (channels.sound && (force || preferences.playSound !== false)) playSound(TYPE_TO_SOUND[payload.type]);
+      });
+    return null;
+  }
+
   // The in-app channels come first and answer to nobody: the toast is the one
   // channel that works on a default profile — permission untouched, browser
   // notifications disabled — which is exactly where the completion signal
@@ -451,25 +497,7 @@ export function sendWebNotification(
   // Notification API, without granted permission or with notifications
   // disabled still got the toast and the sound above.
   if (!isNotificationSupported()) return null;
-
-  if (!force) {
-    // Permission check
-    if (Notification.permission !== 'granted') return null;
-
-    // Preferences check
-    if (!preferences.enabled) return null;
-
-    // Kind check: the person's Push choice, the same one the phone obeys.
-    if (!serverPushAllows(payload.type)) return null;
-
-    // On-screen and other-project check: see `notificationChannels`.
-    if (!channels.os) return null;
-
-    // Visibility check — questions and permissions always show since the
-    // agent is blocked waiting for user input
-    const isBlocking = payload.type === 'question' || payload.type === 'permission';
-    if (!isBlocking && preferences.onlyWhenHidden && !isTabHidden()) return null;
-  }
+  if (!force && !allowsOsNotification(payload, channels.os)) return null;
 
   // With Web Push on, the service worker also shows this event's push, and a
   // `new Notification` would never replace it: hand this copy to the worker.
@@ -493,6 +521,8 @@ export function sendWebNotification(
 
       notification.onclick = () => {
         window.focus();
+        // The desktop app: `focus()` alone leaves a hidden or minimized window where it is.
+        if (isDesktop()) void focusDesktopWindow();
         notification?.close();
         openPayload(payload);
         payload.onClick?.();

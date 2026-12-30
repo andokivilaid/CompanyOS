@@ -24,6 +24,7 @@ import { useTranslations } from '../../i18n';
 import { SessionMobileModal } from './session-mobile-modal';
 import { SessionTerminalPanel } from '../../terminal/session-terminal-panel';
 import { SessionBootStatus } from '../status/session-starting-loader';
+import { OpensInPanelProvider } from '../../files/viewer/over-page';
 import { useIsMobile } from '../../internal/hooks';
 import { TerminalIcon } from '@phosphor-icons/react';
 import { DetailLayer, type PersistentLayer } from './easy/detail-view';
@@ -31,6 +32,14 @@ import { EasyPanel } from './easy/easy-panel';
 import { useOptionalSessionPanel } from './session-panel-provider';
 
 export function SessionDetailPanel() {
+  return (
+    <OpensInPanelProvider>
+      <SessionDetail />
+    </OpensInPanelProvider>
+  );
+}
+
+function SessionDetail() {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const isMobile = useIsMobile();
   const panel = useOptionalSessionPanel();

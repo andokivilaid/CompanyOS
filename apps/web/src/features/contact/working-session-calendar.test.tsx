@@ -98,3 +98,23 @@ test('an address typed before the page hydrates still books', async () => {
   await act(async () => button.click());
   expect(calendars.at(-1)?.config.email).toBe('test@acme-example.com');
 });
+
+test('editing while the domain list loads never books the old address', async () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  await act(async () => {
+    root = createRoot(host);
+    root.render(booking);
+  });
+  const input = host.querySelector('input');
+  if (!input) throw new Error('Missing email field');
+  await act(async () => {
+    input.value = 'first@acme-example.com';
+    host.querySelector('button')?.click();
+    input.value = 'second@gmail.com';
+  });
+  expect(calendars).toHaveLength(0);
+  expect(host.querySelector('button')?.disabled).toBe(false);
+  await act(async () => host.querySelector('button')?.click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('company email');
+});

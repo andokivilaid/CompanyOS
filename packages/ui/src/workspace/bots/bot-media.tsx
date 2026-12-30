@@ -76,13 +76,15 @@ export function shownResults(calls: readonly ToolCallBlock[], at: string): BotMe
   return out;
 }
 
+/** Files whose first lines say something at card size. An archive, video or audio file has none. */
+const READS = /\.(md|mdx|txt|csv|tsv|xlsx?|docx?|pptx?|json|ya?ml|[jt]sx?|py|sql|css|sh)$/i;
+
 /**
- * How a file shows in the chat. `page` (a PDF), `picture`, `svg` and `html`
- * are a small preview card; `tile` is one row with the file's icon and name,
- * for everything that does not read at that size: Markdown, text, code, a
- * sheet, slides, an archive, video, audio, an unknown kind. Pure.
+ * What a file's card draws in its frame: a `picture`, an `svg`, an `html`
+ * page, the `page` it starts with (a PDF, Markdown, text, code, a sheet,
+ * slides), or for a file with nothing to read its kind's `glyph`. Pure.
  */
-export type ResultPreview = 'page' | 'picture' | 'svg' | 'html' | 'tile';
+export type ResultPreview = 'page' | 'picture' | 'svg' | 'html' | 'glyph';
 
 export function resultPreview(path: string): ResultPreview {
   switch (getFileCategory(path)) {
@@ -94,8 +96,21 @@ export function resultPreview(path: string): ResultPreview {
       // An SVG arrives as text: the viewer would draw its markup, so the card draws the picture itself.
       return extensionOf(path) === 'svg' ? 'svg' : 'picture';
     default:
-      return 'tile';
+      return READS.test(path) ? 'page' : 'glyph';
   }
+}
+
+/** Up to this many files each show as a card with a preview; more are one row each. */
+export const FILE_CARDS_MAX = 6;
+
+/** A file the chat draws as a picture in the message's gallery (`ImageGallery`). Pure. */
+export const isPicture = (path: string): boolean => ['picture', 'svg'].includes(resultPreview(path));
+
+/** How many blocks files take in a message: the pictures are one gallery, the file cards one group, and past {@link FILE_CARDS_MAX} each file is a row. Pure. */
+export function fileParts(paths: readonly string[]): number {
+  const once = [...new Set(paths)];
+  const files = once.filter((path) => !isPicture(path)).length;
+  return (files > FILE_CARDS_MAX ? files : Math.min(files, 1)) + (files < once.length ? 1 : 0);
 }
 
 /** What a page drawn from its text gets first in its head. */

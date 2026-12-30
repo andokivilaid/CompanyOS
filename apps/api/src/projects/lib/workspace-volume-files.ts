@@ -445,10 +445,42 @@ export async function listWorkspaceFiles(sessionId: string, sessionMetadata: unk
 }
 
 export async function readWorkspaceFile(sessionId: string, sessionMetadata: unknown, rawPath: string | undefined, requestedAt: number, range?: string): Promise<{ path: string; response: Response }> {
-  const volume = await volumeOf(sessionId, sessionMetadata);
-  const path = volumePath(rawPath, { allowRoot: false });
-  await freshen(sessionId, volume, requestedAt);
-  return { path, response: await readVolumeFile(storage(volume), path, range) };
+  const began = performance.now();
+  let identityMs: number | null = null;
+  let freshnessMs: number | null = null;
+  let contentMs: number | null = null;
+  let stage: 'identity' | 'path' | 'freshness' | 'content' = 'identity';
+  let status: number | null = null;
+  try {
+    const volume = await volumeOf(sessionId, sessionMetadata);
+    identityMs = performance.now() - began;
+    stage = 'path';
+    const path = volumePath(rawPath, { allowRoot: false });
+    stage = 'freshness';
+    const freshening = performance.now();
+    await freshen(sessionId, volume, requestedAt);
+    freshnessMs = performance.now() - freshening;
+    stage = 'content';
+    const reading = performance.now();
+    const response = await readVolumeFile(storage(volume), path, range);
+    contentMs = performance.now() - reading;
+    status = response.status;
+    return { path, response };
+  } finally {
+    const totalMs = performance.now() - began;
+    const outcome = status === null ? stage : status >= 400 ? 'http_error' : totalMs >= 1_000 ? 'slow' : 'ok';
+    // Fixed keys bound log volume and cardinality. A fast read cannot hide a slow
+    // or failed one. No path, IDs, headers, provider text or file bytes are logged.
+    const { log, suppressed } = logWindowDecision(`workspace-volume content timing ${outcome}`, Date.now());
+    if (log) logger.info('[workspace-volume] content read stage timings', {
+      outcome, status, total_ms: Math.round(totalMs),
+      incomplete_stage_ms: status === null ? Math.round(totalMs - (identityMs ?? 0) - (freshnessMs ?? 0)) : null,
+      identity_ms: identityMs === null ? null : Math.round(identityMs),
+      freshness_ms: freshnessMs === null ? null : Math.round(freshnessMs),
+      content_headers_ms: contentMs === null ? null : Math.round(contentMs),
+      suppressed,
+    });
+  }
 }
 
 /** Metadata only: do not download the file to answer a native image probe. */

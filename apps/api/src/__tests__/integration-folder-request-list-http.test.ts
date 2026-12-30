@@ -8,15 +8,13 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { accessGrantRequests, accountMembers, projectMembers } from '@kortix/db';
 import { eq } from 'drizzle-orm';
 import { config } from '../config';
-import { driveSubjectFor, ensureProjectDrive, listFolderGrants, setFolderGrant } from '../drives/service';
+import { driveSubjectFor, ensureProjectDrive, listFolderGrants, removeFolderGrant, setFolderGrant } from '../drives/service';
 import { app } from '../index';
 import { createAccountToken } from '../repositories/account-tokens';
 import { db } from '../shared/db';
 import { insertIntoView } from './helpers/compat-views';
 import { localTestDatabaseUrl, removeSeeded, seedProject, type SeededProject } from './helpers/integration-fixtures';
 
-/** Statements one more folder may add. Measured on this fixture (2026-12-25): 21 before the reads were shared, 1 after. */
-const PER_FOLDER = 4;
 const PATHS = ['/Finance', '/Design', '/Sales'];
 const saved = { platinum: config.PLATINUM_API_KEY, volumes: config.KORTIX_CONFIG_VOLUMES, pathAccess: config.KORTIX_PATH_ACCESS };
 let mine: SeededProject;
@@ -95,15 +93,29 @@ test('each person sees the folder requests the folder itself lets them decide', 
   expect((await listed('outsider', requests)).paths).toEqual([]);
 });
 
-test('more folder requests of one drive share the reads of the person\'s access', async () => {
+test('100 distinct folders share the same reads as one folder', async () => {
   const one = await open(['/Finance']);
   await listed('owner', one);
   const single = (await listed('owner', one)).statements;
-  const three = await open(PATHS);
-  const several = (await listed('owner', three)).statements;
   expect(single).toBeGreaterThan(0);
-  // Each further folder asks its own few reads (sign-in, labels), not the person's whole access again.
-  expect((several - single) / 2).toBeLessThanOrEqual(PER_FOLDER);
+  const paths = Array.from({ length: 100 }, (_, i) => `/Folder${i}`);
+  const many = await open(paths);
+  const result = await listed('owner', many);
+  expect(result.paths).toEqual(paths.sort());
+  expect(result.statements).toBe(single);
+});
+
+test('concurrent callers see their own grants and a later request sees revocation', async () => {
+  const drive = await ensureProjectDrive(mine.account_id, mine.project_id);
+  const user = await person('temporary', 'member');
+  const requests = await open(['/Temporary', '/Sales']);
+  const id = await setFolderGrant({ drive, path: '/Temporary', principal: { type: 'user', id: user }, level: 'read', grantedBy: null });
+  const [reader, outsider, owner] = await Promise.all(['temporary', 'outsider', 'owner'].map((who) => listed(who, requests)));
+  expect(reader.paths).toEqual(['/Temporary']);
+  expect(outsider.paths).toEqual([]);
+  expect(owner.paths).toEqual(['/Sales', '/Temporary']);
+  await removeFolderGrant(drive, id);
+  expect((await listed('temporary', requests)).paths).toEqual([]);
 });
 
 test('several requests for one folder ask it once', async () => {

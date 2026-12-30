@@ -172,6 +172,8 @@ export function registerSecretsRoutes(): void {
     stages.capability = Math.round(performance.now() - started);
     const canManageShared = await projectCapabilityAllowed(c, loaded.userId, loaded.row.accountId, projectId, PROJECT_ACTIONS.PROJECT_SECRET_WRITE);
 
+    stages.manage_capability = Math.round(performance.now() - started);
+
     // Manifest is optional — a project without kortix.yaml just gets empty
     // required/optional lists. We surface loaded/missing/error explicitly so the
     // UI can distinguish "no envs declared" from "we couldn't read the manifest".
@@ -192,20 +194,38 @@ export function registerSecretsRoutes(): void {
     // A page view (the model picker and Customize → Secrets wait on it): read
     // the manifest from the warm git mirror and refresh it behind the response.
     allowStaleMirrorReads();
+    let configSource: 'saved' | 'fallback' | 'error' = 'error';
+    let configStarted = performance.now();
+    let savedConfigMs = 0;
+    let gitAuthMs = 0;
+    let manifestMs = 0;
     try {
       // The saved config summary first: no credential, no git (config-summary/service.ts).
       const saved = await savedProjectConfig(loaded.row);
-      const projectConfig = saved
-        ? saved.config
-        : await withProjectGitAuth(loaded.row).then((gitRow) => {
-            stages.git_auth = Math.round(performance.now() - started);
-            return loadProjectConfig(gitRow, []);
-          });
+      savedConfigMs = Math.round(performance.now() - configStarted);
+      configSource = saved ? 'saved' : 'fallback';
+      let projectConfig = saved?.config;
+      if (!saved) {
+        configStarted = performance.now();
+        let gitRow;
+        try {
+          gitRow = await withProjectGitAuth(loaded.row);
+        } finally {
+          gitAuthMs = Math.round(performance.now() - configStarted);
+        }
+        configStarted = performance.now();
+        try {
+          projectConfig = await loadProjectConfig(gitRow, []);
+        } finally {
+          manifestMs = Math.round(performance.now() - configStarted);
+        }
+      }
       required = projectConfig?.env?.required ?? [];
       optional = projectConfig?.env?.optional ?? [];
       manifestStatus = projectConfig?.manifest_raw ? 'loaded' : 'missing';
       agentGrants = projectConfig ?? null;
     } catch (err) {
+      if (configSource === 'error') savedConfigMs = Math.round(performance.now() - configStarted);
       manifestStatus = 'error';
       manifestError = err instanceof Error ? err.message : String(err);
       console.warn('[projects] secrets: manifest load failed', {
@@ -216,7 +236,9 @@ export function registerSecretsRoutes(): void {
     }
 
     // `env` is lines of kortix.yaml: a caller who may not read it gets none of them, and one status and no error whatever it holds.
+    const unreadConfigStarted = performance.now();
     const unreadConfig = await unreadConfigOf(loaded.actor, projectId, loaded.row);
+    const unreadConfigMs = Math.round(performance.now() - unreadConfigStarted);
     if (unreadConfig?.file(loaded.row.manifestPath ?? MANIFEST_FILENAME)) {
       required = [];
       optional = [];
@@ -315,8 +337,12 @@ export function registerSecretsRoutes(): void {
       console.warn('[projects] secrets: slow read', {
         project_ms: stages.project,
         capability_ms: stages.capability - stages.project,
-        git_auth_ms: (stages.git_auth ?? stages.manifest) - stages.capability,
-        manifest_ms: stages.manifest - (stages.git_auth ?? stages.manifest),
+        manage_capability_ms: stages.manage_capability - stages.capability,
+        saved_config_ms: savedConfigMs,
+        config_source: configSource,
+        git_auth_ms: gitAuthMs,
+        manifest_ms: manifestMs,
+        unread_config_ms: unreadConfigMs,
         secrets_ms: elapsed - stages.manifest,
       });
     }

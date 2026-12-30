@@ -1,4 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { retryAfterDiskFull } from './disk-pressure';
 import { SecretGrantResolutionError } from '../lib/secret-grant';
 import { SessionGrantRemintError } from '../lib/session-token-grant';
 import {
@@ -257,4 +262,29 @@ describe('cloneBareWithRetry', () => {
     expect(slept.length).toBe(attempts - 1);
     for (const ms of slept) expect(ms).toBeGreaterThanOrEqual(1000);
   });
+});
+
+
+test('disk-full cold clone removes its partial destination before retrying', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'clone-quota-'));
+  const destination = join(root, 'mirror.git');
+  let attempts = 0;
+  let reclaimed = 0;
+  try {
+    await retryAfterDiskFull(() => cloneBareWithRetry({
+      run: async () => {
+        expect(existsSync(destination)).toBe(false);
+        attempts++;
+        await mkdir(destination);
+        await writeFile(join(destination, 'partial'), 'pack');
+        if (attempts === 1) throw new Error('fatal: No space left on device');
+      },
+      cleanup: () => rm(destination, { recursive: true, force: true }),
+    }), async () => { reclaimed++; });
+    expect(attempts).toBe(2);
+    expect(reclaimed).toBe(1);
+    expect(existsSync(destination)).toBe(true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

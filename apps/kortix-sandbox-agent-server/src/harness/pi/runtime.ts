@@ -52,7 +52,7 @@ import { frontSpaceAgentsFrom, frontSpaceRoster, frontSpaceRosterSection } from 
 import { cloudChildReport, cloudChildToolDetails, cloudSpawnSession, cloudStopChild, cloudSubagentApiFrom, routeSubagent, subagentContextFrom, type CloudSubagentApi, type SubagentContext } from './cloud-subagent'
 import { callApi, sessionPath, type ControlPlane } from './extensions/control-plane'
 import { messaging, MESSAGING_TOOLS } from './extensions/messaging'
-import { taskPlan } from './extensions/task-plan'
+import { directPlan, taskPlan } from './extensions/task-plan'
 import { TEAM_TASK_TOOLS, teamTasks } from './extensions/team-tasks'
 import { VOICE_CALL_FLAG, voice } from './extensions/voice'
 import { LOOPS_FLAG, followThrough } from './extensions/follow-through'
@@ -2294,16 +2294,24 @@ export class PiRuntime {
    * `list_agents` wherever the box has a control plane (`session.messaging`),
    * and the team task tools while the project's `agent_teams` flag is on and
    * this session leads a team (depth 0) or is a teammate (`session.team_tasks`),
-   * and `update_plan` on a task a Kortix Bot started (`kortix.bot.task`).
+   * and `update_plan` on a task a Kortix Bot started (`kortix.bot.task`) or, with
+   * `kortix_v2_ux`, on work the agent does itself for a person (`directPlan`).
    */
   private multiAgentExtensions(): InlineExtension[] {
     const plane = () => this.controlPlane()
     if (!plane()) return []
     const extensions = [messaging({ controlPlane: plane })]
     if (this.subagentContext.botTask) extensions.push(taskPlan({ controlPlane: plane, reminders: enabledFeatureFlags(this.env).has(LOOPS_FLAG) }))
+    else if (this.plansItsWork()) extensions.push(directPlan({ controlPlane: plane }))
     const lead = this.teamListLead()
     if (lead) extensions.push(teamTasks({ controlPlane: plane, teamLead: () => lead, isTeammate: () => this.subagentContext.teamLead !== undefined }))
     return extensions
+  }
+
+  /** A person watches this session's own work: top level, no router, no watcher (flag `kortix_v2_ux`). */
+  private plansItsWork(): boolean {
+    const { depth, front, watcher } = this.subagentContext
+    return depth === 0 && !front && !watcher && enabledFeatureFlags(this.env).has('kortix_v2_ux')
   }
 
   /** The API with this session's token and id, or null without a control plane. */

@@ -9,9 +9,8 @@ const FIXED = {
   // GHSA-mrhx-c7xc-m3w5 (unbounded issue accumulation). zod 3 is affected too but has
   // no fixed 3.x release: a documented exception (.trivyignore, pnpm.auditConfig).
   zod: '<4 || >=4.6.6',
-  // GHSA-86w9-cpqp-85rv (PKCS#1 v1.5 verification), GHSA-w73w-hhm4-q25p
-  // (multi-prime RSA private keys)
-  'node-forge': '>=1.4.4',
+  // GHSA-v27q-xm59-5w47, GHSA-j9p8-jr9h-jf4f, GHSA-9qhm-wq3j-j774, GHSA-q5xr-2c22-5qfr
+  'node-forge': '>=1.5.0',
   // GHSA-fchq-xxfc-3c5m (AWS Lambda adapter host header path confusion)
   hono: '>=4.13.26',
   // GHSA-27r3-jxmh-p828 (DoS on trailing bytes after a compressed body)

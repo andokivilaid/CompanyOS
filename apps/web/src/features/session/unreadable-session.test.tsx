@@ -44,8 +44,15 @@ function serve(state: { readable: boolean; requestable: boolean; open: boolean }
   return posted;
 }
 
-const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
 const text = () => JSON.stringify(renderer?.toJSON());
+/** Wait until the page shows `expected`: the answers arrive one after another, at any speed. */
+async function shows(expected: string) {
+  const deadline = Date.now() + 4_000;
+  while (!text().includes(expected) && Date.now() < deadline) {
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+  }
+  expect(text()).toContain(expected);
+}
 
 async function open() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -65,20 +72,18 @@ async function open() {
       </NextIntlClientProvider>,
     );
   });
-  await settle();
 }
 
 const submit = () => act(async () => renderer!.root.findByType('form').props.onSubmit({ preventDefault() {} }));
 /** The next poll of the open requests. */
 async function poll() {
   await act(async () => client.refetchQueries({ queryKey: qk.project.grantRequests('project') }));
-  await settle();
 }
 
 test('a session that is gone offers no request, only the way back', async () => {
   serve({ readable: false, requestable: false, open: false });
   await open();
-  expect(text()).toContain('Session not found');
+  await shows('Session not found');
   expect(text()).toContain('Back to workspace');
   expect(text()).not.toContain('Request access');
 });
@@ -87,28 +92,27 @@ test('a private session offers Request access; asking waits, and an approval ope
   const state = { readable: false, requestable: true, open: false };
   const posted = serve(state);
   await open();
-  expect(text()).toContain('This session is private');
+  await shows('This session is private');
   expect(text()).toContain('Back to workspace');
 
   await submit();
-  await settle();
+  await shows('Waiting on approval');
   expect(posted).toEqual([{ resource_type: 'session', resource_id: 'session', level: 'read' }]);
-  expect(text()).toContain('Waiting on approval');
   expect(renderer!.root.findAllByType('form')).toHaveLength(0);
 
   Object.assign(state, { readable: true, open: false });
   await poll();
-  expect(text()).toContain('Live session');
+  await shows('Live session');
 });
 
 test('a link opened again while the request is open still waits; a denial offers to ask again', async () => {
   const state = { readable: false, requestable: true, open: true };
   serve(state);
   await open();
-  expect(text()).toContain('Waiting on approval');
+  await shows('Waiting on approval');
 
   state.open = false;
   await poll();
-  expect(text()).toContain('Your request was not approved');
+  await shows('Your request was not approved');
   expect(renderer!.root.findAllByType('form')).toHaveLength(1);
 });

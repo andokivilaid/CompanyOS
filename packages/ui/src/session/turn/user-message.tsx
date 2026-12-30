@@ -45,7 +45,6 @@ import { cn } from '../../lib/utils';
 import { getFilename } from '../../internal/lib/utils/file-utils';
 import { stripKortixSystemTags } from '../../internal/lib/utils/kortix-system-tags';
 import { useFilePreview } from '../../internal/stores/file-preview-store';
-import { useKortixComputerStore } from '../../internal/stores/kortix-computer-store';
 import { openTabAndNavigate } from '../../internal/stores/tab-store';
 import { useUiShallowNavigate } from '../../providers/ui-provider';
 import type { Command } from '../../internal/session-types';
@@ -97,6 +96,7 @@ import {
 } from '../thread/message-parsing';
 
 import { useProjectSessionHref } from '../../internal/lib/navigation/session-href';
+import { TranscriptPlanContext } from '../thread/plan-surface';
 import { PlanCard, useHasPlan } from './plan-card';
 
 import {
@@ -1017,8 +1017,7 @@ export const UserMessage = memo(function UserMessage({
   onOpenPastedContent?: (id: string, text: string) => void;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const openFileInComputer = useKortixComputerStore((s) => s.openFileInComputer);
-  const { embedded, openPreview } = useFilePreview();
+  const { openPreview } = useFilePreview();
 
   // Extract visible text and file references in original block order. This must
   // keep the source block index because a later native file cannot move ahead
@@ -1086,6 +1085,7 @@ export const UserMessage = memo(function UserMessage({
   // count change on a live component. Read first, combine second.
   const hasPlan = useHasPlan(sessionId);
   const showPlan = ownsPlan && hasPlan;
+  const Plan = useContext(TranscriptPlanContext) ?? PlanCard;
 
   // Resolve effective command info: use runtime-tracked info or fall back to template matching
   const effectiveCommandInfo = useMemo(
@@ -1350,8 +1350,7 @@ export const UserMessage = memo(function UserMessage({
           label={seg.text.replace(/^@/, '')}
           onClick={() => {
             const path = seg.text.replace(/^@/, '');
-            if (embedded) openPreview(path);
-            else openFileInComputer(path);
+            openPreview(path);
           }}
         />
       ) : seg.type === 'session' ? (
@@ -1566,7 +1565,7 @@ export const UserMessage = memo(function UserMessage({
       {actions}
 
       {/* The plan, last — closest to the assistant work it governs.
-          MOBILE ONLY: `session-chat` nulls the anchor on every desktop width
+          MOBILE, or a host with no Easy panel (`TranscriptPlanContext`): `session-chat` nulls the anchor on every desktop width
           (`usePlanInChat` -> `chatPlanAnchorId`), where the Easy panel's Plan
           card draws it instead. Under 768px there is no panel column, so this
           is the only surface session todos have — `session-chat` drops every
@@ -1576,7 +1575,7 @@ export const UserMessage = memo(function UserMessage({
           across the column, not something trailing off a sentence. */}
       {showPlan && (
         <div className="w-full">
-          <PlanCard sessionId={sessionId} />
+          <Plan sessionId={sessionId} />
         </div>
       )}
     </div>

@@ -1655,6 +1655,31 @@ html[data-desktop='true'] [data-kx-desktop-tabs-on] {
   max-height: 100svh;
 }
 
+/* No connection: `OfflineBanner` stands above the page, and a view sized to the
+   window gives up its height, as it does for the tab strip above. Without the
+   strip the banner is the window's top row in the desktop app, so it is as tall
+   as the title-bar band. A chat's own offline line would say it twice. */
+[data-kx-offline] {
+  --kx-offline-banner-height: 2rem;
+  max-height: 100svh;
+}
+html[data-desktop-titlebar='overlay'] [data-kx-offline]:not([data-kx-desktop-tabs-on]),
+html[data-desktop-platform='macos'] [data-kx-offline]:not([data-kx-desktop-tabs-on]) {
+  --kx-offline-banner-height: var(--kx-titlebar-inset);
+}
+.kx-offline-banner {
+  height: var(--kx-offline-banner-height);
+}
+html [data-kx-offline] :is(.h-svh, .h-dvh, .h-screen) {
+  height: calc(100svh - var(--kx-offline-banner-height));
+}
+html[data-desktop='true'] [data-kx-offline][data-kx-desktop-tabs-on] :is(.h-svh, .h-dvh, .h-screen) {
+  height: calc(100svh - var(--kx-desktop-tabstrip-height, 0px) - var(--kx-offline-banner-height));
+}
+[data-kx-offline] [data-offline-line] {
+  display: none;
+}
+
 /* Below the sidebar breakpoint, its docked cookie does not describe the
    visible layout. Every top row clears the native controls and shell opener. */
 @media (max-width: 767px) {

@@ -12,13 +12,20 @@ const START_SECTIONS: readonly PanelSection[] = ['artifacts', 'apps', 'tasks'];
 /** The key of the new-tab page: at most one is open. */
 export const NEW_TAB = 'new';
 
+/** The parts of a session in its one tab. */
+export const SESSION_VIEWS = ['session', 'terminal', 'browser', 'sources'] as const;
+export type SessionView = (typeof SESSION_VIEWS)[number];
+
 /** One open thing, in a tab of its own. `id` of an artifact, an App and a goal is its own id. */
 export type PanelItem =
   | { kind: 'artifact'; id: string; title: string; /** Its address, when it is not one of this workspace's (a public link). */ url?: string }
   | { kind: 'app'; id: string; title: string }
   | { kind: 'goal'; id: string; title: string }
   | { kind: 'file'; path: string; title: string; /** The session whose computer holds it. Absent: a Drive file. */ owner?: FileOwner }
-  | { kind: 'session'; id: string; title: string; /** Opened by a link to its page: the tab names it and links the page. */ page?: boolean };
+  /** A session, and the tools of its own computer: its shell, its preview browser. `id` is the session's. */
+  | { kind: 'session'; id: string; title: string; /** What of the session its tab shows. Absent: the session itself. */ view?: SessionView }
+  | { kind: 'terminal'; id: string; title: string }
+  | { kind: 'browser'; id: string; title: string };
 
 /** A tab of the panel: the new-tab page, a section, or one open thing. */
 export type PanelTab = { key: string; item?: PanelItem };
@@ -32,7 +39,7 @@ const isSection = (key: string): key is PanelSection => (PANEL_SECTIONS as reado
 /** The section a tab shows; null: the new-tab page, or one open thing. */
 export const tabSection = (tab: PanelTab): PanelSection | null => (!tab.item && isSection(tab.key) ? tab.key : null);
 
-const ITEM_KINDS: ReadonlySet<string> = new Set<PanelItem['kind']>(['artifact', 'app', 'goal', 'file', 'session']);
+const ITEM_KINDS: ReadonlySet<string> = new Set<PanelItem['kind']>(['artifact', 'app', 'goal', 'file', 'session', 'terminal', 'browser']);
 /** The tab of one open thing: the same thing is always the same tab (pure). */
 export function itemTab(item: PanelItem): PanelTab {
   const ref = item.kind === 'file' ? `${item.owner ? `${fileOwnerScope(item.owner)}:` : ''}${item.path}` : item.id;
@@ -86,15 +93,44 @@ export function withoutKeptReview(stored: unknown): { agents: Readonly<Record<st
   return { agents: Object.fromEntries(Object.entries(agents).map(([key, tabs]) => [key, withoutTab(knownTabs(tabs), 'review')])) };
 }
 
+/** How many closed things the new-tab page offers again. */
+const CLOSED_MAX = 5;
+
+/** The things an Agent's panel closed, newest first, after `tab` closed. A section is one click away already, so it is not kept. Pure. */
+export function withClosed(closed: readonly PanelTab[] | undefined, tab: PanelTab | undefined): readonly PanelTab[] {
+  if (!tab?.item) return closed ?? [];
+  return [tab, ...(closed ?? []).filter((kept) => kept.key !== tab.key)].slice(0, CLOSED_MAX);
+}
+
+interface PanelStore {
+  agents: Readonly<Record<string, PanelTabs>>;
+  /** The Agents whose panel was open when the person left it. */
+  open?: Readonly<Record<string, boolean>>;
+  /** What each panel closed, newest first. */
+  closed?: Readonly<Record<string, readonly PanelTab[]>>;
+  /** The panel's width per kind of content, in percent of the page. */
+  sizes?: Readonly<Partial<Record<PanelWidthKind, number>>>;
+}
+
+/** What the panel shows, for its width: a document reads wide, a list narrow. */
+export type PanelWidthKind = 'reading' | 'list';
+/** The width before anyone drags the handle, in percent. */
+export const PANEL_WIDTH: Record<PanelWidthKind, number> = { reading: 55, list: 38 };
+/** The kind of a tab. A list of rows is narrow; an open thing, and the browser and the terminal, are wide. Pure. */
+export const panelWidthKind = (key: string): PanelWidthKind =>
+  isSection(key) && key !== 'browser' && key !== 'terminal' ? 'list' : key === NEW_TAB ? 'list' : 'reading';
+
 /** Each Agent's open tabs, kept in this browser. */
-export const useBotPanelTabs = create<{ agents: Readonly<Record<string, PanelTabs>> }>()(
-  persist(() => ({ agents: {} as Readonly<Record<string, PanelTabs>> }), {
+export const useBotPanelTabs = create<PanelStore>()(
+  persist((): PanelStore => ({ agents: {} }), {
     name: 'kortix:agent-panel-tabs:v2',
     version: 1,
     migrate: withoutKeptReview,
     merge: (stored, current) => {
-      const agents = (stored as { agents?: Record<string, unknown> } | undefined)?.agents;
-      return agents && typeof agents === 'object' ? { agents: Object.fromEntries(Object.entries(agents).map(([key, tabs]) => [key, knownTabs(tabs)])) } : current;
+      const { agents, open, closed, sizes } = (stored ?? {}) as { agents?: Record<string, unknown> } & Partial<Omit<PanelStore, 'agents'>>;
+      return agents && typeof agents === 'object'
+        ? { ...current, open, closed, sizes, agents: Object.fromEntries(Object.entries(agents).map(([key, tabs]) => [key, knownTabs(tabs)])) }
+        : current;
     },
   }),
 );
@@ -104,11 +140,25 @@ const change = (key: string, next: (state: PanelTabs) => PanelTabs) =>
 
 export const usePanelTabs = (key: string): PanelTabs => useBotPanelTabs((state) => state.agents[key]) ?? START_TABS;
 export const openPanelTab = (key: string, tab: PanelTab) => change(key, (state) => withTab(state, tab));
-export const closePanelTab = (key: string, tab: string) => change(key, (state) => withoutTab(state, tab));
+export const closePanelTab = (key: string, tab: string) => {
+  const gone = (useBotPanelTabs.getState().agents[key] ?? START_TABS).tabs.find((kept) => kept.key === tab);
+  change(key, (state) => withoutTab(state, tab));
+  useBotPanelTabs.setState((state) => ({ closed: { ...state.closed, [key]: withClosed(state.closed?.[key], gone) } }));
+};
+const NO_TABS: readonly PanelTab[] = [];
+/** What this Agent's panel closed and does not show now, newest first. */
+export const useClosedTabs = (key: string): readonly PanelTab[] => useBotPanelTabs((state) => state.closed?.[key]) ?? NO_TABS;
+/** The tabs in another order. */
+export const orderPanelTabs = (key: string, order: (tabs: readonly PanelTab[]) => readonly PanelTab[]) => change(key, (state) => ({ ...state, tabs: order(state.tabs) }));
+/** Whether this Agent's panel is open: kept, so a reload brings it back. */
+export const usePanelOpen = (key: string): boolean => useBotPanelTabs((state) => state.open?.[key] === true);
+export const setPanelOpen = (key: string, open: boolean) => useBotPanelTabs.setState((state) => ({ open: { ...state.open, [key]: open } }));
+export const panelWidth = (kind: PanelWidthKind) => useBotPanelTabs.getState().sizes?.[kind] ?? PANEL_WIDTH[kind];
+export const keepPanelWidth = (kind: PanelWidthKind, size: number) => useBotPanelTabs.setState((state) => ({ sizes: { ...state.sizes, [kind]: size } }));
 
-/** The tab for what the chat opened: a file, an artifact or a session (pure). */
+/** The tab for what the chat opened: a file, an artifact, a session or a tool of its computer (pure). */
 export function chatTargetTab(target: ChatSidePanelTarget, artifactId: (url: string) => string | null, artifactTitle: string): PanelTab {
-  if (target.kind === 'session') return itemTab({ kind: 'session', id: target.sessionId, title: target.title });
+  if (target.kind === 'session') return itemTab({ kind: target.view ?? 'session', id: target.sessionId, title: target.title });
   if (target.kind === 'file')
     return itemTab({ kind: 'file', path: target.path, title: target.path.replace(/\/+$/, '').split('/').pop() || target.path, ...(target.owner ? { owner: target.owner } : {}) });
   const id = artifactId(target.url);

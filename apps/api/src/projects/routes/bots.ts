@@ -188,7 +188,7 @@ function handler(fn: (c: BotContextC, scope: Scope) => Promise<Response>, tier: 
   }) as never;
 }
 
-/** What the caller may name as a tab: the Apps and artifacts it sees, the goals its person reads (agent-bots/tab-targets.ts). */
+/** What the caller may name as a tab: the Apps, artifacts and sessions it sees, the goals its person reads (agent-bots/tab-targets.ts). */
 const tabAccessOf = (c: BotContextC, scope: Scope): TabAccess => ({
   artifacts: () => artifactReaderOf(c, scope.project.projectId),
   apps: async () => {
@@ -197,6 +197,7 @@ const tabAccessOf = (c: BotContextC, scope: Scope): TabAccess => ({
     return (app) => appVisibleToViewer(app, { userId, actor: iam }, 'open');
   },
   goals: () => namedGoalReaderOf(c, { userId: scope.actor.userId, row: scope.project }),
+  sessions: async () => ((await scope.readsContent()) ? (scope.actor.visibleSessions ?? null) : null),
 });
 
 const param = (c: BotContextC, name: string) => c.req.param(name) ?? '';
@@ -451,14 +452,16 @@ function registerBotWriteRoutes(): void {
       'x-kortix-action': 'project.read',
       'x-kortix-exposure': 'human',
       tags: ['bots'],
-      summary: "Mark the caller's chat with a Bot read",
-      description: "Sets the chat's read time to now: `unread` turns false until the Bot writes again. Flag `kortix_v2_ux`.",
+      summary: "Mark the caller's chat with a Bot read or unread",
+      description:
+        "Sets the chat's read time to now: `unread` turns false until the Bot writes again. With `{ \"unread\": true }` it clears the read time instead. Flag `kortix_v2_ux`.",
       ...auth,
-      request: { params: botParams },
-      responses: { 204: { description: 'Marked read' }, ...BOT_ERRORS },
+      request: { params: botParams, body: { content: { 'application/json': { schema: z.object({ unread: z.boolean().optional() }) } }, required: false } },
+      responses: { 204: { description: 'Marked' }, ...BOT_ERRORS },
     }),
     handler(async (c, scope) => {
-      await bots.markAgentBotRead(scope.project, scope.actor, param(c, 'botId'));
+      const body = (await c.req.json().catch(() => null)) as { unread?: unknown } | null;
+      await bots.markAgentBotRead(scope.project, scope.actor, param(c, 'botId'), body?.unread === true);
       return c.body(null, 204);
     }),
   );

@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { dirname, join } from 'node:path';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { mockGraph } from '@/lib/testing/mock-graph';
+import { loadRealNavigator } from '@/lib/testing/real-navigator';
 import type { DrawerPageId, SubPageId } from '@/lib/session/project-stack';
 
 // One tap in the project drawer, from an open session. Real: the drawer and
@@ -12,7 +12,7 @@ import type { DrawerPageId, SubPageId } from '@/lib/session/project-stack';
 // views, data hooks, page bodies.
 
 type Props = Record<string, unknown> & { children?: React.ReactNode };
-type NavigatorModule = typeof import('expo-router/react-navigation');
+type RealNavigator = Awaited<ReturnType<typeof loadRealNavigator>>;
 const host =
   (name: string) =>
   ({ children, ...props }: Props) =>
@@ -25,11 +25,9 @@ const frames: Array<() => void> = [];
 let commits: string[][] = [];
 let rootRoutes: string[] = [];
 
-const routerBuild = join(dirname(Bun.resolveSync('expo-router/package.json', import.meta.dir)), 'build');
-let Navigator: NavigatorModule;
-let RoutingQueueProvider: React.ComponentType<Props>;
-let RemovalPreventionProvider: React.ComponentType<Props>;
-let NavigationContainer: React.ComponentType<Props & { initialState: object }>;
+let Navigator: RealNavigator['Navigator'];
+let Root: RealNavigator['Root'];
+let Stack: RealNavigator['Stack'];
 let Routes: typeof import('./ProjectRoutes');
 let Drawer: typeof import('./ProjectLeftDrawer');
 let stackHook: typeof import('./use-project-stack');
@@ -63,17 +61,7 @@ beforeAll(async () => {
     },
   };
   mock.module('react-native', () => reactNative);
-  mock.module('expo-constants', () => ({ default: {} }));
-  // Metro picks the `.native` file on a device; bun would load the web one.
-  const nativeHistory = await import(join(routerBuild, 'global-state/browserHistoryAdapter.native.js'));
-  mock.module(join(routerBuild, 'global-state/browserHistoryAdapter.js'), () => nativeHistory);
-  // The package entry pulls native views; these files are the same navigator.
-  Navigator = await import(join(routerBuild, 'react-navigation/core/index.js'));
-  ({ RoutingQueueProvider } = await import(join(routerBuild, 'global-state/routingQueueContext.js')));
-  ({ RemovalPreventionProvider } = await import(join(routerBuild, 'global-state/removalPrevention.js')));
-  ({ BaseNavigationContainer: NavigationContainer } = await import(
-    join(routerBuild, 'react-navigation/core/BaseNavigationContainer.js')
-  ));
+  ({ Navigator, Root, Stack } = await loadRealNavigator());
   const router = {
     useIsFocused: Navigator.useIsFocused,
     useLocalSearchParams: () => Navigator.useRoute().params ?? {},
@@ -150,25 +138,6 @@ beforeAll(async () => {
 afterAll(() => {
   globalThis.requestAnimationFrame = realRequestFrame;
 });
-
-type StackProps = {
-  children: React.ReactNode;
-  screenListeners?: Parameters<NavigatorModule['useNavigationBuilder']>[1]['screenListeners'];
-  onCommit: (names: string[]) => void;
-};
-/** A stack navigator over the real builder: every route stays mounted, like the native stack. */
-function Stack({ onCommit, ...options }: StackProps) {
-  const { state, descriptors, NavigationContent } = Navigator.useNavigationBuilder(Navigator.StackRouter, options);
-  const names = state.routes.map((route) => route.name).join();
-  React.useLayoutEffect(() => onCommit(names.split(',')), [names, onCommit]);
-  return (
-    <NavigationContent>
-      {state.routes.map((route) => (
-        <React.Fragment key={route.key}>{descriptors[route.key].render()}</React.Fragment>
-      ))}
-    </NavigationContent>
-  );
-}
 
 /** ProjectScreen's wiring of the drawer, the stack hook and the routes, without its page bodies. */
 function Project({ onCommit }: { onCommit: (names: string[]) => void }) {
@@ -306,16 +275,12 @@ const mount = async (route = 'index') => {
   const { Screen } = Navigator.createNavigatorFactory(Empty)();
   await act(async () => {
     tree = create(
-      <RoutingQueueProvider>
-        <RemovalPreventionProvider>
-          <NavigationContainer initialState={initialState(route)}>
-            <Stack onCommit={onRoot}>
-              <Screen name="projects" component={Empty} />
-              <Screen name="project">{() => <Project onCommit={onProject} />}</Screen>
-            </Stack>
-          </NavigationContainer>
-        </RemovalPreventionProvider>
-      </RoutingQueueProvider>
+      <Root initialState={initialState(route)}>
+        <Stack onCommit={onRoot}>
+          <Screen name="projects" component={Empty} />
+          <Screen name="project">{() => <Project onCommit={onProject} />}</Screen>
+        </Stack>
+      </Root>
     );
   });
   commits = [];

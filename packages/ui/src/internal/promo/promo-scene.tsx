@@ -72,7 +72,7 @@ function PhoneScene() {
           </span>
         </div>
       </div>
-      <MobileStoreQr className="smooth-shadow-ring absolute top-9 right-1/2 translate-x-1/2 border-0 @min-[14rem]:right-5 @min-[14rem]:translate-x-0" />
+      <MobileStoreQr className="smooth-shadow-ring absolute top-9 right-1/2 origin-center translate-x-1/2 scale-125 border-0 @min-[14rem]:right-8 @min-[14rem]:translate-x-0" />
     </>
   );
 }
@@ -163,9 +163,12 @@ const SCENES: Record<Exclude<PromoId, 'backup'>, () => ReactNode> = {
 export function PromoScene({ id }: { id: Exclude<PromoId, 'backup'> }) {
   const Scene = SCENES[id];
   return (
-    <div aria-hidden className="bg-muted pointer-events-none h-40 w-full shrink-0 overflow-hidden select-none">
-      <div className="@container relative mx-auto h-full max-w-80">
-        <Scene />
+    <div aria-hidden className="bg-muted pointer-events-none h-28 w-full shrink-0 overflow-hidden select-none">
+      {/* Drawn on a 160 px high sheet and shown at 70%, so the whole picture fits a small card. */}
+      <div className="mx-auto h-full max-w-56">
+        <div className="@container relative h-40 w-[calc(100%/0.7)] origin-top-left scale-70">
+          <Scene />
+        </div>
       </div>
     </div>
   );

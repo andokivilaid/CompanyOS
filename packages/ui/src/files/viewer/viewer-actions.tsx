@@ -34,7 +34,9 @@ import Hint from '../../primitives/hint';
 import Loading from '../../primitives/loading';
 import { Popover, PopoverAnchor, PopoverContent } from '../../primitives/popover';
 import { ViewerDownloadButton } from '../renderers/shared/viewer-download-button';
-import { downloadFile } from '../../internal/files/runtime-files';
+import { downloadFile, readFileAsBlob } from '../../internal/files/runtime-files';
+import { FileContextMenu } from '../actions/file-menu';
+import { downloadTarget, type FileTarget } from '../actions/file-operations';
 import { Copy } from '../../icons/copy';
 import { SolidCheckIcon } from '../../internal/icons/solid-check-icon';
 import { usePublicShareLink } from '../../internal/share/use-public-share-link';
@@ -47,6 +49,7 @@ import {
 import { track } from '../../lib/telemetry';
 import { cn } from '../../lib/utils';
 import { useInPanelTab } from './in-panel-tab';
+import { useOverPage } from './over-page';
 import { useIsExpanded, useToggleExpanded } from '../../internal/stores/kortix-computer-store';
 import type { CreateSessionPublicShareInput } from '@kortix/sdk';
 import {
@@ -81,6 +84,9 @@ export interface ViewerDownload {
   fileName: string;
   /** The source's own download, for a file the open session does not hold. */
   run?: (path: string, fileName: string) => Promise<unknown>;
+  /** That source's bytes and id, so the desktop app can name the finished download. */
+  read?: FileTarget['source']['read'];
+  sourceId?: string;
 }
 
 /** Size and shape of every icon button inside the address pill. */
@@ -122,6 +128,7 @@ export function ViewerPathPill({
   path,
   fileName,
   nameRef,
+  target,
   children,
   className,
 }: {
@@ -130,15 +137,15 @@ export function ViewerPathPill({
   fileName: string;
   /** The name element, for a host that measures whether it is still readable. */
   nameRef?: React.Ref<HTMLSpanElement>;
+  /** The file the pill names: a right-click on it offers everything the file does. */
+  target?: FileTarget;
   /** The file's actions — `RefreshButton`, `ViewerActions`. */
   children?: React.ReactNode;
   className?: string;
 }) {
   const crumbs = pathCrumbs(path);
-  return (
-    <span className={cn('bg-muted flex min-w-0 flex-1 items-center gap-1 rounded-lg p-1', className)}>
-      <span className="flex h-6 min-w-6 shrink-0 items-center justify-center">{icon}</span>
-      <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm" title={path}>
+  const name = (
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
         {crumbs.length > 0 && (
           <span className="text-muted-foreground min-w-0 shrink-[3] truncate">
             {crumbs.join(' / ')} /
@@ -148,9 +155,21 @@ export function ViewerPathPill({
           {fileName}
         </span>
       </span>
+  );
+  const pill = (
+    <span className={cn('bg-muted flex min-w-0 flex-1 items-center gap-1 rounded-lg p-1', className)}>
+      <span className="flex h-6 min-w-6 shrink-0 items-center justify-center">{icon}</span>
+      {path ? (
+        <Hint label={path} side="bottom" className="max-w-96 break-all">
+          {name}
+        </Hint>
+      ) : (
+        name
+      )}
       {children && <ButtonGroup className="shrink-0">{children}</ButtonGroup>}
     </span>
   );
+  return target ? <FileContextMenu target={target} everyRow>{pill}</FileContextMenu> : pill;
 }
 
 /**
@@ -489,7 +508,11 @@ export function ViewerDownloadAction({
     if (pending) return;
     setPending(true);
     try {
-      await (download.run ?? downloadFile)(download.path, download.fileName);
+      await downloadTarget({
+        path: download.path,
+        name: download.fileName,
+        source: { id: download.sourceId ?? 'sandbox-workspace', download: download.run ?? downloadFile, read: download.read ?? (download.run ? undefined : readFileAsBlob) },
+      });
       track('deliverable_downloaded', { scope: 'one' });
     } catch {
       // The browser reports its own failure; the control just needs to recover.
@@ -550,6 +573,7 @@ export function RefreshButton({
  *
  * Absent on mobile, where the drawer never reads `isExpanded` and the control
  * would be dead weight. Self-gating so every toolbar can mount it the same way.
+ * In the window over the page (`FileOverPage`) the bigger place is the right panel.
  */
 export function PanelWidthButton({
   isMobile,
@@ -561,21 +585,24 @@ export function PanelWidthButton({
   const isExpanded = useIsExpanded();
   const toggleExpanded = useToggleExpanded();
   const inTab = useInPanelTab();
+  const overPage = useOverPage();
+  const tMedia = useTranslations('mediaViewer');
 
-  if (isMobile || inTab) return null;
+  if ((isMobile && !overPage) || inTab) return null;
 
-  const label = isExpanded ? 'Exit full screen' : 'Full screen';
+  const minimize = isExpanded && !overPage;
+  const label = overPage ? tMedia('openInPanel') : isExpanded ? 'Exit full screen' : 'Full screen';
 
   return (
     <Hint label={label} side="bottom">
       <Button
         variant={variant}
         size="icon"
-        onClick={toggleExpanded}
+        onClick={overPage ? overPage.toPanel : toggleExpanded}
         aria-label={label}
         className="shrink-0 active:scale-[0.96]"
       >
-        {isExpanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+        {minimize ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
       </Button>
     </Hint>
   );

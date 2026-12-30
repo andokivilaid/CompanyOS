@@ -1,11 +1,15 @@
 "use client";
 
+import { downloadTarget, type FileTarget } from '../actions/file-operations';
+import { sessionFileLink } from '../actions/file-paths';
+import { useOpenFile } from '../actions/open-file';
+import { desktopHasFiles } from '../../internal/lib/desktop';
 import { RequestAccess } from "../../access/grant-requests/request-access";
 import { Button } from "../../primitives/button";
 import { ButtonGroup } from "../../primitives/button-group";
 import Hint from "../../primitives/hint";
 import { errorToast, successToast } from "../../primitives/toast";
-import { Download } from "../../internal/icons/download";
+import { DownloadIcon } from "../../icons/download";
 import { useTranslations } from "../../i18n";
 import { cn } from "../../lib/utils";
 import {
@@ -17,8 +21,6 @@ import {
 import {
   CaretLeftIcon as ChevronLeft,
   CaretRightIcon as ChevronRight,
-  CodeIcon as Code,
-  EyeIcon as Eye,
   ClockCounterClockwiseIcon as History,
   ArrowsOutSimpleIcon as Maximize2,
   ArrowsInSimpleIcon as Minimize2,
@@ -44,6 +46,7 @@ import {
   type ListedRefusal,
 } from "./file-source";
 import { getLanguageFromExt } from "./preview-policy";
+import { hasViewSwitch, ViewSwitch } from "./view-switch";
 import { SaveAsPdfButton } from "./save-as-pdf-button";
 import {
   RefreshButton,
@@ -198,6 +201,7 @@ export function FilePreviewModal({
   contentClassName,
 }: FilePreviewModalProps) {
   const tI18nHardcoded = useTranslations("hardcodedUi");
+  const tWhy = useTranslations('fileActions.why');
   const isOpen = panelMode === "viewer" && !!selectedFilePath;
   const [dirty, setDirtyState] = useState(false);
   const setDirty = useCallback(
@@ -241,11 +245,8 @@ export function FilePreviewModal({
   // place of the file, with nothing to download and no history to browse.
   const useListedRefusal = source.useListedRefusal ?? useNoListedRefusal;
   const listed = useListedRefusal(selectedFilePath);
-  const [markdownPreview, setMarkdownPreview] = useState(true);
-  // Markdown and Mermaid files both open rendered, with a Source toggle.
-  const isMarkdownFile = ["markdown", "mermaid"].includes(
-    getLanguageFromExt(fileName),
-  );
+  const [rendered, setRendered] = useState(true);
+  const hasTwoForms = hasViewSwitch(fileName);
   // Markdown alone also exports to PDF. Only its text is read here — the query
   // `FileContentRenderer` already runs for the same path, so no second fetch.
   // The PDF export renders through a session's sandbox; a bytes-only source has none.
@@ -256,6 +257,12 @@ export function FilePreviewModal({
   );
 
 
+  const target: FileTarget | null =
+    isOpen && selectedFilePath && !listed
+      ? { path: selectedFilePath, name: fileName, source, link: shareContext ? sessionFileLink(shareContext, selectedFilePath) : null }
+      : null;
+  useOpenFile(target, embedded ? () => setExpanded((on) => !on) : undefined);
+
   // The dialog surface — focus target for the trap and the focus-on-open below.
   const surfaceRef = useRef<HTMLDivElement | null>(null);
 
@@ -263,7 +270,7 @@ export function FilePreviewModal({
   // the source: rendered Markdown has no lines to scroll to.
   useEffect(() => {
     setHistoryPath(null);
-    setMarkdownPreview(!targetLine);
+    setRendered(!targetLine);
     setExpanded(false);
   }, [selectedFilePath, targetLine]);
 
@@ -414,8 +421,9 @@ export function FilePreviewModal({
   const handleDownload = useCallback(async () => {
     if (!selectedFilePath) return;
     try {
-      await source.download(selectedFilePath, fileName);
-      successToast(
+      await downloadTarget({ path: selectedFilePath, name: fileName, source });
+      // The desktop app says it itself, with Open and Show in Finder.
+      if (!desktopHasFiles()) successToast(
         tI18nHardcoded("i18nComplete.text7eca5e05f915", { value0: fileName }),
       );
     } catch {
@@ -438,10 +446,17 @@ export function FilePreviewModal({
           the file's own actions (Refresh, Copy link) inside the pill. */}
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <ViewerPathPill
-          icon={renderFileIcon(fileName)}
+          icon={
+            hasTwoForms && !listed ? (
+              <ViewSwitch fileName={fileName} rendered={rendered} onRenderedChange={setRendered} />
+            ) : (
+              renderFileIcon(fileName)
+            )
+          }
           path={selectedFilePath ?? undefined}
           fileName={fileName}
           nameRef={nameRef}
+          target={target ?? undefined}
         >
           {source.useRefresh && (
             <RefreshButton onRefresh={refresh} refreshing={refreshing} />
@@ -457,40 +472,6 @@ export function FilePreviewModal({
       <div className="flex shrink-0 items-center gap-1">
         {/* The editor's unsaved state, Save and Discard (FileContentRenderer portals them here). */}
         <div ref={editSlotRef} className="flex items-center empty:hidden" />
-        {isMarkdownFile && !listed && (
-          <Hint
-            label={
-              markdownPreview
-                ? tI18nHardcoded.raw("i18nComplete.text6ee818aa2de3")
-                : "Preview"
-            }
-            side="bottom"
-          >
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={
-                markdownPreview
-                  ? tI18nHardcoded.raw("i18nComplete.text6ee818aa2de3")
-                  : "Preview"
-              }
-              aria-pressed={markdownPreview}
-              className={cn(
-                "active:scale-[0.96]",
-                markdownPreview
-                  ? "text-muted-foreground hover:text-foreground"
-                  : "text-foreground bg-muted",
-              )}
-              onClick={() => setMarkdownPreview((v) => !v)}
-            >
-              {markdownPreview ? (
-                <Code className="h-4 w-4" />
-              ) : (
-                <Eye className="h-4 w-4" />
-              )}
-            </Button>
-          </Hint>
-        )}
         {filePathList.length > 1 && !compactToolbar && (
           // Previous / next live with the other actions; the arrow keys still work.
           <>
@@ -508,6 +489,7 @@ export function FilePreviewModal({
                 "autoFeaturesFileViewerFilePreviewModalJsxAttrTitlePreviousb7cda316",
               )}
               side="bottom"
+              disabledReason={!hasPrev ? tWhy('first') : null}
             >
               <Button
                 variant="secondary"
@@ -527,6 +509,7 @@ export function FilePreviewModal({
                 "autoFeaturesFileViewerFilePreviewModalJsxAttrTitleNext96666bd8",
               )}
               side="bottom"
+              disabledReason={!hasNext ? tWhy('last') : null}
             >
               <Button
                 variant="secondary"
@@ -578,7 +561,7 @@ export function FilePreviewModal({
             onClick={handleDownload}
             aria-label={tI18nHardcoded.raw("i18nComplete.textd6eafe823591")}
           >
-            <Download className="h-3.5 w-3.5" />
+            <DownloadIcon className="h-3.5 w-3.5" />
             {!compactToolbar &&
               tI18nHardcoded.raw("i18nComplete.textd6eafe823591")}
           </Button>
@@ -657,8 +640,10 @@ export function FilePreviewModal({
             headerSlot={editSlot}
             readOnly={!source.editablePreview}
             targetLine={targetLine}
-            markdownPreview={markdownPreview}
-            onMarkdownPreviewChange={setMarkdownPreview}
+            markdownPreview={rendered}
+            onMarkdownPreviewChange={setRendered}
+            htmlPreview={rendered}
+            onHtmlPreviewChange={setRendered}
           />
         </FileSourceProvider>
         )}
@@ -688,6 +673,7 @@ export function FilePreviewModal({
         <div
           ref={setContentEl}
           data-file-preview-content=""
+          data-reopen-scroll={selectedFilePath ? `file:${selectedFilePath}` : undefined}
           className={cn("relative min-h-0 min-w-0 flex-1 overflow-hidden", contentClassName)}
         >
           {body}

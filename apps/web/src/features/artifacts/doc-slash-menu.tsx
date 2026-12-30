@@ -1,21 +1,6 @@
 'use client';
 
 import { MENU_PANEL_STATIC, MENU_SEPARATOR, MENU_SHORTCUT, menuRow } from '@kortix/ui/menu-recipe';
-import {
-  CodeBlockIcon,
-  FlowArrowIcon,
-  ImageIcon,
-  ListBulletsIcon,
-  ListChecksIcon,
-  ListNumbersIcon,
-  MinusIcon,
-  QuotesIcon,
-  TableIcon,
-  TextHOneIcon,
-  TextHThreeIcon,
-  TextHTwoIcon,
-  type Icon,
-} from '@phosphor-icons/react';
 import { Extension, type Editor, type Range } from '@tiptap/core';
 import { Suggestion } from '@tiptap/suggestion';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -24,6 +9,8 @@ import { createPortal } from 'react-dom';
 import { floatingZ, useDialogDepth } from '@kortix/ui/lib/z-stack';
 
 import { useTranslations } from '@/i18n/use-translations';
+
+import { DOC_BLOCKS, type DocBlock } from './doc-blocks';
 
 /** An open `/` menu: what was typed after the slash, where it sits, and the range to replace. */
 export type SlashState = { query: string; range: Range; rect: DOMRect | null };
@@ -63,50 +50,6 @@ export const SlashCommand = Extension.create<SlashHandlers>({
     ];
   },
 });
-
-type Item = {
-  id: string;
-  icon: Icon;
-  /** Key in the `artifacts` catalog. */
-  labelKey: string;
-  /** Words that also find it, beside its label. */
-  aliases: string;
-  /** The editor shortcut, as keys: `mod`, `alt`, `shift` or a character. */
-  keys?: string[];
-  run: (editor: Editor) => void;
-};
-
-const MERMAID_STARTER = 'flowchart LR\n  A[Start] --> B[Finish]';
-
-/** Groups of block commands, in menu order. Shortcuts are the editor's own (StarterKit, TaskList). */
-const GROUPS: Item[][] = [
-  [
-    { id: 'h1', icon: TextHOneIcon, labelKey: 'heading1', aliases: 'h1 title', keys: ['mod', 'alt', '1'], run: (e) => e.chain().focus().setHeading({ level: 1 }).run() },
-    { id: 'h2', icon: TextHTwoIcon, labelKey: 'heading2', aliases: 'h2 subtitle', keys: ['mod', 'alt', '2'], run: (e) => e.chain().focus().setHeading({ level: 2 }).run() },
-    { id: 'h3', icon: TextHThreeIcon, labelKey: 'heading3', aliases: 'h3', keys: ['mod', 'alt', '3'], run: (e) => e.chain().focus().setHeading({ level: 3 }).run() },
-  ],
-  [
-    { id: 'ul', icon: ListBulletsIcon, labelKey: 'bulletList', aliases: 'ul bullet unordered', keys: ['mod', 'shift', '8'], run: (e) => e.chain().focus().toggleBulletList().run() },
-    { id: 'ol', icon: ListNumbersIcon, labelKey: 'numberedList', aliases: 'ol ordered number', keys: ['mod', 'shift', '7'], run: (e) => e.chain().focus().toggleOrderedList().run() },
-    { id: 'todo', icon: ListChecksIcon, labelKey: 'taskList', aliases: 'todo checkbox checklist', keys: ['mod', 'shift', '9'], run: (e) => e.chain().focus().toggleTaskList().run() },
-  ],
-  [
-    { id: 'media', icon: ImageIcon, labelKey: 'insertMedia', aliases: 'image video picture photo upload', run: () => {} },
-    { id: 'table', icon: TableIcon, labelKey: 'table', aliases: 'grid', run: (e) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
-  ],
-  [
-    { id: 'code', icon: CodeBlockIcon, labelKey: 'codeBlock', aliases: 'pre snippet', keys: ['mod', 'alt', 'C'], run: (e) => e.chain().focus().toggleCodeBlock().run() },
-    {
-      id: 'diagram',
-      icon: FlowArrowIcon,
-      labelKey: 'diagram',
-      aliases: 'mermaid chart flowchart',
-      run: (e) => e.chain().focus().insertContent({ type: 'codeBlock', attrs: { language: 'mermaid' }, content: [{ type: 'text', text: MERMAID_STARTER }] }).run(),
-    },
-    { id: 'quote', icon: QuotesIcon, labelKey: 'quote', aliases: 'blockquote citation', keys: ['mod', 'shift', 'B'], run: (e) => e.chain().focus().toggleBlockquote().run() },
-    { id: 'hr', icon: MinusIcon, labelKey: 'divider', aliases: 'hr rule separator line', run: (e) => e.chain().focus().setHorizontalRule().run() },
-  ],
-];
 
 const isMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -150,8 +93,8 @@ export function SlashMenu({
   const [height, setHeight] = useState(MENU_HEIGHT);
   const [width, setWidth] = useState(MENU_WIDTH);
   const query = state.query.trim().toLowerCase();
-  const groups = GROUPS.map((group) =>
-    group.filter((item) => !query || `${t(item.labelKey)} ${item.aliases}`.toLowerCase().includes(query)),
+  const groups = DOC_BLOCKS.map((group) =>
+    group.filter((item) => !query || `${t(item.slashLabel)} ${item.aliases}`.toLowerCase().includes(query)),
   ).filter((group) => group.length);
   const items = groups.flat();
 
@@ -162,10 +105,11 @@ export function SlashMenu({
     setActive(0);
   }
 
-  const pick = (item: Item) => {
+  const pick = (item: DocBlock) => {
     editor.chain().focus().deleteRange(state.range).run();
-    if (item.id === 'media') onPickMedia();
-    else item.run(editor);
+    if (item.level) editor.chain().focus().setHeading({ level: item.level }).run();
+    else if (item.run) item.run(editor.chain().focus()).run();
+    else onPickMedia();
   };
 
   useEffect(() => {
@@ -242,7 +186,7 @@ export function SlashMenu({
                   className={menuRow('md', 'default', 'cursor-pointer')}
                 >
                   <IconCmp className="text-muted-foreground" />
-                  <span className="truncate">{t(item.labelKey)}</span>
+                  <span className="truncate">{t(item.slashLabel)}</span>
                   {item.keys ? (
                     <kbd className={`${MENU_SHORTCUT} font-sans tracking-normal`}>
                       {item.keys.map((k) => keyLabel(k, mac)).join(mac ? '' : '+')}

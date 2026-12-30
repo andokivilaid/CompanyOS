@@ -280,6 +280,9 @@ export const BotRunStepSchema = z.object({
   /** Short and verb-first, e.g. "Install the repo". */
   title: z.string().trim().min(1).max(BOT_RUN_STEP_TITLE_MAX),
   status: BotRunStepStatusSchema,
+  /** ISO 8601: when it was first in progress, and when it was done. The API stamps them; a session never sends them. */
+  started_at: z.string().optional(),
+  finished_at: z.string().optional(),
 });
 export type BotRunStep = z.infer<typeof BotRunStepSchema>;
 

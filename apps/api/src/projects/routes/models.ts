@@ -513,7 +513,7 @@ export function registerModelsRoutes(): void {
 
       if (scope === 'agent') {
         // DELETE stays lenient: clearing a stale pin for a removed agent is the cleanup path.
-        const refused = await agentSettingRefusal(writer.loaded, projectId, agentName!);
+        const refused = await agentSettingRefusal(writer.loaded, projectId, agentName!, { builtinAllowed: true });
         if (refused) return c.json(refused.body, refused.status);
       }
 

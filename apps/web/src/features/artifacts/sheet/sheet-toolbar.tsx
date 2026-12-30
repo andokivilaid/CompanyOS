@@ -287,17 +287,20 @@ export function SheetToolbar({
         );
       } else {
         const updates: { cell: { row: number; col: number }; style: XlsxCellStyleInput }[] = [];
-        for (let r = range.start.row; r <= range.end.row; r++)
-          for (let c = range.start.col; c <= range.end.col; c++) {
+        for (let r = range.start.row; r <= range.end.row; r++) {
+          // Between the first and last row, only the first and last column are on the edge.
+          const edgeRow = r === range.start.row || r === range.end.row;
+          const step = edgeRow ? 1 : range.end.col - range.start.col || 1;
+          for (let c = range.start.col; c <= range.end.col; c += step) {
             const edge = {
               ...(r === range.start.row ? { top: THIN } : {}),
               ...(r === range.end.row ? { bottom: THIN } : {}),
               ...(c === range.start.col ? { left: THIN } : {}),
               ...(c === range.end.col ? { right: THIN } : {}),
             };
-            if (Object.keys(edge).length)
-              updates.push({ cell: { row: r, col: c }, style: { border: edge } });
+            updates.push({ cell: { row: r, col: c }, style: { border: edge } });
           }
+        }
         controller.setCellStyles(updates);
       }
     }

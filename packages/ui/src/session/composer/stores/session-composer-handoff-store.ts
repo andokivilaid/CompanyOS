@@ -1,5 +1,6 @@
+import { registerPersistedStore } from '../../../internal/stores/persisted-store-registry';
 import type { AttachmentSubmission } from '../attachment-submission';
-import { rememberFirstPromptAttachments } from '../sent-attachment-previews';
+import { rememberFirstPromptAttachments, type SentAttachment } from '../sent-attachment-previews';
 import type { AttachedFile, TrackedMention } from '../session-chat-input';
 import type { AttachmentUploadStatus } from '../../turn/user-message';
 import { sentAttachmentsOf } from '../uploaded-file-refs';
@@ -136,6 +137,18 @@ export const useFirstPromptPreviewStore = create<FirstPromptPreviewState>((set) 
       return { previewBySession: rest };
     }),
 }));
+
+/**
+ * A session's first prompt under the id of the message that carries it, for `SessionChat` alone. It
+ * outlives the preview above and the chat's mount, so a session left while that message has no text
+ * yet and opened again still draws it (KRTX-6064). Gone once the message is shown and answered, and
+ * when the person signed in changes.
+ */
+export const firstTurnPrompts = new Map<
+  string,
+  { turnId: string; text: string; attachments: ReadonlyArray<SentAttachment> }
+>();
+registerPersistedStore('first-turn-prompts', () => firstTurnPrompts.clear());
 
 /** One follow-up send, in the arguments `SessionChat.handleSend` takes, kept to send again. */
 export interface HeldSend {

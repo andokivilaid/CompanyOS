@@ -11,9 +11,8 @@
  *   bytes never enter JS. A failed download falls back to the blob read (an
  *   older daemon), except for media (`isMediaPreview`): its failed download is
  *   the error. The cache file is deleted when the preview closes.
- * - a file over the preview limits (`previewDecision`) is not fetched, and a
- *   fetched blob over the limit is never converted: the data URL is a second,
- *   larger copy in JS
+ * - a file over the preview limits (`previewDecision`) is not fetched, and one
+ *   whose size only the download tells never enters JS
  */
 import { useEffect, useState } from 'react';
 import { isSessionAttachmentRef } from '@kortix/sdk';
@@ -22,7 +21,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 
 import { useSessionFileSource } from '@/components/session/SessionFileScope';
 import type { SandboxFile } from '@/api/types';
-import { blobToDataURL, downloadSandboxFileForPreview, useSandboxFileBlob, useSandboxFileContent } from '@/lib/files/hooks';
+import { downloadSandboxFileForPreview, useSandboxFileContent, useSandboxFileDataUrl } from '@/lib/files/hooks';
 import { log } from '@/lib/logger';
 import { type SharedImageSource, useSharedImage } from '@/lib/files/shared-image';
 import { previewDecision } from '@/lib/files/preview-limits';
@@ -50,7 +49,6 @@ export function useFilePreviewData(
 ) {
   const source = useSessionFileSource();
   const stored = isSessionAttachmentRef(file?.path);
-  const [blobUrl, setBlobUrl] = useState<string | undefined>();
 
   const previewType = file ? getFilePreviewType(file.name) : FilePreviewType.OTHER;
   // Blobs render from a data URL, text renders as text, and the rest (other
@@ -58,7 +56,9 @@ export function useFilePreviewData(
   const kind = previewFetchKind(previewType);
   const isBinaryFile = kind !== 'text';
   // Size from the directory listing, when it reports one.
-  const listingDecision = file ? previewDecision({ size: file.size, previewType }) : 'preview';
+  const tooLarge = (size: number | undefined) =>
+    previewDecision({ size, previewType, os: Platform.OS }) === 'too-large';
+  const listedTooLarge = !!file && tooLarge(file.size);
   // An image the card (or a `show`) already loaded draws from the app's shared
   // image store: its native source, no blob read and no data URL (R38). A
   // failed draw (an expired token) falls back to the blob read.
@@ -68,7 +68,7 @@ export function useFilePreviewData(
   const sharedFailed = !!file && failedPath === file.path;
   const imageSource: SharedImageSource | undefined = shared && !sharedFailed ? shared.source : undefined;
   const rendersBlob = kind === 'blob' && !imageSource;
-  const shouldFetchText = enabled && !!file && !isBinaryFile && listingDecision !== 'too-large';
+  const shouldFetchText = enabled && !!file && !isBinaryFile && !listedTooLarge;
   // A failed cache download for this path sends it to the blob read; media
   // has no blob read, so the failure is its error.
   const media = isMediaPreview(previewType);
@@ -80,11 +80,11 @@ export function useFilePreviewData(
     !!file &&
     !!(stored || source || sandboxUrl) &&
     rendersBlob &&
-    listingDecision !== 'too-large' &&
+    !listedTooLarge &&
     previewReadsFromFile(previewType, Platform.OS) &&
     fileFailedPath !== file.path;
   const shouldFetchBlob =
-    enabled && !!file && rendersBlob && listingDecision !== 'too-large' && !shouldDownloadFile && !media && (!source || fileFailedPath !== file.path);
+    enabled && !!file && rendersBlob && !listedTooLarge && !shouldDownloadFile && !media && (!source || fileFailedPath !== file.path);
   const [cached, setCached] = useState<{ path: string; uri: string; size: number | undefined } | null>(null);
   const downloadPath = shouldDownloadFile ? file?.path : undefined;
 
@@ -117,7 +117,7 @@ export function useFilePreviewData(
     };
   }, [downloadPath, file?.name, sandboxUrl, source, stored, fileAttempt]);
   const cachedFile = cached && cached.path === downloadPath ? cached : null;
-  const cachedTooLarge = !!cachedFile && previewDecision({ size: cachedFile.size, previewType }) === 'too-large';
+  const cachedTooLarge = !!cachedFile && tooLarge(cachedFile.size);
 
   const {
     data: textContent,
@@ -130,45 +130,22 @@ export function useFilePreviewData(
   );
 
   const {
-    data: blob,
+    data: read,
     isLoading: isLoadingBlob,
     error: blobError,
     refetch: refetchBlob,
-  } = useSandboxFileBlob(
+  } = useSandboxFileDataUrl(
     shouldFetchBlob ? sandboxUrl : undefined,
-    shouldFetchBlob ? file?.path : undefined
+    shouldFetchBlob ? file?.path : undefined,
+    file?.name,
+    tooLarge
   );
 
-  // The listing may not report a size; the fetched blob always does.
-  const blobTooLarge = !!blob && previewDecision({ size: blob.size, previewType }) === 'too-large';
-
-  // A conversion that fails shows the preview's error state, not a loader.
-  const [convertError, setConvertError] = useState<Error | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    setConvertError(null);
-    if (blob && file?.path && !blobTooLarge) {
-      blobToDataURL(blob, file.name).then(
-        (url) => {
-          if (!cancelled) setBlobUrl(url);
-        },
-        (error: unknown) => {
-          if (cancelled) return;
-          log.error('[FilePreview] blob conversion failed:', error);
-          setBlobUrl(undefined);
-          setConvertError(error instanceof Error ? error : new Error('The file could not be read.'));
-        },
-      );
-    } else {
-      setBlobUrl(undefined);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [blob, file?.name, file?.path, blobTooLarge]);
+  // The listing may not report a size; a finished read always does.
+  const blobTooLarge = !!read && tooLarge(read.size);
 
   const mediaError = media && file && fileFailure?.path === file.path ? fileFailure.error : null;
-  const readError = blobError || convertError || (source ? fileFailure?.error : mediaError);
+  const readError = blobError || (source ? fileFailure?.error : mediaError);
 
   return {
     previewType,
@@ -176,11 +153,10 @@ export function useFilePreviewData(
     shouldFetchText,
     textContent,
     textError,
-    blob,
     blobError: readError,
     blobTooLarge: blobTooLarge || cachedTooLarge,
     /** A `data:` URL from the blob read, or the cache file's `file://` URI. */
-    blobUrl: cachedFile ? (cachedTooLarge ? undefined : cachedFile.uri) : blobUrl,
+    blobUrl: cachedFile ? (cachedTooLarge ? undefined : cachedFile.uri) : read?.dataUrl,
     /** The shared store's source for an image already loaded elsewhere, and its ratio. */
     imageSource,
     imageRatio: imageSource ? (shared?.ratio ?? null) : null,
@@ -196,6 +172,6 @@ export function useFilePreviewData(
     },
     error: textError || readError,
     /** The size `FilePreview` checks against the preview limits. */
-    size: cachedFile?.size ?? blob?.size ?? file?.size,
+    size: cachedFile?.size ?? read?.size ?? file?.size,
   };
 }

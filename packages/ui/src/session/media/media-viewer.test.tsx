@@ -121,6 +121,25 @@ describe('MediaViewer', () => {
     expect([...win.document.querySelectorAll('img')].map((el) => el.getAttribute('alt'))).toEqual(['a.png', 'b.png']);
   });
 
+  test('names the file, with the ending of a long name kept whole', async () => {
+    await show([item('quarterly-roadmap-with-owners.png')], 'quarterly-roadmap-with-owners.png');
+    const name = win.document.querySelector('p[title="quarterly-roadmap-with-owners.png"]');
+    expect([...(name?.children ?? [])].map((part) => part.textContent)).toEqual(['quarterly-roadmap-with-owners', '.png']);
+  });
+
+  test('opens the file beside the chat, and leaves first', async () => {
+    const opened: string[] = [];
+    const moves = await show([{ ...item('a.png'), onOpenInPanel: () => opened.push('a.png') }], 'a.png');
+    await press(control('Open in right panel'));
+    expect(moves).toEqual([null]);
+    expect(opened).toEqual(['a.png']);
+  });
+
+  test('an item with no file beside the chat has no such button', async () => {
+    await show([item('a.png')], 'a.png');
+    expect(control('Open in right panel')).toBeNull();
+  });
+
   test('Close leaves', async () => {
     const moves = await show([item('a.png')], 'a.png');
     await press(control('Close preview'));

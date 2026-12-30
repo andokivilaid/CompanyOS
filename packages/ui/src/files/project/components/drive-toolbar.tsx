@@ -46,7 +46,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from 'react';
-import { Download } from '../../../internal/icons/download';
+import { DownloadIcon } from '../../../icons/download';
 
 /**
  * The Drive chrome, split into three pieces a surface composes itself.
@@ -489,7 +489,7 @@ export function DriveViewMenu({
           {tI18nComplete.raw('text0e9161011702')}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={onDownloadDir} disabled={isDownloading}>
-          {isDownloading ? <Loading className="size-4 shrink-0" /> : <Download />}
+          {isDownloading ? <Loading className="size-4 shrink-0" /> : <DownloadIcon />}
           {tI18nComplete.raw('text9e4c47f88d69')}
         </DropdownMenuItem>
       </DropdownMenuContent>

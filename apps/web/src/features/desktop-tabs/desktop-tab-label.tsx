@@ -4,11 +4,12 @@ import { AppIcon } from '@kortix/ui/apps';
 import Hint from '@kortix/ui/hint';
 
 import { directSubsessions, sessionParentId, type Artifact, type ProjectSession } from '@kortix/sdk';
-import { useArtifact, useCachedWorkspaceSessions, useFeatureFlag, useProjectApps, useProjectSession, useWorkspaceSessionGroups } from '@kortix/sdk/react';
+import { useArtifact, useBots, useCachedWorkspaceSessions, useFeatureFlag, useProjectApps, useProjectSession, useWorkspaceSessionGroups } from '@kortix/sdk/react';
 import { cn } from '@kortix/ui';
 import { ProjectFilesProvider } from '@kortix/ui/files/project/context';
 import { useSessionChangeRequests } from '@kortix/ui/files/project/hooks/use-change-requests';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@kortix/ui/hover-card';
+import { BotMarkTile } from '@kortix/ui/internal/components/bot-mark';
 import { AgentInlineMark } from '@kortix/ui/internal/components/agent-mark';
 import { CustomizeGlyph } from '@kortix/ui/internal/layout/project-settings-nav';
 import { getSessionDisplayTitle } from '@kortix/ui/session/actions/project-session-list-helpers';
@@ -22,6 +23,9 @@ import { relativeTime } from '@/features/artifacts/artifact-meta';
 import { useLocale, useTranslations } from '@/i18n/use-translations';
 import { isPrototypeKey, ownEntry, type TabRoute } from './tab-route';
 import { AgentIcon } from '@kortix/ui/icons';
+import { StatusDot } from '@kortix/ui/status';
+import { botRowSignal } from '@kortix/ui/workspace/bots/bot-nav-model';
+import { BOT_SIGNAL_TONE } from '@kortix/ui/workspace/bots/bot-status';
 /* ─── Session signals: the sidebar's own data ─────────────────────────────── */
 
 interface SessionSignals {
@@ -89,6 +93,9 @@ function TabLabelBody({
       <SessionSpaceLabel projectId={projectId} groupId={route.groupId} pinned={pinned} t={t} />
     );
   }
+  if (route?.kind === 'bot') {
+    return <BotLabel projectId={projectId} botId={route.botId} pinned={pinned} t={t} />;
+  }
   if (route?.kind === 'agent') {
     return (
       <Label
@@ -114,6 +121,29 @@ function TabLabelBody({
           </span>
         ) : (
           <IconComponent className="size-3.5 shrink-0" />
+        )
+      }
+    />
+  );
+}
+
+/** The open agent's name and mark, with the sidebar row's state on its corner: it works, or it waits for you. */
+function BotLabel({ projectId, botId, pinned, t }: { projectId: string; botId: string; pinned: boolean; t: Translate }) {
+  const { data: bots } = useBots(projectId);
+  const bot = bots?.find((item) => item.bot_id === botId);
+  const signal = bot ? botRowSignal(bot) : null;
+  return (
+    <Label
+      pinned={pinned}
+      title={bot?.name ?? t('pages.bots')}
+      icon={
+        bot ? (
+          <span className="relative flex size-4 items-center justify-center">
+            <BotMarkTile bot={bot} tile={16} />
+            {signal ? <StatusDot tone={BOT_SIGNAL_TONE[signal]} className="ring-background absolute -right-1 -bottom-1 size-1.5 ring-2" /> : null}
+          </span>
+        ) : (
+          <AgentIcon className="size-3.5 shrink-0" />
         )
       }
     />

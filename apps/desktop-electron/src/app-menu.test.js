@@ -1,7 +1,7 @@
 const menuState = require('./menu-state');
 const { describe, expect, mock, test } = require('bun:test');
 
-const { buildAppMenuTemplate } = require('./app-menu');
+const { FILE_MENU_IDS, buildAppMenuTemplate, fileMenuState } = require('./app-menu');
 const { buildFrontendMenu } = require('./frontend-menu');
 
 function template(platform, channel = 'stable') {
@@ -17,6 +17,7 @@ function template(platform, channel = 'stable') {
     forward: mock(() => {}),
     home: mock(() => {}),
     copyUrl: mock(() => {}),
+    keepOnTop: mock(() => {}),
   };
   const frontend = { onPreset: mock(() => {}), onChange: mock(() => {}), onReset: mock(() => {}), onForgetPassword: mock(() => {}) };
   const menu = buildAppMenuTemplate({
@@ -90,9 +91,38 @@ describe('application menu: macOS', () => {
       '    Ctrl+Shift+Space',
       '    Off',
       '  -',
+      '  Download',
+      '  Download As…',
+      '  Copy Link',
+      '  Copy Absolute Path',
+      '  Print…',
+      '  -',
       '  Close Tab',
       '  Close Window',
-      'editMenu',
+      'Edit',
+      '  undo',
+      '  redo',
+      '  -',
+      '  cut',
+      '  copy',
+      '  paste',
+      '  pasteAndMatchStyle',
+      '  delete',
+      '  selectAll',
+      '  -',
+      '  Find…',
+      '  Find Next',
+      '  Find Previous',
+      '  -',
+      '  Substitutions',
+      '    showSubstitutions',
+      '    -',
+      '    toggleSmartQuotes',
+      '    toggleSmartDashes',
+      '    toggleTextReplacement',
+      '  Speech',
+      '    startSpeaking',
+      '    stopSpeaking',
       'View',
       '  reload',
       '  forceReload',
@@ -102,6 +132,7 @@ describe('application menu: macOS', () => {
       '  Zoom In',
       '  Zoom Out',
       '  -',
+      '  Show File Full Screen',
       '  togglefullscreen',
       'Go',
       '  Back',
@@ -126,8 +157,44 @@ describe('application menu: macOS', () => {
       '  minimize',
       '  zoom',
       '  -',
+      '  Keep on Top',
+      '  -',
       '  front',
+      'help',
+      '  Keyboard Shortcuts',
     ]);
+  });
+
+  test('the file rows are off until a file is open, and link and print follow the file', () => {
+    const { menu, on } = template('darwin');
+    for (const id of FILE_MENU_IDS) expect(find(menu, (item) => item.id === id).enabled).toBe(false);
+    expect(Object.values(fileMenuState(null))).toEqual(FILE_MENU_IDS.map(() => false));
+    expect(fileMenuState({ link: false, print: true })).toMatchObject({
+      'kx-file-download': true,
+      'kx-file-copy-link': false,
+      'kx-file-print': true,
+    });
+    for (const id of FILE_MENU_IDS) find(menu, (item) => item.id === id).click();
+    expect(on.command.mock.calls.map(([command]) => command)).toEqual([
+      'file-download',
+      'file-download-as',
+      'file-copy-link',
+      'file-copy-path',
+      'file-print',
+      'file-full-screen',
+    ]);
+  });
+
+  test('no two items share an accelerator', () => {
+    for (const platform of ['darwin', 'win32']) {
+      const keys = [];
+      const walk = (items) => items.forEach((item) => {
+        if (item.accelerator) keys.push(item.accelerator);
+        if (Array.isArray(item.submenu)) walk(item.submenu);
+      });
+      walk(template(platform).menu);
+      expect(keys.length).toBe(new Set(keys).size);
+    }
   });
 
   test('every menu item carries a label, role or type, as Electron requires', () => {
@@ -146,7 +213,7 @@ describe('application menu: macOS', () => {
   test('Window has no implicit Close role competing with File’s close shortcuts', () => {
     for (const platform of ['darwin', 'win32', 'linux']) {
       const { menu } = template(platform);
-      expect(menu.at(-1)).toMatchObject({ role: 'windowMenu', submenu: expect.any(Array) });
+      expect(menu.at(-2)).toMatchObject({ role: 'windowMenu', submenu: expect.any(Array) });
       expect(find(menu, (item) => item.role === 'close')).toBeNull();
       expect(find(menu, (item) => item.id === 'kx-file-close-tab').accelerator).toBe('CommandOrControl+W');
       expect(find(menu, (item) => item.id === 'kx-file-close-window').accelerator).toBe('CommandOrControl+Shift+W');
@@ -236,7 +303,7 @@ for (const platform of ['win32', 'linux']) {
 
     test('File, Edit, View, Go and Window follow it unchanged', () => {
       const tops = template(platform).menu.map((i) => i.label ?? i.role);
-      expect(tops).toEqual(['Kortix', 'File', 'editMenu', 'View', 'Go', 'windowMenu']);
+      expect(tops).toEqual(['Kortix', 'File', 'Edit', 'View', 'Go', 'windowMenu', 'help']);
     });
   });
 }

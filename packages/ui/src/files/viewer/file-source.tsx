@@ -101,6 +101,8 @@ export interface FileSource {
   useBinaryBlob: (filePath: string | null) => BinaryBlobResult;
   /** Download the file to the user's machine. */
   download: (filePath: string, fileName: string) => Promise<unknown>;
+  /** The file's bytes, once, outside React: Copy file, Print and dragging out. */
+  read?: (filePath: string) => Promise<Blob>;
   /** Persist edited text content. Read-only sources may reject. */
   upload: (file: File | Blob, targetPath?: string) => Promise<unknown>;
   /**

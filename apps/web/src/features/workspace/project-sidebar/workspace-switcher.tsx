@@ -71,7 +71,8 @@ import { useCapabilityAccess } from '@kortix/ui/internal/layout/project-settings
 import { useMyInvites } from '@kortix/ui/internal/hooks/account/use-my-invites';
 import { CountBadge } from '@kortix/ui/count-badge';
 import { canCreateWorkspace } from '@kortix/ui/workspace/project-selector/project-selector-model';
-import { settingsShortcutLabel } from '@/features/workspace/settings/settings-shortcut';
+import { openCommandPalette } from '@kortix/ui/internal/layout/open-command-palette';
+import { searchShortcutLabel, settingsShortcutLabel } from '@/features/workspace/settings/settings-shortcut';
 import { type SettingsTab } from '@kortix/ui/customize/settings/settings-tabs';
 import { useEnsureSelectedAccount } from '@/hooks/account/use-ensure-selected-account';
 import { useAdminRole } from '@kortix/ui/internal/hooks/admin/use-admin-role';
@@ -90,6 +91,7 @@ import {
   CaretUpDownIcon,
   ChatsIcon,
   GearSixIcon as CogOne,
+  MagnifyingGlassIcon,
   DoorOpenIcon,
   SignOutIcon as LogOut,
   PlusIcon,
@@ -227,6 +229,20 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
             </Link>
           </DropdownMenuItem>
         ) : null;
+      case 'search':
+        return (
+          <DropdownMenuItem
+            onSelect={() => {
+              if (isMobile) sidebar?.setOpenMobile(false);
+              deferAfterClose(openCommandPalette);
+            }}
+            size="sm"
+          >
+            <MagnifyingGlassIcon />
+            {t('search')}
+            {isMobile ? null : <DropdownMenuShortcut>{searchShortcutLabel()}</DropdownMenuShortcut>}
+          </DropdownMenuItem>
+        );
       case 'invite':
         return (
           <DropdownMenuItem asChild onSelect={() => setMenuOpen(false)} size="sm">

@@ -198,10 +198,11 @@ export type BotAvatar = z.infer<typeof BotAvatarSchema>;
 /**
  * What an Agent page's tab shows, after Chat. Chat is not a kind: it is
  * always the first tab and is never stored. `ref` names the target: an
- * artifact id (`artifact`), an App id or slug (`app`), a goal id (`goal`), or
- * one of {@link BOT_TAB_PAGES} (`page`).
+ * artifact id (`artifact`), an App id or slug (`app`), a goal id (`goal`), a
+ * session id (`session`: its chat, `terminal`: its shell, `browser`: its
+ * preview browser), or one of {@link BOT_TAB_PAGES} (`page`).
  */
-export const BOT_TAB_KINDS = ['artifact', 'app', 'goal', 'page'] as const;
+export const BOT_TAB_KINDS = ['artifact', 'app', 'goal', 'session', 'terminal', 'browser', 'page'] as const;
 /** The sections of the Agent's panel a `page` tab opens. */
 export const BOT_TAB_PAGES = ['drive', 'review', 'skills', 'triggers', 'connectors', 'artifacts', 'apps', 'goals'] as const;
 
@@ -377,6 +378,8 @@ export const BotSchema = z.object({
   needs_you_count: z.number().int().nonnegative().optional(),
   /** Working sessions of the caller's chat that are still running. */
   working_count: z.number().int().nonnegative().optional(),
+  /** What it works on now for the caller; null while it rests. `step` null and both numbers 0: the work has no plan. */
+  current_work: z.object({ session_id: z.string(), step: z.string().nullable(), step_number: z.number().int().nonnegative(), steps_total: z.number().int().nonnegative(), started_at: z.string() }).nullable().optional(),
   /** Working sessions of the caller's chat, running or finished in the last 30 days. */
   sessions_count: z.number().int().nonnegative().optional(),
   /** The Bot's own Drive folder (`/Agents/<slug>`) mounts at `/drives/agent` in its sessions. */
@@ -440,6 +443,10 @@ export const BotChatWorkerSchema = z.object({
   starting: z.boolean().optional(),
   /** ISO 8601. */
   created_at: z.string(),
+  /** ISO 8601: when its last turn ended. Absent while it runs and from an older server. */
+  finished_at: z.string().optional(),
+  /** The plan of its current or last answer, in order. Absent: it wrote none, or an older server. */
+  steps: z.array(BotRunStepSchema).optional(),
 });
 export type BotChatWorker = z.infer<typeof BotChatWorkerSchema>;
 
@@ -946,8 +953,10 @@ export const BotMessageOriginSchema = z.object({
   kind: z.enum(BOT_MESSAGE_ORIGIN_KINDS),
   /** The task's id, the trigger's slug, the channel (`slack`, `email`, …) or the change request's id. */
   id: z.string().nullable(),
-  /** The task's title, the trigger's slug or the change request's number. */
+  /** The task's title, the first words of the reminder, the trigger's slug, the channel's place (`#general`, an email's subject) or sender, or the change request's number. */
   label: z.string().nullable(),
+  /** What fires a `trigger`: `cron`, `webhook`, `monitor`, `event`, `app`, `log`, `change_request` or `manual`. Optional on the wire. */
+  trigger_type: z.string().nullable().optional(),
 });
 export type BotMessageOrigin = z.infer<typeof BotMessageOriginSchema>;
 

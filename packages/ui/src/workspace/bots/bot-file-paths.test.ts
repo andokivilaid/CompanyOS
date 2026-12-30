@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { boxPathOf, uploadFolderOf } from './bot-file-paths';
+import { boxPathOf, sentWhereItIs, uploadFolderOf } from './bot-file-paths';
 
 const folders = { personalFolder: '/Users/sam', agentFolder: '/Agents/designer' };
 
@@ -41,4 +41,12 @@ describe('uploadFolderOf', () => {
   test('one folder per send under Uploads, with no colons', () => {
     expect(uploadFolderOf('/Users/sam', new Date('2026-12-15T10:20:30.456Z'))).toBe('/Users/sam/Uploads/2026-12-15T10-20-30-456Z');
   });
+});
+
+test("a picture in the sender's or the Agent's folder is sent from there; one on a session's computer is uploaded", () => {
+  expect(sentWhereItIs('/drives/me/Pictures/a.png')).toBe(true);
+  expect(sentWhereItIs('/drives/agent/Files/a.png')).toBe(true);
+  expect(sentWhereItIs('/workspace/a.png')).toBe(false);
+  expect(sentWhereItIs('/drives/me/../other/a.png')).toBe(false);
+  expect(sentWhereItIs(undefined)).toBe(false);
 });

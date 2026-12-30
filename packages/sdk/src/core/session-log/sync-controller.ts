@@ -1,7 +1,7 @@
 import type { SessionControlStreamOptions } from '../session/control-stream';
 import type { SavedCopyStore } from '../session-sync/saved-copy-store';
 import { readSessionLog, SESSION_LOG_FIRST_PAGE_LIMIT, SESSION_LOG_OLDER_PAGE_LIMIT, type LoadSessionLogPage, type ScheduleSessionLogRead, type SessionLogRead, type SessionLogPage } from './source';
-import { isStaleSessionLogPage, type SessionLogState, type SessionLogEventInput } from './store';
+import { isStaleSessionLogPage, SESSION_LOG_QUEUED_SEQ_FLOOR, type SessionLogState, type SessionLogEventInput } from './store';
 
 interface LogSyncStore {
   sessionLogs: Record<string, SessionLogState>;
@@ -15,10 +15,11 @@ type SessionLogOwnership = { count: number; coveredThrough: Map<string, number>;
 // Readers share a store entry; only its last reader may discard the transcript.
 const readers = new WeakMap<() => LogSyncStore, Map<string, SessionLogOwnership>>();
 
-// Hot in-memory LRU cache of stored pages scoped to the active SavedCopyStore
-// instance (automatically drops on sign-out / user change). Lets switching back
-// to a recently visited session paint synchronously on frame 0 without waiting
-// for async IndexedDB reads, while still allowing `dropSessionLog` on unmount.
+// Hot in-memory LRU cache of stored pages, and of each log as its reader left
+// it, scoped to the active SavedCopyStore instance (automatically drops on
+// sign-out / user change). Lets switching back to a recently visited session
+// paint synchronously on frame 0 without waiting for async IndexedDB reads,
+// while still allowing `dropSessionLog` on unmount.
 const MAX_HOT_STORED_PAGES = 16;
 const hotStoredPages = new WeakMap<SavedCopyStore, Map<string, SessionLogPage>>();
 
@@ -48,6 +49,27 @@ function writeHotStoredPage(copies: SavedCopyStore | null, scope: string, page: 
     if (oldest !== undefined) cache.delete(oldest);
     else break;
   }
+}
+
+/**
+ * The root thread as its reader leaves it, as a newest page. A stored page lags a running turn, so a
+ * session reopened mid-turn painted the live reply without its prompt until the next page landed
+ * (KRTX-6064). Finished records only: the stream puts a streaming reply again when it joins, and a
+ * queued prompt holds no real seq. Null before a page: the held messages may miss their start.
+ */
+function heldPage(state: SessionLogState | undefined): SessionLogPage | null {
+  const root = Object.values(state?.threads ?? {}).find((thread) => thread.parent_thread_id === null)?.thread_id;
+  if (!state || !root || state.older[root] === undefined) return null;
+  const held = (state.messages[root] ?? []).filter((m) => m.status !== 'streaming' && m.seq < SESSION_LOG_QUEUED_SEQ_FLOOR);
+  const messages = held.slice(-SESSION_LOG_FIRST_PAGE_LIMIT);
+  return {
+    session: state.session,
+    generation: state.pageGenerations?.[root] ?? state.generation,
+    threads: Object.values(state.threads),
+    thread_id: root,
+    messages,
+    has_more: state.older[root] || messages.length < held.length,
+  };
 }
 
 function dropHotStoredPage(copies: SavedCopyStore | null, scope: string): void {
@@ -478,6 +500,8 @@ export function startSessionLogSync({ projectId, sessionId, loader, store, copie
       cancelCoverageRetry?.();
       controller.abort();
       stream?.close();
+      const left = heldPage(store().sessionLogs[sessionId]);
+      if (left) writeHotStoredPage(copies, scope, left);
       releaseSessionLog(store, sessionId, ownership);
     };
     return { readLive, dispose };

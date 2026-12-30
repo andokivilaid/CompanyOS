@@ -19,6 +19,7 @@ import { and, eq } from 'drizzle-orm';
 import { resolveFeatureFlag } from '../../../feature-flags/registry';
 import { logger } from '../../../lib/logger';
 import { sandboxFrontendBaseUrl } from '../../../platform/sandbox-frontend-url';
+import { getAccountModelDefaults } from '../../../repositories/model-preferences';
 import { db } from '../../../shared/db';
 import { isUuid } from '../../../shared/validate';
 import type { ParsedManifest } from '../../trigger-types';
@@ -38,7 +39,7 @@ export const AGENT_CHAT_VERSION_CONTEXT_KEY = BOT_CONTEXT_KEYS.version;
 
 /**
  * The note and the stamp a chat session with `bot` runs on. `version` is null
- * when the prompt could not be read (`botPrompts`): the stamp is unknown, and
+ * when the prompt (`botPrompts`) or the model could not be read: the stamp is unknown, and
  * an unknown stamp never replaces a chat session.
  */
 export async function agentChatStamp(
@@ -52,7 +53,19 @@ export async function agentChatStamp(
   const prompt = (await botPrompts(project, manifest, [bot])).get(bot.slug) ?? null;
   // The note follows the mount policy: My Kortix never mounts /drives/agent (`agentFolderEligible`), whatever its switch.
   const note = agentChatNote({ name: bot.name, projectId: project.projectId, webUrl: sandboxFrontendBaseUrl(), driveEnabled: profile.driveEnabled && !bot.builtin, memoryV2: !bot.builtin && resolveFeatureFlag(project.metadata, 'memory_v2'), threadRootId });
-  return { note, version: prompt === null ? null : agentChatVersion({ note, title: bot.name, prompt, model: bot.model }) };
+  if (prompt === null) return { note, version: null };
+  // My Kortix has no config block: its model is the workspace's default for it (`PUT /model-defaults`, scope `agent`).
+  // A read that fails leaves the stamp unknown, as an unread prompt does.
+  let model = bot.model;
+  if (bot.builtin) {
+    try {
+      model = (await getAccountModelDefaults(project.accountId, project.projectId)).agents[bot.slug] ?? null;
+    } catch (error) {
+      logger.warn('[agent-bots] agent default model not read', { project_id: project.projectId, error: error instanceof Error ? error.message : String(error) });
+      return { note, version: null };
+    }
+  }
+  return { note, version: agentChatVersion({ note, title: bot.name, prompt, model }) };
 }
 
 export interface AgentChatSessionContext {

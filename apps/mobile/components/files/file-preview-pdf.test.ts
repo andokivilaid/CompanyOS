@@ -78,4 +78,27 @@ describe('PDF WebView script', () => {
     expect(p.error.style.display).toBe('block');
     expect(p.error.textContent).toBe('Failed to load PDF');
   });
+
+  test('tells a listening host about the first drawn page, once, and about each failure', async () => {
+    const host = (pdfjsLib?: object) => {
+      const p = preview();
+      const postMessage = mock((_status: string) => {});
+      const window = { ...p.context.window, ReactNativeWebView: { postMessage } };
+      return { postMessage, window, run: () => runInNewContext(p.script, { ...p.context, window, pdfjsLib }) };
+    };
+    const { getPage, ...rest } = library();
+    const drawn = host({ ...rest, getDocument: () => ({ promise: Promise.resolve({ numPages: 2, getPage }) }) });
+    await drawn.run();
+    expect(getPage).toHaveBeenCalledTimes(2);
+    expect(drawn.postMessage.mock.calls).toEqual([['ready']]);
+
+    const corrupt = host({ GlobalWorkerOptions: {}, getDocument: () => { throw new Error('Invalid PDF'); } });
+    await corrupt.run();
+    expect(corrupt.postMessage.mock.calls).toEqual([['error']]);
+
+    const offline = host();
+    offline.run();
+    offline.window.onload();
+    expect(offline.postMessage.mock.calls).toEqual([['error']]);
+  });
 });

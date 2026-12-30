@@ -33,8 +33,9 @@ interface ProjectPromoCardsProps {
  * The workspace's promo cards, stacked in the sidebar: the desktop app, the
  * phone app, the chat apps people already use (MCP), Chrome, their own
  * computer. Chrome shows in a browser that can run the extension, and in the
- * desktop app, whose person has a browser too. A card leaves once it is followed or once it is done (a paired
- * computer, a connected browser, inside the desktop app). With no card left,
+ * desktop app, whose person has a browser too. A card leaves once it is closed, once it
+ * is followed, or once it is done (a paired computer, a connected browser,
+ * inside the desktop app). With no card left,
  * nothing renders.
  *
  * The browser's record is in localStorage, which the server cannot read, so
@@ -55,7 +56,7 @@ function Cards({ projectId, onOpenMcp, onOpenComputer, onOpenChrome, onOpenDownl
   const { setOpenMobile } = useSidebar();
   const closed = usePromoStore((state) => state.cards);
   const tipOnScreen = usePromoStore((state) => state.tipOnScreen);
-  const closeCards = usePromoStore((state) => state.closeCards);
+  const closeCard = usePromoStore((state) => state.closeCard);
   const followed = usePromoStore((state) => state.follow);
 
   // On a phone the stack lives in the sidebar sheet, which covers what the card opens.
@@ -98,8 +99,7 @@ function Cards({ projectId, onOpenMcp, onOpenComputer, onOpenChrome, onOpenDownl
       computer,
     ];
     const open = cards.filter((card): card is PromoCard => card !== null && !closed.includes(card.id));
-    // The X puts away every card, the one that steps aside for a tip included.
-    return <PromoStack cards={open.filter((card) => card.id !== tipOnScreen)} onClose={() => closeCards(open.map((card) => card.id))} />;
+    return <PromoStack cards={open.filter((card) => card.id !== tipOnScreen)} onClose={closeCard} />;
   };
 
   // Chrome and the computer read a list from the API, so a closed card mounts neither.

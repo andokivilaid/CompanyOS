@@ -250,6 +250,8 @@ const envSchema = z.object({
   // starts a card-backed 7-day trial of the $50 plan. Off: the route answers
   // 409 signup_trial_unavailable and new workspaces stay on Free.
   KORTIX_SIGNUP_TRIAL_ENABLED: optBoolFalse,
+  // Separate from checkout and activation. Do not send queued marketing reminders by default.
+  KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED: optBoolFalse,
   // Kortix Apps: a `static` App is served by the API from content-addressed
   // storage, with no runtime. `false` builds it into a sandbox, as before.
   KORTIX_APPS_STATIC_HOSTING: optBoolTrue,
@@ -1754,6 +1756,7 @@ export const config = {
   KORTIX_BILLING_INTERNAL_ENABLED: env.KORTIX_BILLING_INTERNAL_ENABLED,
   KORTIX_BOX_DISK_CHARGE_ENABLED: env.KORTIX_BOX_DISK_CHARGE_ENABLED,
   KORTIX_SIGNUP_TRIAL_ENABLED: env.KORTIX_SIGNUP_TRIAL_ENABLED,
+  KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED: env.KORTIX_SIGNUP_TRIAL_REMINDERS_ENABLED,
   KORTIX_APPS_STATIC_HOSTING: env.KORTIX_APPS_STATIC_HOSTING,
   KORTIX_APPS_RETAINED_DEPLOYMENTS: Math.max(1, env.KORTIX_APPS_RETAINED_DEPLOYMENTS),
   KORTIX_APPS_DEFAULT_ALWAYS_ON: env.KORTIX_APPS_DEFAULT_ALWAYS_ON,

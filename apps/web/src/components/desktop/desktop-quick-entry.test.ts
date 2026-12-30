@@ -75,7 +75,7 @@ describe('DesktopQuickEntry wiring', () => {
 
   test("a Quick Entry prompt is submitted from project home, with the bar's selection and files", () => {
     const send = source.slice(source.indexOf('useComposerPrefillStore.getState().setPrefill(target'));
-    expect(send).toContain('submit: quickEntryCanSubmit(files, composer)');
+    expect(send).toContain('submit: !prompt.draft && quickEntryCanSubmit(files, composer)');
     expect(send).toContain('...(files.length ? { files } : {})');
     expect(send).toContain('...(composer ? { options: composer.overrides } : {})');
     expect(source).toContain('router.push(`/workspaces/${target}`)');

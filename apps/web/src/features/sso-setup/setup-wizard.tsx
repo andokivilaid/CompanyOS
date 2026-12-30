@@ -184,6 +184,36 @@ function saveMetadataStash(accountId: string, provider: string, stash: MetadataS
   }
 }
 
+/**
+ * The metadata typed on one SSO step, scoped to one account and provider. The
+ * metadata step and the import step each open on the stash; saving it back is
+ * the metadata step's alone, so an edit in the import form lasts for that form.
+ */
+function useMetadataDraft(
+  accountId: string,
+  providerId: string,
+  config: ProviderConfig,
+  /** `skipEmpty`: the import form ignores a cleared stash and opens on the provider's default. */
+  { skipEmpty }: { skipEmpty: boolean },
+) {
+  // Default to the form this IdP actually hands out (Google: XML only).
+  const [kind, setKind] = useState<MetadataStash['kind']>(config.preferredMetadata ?? 'url');
+  const [values, setValues] = useState({ url: '', xml: '' });
+
+  // Restore a previously pasted value (revisit / resume).
+  useEffect(() => {
+    const stash = loadMetadataStash(accountId, providerId);
+    if (!stash || (skipEmpty && !stash.value)) return;
+    setKind(stash.kind);
+    setValues((prev) => ({ ...prev, [stash.kind]: stash.value }));
+  }, [accountId, providerId, skipEmpty]);
+
+  const value = values[kind];
+  const ready = kind === 'url' ? /^https?:\/\/.+/i.test(value.trim()) : value.trim().length > 40;
+  const setValue = (next: string) => setValues((prev) => ({ ...prev, [kind]: next }));
+  return { kind, setKind, value, setValue, ready };
+}
+
 async function copyValue(value: string, successMessage: string, failureMessage: string) {
   try {
     await navigator.clipboard.writeText(value);
@@ -643,23 +673,11 @@ function MetadataInputStep({
   onDone: () => void;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const [mode, setMode] = useState<'url' | 'xml'>(config.preferredMetadata ?? 'url');
-  const [url, setUrl] = useState('');
-  const [xml, setXml] = useState('');
+  const { kind, setKind, value, setValue, ready } = useMetadataDraft(accountId, providerId, config, {
+    skipEmpty: false,
+  });
 
-  // Restore a previously pasted value (revisit / resume).
-  useEffect(() => {
-    const stash = loadMetadataStash(accountId, providerId);
-    if (!stash) return;
-    setMode(stash.kind);
-    if (stash.kind === 'url') setUrl(stash.value);
-    else setXml(stash.value);
-  }, [accountId, providerId]);
-
-  const value = mode === 'url' ? url : xml;
-  const ready = mode === 'url' ? /^https?:\/\/.+/i.test(url.trim()) : xml.trim().length > 40;
-
-  const persist = (kind: 'url' | 'xml', v: string) =>
+  const persist = (v: string) =>
     saveMetadataStash(accountId, providerId, { kind, value: v.trim() });
 
   return (
@@ -693,16 +711,16 @@ function MetadataInputStep({
             <button
               key={m}
               type="button"
-              onClick={() => setMode(m)}
-              aria-pressed={mode === m}
+              onClick={() => setKind(m)}
+              aria-pressed={kind === m}
               className={cn(
                 'rounded-lg border px-4 py-3 text-left transition-colors',
-                mode === m
+                kind === m
                   ? 'border-foreground bg-popover'
                   : 'border-border bg-card hover:border-border text-muted-foreground',
               )}
             >
-              <span className={cn('block text-sm font-medium', mode === m && 'text-foreground')}>
+              <span className={cn('block text-sm font-medium', kind === m && 'text-foreground')}>
                 {title}
               </span>
               <span className="text-muted-foreground block text-xs">{sub}</span>
@@ -713,17 +731,17 @@ function MetadataInputStep({
 
       <div className="border-border bg-popover space-y-1.5 rounded-lg border sm:-mx-4 p-4">
         <Label htmlFor="sso-idp-metadata">
-          {mode === 'url'
+          {kind === 'url'
             ? tI18nComplete.raw('text98b2093683f0')
             : tI18nComplete.raw('text6158d619dcb8')}
         </Label>
-        {mode === 'url' ? (
+        {kind === 'url' ? (
           <Input
             id="sso-idp-metadata"
-            value={url}
+            value={value}
             onChange={(e) => {
-              setUrl(e.target.value);
-              persist('url', e.target.value);
+              setValue(e.target.value);
+              persist(e.target.value);
             }}
             placeholder={config.metadataUrlPlaceholder ?? 'https://'}
             className="text-xs"
@@ -731,10 +749,10 @@ function MetadataInputStep({
         ) : (
           <textarea
             id="sso-idp-metadata"
-            value={xml}
+            value={value}
             onChange={(e) => {
-              setXml(e.target.value);
-              persist('xml', e.target.value);
+              setValue(e.target.value);
+              persist(e.target.value);
             }}
             placeholder={tI18nComplete.raw('textb76700893c7c')}
             rows={5}
@@ -759,7 +777,7 @@ function MetadataInputStep({
         </span>
         <Button
           onClick={() => {
-            persist(mode, value);
+            persist(value);
             onDone();
           }}
           disabled={!ready}
@@ -807,19 +825,8 @@ function ImportForm({
   // (Groups auto-created this way are source='sso' and never annex manual
   // groups; the toggle stays for admins who want mapping-only.)
   const [autoProvision, setAutoProvision] = useState(true);
-  // Default to the form this IdP actually hands out (Google: XML only).
-  const [metaKind, setMetaKind] = useState<'url' | 'xml'>(config.preferredMetadata ?? 'url');
-  const [metaUrl, setMetaUrl] = useState('');
-  const [metaXml, setMetaXml] = useState('');
-
-  // Prefill from the metadata-input step's stash — paste once, arrive ready.
-  useEffect(() => {
-    const stash = loadMetadataStash(accountId, providerId);
-    if (!stash || !stash.value) return;
-    setMetaKind(stash.kind);
-    if (stash.kind === 'url') setMetaUrl(stash.value);
-    else setMetaXml(stash.value);
-  }, [accountId, providerId]);
+  // Prefilled from the metadata-input step's stash — paste once, arrive ready.
+  const metadata = useMetadataDraft(accountId, providerId, config, { skipEmpty: true });
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -829,9 +836,9 @@ function ImportForm({
         group_claim_name: claim.trim() || config.groupClaimName,
         auto_create_members: autoCreate,
         auto_provision_groups: autoProvision,
-        ...(metaKind === 'xml'
-          ? { metadata_xml: metaXml.trim() }
-          : { metadata_url: metaUrl.trim() }),
+        ...(metadata.kind === 'xml'
+          ? { metadata_xml: metadata.value.trim() }
+          : { metadata_url: metadata.value.trim() }),
       }),
     onSuccess: () => {
       successToast(tI18nComplete.raw('text4e454ace879c'));
@@ -841,10 +848,8 @@ function ImportForm({
     onError: (err: Error) => errorToast(err.message || tI18nComplete.raw('textc28d0504b164')),
   });
 
-  const metadataReady =
-    metaKind === 'xml' ? metaXml.trim().length > 40 : /^https?:\/\/.+/i.test(metaUrl.trim());
   const ready =
-    name.trim().length > 0 && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(domain.trim()) && metadataReady;
+    name.trim().length > 0 && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(domain.trim()) && metadata.ready;
 
   if (alreadyConnected) {
     return (
@@ -912,10 +917,10 @@ function ImportForm({
               <button
                 key={k}
                 type="button"
-                onClick={() => setMetaKind(k)}
+                onClick={() => metadata.setKind(k)}
                 disabled={mutation.isPending}
                 className={
-                  metaKind === k
+                  metadata.kind === k
                     ? 'bg-secondary text-foreground px-2.5 py-1 text-xs font-medium'
                     : 'text-muted-foreground hover:bg-muted/50 px-2.5 py-1 text-xs'
                 }
@@ -925,11 +930,11 @@ function ImportForm({
             ))}
           </div>
         </div>
-        {metaKind === 'url' ? (
+        {metadata.kind === 'url' ? (
           <Input
             id="entra-federation-metadata"
-            value={metaUrl}
-            onChange={(e) => setMetaUrl(e.target.value)}
+            value={metadata.value}
+            onChange={(e) => metadata.setValue(e.target.value)}
             placeholder={config.metadataUrlPlaceholder ?? 'https://…/saml/metadata.xml'}
             className="text-xs"
             disabled={mutation.isPending}
@@ -937,8 +942,8 @@ function ImportForm({
         ) : (
           <textarea
             id="entra-federation-metadata"
-            value={metaXml}
-            onChange={(e) => setMetaXml(e.target.value)}
+            value={metadata.value}
+            onChange={(e) => metadata.setValue(e.target.value)}
             placeholder={tI18nComplete.raw('textb76700893c7c')}
             disabled={mutation.isPending}
             rows={5}

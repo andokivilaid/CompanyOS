@@ -17,7 +17,8 @@
  * light, works out there in a lit window all night, and comes back as a
  * finished sheet.
  */
-import { clamp, ease, lerp, mix, piecewise, ramp, seeded } from '../engine/motion';
+import type { Cam } from '../engine/motion';
+import { cameraAt, clamp, ease, lerp, mix, piecewise, ramp, seeded } from '../engine/motion';
 import type { Part, Parts, Scene, Timeline } from '../engine/scroll-story';
 import type { StoryTheme } from '../scroll-story';
 
@@ -31,7 +32,6 @@ export type SomedayCopy = {
   months: readonly string[];
 };
 
-type Cam = { x: number; y: number; z: number };
 type Key = readonly [t: number, x: number, y: number, w: number, h: number];
 type Pt = { x: number; y: number };
 type Piece = {
@@ -369,20 +369,6 @@ export function createSomedayScene(
       y,
       Math.min((W * 0.9) / (S * bw), (H * 0.6) / (S * bh)),
     ]);
-  }
-
-  /** The camera between two keys. Zoom moves on a log scale and keeps the zoom target gliding to the center. */
-  function cam(t: number): Cam {
-    let i = 1;
-    while (i < keys.length - 1 && t > keys[i]![0]) i++;
-    const A = keys[i - 1]!,
-      B = keys[i]!;
-    const k = ease(clamp((t - A[0]) / (B[0] - A[0])));
-    const z = Math.exp(lerp(Math.log(A[3]), Math.log(B[3]), k));
-    const an = B[3] >= A[3] ? B : A;
-    const ox = lerp((an[1] - A[1]) * A[3], (an[1] - B[1]) * B[3], k);
-    const oy = lerp((an[2] - A[2]) * A[3], (an[2] - B[2]) * B[3], k);
-    return { x: an[1] - ox / z, y: an[2] - oy / z, z };
   }
 
   const room = (c: Cam) => {
@@ -1657,7 +1643,7 @@ export function createSomedayScene(
 
   function draw({ t, reduced }: { t: number; reduced: boolean }) {
     last = { t, reduced };
-    const c = cam(t);
+    const c = cameraAt(keys, t);
     const lamp = 1 - ramp(t, 6.5, 6.58);
     const pre = ramp(t, 6.75, 7.05);
     const dawn = ramp(t, 6.98, 7.36);

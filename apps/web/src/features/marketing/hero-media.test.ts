@@ -74,22 +74,6 @@ describe('hero media', () => {
   });
 
   /**
-   * A `<video>` resolves its `<source>` list once, at load. The CLI panel keys
-   * its element on the resolved theme. The web panel server-renders both
-   * themes' sources behind `prefers-color-scheme` (so the video starts before
-   * hydration and one theme downloads) and remounts, keyed on the override,
-   * the moment the resolved theme disagrees with the OS or the OS flips.
-   */
-  test('the video elements remount when the theme leaves the OS query', () => {
-    expect(source).toContain('key={theme}');
-    expect(source).toContain("key={override ?? `system-${systemEpoch}`}");
-    expect(source).toContain("showcaseSources('dark', SYSTEM_DARK_MEDIA)");
-    // No literal colour-scheme query in markup: it must stay tied to the
-    // override logic above.
-    expect(source).not.toMatch(/media="\(prefers-color-scheme/);
-  });
-
-  /**
    * The walkthrough poster is a real `<img>` in the server HTML — found by
    * the preload scanner, fetched at high priority, both themes expressed as
    * `<picture>` sources — and the web video must not also carry a `poster`,

@@ -13,7 +13,7 @@ import { cn } from '../../lib/utils';
 
 import { getPptxI18n } from './pptx-i18n';
 import './pptx-viewer.css';
-import { Download } from '../../internal/icons/download';
+import { DownloadIcon } from '../../icons/download';
 import { useStageFitScale } from './shared/use-stage-fit-scale';
 
 interface PptxRendererProps {
@@ -177,7 +177,7 @@ export function PptxRenderer({
         </div>
         <p className="text-muted-foreground text-sm">{tI18nComplete.raw('textc6902b467e2d')}</p>
         <Button variant="outline" onClick={handleDownload} disabled={busy}>
-          {busy ? <KortixLoader size="small" /> : <Download className="mr-2 h-4 w-4" />}
+          {busy ? <KortixLoader size="small" /> : <DownloadIcon className="mr-2 h-4 w-4" />}
           {tI18nComplete.raw('texteaef0b00e1d6')}
         </Button>
       </div>

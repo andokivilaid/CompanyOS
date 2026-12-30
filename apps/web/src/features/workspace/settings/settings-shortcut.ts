@@ -33,8 +33,17 @@ export const SETTINGS_SHORTCUT_KEY = ',';
  * hydration mismatch.
  */
 export function settingsShortcutLabel(): string {
+  return shortcutLabel(SETTINGS_SHORTCUT_KEY);
+}
+
+/** Search (the command palette), printed the same way in the workspace menu. */
+export function searchShortcutLabel(): string {
+  return shortcutLabel('K');
+}
+
+function shortcutLabel(key: string): string {
   const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.platform);
-  return isMac ? `⌘${SETTINGS_SHORTCUT_KEY}` : `Ctrl+${SETTINGS_SHORTCUT_KEY}`;
+  return isMac ? `⌘${key}` : `Ctrl+${key}`;
 }
 
 /** The fields of `KeyboardEvent` the match reads. Declared structurally so the

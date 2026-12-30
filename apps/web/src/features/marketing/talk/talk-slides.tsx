@@ -553,19 +553,6 @@ const FIBER_LC: readonly Stage[] = [
   { name: 'Bill, learn', team: 'Finance', now: 'Production bills itself.' },
 ];
 
-const FUND_LC: readonly Stage[] = [
-  { name: 'Offer', now: 'Every offer opens a deal.' },
-  { name: 'Deal desk', now: 'One data format.' },
-  { name: 'Extract', now: 'Page and quote for every figure.' },
-  { name: 'Audit', now: 'A blind second read.' },
-  { name: 'Research', now: 'The gaps, researched.' },
-  { name: 'Lenses', now: 'Six lenses argue.' },
-  { name: 'Verdict', now: 'A call per tranche.' },
-  { name: 'Decide', now: 'Buy or pass.', person: true },
-  { name: 'Execute', now: 'Memo, checks, order.' },
-  { name: 'Report', now: 'NAV, investors, compliance.' },
-];
-
 export type TalkSlide = { id: string; notes: string; node: ReactNode };
 
 export const SLIDES: readonly TalkSlide[] = [

@@ -29,6 +29,19 @@ const isFinishedWork = (item: NeedsYouItem) => isOutput(item) || item.kind === '
 /** The id the item has in its own store (`review:<uuid>`, `cr:<id>`). */
 const storeId = (item: NeedsYouItem) => item.id.slice(item.id.indexOf(':') + 1);
 
+/** Finished work as the card counts it. Pure. */
+export const reviewOfItem = (item: NeedsYouItem) => ({ id: item.id, at: item.created_at });
+
+/**
+ * When the person last wrote in the chat (ISO). With none in the loaded pages
+ * and older ones left, the oldest loaded message stands in: they wrote before
+ * it at the latest. Pure.
+ */
+export function lastWroteAt(messages: readonly { author: string; created_at: string }[], hasOlder: boolean): string | null {
+  const last = messages.findLast((message) => message.author === 'person')?.created_at;
+  return last ?? (hasOlder ? (messages[0]?.created_at ?? null) : null);
+}
+
 /** The finished work as the card reads it. Pure. */
 export function finishedWork(items: readonly NeedsYouItem[]) {
   return {

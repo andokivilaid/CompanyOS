@@ -1,23 +1,23 @@
 /**
  * useChangeOutputFile — one output of a change request, read at the change's
- * head commit through `@kortix/sdk` `fetchWorkspaceFileRaw` (the contract in
+ * head commit through `@kortix/sdk` `workspaceFileRawRequest` (the contract in
  * `preview-sdk-contract.md`: `GET /v1/workspaces/:id/files/raw?path&ref`).
  *
- * The bytes go to a cache file (the iOS native viewer, Share and Download read
- * it), and, by viewer, to the file's text or a base64 data URL. A file over
- * `OUTPUT_PREVIEW_MAX_BYTES` keeps the cache file only: the sheet offers Share
+ * The bytes stream to a cache file (the iOS native viewer, Share and Download
+ * read it), and, by viewer, to the file's text or a base64 data URL. A file over
+ * `outputPreviewMaxBytes` keeps the cache file only: the sheet offers Share
  * and Download. A head commit's file never changes, so a loaded file stays
  * fresh until it leaves the cache (1 min after its sheet closes).
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
-import { fetchWorkspaceFileRaw } from '@kortix/sdk';
+import { ApiError, workspaceFileRawRequest } from '@kortix/sdk';
 
-import { blobToDataURL } from '@/lib/files/hooks';
+import { fileToDataURL } from '@/lib/files/hooks';
 import { projectKeys } from '@/lib/projects/hooks';
 import {
-  OUTPUT_PREVIEW_MAX_BYTES,
+  outputPreviewMaxBytes,
   outputViewerInput,
   outputViewerKind,
   splitOutputPath,
@@ -43,31 +43,30 @@ function cachePath(ref: string, path: string): string {
   return `${FileSystem.cacheDirectory}review-outputs/${folder}/${file}`;
 }
 
-async function loadOutputFile(
-  projectId: string,
-  path: string,
-  ref: string,
-  signal: AbortSignal | undefined,
-): Promise<LoadedOutputFile> {
+async function loadOutputFile(projectId: string, path: string, ref: string): Promise<LoadedOutputFile> {
   const { name } = splitOutputPath(path);
   const kind = outputViewerKind(name, Platform.OS);
   const input = outputViewerInput(kind);
-  const blob = await fetchWorkspaceFileRaw(projectId, path, ref, signal ? { signal } : undefined);
-  const tooLarge = blob.size > OUTPUT_PREVIEW_MAX_BYTES[input];
-  const dataUrl = await blobToDataURL(blob, path);
-  const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
   const uri = cachePath(ref, path);
   await FileSystem.makeDirectoryAsync(uri.slice(0, uri.lastIndexOf('/')), { intermediates: true }).catch(() => {});
-  await FileSystem.writeAsStringAsync(uri, base64, { encoding: FileSystem.EncodingType.Base64 });
-  const text = !tooLarge && input === 'text' ? await FileSystem.readAsStringAsync(uri) : null;
+  const request = await workspaceFileRawRequest(projectId, path, ref);
+  const { status } = await FileSystem.downloadAsync(request.url, uri, { headers: request.headers });
+  if (status !== 200) {
+    // The cache file holds the error's body.
+    FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+    throw new ApiError(`Failed to read file: ${status}`, { status });
+  }
+  const info = await FileSystem.getInfoAsync(uri);
+  const size = info.exists ? info.size : 0;
+  const tooLarge = size > outputPreviewMaxBytes(input, Platform.OS);
   return {
     name,
     kind,
     uri,
-    size: blob.size,
+    size,
     tooLarge,
-    text,
-    dataUrl: !tooLarge && input === 'data-url' ? dataUrl : null,
+    text: !tooLarge && input === 'text' ? await FileSystem.readAsStringAsync(uri) : null,
+    dataUrl: !tooLarge && input === 'data-url' ? await fileToDataURL(uri, name) : null,
   };
 }
 
@@ -81,8 +80,8 @@ export function useChangeOutputFile(projectId: string, path: string | null, ref:
   const queryClient = useQueryClient();
   return useQuery({
     queryKey: ['review', 'change-output', projectId, ref, path],
-    queryFn: ({ signal }) =>
-      loadOutputFile(projectId, path!, ref, signal).catch((error: unknown) => {
+    queryFn: () =>
+      loadOutputFile(projectId, path!, ref).catch((error: unknown) => {
         // A later write changed a held change: its diff, read again, names the new ref.
         const crId = /^held:([^:]+):/.exec(ref)?.[1];
         if (crId && outputErrorStatus(error) === 404) void queryClient.invalidateQueries({ queryKey: projectKeys.changeRequestDiff(projectId, crId) });

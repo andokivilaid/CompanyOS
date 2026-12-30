@@ -126,6 +126,34 @@ describe('sessionModelUsage', () => {
     });
   });
 
+  test('a dense request ledger attributes requests by turn intervals within the read budget', async () => {
+    await session('dense');
+    await turn('dense', 'msg_dense_1', 0, 1);
+    await turn('dense', 'msg_dense_2', 10, 11);
+    await withDbTransaction(async () => {
+      // Bulk fixture only: avoid quadratic daily-rollup updates while seeding.
+      await db.execute(sql`set local session_replication_role = replica`);
+      await db.execute(sql`
+      insert into kortix.gateway_request_logs
+        (request_id, account_id, project_id, session_id, requested_model, resolved_model,
+         provider, status, ok, final_cost, billing_mode, metadata, created_at)
+      select 'dense-request-' || ${tag} || '-' || n, ${ACCOUNT}::uuid, ${PROJECT}::uuid,
+             ${sid('dense')}, 'model-a', 'model-a', 'kortix', 200, true, 0, 'none',
+             '{}'::jsonb, ${at(0).toISOString()}::timestamptz + make_interval(secs => n * 0.0001)
+      from generate_series(1, 120000) n
+      `);
+    });
+    await db.execute(sql`analyze kortix.gateway_request_logs, kortix.session_turns`);
+    const usage = await withDbTransaction(async () => {
+      await db.execute(sql`set local statement_timeout = '150ms'`);
+      return usageOf('dense');
+    });
+    expect(usage.turns).toEqual({
+      msg_dense_1: { served_models: ['model-a'], fallback_from: null, billed_cost: 0 },
+      msg_dense_2: { served_models: ['model-a'], fallback_from: null, billed_cost: 0 },
+    });
+  });
+
   // 2026-10-30 prod: a session with 13,316 requests and 1,377 message turns took
   // 7.8 s per read. Each request's turn lookup read and sorted every earlier turn,
   // because its sort order did not match the session index.
@@ -149,6 +177,7 @@ describe('sessionModelUsage', () => {
              ${at(0).toISOString()}::timestamptz + make_interval(secs => 0.75 + n * 0.5)
       from generate_series(1, 8000) n
     `);
+    await db.execute(sql`analyze kortix.gateway_request_logs, kortix.session_turns`);
     const usage = await withDbTransaction(async () => {
       await db.execute(sql`set local statement_timeout = '500ms'`);
       return usageOf('long');

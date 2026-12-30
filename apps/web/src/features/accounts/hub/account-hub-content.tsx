@@ -39,7 +39,7 @@ import {
   LinkBreakIcon,
   ClockIcon,
 } from '@phosphor-icons/react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useUiRouter, useUiSearchParams } from '@kortix/ui/providers/ui-provider';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -240,7 +240,9 @@ export function AccountHubContent({
   const accountQuery = useAccountDetail(accountId);
   const reveal = useLoadReveal(accountQuery.isLoading);
 
-  const membersQuery = useAccountMembers(accountId);
+  // Only starts the read: the Members pane owns the list, and mounts once the
+  // account has loaded. Without this the list would wait for the account.
+  useAccountMembers(accountId);
 
   // Enterprise identity (SSO + SCIM) is gated on the account's plan. The cards
   // render only when the tier carries the entitlement — mirrors the server-side
@@ -314,7 +316,6 @@ export function AccountHubContent({
 
 
   const account = accountQuery.data;
-  const members = membersQuery.data ?? [];
   // The three drill-down params. Each names the entity whose detail panel
   // replaces its tab's list, in the tab's own pane — `AccessProjectsTab`,
   // `GroupsTab` and `MemberAccessPanel` all read their selection from here so
@@ -381,12 +382,6 @@ export function AccountHubContent({
     );
   };
 
-  const invalidateAfterInvite = (accountIdToBust: string) => {
-    void invalidatePermissionProbes(queryClient, { accountId: accountIdToBust });
-    for (const key of ['account-members', 'account-invites', 'account']) {
-      void queryClient.invalidateQueries({ queryKey: [key, accountIdToBust] });
-    }
-  };
   // Invites open as a centered modal, the same shell as the session and
   // space invite dialogs, not in the hub's split sheet.
   const openInvite = (target: AccountDetail) => setInviteDialogTarget(target);
@@ -401,7 +396,7 @@ export function AccountHubContent({
       workspaceId={workspaceId}
       workspaceName={workspaceName ?? inviteDialogTarget.name}
       canGrantAdmin={canUpdateMember}
-      onDone={() => invalidateAfterInvite(inviteDialogTarget.account_id)}
+      onDone={() => invalidateMembership(queryClient, inviteDialogTarget.account_id)}
     />
   ) : (
     // A legacy account that still holds several workspaces keeps the
@@ -415,7 +410,7 @@ export function AccountHubContent({
       mode={{ kind: 'grant' }}
       rbacEnabled={rbacEnabled}
       canManageRoles={canManageRoles}
-      onDone={() => invalidateAfterInvite(inviteDialogTarget.account_id)}
+      onDone={() => invalidateMembership(queryClient, inviteDialogTarget.account_id)}
     />
   );
 
@@ -518,12 +513,6 @@ export function AccountHubContent({
               <MembersCard
                 workspaceId={account.project_count <= 1 ? workspaceId : undefined}
                 account={account}
-                members={members}
-                isLoading={membersQuery.isLoading}
-                isError={membersQuery.isError}
-                error={membersQuery.error as Error | null}
-                onRetry={() => membersQuery.refetch()}
-                queryClient={queryClient}
                 currentUserId={user.id}
                 canInvite={canInviteMember}
                 canRemove={canRemoveMember}
@@ -983,15 +972,21 @@ function roleTone(value: RoleValue): RoleTone {
 // `BulkSetRoleDialog`, `RoleBadge`, the `DropdownMenuRadioGroup` role changer
 // and its "Change role" confirm, and the `MEMBER_ROW` class copy.
 
+/** Refreshes everything a membership, role or invite change moves. */
+function invalidateMembership(queryClient: QueryClient, accountId: string) {
+  // Membership, roles and invites all move verdicts. Probes are cached 5
+  // minutes, so a change that is not busted here renders as stale access.
+  void invalidatePermissionProbes(queryClient, { accountId });
+  for (const key of ['account-members', 'account-invites', 'account']) {
+    void queryClient.invalidateQueries({ queryKey: [key, accountId] });
+  }
+}
+
+const NO_MEMBERS: AccountMember[] = [];
+
 function MembersCard({
   workspaceId,
   account,
-  members,
-  isLoading,
-  isError,
-  error,
-  onRetry,
-  queryClient,
   currentUserId,
   canInvite,
   canRemove,
@@ -1009,12 +1004,6 @@ function MembersCard({
    *  `PATCH /v1/workspaces/:id/members/:userId`. */
   workspaceId?: string;
   account: AccountDetail;
-  members: AccountMember[];
-  isLoading: boolean;
-  isError: boolean;
-  error: Error | null;
-  onRetry: () => void;
-  queryClient: ReturnType<typeof useQueryClient>;
   currentUserId: string;
   canInvite: boolean;
   canRemove: boolean;
@@ -1042,6 +1031,8 @@ function MembersCard({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tWorkspaceRoles = useTranslations('workspaces.roles');
+  const queryClient = useQueryClient();
+  const { data: members = NO_MEMBERS, isLoading, isError, error, refetch } = useAccountMembers(account.account_id);
   // Set rather than scalar so multiple per-row mutations (remove + role
   // change on different rows) can fly in parallel without their spinners
   // hopping between rows. Helpers below add/remove on mutate/settle.
@@ -1128,20 +1119,7 @@ function MembersCard({
     });
   }, [members, search, roleFilter]);
 
-  const invalidateMembers = () => {
-    // Membership, roles and invites all move verdicts. Probes are cached 5
-    // minutes, so a change that is not busted here renders as stale access.
-    void invalidatePermissionProbes(queryClient, { accountId: account.account_id });
-    queryClient.invalidateQueries({
-      queryKey: ['account-members', account.account_id],
-    });
-    queryClient.invalidateQueries({
-      queryKey: ['account-invites', account.account_id],
-    });
-    queryClient.invalidateQueries({
-      queryKey: ['account', account.account_id],
-    });
-  };
+  const invalidateMembers = () => invalidateMembership(queryClient, account.account_id);
 
   const removeMutation = useMutation({
     mutationFn: (userId: string) => removeAccountMember(account.account_id, userId),
@@ -1219,6 +1197,14 @@ function MembersCard({
     [bulkEligible, effectiveSelectedIds],
   );
 
+  // Every bulk action settles here. Partial failure keeps exactly the failed
+  // rows selected so a retry re-runs only those.
+  function completeBulk({ failedPrincipalIds }: { failedPrincipalIds: string[] }) {
+    invalidateMembers();
+    setSelectedIds(new Set(failedPrincipalIds));
+    if (failedPrincipalIds.length === 0) setBulkDialog(null);
+  }
+
   // Bulk remove — the existing per-user endpoint fanned out with
   // Promise.allSettled so a single failure doesn't block the others. On any
   // failure we:
@@ -1226,9 +1212,6 @@ function MembersCard({
   //      doing bulk ops are likely to have devtools open.
   //   2. surface the FIRST failure reason inline in the toast so the
   //      user sees at least one actionable hint without expanding it.
-  //   3. preserve the failed selection so they can retry only those rows.
-  // `AccessDialog`'s bulk-role mode applies the same rule through
-  // `onDone.failedPrincipalIds`.
   async function bulkRun(
     label: string,
     runOne: (userId: string) => Promise<unknown>,
@@ -1245,7 +1228,6 @@ function MembersCard({
     } finally {
       setBulkBusy(false);
     }
-    invalidateMembers();
 
     const failures: { userId: string; email: string; reason: string }[] = [];
     results.forEach((r, i) => {
@@ -1263,10 +1245,9 @@ function MembersCard({
       }
     });
 
+    completeBulk({ failedPrincipalIds: failures.map((f) => f.userId) });
     if (failures.length === 0) {
       successToast(tI18nComplete('text540afa4c53ff', { label, count: ids.length }));
-      clearSelection();
-      setBulkDialog(null);
       return;
     }
 
@@ -1290,10 +1271,6 @@ function MembersCard({
         value5: tail,
       }),
     );
-    // Drop succeeded rows from the selection so a retry only re-runs
-    // the ones that failed.
-    const failedIds = new Set(failures.map((f) => f.userId));
-    setSelectedIds(failedIds);
   }
 
   // The selection model: once anything is ticked, every row shows its
@@ -1336,7 +1313,7 @@ function MembersCard({
           title={tI18nComplete.raw('texte0447514873e')}
           description={error?.message}
           action={
-            <Button variant="outline" onClick={onRetry}>
+            <Button variant="outline" onClick={() => refetch()}>
               {tI18nComplete.raw('text942087cc2d41')}
             </Button>
           }
@@ -1598,13 +1575,7 @@ function MembersCard({
         mode={{ kind: 'bulk-role', principals: bulkPrincipals }}
         rbacEnabled={rbacEnabled}
         canManageRoles={canManageRoles}
-        onDone={({ failedPrincipalIds }) => {
-          invalidateMembers();
-          // Partial failure keeps exactly the failed rows selected so a
-          // retry re-runs only those.
-          setSelectedIds(new Set(failedPrincipalIds));
-          if (failedPrincipalIds.length === 0) setBulkDialog(null);
-        }}
+        onDone={completeBulk}
       />
 
       {/* Bulk "Add to group" — one `addGroupMembers` call for every selected
@@ -1618,11 +1589,7 @@ function MembersCard({
         accountName={account.name}
         scope={{ kind: 'account' }}
         mode={{ kind: 'bulk-group', principals: bulkPrincipals }}
-        onDone={({ failedPrincipalIds }) => {
-          invalidateMembers();
-          setSelectedIds(new Set(failedPrincipalIds));
-          if (failedPrincipalIds.length === 0) setBulkDialog(null);
-        }}
+        onDone={completeBulk}
       />
 
       <ConfirmDialog

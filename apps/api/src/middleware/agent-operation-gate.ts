@@ -35,9 +35,11 @@ import { agentListAllows, agentPolicySet } from '../iam/agent-scope';
 import type { AgentGrant } from '@kortix/db';
 import type { ConfigChangeRefused } from '@kortix/api-contract';
 import { isHumanOnlyAction } from '@kortix/shared/workspace-actions';
+import { actorFor } from './actor';
 import { getAgentGrant } from './agent-scope';
 import { getRequestOnBehalfOf } from './on-behalf-of';
 import { requestAccessFields } from '../iam/request-access';
+import { markAgentGrantDenial } from '../shared/dead-credential-log';
 
 /** What the agent tells the approver about a held call (the gateway's `approval_context`). */
 export const APPROVAL_CONTEXT_HEADER = 'x-kortix-approval-context';
@@ -110,10 +112,14 @@ async function toolArgs(c: Context, routePath: string, operation: Operation): Pr
 }
 
 function json403(body: Record<string, unknown>, message: string): HTTPException {
-  return new HTTPException(403, {
+  const err = new HTTPException(403, {
     message,
     res: new Response(JSON.stringify(body), { status: 403, headers: { 'content-type': 'application/json' } }),
   });
+  // The operation gate's stable permission refusal is the same family as
+  // buildDenialError's agent grant refusal: bound its logs, not its response.
+  if (body.source === 'agent_permissions') markAgentGrantDenial(err);
+  return err;
 }
 
 /**
@@ -290,6 +296,20 @@ async function askThroughGateway(c: Context, operation: Operation, routePath: st
   return gatewayAnswer(operation, await withPlatformConnector(principal.projectId, principal.accountId, KORTIX_CONNECTOR_SLUG, call));
 }
 
+/** Which config paths a person shared with this request's agent at write (AD100): one read of the config grants, on first use. */
+function writeSharesOf(c: Context, projectId: string | null): () => Promise<(tree: string) => boolean> {
+  let loaded: Promise<(tree: string) => boolean> | undefined;
+  return () => {
+    loaded ??= (async () => {
+      const actor = projectId ? await actorFor(c, (c.get('accountId') as string | undefined) ?? '') : null;
+      if (!projectId || !actor) return () => false;
+      const { agentWriteShares } = await import('../iam/config-grant-store');
+      return agentWriteShares(actor, projectId);
+    })();
+    return loaded;
+  };
+}
+
 /**
  * The agents a write configures or calls, for the boundary. Loaded on first
  * use: the target readers (manifest, runtime triggers) are a large graph that
@@ -300,7 +320,7 @@ async function boundaryOf(operationId: string, caller: string, c: Context, path:
   const kind = agentBoundaryKind(operationId);
   if (!kind) return undefined;
   const args = await boundaryArgs(c, path);
-  const resolved = args ? await agentBoundaryTargets(operationId, args, projectId, c.get('userId') ?? null) : { kind, targets: ['*'] };
+  const resolved = args ? await agentBoundaryTargets(operationId, args, projectId, c.get('userId') ?? null, writeSharesOf(c, projectId)) : { kind, targets: ['*'] };
   if (!resolved) return undefined;
   // No person behind the request (a trigger run, an agent's workspace key): it
   // calls another agent only where a person allowed it.
@@ -475,7 +495,7 @@ export async function gateConfigTreeWrite(c: Context, changes: ReadonlyArray<{ p
   const { decision, boundary } = await decideRequest(c, declared, {
     boundary: async (caller, projectId) => {
       const { configWriteAgents } = await import('../projects/surface');
-      return { caller, kind: 'configure', targets: await configWriteAgents(projectId, changes) };
+      return { caller, kind: 'configure', ...(await configWriteAgents(projectId, changes, writeSharesOf(c, projectId))) };
     },
     args: async () => null,
   });

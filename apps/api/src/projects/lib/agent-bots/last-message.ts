@@ -120,6 +120,13 @@ export async function loadChatTails(sessionIds: readonly string[]): Promise<Map<
   return tails;
 }
 
+/** The text with each `@` file named by its path cut to the file's name. Pure. */
+export function withFileNames(text: string): string {
+  let out = text;
+  for (const [, name] of text.matchAll(/<file_ref\b[^>]*\bname="(\/[^"]+)"/g)) out = out.replaceAll(`@${name}`, () => name!.split('/').pop()!);
+  return out;
+}
+
 /**
  * The tail of each chat in `chatIds` from its stored DM, in one query: the
  * newest message (`lastMessage`, one line, cut to the limit; a message with
@@ -155,7 +162,7 @@ export async function loadChatMessageTails(chatIds: readonly string[]): Promise<
   for (const row of list as Array<{ chat_id: string; author: string; text: string; files: unknown; created_at: Date | string; last_agent_at: Date | string | null }>) {
     const files = Array.isArray(row.files) ? (row.files as Array<{ path?: unknown }>).map((file) => String(file.path ?? '').split('/').pop()).filter(Boolean) : [];
     // A preview is words: an ```openui block reads as its markdown, never as its source.
-    const text = genuiToMarkdown(stripReferenceBlocks(row.text ?? '')).replace(/\s+/g, ' ').trim() || files.join(', ');
+    const text = genuiToMarkdown(stripReferenceBlocks(withFileNames(row.text ?? ''))).replace(/\s+/g, ' ').trim() || files.join(', ');
     tails.set(row.chat_id, {
       lastMessage: text ? { text: cut(text), at: new Date(row.created_at).toISOString(), from: row.author === 'agent' ? 'bot' : 'person' } : null,
       lastBotAt: row.last_agent_at ? new Date(row.last_agent_at) : null,

@@ -18,7 +18,7 @@ import {
   SpeakerSlashIcon as VolumeX,
 } from '@phosphor-icons/react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Download } from '../../internal/icons/download';
+import { DownloadIcon } from '../../icons/download';
 
 interface VideoRendererProps {
   url: string;
@@ -134,6 +134,15 @@ export function VideoRenderer({
       setIsLoading(false);
     }
   };
+
+  // The element loads from the moment React creates it. Behind a Suspense
+  // boundary the commit can come later than the file, and the events that fired
+  // before it reached no handler: read what the element already knows.
+  useEffect(() => {
+    if ((videoRef.current?.readyState ?? 0) >= 1) handleLoadedMetadata();
+    // Once per file: later loads fire their own events.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url]);
 
   // The browser refused the file, so `handleLoadedMetadata` will never run and
   // no size is coming. Same "never, not not-yet" contract as the image and PDF
@@ -378,7 +387,7 @@ export function VideoRenderer({
                   className="w-auto gap-1.5 px-2.5 text-white hover:bg-white/20"
                   onClick={onDownload}
                 >
-                  <Download className="h-4 w-4" />
+                  <DownloadIcon className="h-4 w-4" />
                   {tHardcodedUi.raw('i18nComplete.textd6eafe823591')}
                 </Button>
               )}
@@ -446,7 +455,7 @@ export function VideoRenderer({
               </Button>
 
               {/* Time display */}
-              <span className="min-w-[90px] font-mono text-sm text-white">
+              <span className="min-w-[90px] font-mono text-sm whitespace-nowrap text-white">
                 {formatTime(currentTime)} / {formatTime(duration)}
               </span>
 
@@ -472,7 +481,8 @@ export function VideoRenderer({
                   onValueChange={handleVolumeChange}
                   thumbLabel={tHardcodedUi.raw('i18nComplete.textb10fb966d720')}
                   formatValue={(value) => `${Math.round(value * 100)}%`}
-                  className={cn('w-20', VIDEO_SLIDER)}
+                  // A phone sets the volume with its own buttons; the space goes to Fullscreen.
+                  className={cn('w-20 max-sm:hidden', VIDEO_SLIDER)}
                 />
               </div>
 

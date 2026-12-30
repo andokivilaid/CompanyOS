@@ -7,8 +7,8 @@ import type { Root } from 'react-dom/client';
 
 /**
  * The model control of the Agent chat, on the real selector and the real save
- * hooks: the SDK's `fetch` is the boundary. My Kortix's model belongs to
- * Kortix, so its control only shows the model. Synthetic values only.
+ * hooks: the SDK's `fetch` is the boundary. My Kortix's model is the
+ * workspace's default for it, not a key of a config block. Synthetic values only.
  */
 const win = new Window({ url: 'http://localhost/workspaces/p1/agent/mykortix', width: 1280, height: 800 });
 Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true });
@@ -48,8 +48,8 @@ const { TooltipProvider } = await import('../../primitives/tooltip');
 const { BotModelSwitcher } = await import('./bot-model-switcher');
 
 const AGENT = { bot_id: 'ledger', model: 'synthetic/one', access: { use: true, configure: true, share: true } } satisfies Partial<Bot>;
-// An admin's My Kortix: `access.configure` is true, and the server still refuses a model.
-const MY_KORTIX = { ...AGENT, bot_id: 'mykortix', builtin: true };
+// The Bot of My Kortix never names a model: it is read from the workspace's defaults.
+const MY_KORTIX = { ...AGENT, bot_id: 'mykortix', builtin: true, model: null };
 const REFUSAL = 'Only the agent owner or a person who may edit agents changes it.';
 
 const refused = () => Response.json({ error: REFUSAL, code: 'bot_forbidden' }, { status: 403 });
@@ -59,17 +59,33 @@ const writes: string[] = [];
 /** The server's answer to a write. */
 let answer: () => Response | Promise<Response>;
 let root: Root;
+/** The viewer may change the workspace's models. */
+let mayWriteModels = true;
+/** The permission answer was served. */
+let permissionServed = false;
+/** The workspace's default for My Kortix, as `GET /model-defaults` serves it. */
+let myKortixDefault: string | undefined;
 
 beforeEach(() => {
+  mayWriteModels = true;
+  permissionServed = false;
+  myKortixDefault = undefined;
   answer = refused;
   writes.length = 0;
   toasts.length = 0;
   configureKortix({
     backendUrl: 'http://backend.test/v1',
     getToken: async () => 'synthetic-token',
+    onToast: (_level, message) => record(message),
     onError: (error) => record(error instanceof Error ? error.message : String(error)),
     fetch: async (input, init) => {
       const path = new URL(String(input)).pathname;
+      if (path.endsWith('/effective:batch')) {
+        permissionServed = true;
+        const { probes } = JSON.parse(String(init?.body)) as { probes: Array<{ action: string }> };
+        return Response.json({ results: probes.map(({ action }) => ({ action, resource_type: 'project', resource_id: 'p1', allowed: action !== 'project.model.write' || mayWriteModels, reason: 'role' })) });
+      }
+      if (path.endsWith('/token/validate')) return Response.json({ identity: { user_id: 'user-1' } });
       if (init?.method && init.method !== 'GET') {
         writes.push(`${init.method} ${path} ${String(init.body)}`);
         return answer();
@@ -77,6 +93,10 @@ beforeEach(() => {
       if (path.endsWith('/agents/ledger/config')) {
         return Response.json({ agent: 'ledger', schema_version: 3, editable: true, default_agent: null, block: {} });
       }
+      if (path.endsWith('/model-defaults')) {
+        return Response.json({ accountDefault: null, agentDefaults: myKortixDefault ? { mykortix: myKortixDefault } : {}, projectDefault: null, platformDefault: 'synthetic/one', resolvedForCaller: 'synthetic/one', freeTier: false });
+      }
+      if (/\/(workspaces|projects)\/p1$/.test(path)) return Response.json({ project_id: 'p1', account_id: 'acc-1' });
       return Response.json({});
     },
   });
@@ -91,6 +111,10 @@ afterEach(async () => {
 afterAll(() => configureKortix({ backendUrl: '', getToken: async () => null }));
 
 const settle = () => act(async () => void (await Bun.sleep(5)));
+/** Wait for `ready`: an answer can take longer than one settle on a busy machine. */
+const until = async (ready: () => boolean) => {
+  for (let i = 0; i < 200 && !ready(); i++) await settle();
+};
 const draw = async (bot: Parameters<typeof BotModelSwitcher>[0]['bot']) => {
   await act(async () =>
     root.render(
@@ -124,13 +148,43 @@ const pick = async (label: string) => {
   await settle();
 };
 
-test('My Kortix shows its model to an admin, opens no picker and saves nothing', async () => {
+test("My Kortix's model opens and saves as the workspace's default for it", async () => {
+  answer = () => {
+    myKortixDefault = 'synthetic/two';
+    return Response.json({ ok: true });
+  };
   await draw(MY_KORTIX);
+  await until(() => !trigger().disabled);
+  expect(trigger().disabled).toBe(false);
+  await open();
+  await pick('Synthetic Two');
+  await until(() => !!document.querySelector('button')?.textContent?.includes('Synthetic Two'));
+  expect(writes).toEqual(['PUT /v1/workspaces/p1/model-defaults {"scope":"agent","agentName":"mykortix","model":"synthetic/two"}']);
+  expect(toasts).toEqual([]);
+  // The control names the saved model once the defaults are read again.
+  expect(document.querySelector('button')?.textContent).toContain('Synthetic Two');
+});
+
+test('a person who may not change models sees the model of My Kortix and cannot open it', async () => {
+  mayWriteModels = false;
+  await draw(MY_KORTIX);
+  await until(() => permissionServed);
+  await settle();
+  expect(permissionServed).toBe(true);
   expect(trigger().disabled).toBe(true);
   await open();
   expect(document.body.textContent).not.toContain('Synthetic Two');
   expect(writes).toEqual([]);
-  expect(toasts).toEqual([]);
+});
+
+test('a refused model for My Kortix shows the reason once', async () => {
+  answer = () => Response.json({ error: 'Model "synthetic/two" is not available for this account', code: 'model_not_servable' }, { status: 409 });
+  await draw(MY_KORTIX);
+  await until(() => !trigger().disabled);
+  await open();
+  await pick('Synthetic Two');
+  await until(() => toasts.length > 0);
+  expect(toasts).toEqual(['Model "synthetic/two" is not available for this account']);
 });
 
 test("another Agent's model still opens and saves", async () => {

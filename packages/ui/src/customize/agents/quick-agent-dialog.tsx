@@ -22,17 +22,14 @@ import {
   ModalHeader,
   ModalTitle,
 } from '../../primitives/modal';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../primitives/select';
 import { StatusDot } from '../../primitives/status';
 import { errorToast } from '../../primitives/toast';
 import { useUiRouter } from '../../providers/ui-provider';
 import { ModelSelector } from '../../session/models/model-selector';
-import { NewAgentPeople, type NewAgentPerson } from './new-agent-people';
+import { NewAgentAccess, ONLY_YOU, type NewAgentAccessValue } from './new-agent-access';
 
 /** `BOT_LIMITS.name` in `@kortix/api-contract` bots.ts. */
 const NAME_MAX = 80;
-
-type Access = 'private' | 'workspace';
 
 /** One setting: its name at the left, its control at the right edge. */
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -84,8 +81,7 @@ export function QuickAgentDialog({
   const { data: providers, isLoading: modelsLoading } = useRuntimeProviders();
   const models = flattenModels(providers, { providerMode: modelProviderMode(providers) });
   const [model, setModel] = useState<ComponentProps<typeof ModelSelector>['selectedModel']>(null);
-  const [access, setAccess] = useState<Access>('private');
-  const [people, setPeople] = useState<NewAgentPerson[]>([]);
+  const [access, setAccess] = useState<NewAgentAccessValue>(ONLY_YOU);
   const [granting, setGranting] = useState(false);
   const pending = create.isPending || granting;
   const [name, setName] = useState('');
@@ -101,8 +97,7 @@ export function QuickAgentDialog({
       setAvatar(undefined);
       setTaken(false);
       setModel(null);
-      setAccess('private');
-      setPeople([]);
+      setAccess(ONLY_YOU);
     }
   }
 
@@ -111,7 +106,8 @@ export function QuickAgentDialog({
 
   /** Give the new agent to the people picked. Resolves the ones that failed. */
   const grant = async (agentId: string) => {
-    if (!accountId || access !== 'private' || people.length === 0) return [];
+    const { people } = access;
+    if (!accountId || people.length === 0) return [];
     setGranting(true);
     const results = await Promise.allSettled(people.map((person) => assignAgent(accountId, person.type, person.id, projectId, agentId, undefined)));
     setGranting(false);
@@ -120,9 +116,6 @@ export function QuickAgentDialog({
     return people.filter((_, index) => results[index]?.status === 'rejected');
   };
 
-  // With people added it is no longer only the creator's.
-  const accessPrivate = people.length > 0 ? tSharing('specificPeopleOnly') : tSharing('onlyYou');
-
   const submit = () => {
     if (pending || !trimmed) return;
     create.mutate(
@@ -130,7 +123,7 @@ export function QuickAgentDialog({
         name: trimmed,
         ...(avatar ? { avatar, ...(avatar.color ? { color: avatar.color } : {}) } : {}),
         ...(model ? { model: modelKeyToWire(model) } : {}),
-        ...(access === 'workspace' ? { visibility: access } : {}),
+        ...(access.everyone ? { visibility: 'workspace' as const } : {}),
       },
       {
         onSuccess: async (bot) => {
@@ -158,12 +151,13 @@ export function QuickAgentDialog({
             submit();
           }}
         >
-          <ModalHeader>
+          {/* The name field is the visible heading; the title is for screen readers. */}
+          <ModalHeader className="sr-only">
             <ModalTitle>{t('title')}</ModalTitle>
-            <ModalDescription className="sr-only">{t('description')}</ModalDescription>
+            <ModalDescription>{t('description')}</ModalDescription>
           </ModalHeader>
           <ModalBody className="space-y-6">
-            <div className="flex flex-col items-center gap-3 pt-2">
+            <div className="flex flex-col items-center gap-3 pt-6">
               <PixelBotPicker
                 slug={previewSlug}
                 color={avatar?.color}
@@ -186,6 +180,8 @@ export function QuickAgentDialog({
                 id={`${id}-name`}
                 autoFocus
                 autoComplete="off"
+                // An agent's name is not a login: no password manager button inside the field.
+                data-1p-ignore
                 aria-label={t('nameLabel')}
                 value={name}
                 maxLength={NAME_MAX}
@@ -206,39 +202,32 @@ export function QuickAgentDialog({
                 </p>
               ) : null}
             </div>
-            <div>
-              <div className="divide-border divide-y">
-                <Row label={t('modelLabel')}>
-                  <ModelSelector
-                    models={models}
-                    providers={providers}
-                    modelsLoading={modelsLoading}
-                    selectedModel={model}
-                    unsetLabel={t('modelDefault')}
-                    onSelect={setModel}
-                    disabled={pending}
-                    projectId={projectId}
-                    triggerClassName="text-muted-foreground font-normal"
-                    triggerLabelClassName="max-w-56"
-                  />
-                </Row>
-                <Row label={t('accessLabel')}>
-                  {mayShareWithAll ? (
-                    <Select value={access} onValueChange={(next) => setAccess(next as Access)} disabled={pending}>
-                      <SelectTrigger variant="transparent" aria-label={t('accessLabel')} className="text-muted-foreground min-w-0 shrink px-2.5">
-                        <SelectValue>{access === 'workspace' ? tSharing('everyone', { project: projectName }) : accessPrivate}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent align="end">
-                        <SelectItem value="private">{accessPrivate}</SelectItem>
-                        <SelectItem value="workspace">{tSharing('everyone', { project: projectName })}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <span className="text-muted-foreground px-2.5 text-sm">{accessPrivate}</span>
-                  )}
-                </Row>
-              </div>
-              {access === 'private' && mayAddPeople ? <NewAgentPeople projectId={projectId} value={people} onChange={setPeople} disabled={pending} /> : null}
+            <div className="divide-border divide-y">
+              <Row label={t('modelLabel')}>
+                <ModelSelector
+                  models={models}
+                  providers={providers}
+                  modelsLoading={modelsLoading}
+                  selectedModel={model}
+                  unsetLabel={t('modelDefault')}
+                  onSelect={setModel}
+                  disabled={pending}
+                  projectId={projectId}
+                  triggerClassName="text-muted-foreground font-normal"
+                  triggerLabelClassName="max-w-56"
+                />
+              </Row>
+              <Row label={t('accessLabel')}>
+                <NewAgentAccess
+                  projectId={projectId}
+                  projectName={projectName}
+                  value={access}
+                  onChange={setAccess}
+                  mayShareWithAll={mayShareWithAll}
+                  mayAddPeople={mayAddPeople}
+                  disabled={pending}
+                />
+              </Row>
             </div>
           </ModalBody>
           <ModalFooter>

@@ -56,10 +56,21 @@ describe('the completion line of a daemon not-ready 503 on the sandbox proxy', (
   test('the abort verb is suppressed; other mutations still log', async () => {
     const { installHttpMiddleware } = await import('../http-middleware');
     const { runWithContext } = await import('../lib/request-context');
+    const spans: string[] = [];
+    const originalFetch = globalThis.fetch;
+    const originalEndpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+    process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = 'http://otel.local/v1/traces';
+    globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(input) !== 'http://otel.local/v1/traces') throw new Error('Unexpected transport');
+      spans.push(String(init?.body));
+      return new Response(null, { status: 200 });
+    }, originalFetch);
     try {
       const app = new OpenAPIHono();
       installHttpMiddleware(app);
-      app.post('/v1/p/:sandboxId/:port/*', notReadyResponse);
+      app.post('/v1/p/:sandboxId/:port/*', (c) => c.req.path.endsWith('/log')
+        ? new Response(null, { status: 503, headers: { 'x-kortix-proxy-hop': 'control_plane' } })
+        : notReadyResponse());
       app.post('/v1/p/:sandboxId/:port', notReadyResponse);
       const env = {
         fetch: (request: Request): Promise<Response> =>
@@ -67,6 +78,8 @@ describe('the completion line of a daemon not-ready 503 on the sandbox proxy', (
             app.fetch(request),
           ) as Promise<Response>,
       };
+      // Best-effort telemetry refused before dialing must not become an outage.
+      await env.fetch(new Request('http://local/v1/p/synthetic/8000/log', { method: 'POST' }));
       // The Stop press during the boot window: the designed pass-through.
       await env.fetch(
         new Request('http://local/v1/p/<sandbox>/8000/session/<session>/abort', { method: 'POST' }),
@@ -76,12 +89,22 @@ describe('the completion line of a daemon not-ready 503 on the sandbox proxy', (
         new Request('http://local/v1/p/<sandbox>/8000/session/<session>/message', { method: 'POST' }),
       );
     } finally {
+      globalThis.fetch = originalFetch;
+      if (originalEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+      else process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = originalEndpoint;
       console.log = originalConsole.log;
       console.info = originalConsole.info;
       console.warn = originalConsole.warn;
       console.error = originalConsole.error;
     }
 
+    // Completion-log suppression must not suppress the real OTel exporter.
+    expect(spans).toHaveLength(3);
+    for (const body of spans) {
+      const span = JSON.parse(body).resourceSpans[0].scopeSpans[0].spans[0];
+      expect(span.kind).toBe(2);
+      expect(span.attributes).toContainEqual({ key: 'http.status_code', value: { intValue: '503' } });
+    }
     const raw = captured.filter((line) => line.includes('Request completed'));
     expect(raw).toHaveLength(1);
     // The surviving line is the message mutation, not the abort.

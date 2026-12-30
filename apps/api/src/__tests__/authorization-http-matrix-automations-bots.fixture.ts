@@ -189,7 +189,9 @@ export const primary = {
       expect(response.status).toBe(ran ? 200 : 403);
       if (ran) expect(await response.json()).toMatchObject({ session_id: sessionId, steps });
     }
-    expect((await db.select().from(agentChatRuns).where(eq(agentChatRuns.runId, run.runId)))[0]?.steps).toEqual(ran ? steps : []);
+    // The server stamps when each finished step ended.
+    const saved = steps.map((step) => ({ ...step, finished_at: expect.any(String) }));
+    expect((await db.select().from(agentChatRuns).where(eq(agentChatRuns.runId, run.runId)))[0]?.steps).toEqual(ran ? saved : []);
   },
 } satisfies Record<string, (cell: AuthorizationMatrixCell) => Promise<void>>;
 

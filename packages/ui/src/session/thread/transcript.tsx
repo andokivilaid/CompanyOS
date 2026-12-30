@@ -1162,9 +1162,10 @@ export function buildParkedAnswers(turns: ReadonlyArray<Pick<SessionLogTurn, 'us
  *  bubble's visibility, and the command pill. */
 function useTurnUserContent({
   turn,
+  pendingText,
   commandMessages,
   commands,
-}: Pick<SessionTurnProps, 'turn' | 'commandMessages' | 'commands'>) {
+}: Pick<SessionTurnProps, 'turn' | 'pendingText' | 'commandMessages' | 'commands'>) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
 const texts = useMemo(() => promptTexts(turn.user), [turn.user]);
 // Whether the user message has any visible content (non-synthetic, non-ignored
@@ -1232,6 +1233,8 @@ const systemMessages = useMemo<KortixSystemMessage[]>(() => {
 const hasVisibleUserContent = useMemo(() => {
   // Session reports render as their own card — don't show as user bubble
   if (sessionReport || noticeBatch) return false;
+  // The host holds the prompt's text while the log has none of it yet (KRTX-6064).
+  if (pendingText) return true;
   // The prompt is not loaded (a long run's tail): its stand-in has no blocks
   // and must not render as the empty bubble a loading prompt would.
   if (turn.partial) return false;
@@ -1248,7 +1251,7 @@ const hasVisibleUserContent = useMemo(() => {
   // Has any agent mention?
   if (turn.user.blocks.some((b) => b.type === 'harness' && b.kind === 'agent')) return true;
   return false;
-}, [turn.partial, turn.user.blocks, turn.attachments, texts, sessionReport, noticeBatch]);
+}, [turn.partial, turn.user.blocks, turn.attachments, texts, sessionReport, noticeBatch, pendingText]);
 
 // User message text — for copy action
 const userMessageText = useMemo(() => {
@@ -2750,7 +2753,7 @@ function SessionTurnImpl(props: SessionTurnProps) {
   const queueTone = useTurnQueueTone({ pending, pendingPrompt, interruptedBeforeRun, sessionId, projectSessionId: props.projectSessionId });
   const errors = useTurnErrorState({ turn, turnOutcome });
   const answered = useAnsweredQuestionState({ turn, questions, sessionId, blocks: model.blocks, hasSteps: model.hasSteps });
-  const userContent = useTurnUserContent({ turn, commandMessages, commands });
+  const userContent = useTurnUserContent({ turn, pendingText: props.pendingText, commandMessages, commands });
   // A turn whose prompt is another agent's notice (a sub-agent's report, a
   // teammate's update) folds that row into its work fold (KRTX-4732): the
   // parent's answer is the only top-level message. A settled turn with no

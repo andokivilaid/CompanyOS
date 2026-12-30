@@ -12,9 +12,10 @@
  */
 
 import { childProcessEnv } from '../../config';
+import { withCacheLease } from '../../shared/cache-leases';
 import { validateRef } from '../git-ref';
 import { GitFileRevisionConflictError, commitMultipleFilesToBranch } from '../git/branches';
-import { execFileAsync, refreshMirror, runGitCapture } from '../git/mirror';
+import { execFileAsync, refreshMirror, repoCachePath, runGitCapture } from '../git/mirror';
 import type { GitBackedProject } from '../git/types';
 import {
   KNOWLEDGE_INDEX_PATH,
@@ -154,7 +155,9 @@ export async function readKnowledge(
   branch: string,
   opts: { fresh?: boolean } = {},
 ): Promise<KnowledgeState> {
-  return toState(branch, await snapshot(project, branch, opts.fresh ?? false));
+  return withCacheLease(repoCachePath(project), async () =>
+    toState(branch, await snapshot(project, branch, opts.fresh ?? false)),
+  );
 }
 
 export async function readKnowledgeFileBytes(
@@ -163,12 +166,15 @@ export async function readKnowledgeFileBytes(
   path: string,
 ): Promise<{ file: KnowledgeFile; bytes: Uint8Array; sha: string }> {
   assertKnowledgeRelativePath(path);
-  const snap = await snapshot(project, branch, false);
-  const blob = snap.blobs.get(path);
-  if (!blob) throw new KnowledgeError(404, 'knowledge_file_not_found', `No document at "${path}"`);
-  const bytes = await readBlob(snap.repoPath, blob.sha, blob.size);
-  const file = toState(branch, snap).files.find((entry) => entry.path === path)!;
-  return { file, bytes, sha: blob.sha };
+  // Held from the listing to the last byte: cache cleanup must not take the mirror between them.
+  return withCacheLease(repoCachePath(project), async () => {
+    const snap = await snapshot(project, branch, false);
+    const blob = snap.blobs.get(path);
+    if (!blob) throw new KnowledgeError(404, 'knowledge_file_not_found', `No document at "${path}"`);
+    const bytes = await readBlob(snap.repoPath, blob.sha, blob.size);
+    const file = toState(branch, snap).files.find((entry) => entry.path === path)!;
+    return { file, bytes, sha: blob.sha };
+  });
 }
 
 interface CommitPlan {
@@ -185,6 +191,14 @@ interface CommitPlan {
  * and retry from a new snapshot when another writer moved the branch.
  */
 async function commitWithIndex(
+  project: GitBackedProject,
+  branch: string,
+  plan: (snap: TreeSnapshot) => Promise<CommitPlan>,
+): Promise<{ commitSha: string; state: KnowledgeState }> {
+  return withCacheLease(repoCachePath(project), () => commitWithIndexLeased(project, branch, plan));
+}
+
+async function commitWithIndexLeased(
   project: GitBackedProject,
   branch: string,
   plan: (snap: TreeSnapshot) => Promise<CommitPlan>,

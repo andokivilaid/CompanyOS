@@ -94,6 +94,11 @@ test('the Review page opens the first item, with the view in the breadcrumb and 
   const { host, root, replaced } = await mount();
   try {
     expect(replaced.at(-1)).toBe('/review?id=cr%3Aone');
+    // A real first selection must not start loading closed tools or unrelated renderers.
+    expect(require.cache[require.resolve('./review-chat')]).toBeUndefined();
+    expect(require.cache[require.resolve('./review-composer')]).toBeUndefined();
+    expect(require.cache[require.resolve('../../files/viewer/file-preview-modal')]).toBeUndefined();
+    expect(require.cache[require.resolve('../../markdown/doc-editor/markdown-doc')]).toBeUndefined();
     const crumb = host.querySelector('[data-testid="pane-crumb"]')!;
     expect(crumb.textContent).toContain('Review');
     expect(crumb.querySelector('[data-testid="review-view-menu"]')?.textContent).toBe('Needs you');

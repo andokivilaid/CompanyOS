@@ -42,7 +42,7 @@ import { resolveSessionSecretGrant } from './secret-grant';
 import { AmbiguousSecretGrantError, intersectSecretGrants, listProjectSecretsSnapshotForUser } from '../secrets';
 import { SECRET_CAPABILITIES_ENV_NAME } from '../secret-capabilities';
 import { piPackageBundleForSession } from '../../pi-packages/bundle';
-import { agentConfigEtag, manifestPiCodemode, manifestPiContext, manifestPiPackages, resolveSelectedAgentConfigForSession, manifestWorkspaceSetup, type SessionWorkspaceSetup } from './compile-agent-config';
+import { agentConfigEtag, manifestPiCodemode, manifestPiContext, manifestPiPackages, observeWorkspaceManifest, manifestWorkspaceSetup, type SessionWorkspaceSetup } from './compile-agent-config';
 import { sessionGovernance } from './session-governance';
 
 
@@ -187,9 +187,8 @@ async function resolveSessionAgentConfig(input: SessionSandboxEnvInput): Promise
       const required = (raw.env as { required?: unknown } | undefined)?.required;
       requiredSecrets = Array.isArray(required) ? required.filter((name): name is string => typeof name === 'string' && name.trim() !== '') : [];
     };
-    await resolveSelectedAgentConfigForSession(
+    await observeWorkspaceManifest(
       { projectId: input.projectId, repoUrl: input.repoUrl, defaultBranch: input.defaultBranch, manifestPath: input.manifestPath ?? 'kortix.yaml', gitAuthToken: null, ...(input.projectMetadata === undefined ? {} : { metadata: input.projectMetadata }) },
-      input.agentName,
       input.configPin ?? input.baseRef,
       { onManifest, forceRefresh: 'tip-proof' as const },
     ).catch((err: unknown) => logger.warn('[session-env] My Kortix could not read the workspace environment', { projectId: input.projectId, error: err instanceof Error ? err.message : String(err) }));

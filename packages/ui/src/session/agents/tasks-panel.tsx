@@ -2,6 +2,7 @@
 
 import { CountBadge } from '../../primitives/count-badge';
 import { useTranslations } from '../../i18n';
+import { DONE_ROW, DONE_TEXT } from '../../lib/done-text';
 import { cn } from '../../lib/utils';
 import { AgentHandle, SmallGlyph, taskGlyphStatus } from './agent-surface';
 import type { SessionTask, SessionTaskStatus } from '@kortix/sdk';
@@ -26,11 +27,11 @@ function TaskRow({ task }: { task: SessionTask }) {
   const t = useTranslations('multiAgent.tasks');
   const done = task.status === 'completed';
   return (
-    <li data-task-seq={task.seq} className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs">
+    <li data-task-seq={task.seq} className={cn('flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs', done && DONE_ROW)}>
       <SmallGlyph status={task.blocked && !done ? 'stopped' : taskGlyphStatus(task.status)} label={t(`group.${task.status}`)} />
       <span className="text-muted-foreground shrink-0 tabular-nums">#{task.seq}</span>
       <span
-        className={cn('min-w-0 flex-1 truncate', done ? 'text-muted-foreground line-through' : 'text-foreground')}
+        className={cn('min-w-0 flex-1 truncate', done ? DONE_TEXT : 'text-foreground')}
         title={task.description || task.subject}
       >
         {task.subject}

@@ -43,7 +43,7 @@ export interface BotAgent {
   avatar: BotAvatar | null;
   model: string | null;
   enabled: boolean;
-  /** My Kortix: platform-owned prompt, name and model. */
+  /** My Kortix: platform-owned prompt and name; its model is the workspace's agent default, never `model` here. */
   builtin: boolean;
   /** The inline `prompt`, or null when the agent names a `prompt_file` (or has no prompt). */
   inlinePrompt: string | null;

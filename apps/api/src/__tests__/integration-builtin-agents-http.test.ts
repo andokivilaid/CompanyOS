@@ -13,6 +13,10 @@ import { accountMembers, accounts, projectMembers, projectSessions, projects } f
 import { db } from '../shared/db';
 import { app } from '../index';
 import { createAccountToken } from '../repositories/account-tokens';
+import { resolveEffectiveModel } from '../llm-gateway/resolution/default-model';
+import { profileOf } from '../projects/lib/agent-bots/profiles';
+import { loadBotRoster } from '../projects/lib/agent-bots/roster';
+import { agentChatStamp } from '../projects/lib/agent-bots/session-hooks';
 import { insertIntoView } from './helpers/compat-views';
 import { createLocalGitUpstream, type LocalGitUpstream } from './helpers/local-git-upstream';
 
@@ -171,6 +175,37 @@ describe('builtin_agents.my_kortix: true (on)', () => {
     expect((await detail(ON)).agents.map((agent) => agent.name)).toEqual(['mykortix', 'kortix']);
   });
 
+  test("My Kortix's model is a workspace setting: PUT /model-defaults stores it and a session resolves it, DELETE clears it", async () => {
+    const model = 'claude-agent/opus';
+    const pins = async () => ((await (await call(ON, '/model-defaults')).json()) as { agentDefaults: Record<string, string> }).agentDefaults;
+    const resolved = () => resolveEffectiveModel({ userId: OWNER, accountId: ACCOUNT, projectId: ON, agentName: 'mykortix', explicit: null, freeModelsOnly: true });
+    const chatVersion = async () => {
+      const [project] = await db.select().from(projects).where(eq(projects.projectId, ON));
+      const roster = await loadBotRoster(project!);
+      return (await agentChatStamp(project!, roster.manifest, roster.bots.find((bot) => bot.builtin)!, profileOf(new Map(), 'mykortix'))).version;
+    };
+    const before = await chatVersion();
+
+    const put = await call(ON, '/model-defaults', { method: 'PUT', body: JSON.stringify({ scope: 'agent', agentName: 'mykortix', model }) });
+    expect(put.status).toBe(200);
+    expect(await pins()).toEqual({ mykortix: model });
+    expect(await resolved()).toMatchObject({ model, source: 'agent' });
+    // The chat's own session was booted on the old model: a new stamp replaces it on the next open.
+    expect(await chatVersion()).not.toBe(before);
+
+    expect((await call(ON, '/model-defaults?scope=agent&agentName=mykortix', { method: 'DELETE' })).status).toBe(200);
+    expect(await pins()).toEqual({});
+    expect(await chatVersion()).toBe(before);
+  });
+
+  test("My Kortix's fallback chain and its old slug stay refused", async () => {
+    const chain = await call(ON, '/gateway/routing-policy/agents/mykortix', { method: 'PUT', body: JSON.stringify({ fallbacks: [] }) });
+    expect(chain.status).toBeGreaterThanOrEqual(400);
+    const legacy = await call(ON, '/model-defaults', { method: 'PUT', body: JSON.stringify({ scope: 'agent', agentName: 'meta', model: 'claude-agent/opus' }) });
+    expect(legacy.status).toBe(409);
+    expect(await legacy.json()).toMatchObject({ code: 'builtin_agent_managed' });
+  });
+
   test('an undeclared agent still answers 404 agent_not_found', async () => {
     const res = await call(ON, '/agents/ghost/config');
     expect(res.status).toBe(404);
@@ -197,6 +232,12 @@ for (const [label, projectId] of [
         expect(res.status).toBe(404);
         expect(await res.json()).toMatchObject({ code: 'agent_not_found' });
       }
+    });
+
+    test('a model for My Kortix is refused: no such agent runs here', async () => {
+      const res = await call(projectId(), '/model-defaults', { method: 'PUT', body: JSON.stringify({ scope: 'agent', agentName: 'mykortix', model: 'claude-agent/opus' }) });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: 'agent_not_found' });
     });
 
     test('POST /sessions naming My Kortix is refused with 409 builtin_agent_disabled, and no session row is written', async () => {

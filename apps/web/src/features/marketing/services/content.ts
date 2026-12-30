@@ -4,8 +4,7 @@ import { localizeUiCatalog } from '@kortix/ui/i18n';
  * The /services sales page: AI Transformation, done for you, sold as one
  * flat monthly membership. The idea: we map
  * your company (what people do, how they work), unify your data, automate the
- * work and build your custom apps. It shares the site navbar; the CompanyOS
- * site and this page link through its `SiteSwitcher`.
+ * work and build your custom apps. It shares the site navbar.
  *
  * COMMERCIAL TERMS (founder, 2026-10-27, kortix-brand decisions.md D15):
  *  - The team is "we" / "our team". The roles (Deployment Strategists,

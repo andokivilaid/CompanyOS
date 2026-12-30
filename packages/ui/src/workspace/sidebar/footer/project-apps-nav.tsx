@@ -11,6 +11,8 @@ import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { listApps, listArtifactFolders, listArtifacts } from '@kortix/sdk';
 import { contract, qk, useArtifactMutations, useFeatureFlag, useProjectApps } from '@kortix/sdk/react';
 import { CardsThreeIcon, GlobeSimpleIcon, PlusIcon } from '@phosphor-icons/react';
+import { cn } from '../../../lib/utils';
+import { HoverPrefetchLink } from '../../../internal/components/hover-prefetch-link';
 import { useUiPathname, useUiRouter } from '../../../providers/ui-provider';
 import { Button } from '../../../primitives/button';
 import {
@@ -126,6 +128,39 @@ export function ProjectArtifactsNavItem({ projectId }: { projectId: string }) {
       </span>
       {label}
     </ProjectNavRow>
+  );
+}
+
+/**
+ * Artifacts in the sidebar's bottom icon bar, where the sidebar is the Agents and
+ * has no Artifacts row. Its host shows it where `useArtifactsRowVisible` does.
+ */
+export function SidebarArtifactsButton({ projectId, href, onNavigate }: {
+  projectId: string;
+  href: string;
+  /** Called after the click (mobile closes the sheet). */
+  onNavigate?: () => void;
+}) {
+  const label = useTranslations('artifacts')('title');
+  const current = under(useUiPathname(), href);
+  const queryClient = useQueryClient();
+  const prefetchArtifacts = () => prefetchProjectArtifacts(queryClient, projectId);
+  return (
+    <Hint side="top" label={label}>
+      <Button asChild variant="ghost" size="icon" className={cn('text-muted-foreground hover:text-foreground shrink-0', current && 'text-foreground')}>
+        <HoverPrefetchLink
+          href={href}
+          prefetch
+          aria-label={label}
+          aria-current={current ? 'page' : undefined}
+          onPointerEnter={prefetchArtifacts}
+          onFocus={prefetchArtifacts}
+          onClick={onNavigate}
+        >
+          <CardsThreeIcon />
+        </HoverPrefetchLink>
+      </Button>
+    </Hint>
   );
 }
 

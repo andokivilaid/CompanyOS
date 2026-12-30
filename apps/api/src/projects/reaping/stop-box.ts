@@ -314,6 +314,13 @@ export async function stopExpiredBox(
     // and stops locally.
     if (isProviderName(row.provider)) await getProvider(row.provider).stop(row.externalId, stopOptions);
   } catch (err) {
+    // A refused org write-budget request did not stop the box. Keep its active
+    // state and retry from fresh provider state on the next scheduled pass,
+    // rather than adding an immediate retry to the same throttled burst.
+    if (err instanceof PlatinumHttpError && err.status === 429) {
+      await releaseSandboxStopClaim(row.sandboxId, claimToken);
+      return 'skipped';
+    }
     if (isLifecycleTransitionInProgress(err)) {
       await releaseSandboxStopClaim(row.sandboxId, claimToken);
       return 'skipped';

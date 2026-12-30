@@ -147,9 +147,6 @@ const ListRow = memo(function ListRow({
   const openFolderLabel = drive
     ? tDrives('open')
     : tHardcodedUi.raw('featuresProjectFilesComponentsDriveGridView.line209JsxTextOpenFolder');
-  const copyPathLabel = tHardcodedUi.raw(
-    'featuresProjectFilesComponentsDriveGridView.line231JsxTextCopyPath',
-  );
   const checkpointHistoryLabel = tHardcodedUi.raw(
     'featuresProjectFilesComponentsDriveGridView.line402JsxTextCheckpointHistory',
   );
@@ -169,7 +166,6 @@ const ListRow = memo(function ListRow({
     startRenaming,
     isDownloadingItem,
     openFolderLabel,
-    copyPathLabel,
     onRequestAccess,
   };
 
@@ -186,7 +182,6 @@ const ListRow = memo(function ListRow({
     onDelete,
     startRenaming,
     checkpointHistoryLabel,
-    copyPathLabel,
     onRequestAccess,
   };
 

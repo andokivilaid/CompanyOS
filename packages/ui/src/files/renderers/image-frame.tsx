@@ -1,5 +1,6 @@
 'use client';
 
+import { imagePathProps } from '../../lib/image-path';
 import { useTranslations } from '../../i18n';
 import { Button } from '../../primitives/button';
 import { cn } from '../../lib/utils';
@@ -10,6 +11,8 @@ export interface ImageFrameProps {
   aspectRatio: string;
   src: string | null;
   alt: string;
+  /** The image's file on the agent's computer: its right-click menu copies the path. */
+  path?: string | null;
   /** The image does not exist yet, or its bytes are on the way. */
   pending: boolean;
   /** Centered over the frame: the busy line, or a note. */
@@ -54,6 +57,7 @@ export function ImageFrame({
   aspectRatio,
   src,
   alt,
+  path,
   pending,
   label,
   onOpen,
@@ -95,6 +99,7 @@ export function ImageFrame({
       ref={img}
       src={src}
       alt={alt}
+      {...imagePathProps(path)}
       onLoad={onLoad}
       className={cn(
         'size-full transition-[opacity,filter] duration-moderate ease-out motion-reduce:blur-none',

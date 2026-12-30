@@ -12,6 +12,7 @@ import { Button } from '../../primitives/button';
 import Hint from '../../primitives/hint';
 import { AgentSelector } from './agent-selector';
 import { ComposerAttachMenu } from './composer-attach-menu';
+import type { ComposerMenuRow } from './types';
 import type { MentionCategoryId } from './menus/mention-categories';
 import { ChatInputControl, type ChatInputControlProps } from './chat-input/chat-input-control';
 import { NO_AGENT_ACCESS_MESSAGE } from './composer-agent-access';
@@ -48,10 +49,15 @@ const NO_UPLOAD = () => {};
 export interface ComposerUnderbarProps {
   /** Unset: the host takes no device files (`SessionChatInputProps.hideUpload`): no upload control, no ⌘U. */
   onAttachClick?: () => void;
+  /** Attaches files again without the file dialog (the `+` menu's recent files). */
+  onAttachFiles?: (files: File[]) => void;
   /** Categories the `+` menu offers; empty keeps the plain attach button. */
   mentionCategories?: readonly MentionCategoryId[];
   /** Types `@files:` into the editor so the scoped `@` list opens. */
   onMentionCategory?: (id: MentionCategoryId) => void;
+  /** The host's own rows of the `+` menu. */
+  menuRows?: readonly ComposerMenuRow[];
+  onMenuRow?: (row: ComposerMenuRow) => void;
   /** No agent control: see `SessionChatInputProps.hideAgentPicker`. */
   hideAgentPicker?: boolean;
 
@@ -82,6 +88,8 @@ export interface ComposerUnderbarProps {
   onContextClick?: () => void;
   /** the ring's card in plain words, without the token breakdown. */
   plainContextCard?: boolean;
+  /** The context ring shows only once the chat gets nearly full. */
+  contextWhenFull?: boolean;
   /**
    * `'row'` (default) is the rail beneath the card: `justify-between`, so what
    * you bring sits left and what it costs sits hard right.
@@ -112,6 +120,8 @@ export function ComposerUnderbar({
   onAttachClick,
   mentionCategories,
   onMentionCategory,
+  menuRows,
+  onMenuRow,
   hideAgentPicker = false,
   agents,
   selectedAgent,
@@ -127,6 +137,8 @@ export function ComposerUnderbar({
   selectedModel,
   onContextClick,
   plainContextCard = false,
+  contextWhenFull = false,
+  onAttachFiles,
   variant = 'row',
   agentPickerCompact = false,
   toolbarSlot,
@@ -192,7 +204,10 @@ export function ComposerUnderbar({
           <ComposerAttachMenu
             categories={mentionCategories}
             onAttachClick={onAttachClick}
+            onAttachFiles={onAttachFiles}
             onPickCategory={onMentionCategory}
+            rows={menuRows}
+            onPickRow={onMenuRow}
           />
         ) : onAttachClick ? (
         <Hint side="top" label={t('attachFiles')}>
@@ -244,6 +259,7 @@ export function ComposerUnderbar({
             selectedModel={selectedModel}
             onContextClick={onContextClick}
             plain={plainContextCard}
+            whenFull={contextWhenFull}
           />
         )}
 

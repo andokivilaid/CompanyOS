@@ -24,14 +24,28 @@ function resolveOptions(options?: UseCopyOptions | number) {
   };
 }
 
+async function write(text: string, html?: () => Promise<string>) {
+  if (html && typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+    try {
+      // The write starts in the click; the HTML may come a moment later.
+      const rich = html().then((markup) => new Blob([markup], { type: 'text/html' }));
+      return await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': rich })]);
+    } catch {
+      // No formatted copy here: the words alone.
+    }
+  }
+  await navigator.clipboard.writeText(text);
+}
+
 export function useCopy(options?: UseCopyOptions | number) {
   const { duration, successMessage, errorMessage, toast: showToast } = resolveOptions(options);
   const [copied, setCopied] = useState<boolean>(false);
 
   const copy = useCallback(
-    async (text: string) => {
+    /** `html`: the same words with their formatting, for a document or an email. A plain text box gets `text`. */
+    async (text: string, html?: () => Promise<string>) => {
       try {
-        await navigator.clipboard.writeText(text);
+        await write(text, html);
         setCopied(true);
         setTimeout(() => setCopied(false), duration);
         if (showToast) successToast(successMessage);

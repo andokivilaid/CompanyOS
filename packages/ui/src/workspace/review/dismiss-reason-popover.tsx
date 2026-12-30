@@ -15,7 +15,7 @@ import { useTranslations } from '../../i18n';
 import { Button } from '../../primitives/button';
 import { Input } from '../../primitives/input';
 import { Popover, PopoverAnchor, PopoverContent } from '../../primitives/popover';
-import { KeyCap } from './review-composer';
+import { KeyCap } from './review-choices';
 import { DISMISS_REASONS, type DismissReason } from './review-v2';
 
 export interface DismissReasonPopoverProps {

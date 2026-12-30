@@ -9,9 +9,8 @@
 
 import { describe, expect, mock, test } from 'bun:test';
 
-import { testRender } from '@opentui/react/test-utils';
+import { renderWithHighlights } from '../../test-render.ts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act } from 'react';
 
 import type { ResolvedHost } from '../../auth/hosts.ts';
 import {
@@ -127,7 +126,7 @@ async function mount(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, gcTime: 0 } },
   });
-  const setup = await testRender(
+  const setup = await renderWithHighlights(
     <QueryClientProvider client={queryClient}>
       <SessionView
         host={HOST}
@@ -151,13 +150,6 @@ async function mount(
     </QueryClientProvider>,
     { width: 120, height: 25 },
   );
-  // `<markdown>` parses and highlights asynchronously and paints NOTHING on its
-  // first frame, so every assertion on transcript text has to settle first
-  // (`docs/opentui-notes.md`; same 600 ms the transcript's own tests use).
-  await setup.flush();
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 600));
-  });
   await setup.flush();
   return { ...setup, useSessionImpl, readHealth };
 }

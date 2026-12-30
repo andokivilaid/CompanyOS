@@ -24,10 +24,12 @@ import { randomUUID } from 'node:crypto';
 import { resolveFeatureFlag } from '../../../feature-flags/registry';
 import { logger } from '../../../lib/logger';
 import { db } from '../../../shared/db';
+import { qualifiedColumn } from '../../../shared/sql-qualified-column';
 import { projectsView } from '../../../workspaces/rows';
 import { listActiveRemindersOfSessions, rearmSessionReminders } from '../session-reminders';
 import { captureBotTaskEvent } from './task-events';
 import { loggedError } from './types';
+import { withStepTimes } from './plan-times';
 
 type RunRow = typeof agentChatRuns.$inferSelect;
 
@@ -341,7 +343,8 @@ export async function reopenAgentChatRun(projectMetadata: unknown, sessionId: st
     const now = new Date();
     const [run] = await db
       .update(agentChatRuns)
-      .set({ status: 'running', finishedAt: null, updatedAt: now })
+      // A thread's worker starts a new answer: the plan of the last one is over. A task goes on with its own.
+      .set({ status: 'running', finishedAt: null, updatedAt: now, steps: sql`case when ${agentChatRuns.trigger} = 'thread' then '[]'::jsonb else ${agentChatRuns.steps} end` })
       .where(and(eq(agentChatRuns.sessionId, sessionId), inArray(agentChatRuns.trigger, ['child', 'thread']), ne(agentChatRuns.status, 'running')))
       .returning({ runId: agentChatRuns.runId });
     if (!run) return false;
@@ -463,20 +466,22 @@ export async function sweepStaleAgentChatRuns(now: Date = new Date()): Promise<{
 }
 
 /**
- * Replace the plan of a child run (`PUT …/sessions/:id/plan`). Null when
- * `sessionId` is no child run of a Bot chat in `projectId`.
+ * Replace the plan of a task (`child`) or of a thread's own worker (`thread`)
+ * (`PUT …/sessions/:id/plan`). Null when `sessionId` is neither in `projectId`.
  */
 export async function setAgentChatRunPlan(projectId: string, sessionId: string, steps: readonly BotRunStep[]): Promise<{ run: RunRow; agentName: string } | null> {
+  const mine = and(
+    eq(agentChatRuns.sessionId, sessionId),
+    inArray(agentChatRuns.trigger, ['child', 'thread']),
+    inArray(agentChatRuns.chatId, db.select({ chatId: agentChats.chatId }).from(agentChats).where(eq(agentChats.projectId, projectId))),
+  );
+  // Only the session itself writes its plan, one call at a time: the read and the write need no lock.
+  const [before] = await db.select({ steps: agentChatRuns.steps }).from(agentChatRuns).where(mine).limit(1);
+  const now = new Date();
   const [run] = await db
     .update(agentChatRuns)
-    .set({ steps: steps.map((step) => ({ title: step.title, status: step.status })), updatedAt: new Date() })
-    .where(
-      and(
-        eq(agentChatRuns.sessionId, sessionId),
-        eq(agentChatRuns.trigger, 'child'),
-        inArray(agentChatRuns.chatId, db.select({ chatId: agentChats.chatId }).from(agentChats).where(eq(agentChats.projectId, projectId))),
-      ),
-    )
+    .set({ steps: withStepTimes(Array.isArray(before?.steps) ? before.steps : [], steps, now), updatedAt: now })
+    .where(mine)
     .returning();
   if (!run) return null;
   const [chat] = await db.select({ agentName: agentChats.agentName }).from(agentChats).where(eq(agentChats.chatId, run.chatId)).limit(1);
@@ -527,14 +532,25 @@ export async function loadChildRuns(chatIds: readonly string[], opts: { recentOn
  * The child runs of `chatIds` a Bot's counts read: each running run and each
  * run started in the last {@link RECENT_RUN_DAYS} days, with its session.
  */
+/** The step a plan is on, and its place in it; null without a plan. Pure. */
+export function currentStep(steps: readonly BotRunStep[]): { step: string; step_number: number; steps_total: number } | null {
+  if (steps.length === 0) return null;
+  const working = steps.findIndex((step) => step.status === 'in_progress');
+  const next = working >= 0 ? working : steps.findIndex((step) => step.status !== 'completed');
+  const at = next >= 0 ? next : steps.length - 1;
+  return { step: steps[at]!.title, step_number: at + 1, steps_total: steps.length };
+}
+
 export async function loadChildRunCounts(
   chatIds: readonly string[],
   now: Date = new Date(),
-): Promise<Array<{ chatId: string; sessionId: string; running: boolean; recent: boolean }>> {
+): Promise<Array<{ chatId: string; sessionId: string; running: boolean; recent: boolean; steps: readonly BotRunStep[]; askedAt: Date }>> {
   if (chatIds.length === 0) return [];
   const since = new Date(now.getTime() - RECENT_RUN_DAYS * 24 * 60 * 60_000);
   const rows = await db
-    .select({ chatId: agentChatRuns.chatId, sessionId: agentChatRuns.sessionId, trigger: agentChatRuns.trigger, status: agentChatRuns.status, createdAt: agentChatRuns.createdAt })
+    .select({ chatId: agentChatRuns.chatId, sessionId: agentChatRuns.sessionId, trigger: agentChatRuns.trigger, status: agentChatRuns.status, createdAt: agentChatRuns.createdAt, steps: agentChatRuns.steps,
+      // A thread's worker is one session for many asks: its work began at the newest one, not at its first start.
+      askedAt: sql<string | null>`case when ${qualifiedColumn(agentChatRuns.trigger)} = 'thread' then (select max(m.created_at) from kortix.agent_chat_messages m where m.chat_id = ${qualifiedColumn(agentChatRuns.chatId)} and m.author = 'person' and coalesce(m.thread_root_id, m.message_id) = ${qualifiedColumn(agentChatRuns.threadRootId)}) end` })
     .from(agentChatRuns)
     .where(
       and(
@@ -549,5 +565,7 @@ export async function loadChildRunCounts(
     sessionId: row.sessionId,
     running: row.status === 'running',
     recent: row.trigger === 'child' && row.createdAt >= since,
+    steps: row.steps ?? [],
+    askedAt: row.askedAt ? new Date(row.askedAt) : row.createdAt,
   }));
 }

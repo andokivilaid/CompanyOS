@@ -404,6 +404,33 @@ describe('POST /call wire contract', () => {
       }),
     );
 
+  test('a Composio Kortix attachment is a caller error and never sends without the file', async () => {
+    let executions = 0;
+    const app = router(async () => { throw new Error('unexpected HTTP call'); }, {
+      loadConnectorBySlug: async () => ({ ...CONNECTOR, provider: 'composio', connectionId: 'connection-test' }),
+      loadAction: async () => action({ kind: 'composio', toolkit: 'gmail', toolSlug: 'GMAIL_SEND_EMAIL' }),
+      executeComposio: async () => { executions++; return { ok: true, status: 200, data: {} }; },
+    });
+    for (const args of [
+      { file: { $kortix_attachment: 'attachment-test' } },
+      { attachments: [{ content: { $kortix_attachment: 'attachment-test' } }] },
+    ]) {
+      const res = await app.fetch(new Request('http://x/projects/proj-1/call', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ connector: 'crm', action: 'contacts.list', args }),
+      }));
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.message).toContain('Use a connector that supports Kortix attachments');
+      expect(body.message).toContain('Do not make a private file public or send the message without its file');
+      expect(body).toMatchObject({
+        ok: false, status: 'denied', reason: 'invalid_args',
+        message: expect.stringContaining('connector_attachments_unsupported'),
+      });
+    }
+    expect(executions).toBe(0);
+  });
+
   test('200 carries binding and upstream_status beside data; output only when it differs from data', async () => {
     // openapi `output` is `data` itself: sending both doubled every response body.
     const res = await post(router(async () => ({ status: 200, body: '{"items":[1]}' })));

@@ -272,3 +272,37 @@ describe('botThreadLiveReplies', () => {
     expect(botThreadLiveReplies(null, [], () => [])).toEqual([]);
   });
 });
+
+describe('activityTarget', () => {
+  const call = (name: string, kind: string, input: unknown, status: 'running' | 'complete' = 'running'): SessionLogBlock =>
+    ({ type: 'tool_call', id: 'c1', call_id: 'c1', name, kind, input, status, started_at: '2026-12-11T10:00:05Z' }) as SessionLogBlock;
+  const target = (block: SessionLogBlock) =>
+    botLiveReply([], [message('u', 'user', [text('u1', 'Go')]), message('a', 'assistant', [block], { status: 'streaming' })], { sessionId: CHAT, busy: true })?.activityTarget;
+
+  test('names the file, the search or the site of the step the turn is on', () => {
+    expect(target(call('read', 'read', { path: '/workspace/notes/pricing.md' }))).toBe('pricing.md');
+    expect(target(call('edit', 'edit', { filePath: '/drives/me/plan.md' }))).toBe('plan.md');
+    expect(target(call('web_search', 'web_search', { query: '  hotel   prices in Lisbon ' }))).toBe('hotel prices in Lisbon');
+    expect(target(call('webfetch', 'web_fetch', { url: 'https://www.example.test/a/b?token=1' }))).toBe('example.test');
+  });
+
+  test('says nothing for a shell command, a call with no target, or an idle turn', () => {
+    expect(target(call('bash', 'shell', { command: 'cat secrets' }))).toBeUndefined();
+    expect(target(call('read', 'read', {}))).toBeUndefined();
+    expect(target(call('webfetch', 'web_fetch', { url: 'not a url' }))).toBeUndefined();
+    const idle = botLiveReply([], [message('u', 'user', [text('u1', 'Go')]), message('a', 'assistant', [call('read', 'read', { path: 'a.md' }, 'complete'), text('t', 'Done')])], { sessionId: CHAT, busy: false });
+    expect(idle).not.toHaveProperty('activityTarget');
+  });
+
+  test('a path ends at its last named part, and a long run of slashes costs nothing', () => {
+    expect(target(call('read', 'read', { path: '/workspace/notes///' }))).toBe('notes');
+    expect(target(call('read', 'read', { path: '///' }))).toBeUndefined();
+    const started = performance.now();
+    expect(target(call('read', 'read', { path: `${'/'.repeat(300_000)}a.md` }))).toBe('a.md');
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  test('a long search is cut to one line', () => {
+    expect(target(call('web_search', 'web_search', { query: 'x'.repeat(200) }))?.length).toBe(60);
+  });
+});

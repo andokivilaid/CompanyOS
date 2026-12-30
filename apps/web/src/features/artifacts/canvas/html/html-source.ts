@@ -173,13 +173,6 @@ export function setStyles(src: HtmlSource, tid: number, styles: Record<string, s
   return tid;
 }
 
-export function setAttr(src: HtmlSource, tid: number, name: string, value: string | null): number {
-  const el = need(src, tid);
-  if (value === null) el.removeAttribute(name);
-  else el.setAttribute(name, value);
-  return tid;
-}
-
 /**
  * Text typed in place: the element's children become `html`, cleaned to text
  * and inline marks (what contenteditable produces), never scripts or handlers.

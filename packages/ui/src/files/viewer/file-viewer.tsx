@@ -36,8 +36,7 @@ import { getFileIcon } from '../project/components/file-icon';
 import { useIsMobile } from '../../internal/hooks';
 import { useSessionIds } from '../../providers/session-ids';
 import { cn } from '../../lib/utils';
-import { CodeSimpleIcon as Code2, EyeIcon as Eye } from '@phosphor-icons/react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CloseButton, DetailSidebarToggle } from './viewer-chrome';
 import {
   PanelWidthButton,
@@ -48,6 +47,8 @@ import {
   ViewerPathPill,
   fileShareInput,
 } from './viewer-actions';
+import type { FileTarget } from '../actions/file-operations';
+import { ViewSwitch } from './view-switch';
 import { SESSION_BAR_CLASS } from '../../internal/layout/panel-chrome';
 
 type View = 'preview' | 'source';
@@ -90,6 +91,7 @@ export function FileViewer({
   className,
   bytesOnly = false,
   docMarkdown = false,
+  target,
 }: {
   content: string;
   fileName: string;
@@ -116,6 +118,8 @@ export function FileViewer({
   bytesOnly?: boolean;
   /** A Markdown file reads as a doc (`MarkdownDoc`), read-only here: the artifact editors' flag. */
   docMarkdown?: boolean;
+  /** The file as its menu acts on it (`FileContextMenu`). */
+  target?: FileTarget;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   // Previewable only WITH a path. The preview is the file served by the
@@ -148,28 +152,14 @@ export function FileViewer({
         <ViewerPathPill
           icon={
             renders ? (
-              <span role="radiogroup" className="flex items-center gap-px">
-                <ViewSwitchButton
-                  active={view === 'preview'}
-                  label={tI18nComplete.raw('text324b134f57c7')}
-                  onSelect={() => setView('preview')}
-                >
-                  <Eye className="size-3.5" />
-                </ViewSwitchButton>
-                <ViewSwitchButton
-                  active={view === 'source'}
-                  label={tI18nComplete.raw('text0e570ca6fabe')}
-                  onSelect={() => setView('source')}
-                >
-                  <Code2 className="size-3.5" />
-                </ViewSwitchButton>
-              </span>
+              <ViewSwitch fileName={fileName} rendered={view === 'preview'} onRenderedChange={(on) => setView(on ? 'preview' : 'source')} />
             ) : (
               getFileIcon(fileName, { className: 'size-4', variant: 'monochrome' })
             )
           }
           path={path}
           fileName={fileName}
+          target={target}
         >
           {refresh && (
             <RefreshButton onRefresh={refresh.onRefresh} refreshing={refresh.refreshing} />
@@ -371,38 +361,5 @@ function FileBody({
     <div className="w-fit min-w-full p-4 [&_code]:text-[13px]">
       <HighlightedCode code={content} language={languageFor(fileName)} />
     </div>
-  );
-}
-
-/** One option of the Preview / Code switch: a 24px square that matches the
- *  pill's row, filled with the page background when selected. */
-function ViewSwitchButton({
-  active,
-  label,
-  onSelect,
-  children,
-}: {
-  active: boolean;
-  label: string;
-  onSelect: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={active}
-      aria-label={label}
-      onClick={onSelect}
-      className={cn(
-        'flex size-6 items-center justify-center rounded-md transition-colors',
-        'focus-visible:ring-ring outline-none focus-visible:ring-2',
-        active
-          ? 'bg-background text-foreground shadow-xs'
-          : 'text-muted-foreground hover:text-foreground',
-      )}
-    >
-      {children}
-    </button>
   );
 }

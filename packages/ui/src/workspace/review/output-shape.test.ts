@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { countByKind, groupByFolder, outputShape } from './output-shape';
+import { countByKind, groupByFolder, leadsWithOutputs, outputShape } from './output-shape';
 
 const files = (...paths: string[]) => paths.map((path) => ({ path, additions: 10, deletions: 2 }));
 
@@ -50,6 +50,36 @@ describe('outputShape', () => {
       main: 'menu.pdf',
       rest: ['menu.html', 'build_menu.py'],
     });
+  });
+});
+
+describe('the main output', () => {
+  const main = (...paths: string[]) => {
+    const shape = outputShape(files(...paths));
+    return shape.kind === 'mixed' ? shape.main : shape.kind;
+  };
+
+  test('a video leads, over the notes and the page it was made from', () => {
+    expect(main('ref/notes.md', 'src/index.html', 'src/scene.js', 'out/dog-1440.mp4', 'out/dog-720.mp4')).toBe('out/dog-1440.mp4');
+  });
+
+  test('Markdown leads only when nothing else can', () => {
+    expect(main('README.md', 'chart.png')).toBe('chart.png');
+    expect(main('README.md', 'notes.md')).toBe('README.md');
+  });
+
+  test('a page leads over a video among its own assets', () => {
+    expect(main('site/index.html', 'site/assets/hero.mp4')).toBe('site/index.html');
+  });
+});
+
+describe('leadsWithOutputs', () => {
+  test('a video among code does; code with a README does not; a lone report does', () => {
+    expect(leadsWithOutputs(['a.js', 'b.js', 'c.js', 'dog.mp4'])).toBe(true);
+    expect(leadsWithOutputs(['README.md', 'src/a.ts'])).toBe(false);
+    expect(leadsWithOutputs(['src/a.ts'])).toBe(false);
+    expect(leadsWithOutputs(['report.md'])).toBe(true);
+    expect(leadsWithOutputs([])).toBe(false);
   });
 });
 

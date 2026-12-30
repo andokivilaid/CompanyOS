@@ -556,6 +556,7 @@ function AppPreviewToolbar({
   onClose: () => void;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const tWhy = useTranslations('fileActions.why');
   const isMobile = useIsMobile();
   return (
     <div className={cn(SESSION_BAR_CLASS, 'gap-0.5 px-2')}>
@@ -570,7 +571,7 @@ function AppPreviewToolbar({
           panel itself cannot offer, so it is a visible control outside the
           pill. */}
       <ButtonGroup className="shrink-0">
-        <Hint label={tI18nComplete.raw('text306ef19c8ac3')} side="bottom">
+        <Hint label={tI18nComplete.raw('text306ef19c8ac3')} side="bottom" disabledReason={previewUrl ? null : tWhy('nothingToOpen')}>
           <Button
             variant="secondary"
             size="icon"

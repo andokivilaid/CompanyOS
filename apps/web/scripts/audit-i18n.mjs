@@ -4,10 +4,13 @@ import { IntlMessageFormat } from 'intl-messageformat';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { once } from 'node:events';
+import { Worker, parentPort, workerData } from 'node:worker_threads';
 import ts from 'typescript';
 import { defaultLocale, locales } from '../src/i18n/catalog.mjs';
 import {
   NON_LINGUISTIC_BINDING,
+  bindingsInSourceFile,
   nonLinguisticBindings,
   technicalValueKind,
 } from './i18n-technical-values.mjs';
@@ -619,15 +622,7 @@ function getLine(sourceFile, pos) {
   return sourceFile.getLineAndCharacterOfPosition(pos).line + 1;
 }
 
-function scanFile(file) {
-  const source = readSource(file);
-  const sourceFile = ts.createSourceFile(
-    file,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
+function scanFile(file, sourceFile) {
   const findings = [];
   const recordedNodes = new Set();
   const localizedCatalogRoots = new Set();
@@ -655,7 +650,7 @@ function scanFile(file) {
   }
 
   collectLocalizedCatalogRoots(sourceFile);
-  let expandedCatalogRoots = true;
+  let expandedCatalogRoots = localizedCatalogRoots.size > 0;
   while (expandedCatalogRoots) {
     expandedCatalogRoots = false;
     function expandLocalizedCatalogRoots(node) {
@@ -951,7 +946,12 @@ function scanFile(file) {
       }
     }
 
-    if (ts.isStringLiteralLike(node) && ts.isPropertyAssignment(node.parent)) {
+    if (
+      ts.isStringLiteralLike(node) &&
+      ts.isPropertyAssignment(node.parent) &&
+      displayPropertyNames.has(propertyName(node.parent.name)) &&
+      !isInsideTranslationCall(node)
+    ) {
       const name = propertyName(node.parent.name);
       const coveredGuideText =
         file === path.join(srcDir, 'features/sso-setup/guides.ts') &&
@@ -1163,6 +1163,9 @@ function scanFile(file) {
           catalogRoot === 'STEPS') ||
         (file === path.join(uiSrcDir, 'session/tool/shared/patch-helpers.tsx') &&
           catalogRoot === 'PATCH_TYPE_STYLE') ||
+        // File extensions by print kind, read by code only.
+        (file === path.join(uiSrcDir, 'files/actions/file-paths.ts') &&
+          catalogRoot === 'PRINT_KINDS') ||
         (file === path.join(uiSrcDir, 'customize/shared/allow-ask-block-labels.ts') &&
           catalogRoot === 'POLICY_SEGMENTS') ||
         (file === path.join(srcDir, 'features/workspace/command-palette.tsx') &&
@@ -1201,9 +1204,6 @@ function scanFile(file) {
           path.join(uiSrcDir, 'customize/sections/view/gateway/gateway-logs.tsx') &&
           catalogRoot === 'FILTERS');
       if (
-        name &&
-        displayPropertyNames.has(name) &&
-        !isInsideTranslationCall(node) &&
         !coveredGuideText &&
         !coveredMenuText &&
         !coveredUiCatalogText &&
@@ -1283,15 +1283,7 @@ function scanFile(file) {
   return findings;
 }
 
-function scanHardcodedTranslationReferences(file, messages) {
-  const source = readSource(file);
-  const sourceFile = ts.createSourceFile(
-    file,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
+function scanHardcodedTranslationReferences(file, sourceFile, messages) {
   const findings = [];
 
   function hasMessage(key) {
@@ -1333,8 +1325,10 @@ function scanHardcodedTranslationReferences(file, messages) {
 }
 
 function auditTranslations() {
-  const english = flatten(readJson(path.join(translationsDir, `${defaultLocale}.json`)));
+  const english = flatten(defaultMessages);
   const report = [];
+  const technicalKeys = Object.entries(english).filter(([, value]) => technicalValueKind(value));
+  const mismatches = [];
   let failures = 0;
 
   for (const locale of locales) {
@@ -1345,7 +1339,7 @@ function auditTranslations() {
       continue;
     }
 
-    const messages = flatten(readJson(file));
+    const messages = locale === defaultLocale ? english : flatten(readJson(file));
     const missing = Object.keys(english).filter((key) => !(key in messages));
     const extra = Object.keys(messages).filter((key) => !(key in english));
     const invalid = messageIssues(english, messages, locale);
@@ -1358,21 +1352,7 @@ function auditTranslations() {
       extra,
       invalid,
     });
-  }
-
-  return { report, failures };
-}
-
-/** Rule 1 of i18n-technical-values.mjs: technical values equal English. */
-function auditTechnicalValues() {
-  const english = flatten(readJson(path.join(translationsDir, `${defaultLocale}.json`)));
-  const mismatches = [];
-  const technicalKeys = Object.entries(english).filter(([, value]) => technicalValueKind(value));
-  for (const locale of locales) {
     if (locale === defaultLocale) continue;
-    const file = path.join(translationsDir, `${locale}.json`);
-    if (!fs.existsSync(file)) continue;
-    const messages = flatten(readJson(file));
     for (const [key, value] of technicalKeys) {
       if (key in messages && messages[key] !== value) {
         mismatches.push({
@@ -1385,104 +1365,137 @@ function auditTechnicalValues() {
       }
     }
   }
-  return { checked: technicalKeys.length, mismatches };
+  return { report, failures, checked: technicalKeys.length, mismatches };
 }
 
-/** Rule 2 of i18n-technical-values.mjs: no machine-read value comes from a catalog. */
-function scanNonLinguisticBindings(file) {
-  if (!/\.[cm]?[jt]sx?$/.test(file) || ignoredFilePattern.test(file)) return [];
-  return nonLinguisticBindings(readSource(file), file).map((finding) => ({
-    file: displayPath(file),
-    ...finding,
-  }));
-}
-
-const translationAudit = auditTranslations();
-const technicalValueAudit = auditTechnicalValues();
-const sourceFiles = [...walkFiles(srcDir), ...walkFiles(uiSrcDir)];
-const hardcodedFindings = sourceFiles.flatMap(scanFile);
 const defaultMessages = readJson(path.join(translationsDir, `${defaultLocale}.json`));
-const missingTranslationReferences = sourceFiles.flatMap((file) =>
-  scanHardcodedTranslationReferences(file, defaultMessages),
-);
-const nonLinguisticBindingFindings = sourceFiles.flatMap(scanNonLinguisticBindings);
-const byFile = new Map();
 
-for (const finding of hardcodedFindings) {
-  byFile.set(finding.file, (byFile.get(finding.file) ?? 0) + 1);
-}
-
-const topFiles = [...byFile.entries()]
-  .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-  .slice(0, 30);
-
-console.log('i18n translation key audit');
-for (const item of translationAudit.report) {
-  if (item.missingFile) {
-    console.log(`- ${item.locale}: missing translation file`);
-    continue;
+function scanSources(sourceFiles) {
+  const hardcodedFindings = [];
+  const missingTranslationReferences = [];
+  const nonLinguisticBindingFindings = [];
+  for (const file of sourceFiles) {
+    const source = readSource(file);
+    const sourceFile = ts.createSourceFile(
+      file,
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+    );
+    for (const finding of scanFile(file, sourceFile)) hardcodedFindings.push(finding);
+    for (const finding of scanHardcodedTranslationReferences(file, sourceFile, defaultMessages)) {
+      missingTranslationReferences.push(finding);
+    }
+    // The binding rule historically parses even .ts as TSX (angle brackets can differ).
+    const bindings = file.endsWith('.tsx')
+      ? bindingsInSourceFile(sourceFile)
+      : nonLinguisticBindings(source, file);
+    for (const finding of bindings) {
+      nonLinguisticBindingFindings.push({ file: displayPath(file), ...finding });
+    }
   }
+  return { hardcodedFindings, missingTranslationReferences, nonLinguisticBindingFindings };
+}
+
+if (parentPort && workerData?.auditFiles) {
+  parentPort.postMessage(scanSources(workerData.auditFiles));
+} else {
+  await runAudit();
+}
+
+async function runAudit() {
+  const files = [...walkFiles(srcDir), ...walkFiles(uiSrcDir)];
+  // Contiguous chunks keep the original file order, independent of completion order.
+  const middle = Math.ceil(files.length / 2);
+  const scans = [files.slice(0, middle), files.slice(middle)].map((auditFiles) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { auditFiles } });
+    return once(worker, 'message');
+  });
+  const translationAudit = auditTranslations();
+  const results = await Promise.all(scans);
+  const hardcodedFindings = results.flatMap(([result]) => result.hardcodedFindings);
+  const missingTranslationReferences = results.flatMap(([result]) => result.missingTranslationReferences);
+  const nonLinguisticBindingFindings = results.flatMap(([result]) => result.nonLinguisticBindingFindings);
+
+  const byFile = new Map();
+
+  for (const finding of hardcodedFindings) {
+    byFile.set(finding.file, (byFile.get(finding.file) ?? 0) + 1);
+  }
+
+  const topFiles = [...byFile.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 30);
+
+  console.log('i18n translation key audit');
+  for (const item of translationAudit.report) {
+    if (item.missingFile) {
+      console.log(`- ${item.locale}: missing translation file`);
+      continue;
+    }
+    console.log(
+      `- ${item.locale}: ${item.leafKeys} leaf keys, ${item.missing.length} missing, ${item.extra.length} extra, ${item.invalid.length} invalid`,
+    );
+    if (item.missing.length) console.log(`  missing: ${item.missing.slice(0, 30).join(', ')}`);
+    if (item.extra.length) console.log(`  extra: ${item.extra.slice(0, 30).join(', ')}`);
+    if (item.invalid.length) console.log(`  invalid: ${item.invalid.slice(0, 30).join(', ')}`);
+  }
+
+  console.log('\nhardcoded UI text audit');
+  console.log(`- findings: ${hardcodedFindings.length}`);
+  for (const [file, count] of topFiles) {
+    console.log(`- ${file}: ${count}`);
+  }
+
+  console.log('\ntranslation reference audit');
+  console.log(`- unresolved: ${missingTranslationReferences.length}`);
+  for (const finding of missingTranslationReferences.slice(0, 30)) {
+    console.log(`- ${finding.file}:${finding.line}: ${finding.key}`);
+  }
+
+  console.log('\nnon-linguistic value audit');
   console.log(
-    `- ${item.locale}: ${item.leafKeys} leaf keys, ${item.missing.length} missing, ${item.extra.length} extra, ${item.invalid.length} invalid`,
+    `- technical values: ${translationAudit.checked}, locale mismatches: ${translationAudit.mismatches.length}`,
   );
-  if (item.missing.length) console.log(`  missing: ${item.missing.slice(0, 30).join(', ')}`);
-  if (item.extra.length) console.log(`  extra: ${item.extra.slice(0, 30).join(', ')}`);
-  if (item.invalid.length) console.log(`  invalid: ${item.invalid.slice(0, 30).join(', ')}`);
-}
+  for (const item of translationAudit.mismatches.slice(0, 30)) {
+    console.log(
+      `- ${item.locale}: ${item.key} (${item.kind}) ${JSON.stringify(item.value)} != ${JSON.stringify(item.english)}`,
+    );
+  }
+  console.log(`- translated non-linguistic bindings: ${nonLinguisticBindingFindings.length}`);
+  for (const finding of nonLinguisticBindingFindings.slice(0, 30)) {
+    console.log(`- ${finding.file}:${finding.line}: ${finding.name} <- ${finding.key}`);
+  }
 
-console.log('\nhardcoded UI text audit');
-console.log(`- findings: ${hardcodedFindings.length}`);
-for (const [file, count] of topFiles) {
-  console.log(`- ${file}: ${count}`);
-}
+  if (args.get('json')) {
+    const outputFile = path.resolve(root, args.get('json'));
+    fs.writeFileSync(
+      outputFile,
+      JSON.stringify(
+        {
+          translations: translationAudit.report,
+          hardcoded: hardcodedFindings,
+          missingTranslationReferences,
+          topFiles: Object.fromEntries(topFiles),
+        },
+        null,
+        2,
+      ),
+    );
+    console.log(`\nwrote ${path.relative(root, outputFile)}`);
+  }
 
-console.log('\ntranslation reference audit');
-console.log(`- unresolved: ${missingTranslationReferences.length}`);
-for (const finding of missingTranslationReferences.slice(0, 30)) {
-  console.log(`- ${finding.file}:${finding.line}: ${finding.key}`);
-}
+  let failed = translationAudit.failures > 0;
+  if (missingTranslationReferences.length > 0) failed = true;
+  if (translationAudit.mismatches.length > 0) failed = true;
+  if (nonLinguisticBindingFindings.length > 0) failed = true;
+  if (hardcodedFindings.length > maxHardcoded) {
+    console.error(
+      `\nHardcoded UI text findings (${hardcodedFindings.length}) exceed --max-hardcoded=${maxHardcoded}.`,
+    );
+    failed = true;
+  }
 
-console.log('\nnon-linguistic value audit');
-console.log(
-  `- technical values: ${technicalValueAudit.checked}, locale mismatches: ${technicalValueAudit.mismatches.length}`,
-);
-for (const item of technicalValueAudit.mismatches.slice(0, 30)) {
-  console.log(
-    `- ${item.locale}: ${item.key} (${item.kind}) ${JSON.stringify(item.value)} != ${JSON.stringify(item.english)}`,
-  );
+  if (failed) process.exit(1);
 }
-console.log(`- translated non-linguistic bindings: ${nonLinguisticBindingFindings.length}`);
-for (const finding of nonLinguisticBindingFindings.slice(0, 30)) {
-  console.log(`- ${finding.file}:${finding.line}: ${finding.name} <- ${finding.key}`);
-}
-
-if (args.get('json')) {
-  const outputFile = path.resolve(root, args.get('json'));
-  fs.writeFileSync(
-    outputFile,
-    JSON.stringify(
-      {
-        translations: translationAudit.report,
-        hardcoded: hardcodedFindings,
-        missingTranslationReferences,
-        topFiles: Object.fromEntries(topFiles),
-      },
-      null,
-      2,
-    ),
-  );
-  console.log(`\nwrote ${path.relative(root, outputFile)}`);
-}
-
-let failed = translationAudit.failures > 0;
-if (missingTranslationReferences.length > 0) failed = true;
-if (technicalValueAudit.mismatches.length > 0) failed = true;
-if (nonLinguisticBindingFindings.length > 0) failed = true;
-if (hardcodedFindings.length > maxHardcoded) {
-  console.error(
-    `\nHardcoded UI text findings (${hardcodedFindings.length}) exceed --max-hardcoded=${maxHardcoded}.`,
-  );
-  failed = true;
-}
-
-if (failed) process.exit(1);

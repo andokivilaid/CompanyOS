@@ -156,6 +156,9 @@ describe('items', () => {
     expect(inboxItem({ ...base, review_item_id: NATIVE, kind: 'output' }, false)).toMatchObject({ id: `review:${NATIVE}`, kind: 'review', detail: 'S', resolved_at: null, href: `/review?id=${NATIVE}` });
     expect(inboxItem({ ...base, review_item_id: `cr:${CR}`, kind: 'change' }, true)).toMatchObject({ id: `cr:${CR}`, kind: 'change_request', detail: 'D', resolved_at: '2026-12-09T11:00:00.000Z' });
     expect(inboxItem({ ...base, review_item_id: `call:${CALL}`, kind: 'approval' }, false)).toMatchObject({ id: `call:${CALL}`, kind: 'approval' });
+    // An output waits from its newest version, not from its first.
+    const events = [{ kind: 'submitted', at: '2026-12-09T10:00:00.000Z' }, { kind: 'changes', at: '2026-12-09T10:10:00.000Z' }, { kind: 'submitted', at: '2026-12-09T10:20:00.000Z' }];
+    expect(inboxItem({ ...base, review_item_id: NATIVE, kind: 'output', metadata: { work: { events } } }, false).created_at).toBe('2026-12-09T10:20:00.000Z');
     // What it is, its risk and who decides it.
     expect(inboxItem({ ...base, review_item_id: NATIVE, kind: 'output', risk: 'high', reviewer_id: 'person' }, false)).toMatchObject({ review_kind: 'output', risk: 'high', reviewer_id: 'person' });
     const change = inboxItem({ ...base, detail: { description: 'D', outcome_summary: 'Said' }, review_item_id: `cr:${CR}`, kind: 'change', risk: 'low' }, false);

@@ -17,7 +17,7 @@ export function agentPageTarget(href: string, projectId: string, label: string):
   // It opens over the page, on every page (`WorkspaceChangeRequest`).
   if (isChangeRequestLink(href)) return null;
   const session = parseSessionLink(href);
-  if (session) return own(session.projectId) ? itemTab({ kind: 'session', id: session.sessionId, title: label, page: true }) : null;
+  if (session) return own(session.projectId) ? itemTab({ kind: 'session', id: session.sessionId, title: label }) : null;
   let url: URL;
   try {
     url = new URL(href, 'https://kortix.com');

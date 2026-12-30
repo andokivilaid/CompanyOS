@@ -134,13 +134,17 @@ test('a Slack-only page with a next page keeps Load more, which reaches the olde
   expect(host.textContent).not.toContain('Load more');
 });
 
-test('with Slack on, its section offers Load more before a Slack session is loaded', async () => {
-  automated = [scheduled];
+test('one Automated group holds every source, Slack included: no Slack section, no source mark on its rows', async () => {
   hasMoreAutomated = true;
   filters().toggleSourceFilter(P, 'slack');
+  openAutomated();
   const host = await renderSidebar();
-  const section = [...host.querySelectorAll('[class~="group/section"]')].find((node) => node.textContent?.startsWith('Slack'));
-  expect(section?.textContent).toContain('Load more');
+  const headings = [...host.querySelectorAll('[class~="group/section"]')].map((node) => node.textContent ?? '');
+  expect(headings.filter((text) => text.startsWith('Slack'))).toEqual([]);
+  const group = headings.find((text) => text.startsWith('Automated'));
+  for (const text of ['Slack conversation', 'Scheduled run', 'Load more']) expect(group).toContain(text);
+  const row = [...host.querySelectorAll('a')].find((node) => node.textContent?.includes('Slack conversation'));
+  expect(row?.closest('li, [data-session-row]')?.querySelector('[data-session-indicators] svg, [data-session-indicators] img') ?? null).toBeNull();
 });
 
 test.each([false, true])('Slack sessions alone: the empty state, and Filters → Source → Slack still reachable (rail title slot: %p)', async (portaled) => {
@@ -157,8 +161,12 @@ test.each([false, true])('Slack sessions alone: the empty state, and Filters →
   await act(async () => source?.click());
   const option = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((item) => item.textContent?.startsWith('Slack'));
   expect(option?.getAttribute('aria-checked')).toBe('false');
-  // Its sessions are in another list: the option claims no count.
-  expect(option?.textContent).toBe('Slack');
+  // Counted from every list the sidebar loads, and every source is named, also one with no session.
+  expect(option?.textContent).toBe('Slack1');
+  const options = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].map((item) => item.textContent ?? '');
+  for (const name of ['Email', 'Phone', 'Schedule', 'Webhook', 'Telegram', 'Discord', 'Teams', 'Manual']) {
+    expect(options.some((text) => text.includes(name))).toBe(true);
+  }
   await act(async () => option?.click());
   expect(host.textContent).toContain('Slack conversation');
 });

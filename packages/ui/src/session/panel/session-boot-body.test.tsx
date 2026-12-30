@@ -186,7 +186,9 @@ describe('tool cards while the session boots', () => {
     expect(address?.placeholder).toBe('Type a port, e.g. 3000');
     expect(address?.disabled).toBe(true);
     for (const label of ['Home', 'Refresh', 'Open in a new tab']) {
-      expect(button(host, label)?.disabled).toBe(true);
+      const control = button(host, label);
+      // A button whose tooltip says why it is off stays reachable: `aria-disabled` (`Hint`).
+      expect(control?.disabled || control?.getAttribute('aria-disabled') === 'true').toBe(true);
     }
     expect(host.querySelector('iframe')).toBeNull();
     expect(host.querySelector('[role="status"]')?.textContent).toBe('Starting your session');

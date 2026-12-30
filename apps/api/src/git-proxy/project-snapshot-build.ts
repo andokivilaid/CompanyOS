@@ -1,3 +1,5 @@
+import { withCacheLease } from '../shared/cache-leases';
+import { repoCachePath } from '../projects/surface';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -9,8 +11,8 @@ import * as tar from 'tar';
 import { childProcessEnv, config } from '../config';
 import { validateSha } from '../shared/git-ref';
 import { isObjectFetchTooLarge, noteOverLimit, recentOverLimit } from '../shared/over-limit-memo';
-import { ensureTreeContents, refreshMirror, runGit } from '../projects/git/mirror';
-import type { GitBackedProject } from '../projects/git/types';
+import { ensureTreeContents, refreshMirror, runGit } from '../projects/surface';
+import type { GitBackedProject } from '../projects/surface';
 import { normalizeSnapshotRef, PROJECT_SNAPSHOT_MARKER_PATH, type ProjectSnapshotMarker } from './project-snapshot-shared';
 import { PROJECT_SNAPSHOT_FORMAT, PROJECT_SNAPSHOT_ARCHIVE_CONTENT_TYPE, PROJECT_SNAPSHOT_BLOBS_CONTENT_TYPE, getObjectText, headObject, projectSnapshotBlobsKey, projectSnapshotManifestKey, projectSnapshotTreeKey, projectSnapshotObjectPrefix, putObjectIfAbsent, type ProjectSnapshotManifest, type ProjectSnapshotRepository } from './project-snapshot-store';
 import { traceGitCall } from '../lib/git-trace';
@@ -262,61 +264,63 @@ export async function buildProjectSnapshotArchive(
   refInput: string,
   shaInput: string,
 ): Promise<BuiltProjectSnapshot> {
-  const ref = normalizeSnapshotRef(refInput);
-  const sha = validateSha(shaInput);
-  const maxBytes = config.KORTIX_PROJECT_SNAPSHOT_MAX_ARCHIVE_BYTES;
-  // A project over the cap in the last 6 h is taken to be over it still: the
-  // build would download every file of the commit, only to throw it away.
-  // The box clones instead (`over-limit-memo.ts`).
-  const recent = recentOverLimit(project.projectId, 'project-snapshot');
-  if (recent) throw new ProjectSnapshotTooLargeError(maxBytes, recent.bytes);
-  let mirror = await refreshMirror(project);
-  if (!(await mirrorHasCommit(mirror, sha))) {
-    mirror = await refreshMirror(project, true);
-    if (!(await mirrorHasCommit(mirror, sha))) throw new ProjectSnapshotSourceMissingError(sha);
-  }
+  return withCacheLease(repoCachePath(project), async () => {
+    const ref = normalizeSnapshotRef(refInput);
+    const sha = validateSha(shaInput);
+    const maxBytes = config.KORTIX_PROJECT_SNAPSHOT_MAX_ARCHIVE_BYTES;
+    // A project over the cap in the last 6 h is taken to be over it still: the
+    // build would download every file of the commit, only to throw it away.
+    // The box clones instead (`over-limit-memo.ts`).
+    const recent = recentOverLimit(project.projectId, 'project-snapshot');
+    if (recent) throw new ProjectSnapshotTooLargeError(maxBytes, recent.bytes);
+    let mirror = await refreshMirror(project);
+    if (!(await mirrorHasCommit(mirror, sha))) {
+      mirror = await refreshMirror(project, true);
+      if (!(await mirrorHasCommit(mirror, sha))) throw new ProjectSnapshotSourceMissingError(sha);
+    }
 
-  await mkdir(buildRoot(), { recursive: true });
-  const root = await mkdtemp(join(buildRoot(), 'build-'));
-  const cleanup = () => rm(root, { recursive: true, force: true });
-  const checkout = join(root, 'checkout');
-  const treePath = join(root, `${sha}.tree.tar.gz`);
-  const blobsPath = join(root, `${sha}.blobs.pack`);
-  const treePackPath = join(root, `${sha}.tree.pack`);
-  try {
-    await ensureSnapshotObjects(mirror, sha, maxBytes);
-    await prepareSnapshotCheckout(mirror, checkout, ref, sha);
-    await sanitizeSnapshotCheckout(checkout);
-    await splitSnapshotObjects(checkout, blobsPath, treePackPath, sha);
-    await writeSnapshotMarker(checkout, repository, ref, sha);
+    await mkdir(buildRoot(), { recursive: true });
+    const root = await mkdtemp(join(buildRoot(), 'build-'));
+    const cleanup = () => rm(root, { recursive: true, force: true });
+    const checkout = join(root, 'checkout');
+    const treePath = join(root, `${sha}.tree.tar.gz`);
+    const blobsPath = join(root, `${sha}.blobs.pack`);
+    const treePackPath = join(root, `${sha}.tree.pack`);
+    try {
+      await ensureSnapshotObjects(mirror, sha, maxBytes);
+      await prepareSnapshotCheckout(mirror, checkout, ref, sha);
+      await sanitizeSnapshotCheckout(checkout);
+      await splitSnapshotObjects(checkout, blobsPath, treePackPath, sha);
+      await writeSnapshotMarker(checkout, repository, ref, sha);
 
-    let entries = 0;
-    await tar.create(
-      {
-        cwd: checkout,
-        file: treePath,
-        gzip: { level: 6 },
-        portable: true,
-        noMtime: true,
-        filter: () => {
-          entries += 1;
-          return true;
+      let entries = 0;
+      await tar.create(
+        {
+          cwd: checkout,
+          file: treePath,
+          gzip: { level: 6 },
+          portable: true,
+          noMtime: true,
+          filter: () => {
+            entries += 1;
+            return true;
+          },
         },
-      },
-      ['.'],
-    );
-    const treeBytes = (await stat(treePath)).size;
-    const blobsBytes = (await stat(blobsPath)).size;
-    if (treeBytes > maxBytes) throw new ProjectSnapshotTooLargeError(maxBytes, treeBytes);
-    if (blobsBytes > maxBytes) throw new ProjectSnapshotTooLargeError(maxBytes, blobsBytes);
-    const [treeSha256, blobsSha256] = await Promise.all([sha256File(treePath), sha256File(blobsPath)]);
-    await rm(checkout, { recursive: true, force: true });
-    return { treePath, treeSha256, treeBytes, entries, blobsPath, blobsSha256, blobsBytes, cleanup };
-  } catch (error) {
-    await cleanup();
-    if (error instanceof ProjectSnapshotTooLargeError) noteOverLimit(project.projectId, 'project-snapshot', error.actualBytes);
-    throw error;
-  }
+        ['.'],
+      );
+      const treeBytes = (await stat(treePath)).size;
+      const blobsBytes = (await stat(blobsPath)).size;
+      if (treeBytes > maxBytes) throw new ProjectSnapshotTooLargeError(maxBytes, treeBytes);
+      if (blobsBytes > maxBytes) throw new ProjectSnapshotTooLargeError(maxBytes, blobsBytes);
+      const [treeSha256, blobsSha256] = await Promise.all([sha256File(treePath), sha256File(blobsPath)]);
+      await rm(checkout, { recursive: true, force: true });
+      return { treePath, treeSha256, treeBytes, entries, blobsPath, blobsSha256, blobsBytes, cleanup };
+    } catch (error) {
+      await cleanup();
+      if (error instanceof ProjectSnapshotTooLargeError) noteOverLimit(project.projectId, 'project-snapshot', error.actualBytes);
+      throw error;
+    }
+  });
 }
 
 export interface PublishedProjectSnapshot {

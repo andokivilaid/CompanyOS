@@ -21,7 +21,8 @@ import { useEffect, useState } from 'react';
 import { useTranslations } from '@/i18n/use-translations';
 
 import { useDeck } from './deck-context';
-import { PresentFrame, type PresentControls } from './deck-present';
+import type { PresentControls } from './deck-present';
+import { PresentFrame } from './deck-present-frame';
 import { formatElapsed } from './present-channel';
 
 export const NOTES_FONT_MIN = 14;

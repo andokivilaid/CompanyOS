@@ -44,6 +44,7 @@ function fakeEditor(initial: string) {
     getDocument: () => current,
     setDocument: () => undefined,
     insertAtCursor: () => undefined,
+    insertMention: () => undefined,
     clear: () => undefined,
     focus: () => undefined,
     isEmpty: () => !current.content?.[0]?.content?.length,

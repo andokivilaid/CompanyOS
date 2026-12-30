@@ -42,6 +42,13 @@ contextBridge.exposeInMainWorld('__TAURI__', {
   window: { getCurrentWindow: () => currentWindow },
 });
 
+// How full this page's JavaScript heap is, for the crash report: a renderer that is gone can
+// no longer say (renderer-recovery.js → rendererGoneDetail).
+setInterval(() => {
+  const { usedHeapSize, heapSizeLimit } = process.getHeapStatistics();
+  ipcRenderer.send('kortix:heap-use', usedHeapSize / heapSizeLimit);
+}, 5_000);
+
 // Mouse side buttons. A browser steps history on them; Electron does nothing.
 // DOM `button` 3 and 4 are the back and forward buttons on macOS, Windows and
 // Linux alike, so one listener covers every platform (Windows' `app-command`
@@ -82,6 +89,15 @@ contextBridge.exposeInMainWorld('kortixDesktop', {
   // the composer's dictation on macOS only when the shell says so: an older
   // build has no entitlement, and macOS refuses its microphone silently.
   microphone: true,
+  // Downloads end in a `kortix-desktop-download` event, and the `file_*`
+  // commands exist. An older shell has neither, and the web app keeps its own
+  // "Downloaded" toast there.
+  files: true,
+  // `file_copy` works on every platform (clipboard-file.js); an older shell has it on macOS only.
+  copyFile: true,
+  // System notifications that carry their reason and take the answer: the
+  // `notify` command, and `kortix-desktop-notification` for what the person did.
+  notifications: true,
 });
 
 ipcRenderer.on('kortix:command', (_event, command) => {
@@ -100,6 +116,19 @@ ipcRenderer.on('kortix:quick-entry-select', (_event, kind, value) => {
   window.dispatchEvent(
     new CustomEvent('kortix-desktop-quick-entry-select', { detail: JSON.stringify({ kind, value }) }),
   );
+});
+
+// A download ended, or an update is ready. The detail is a JSON string: an
+// object built in this isolated world would reach the page as null.
+ipcRenderer.on('kortix:download', (_event, download) => {
+  window.dispatchEvent(new CustomEvent('kortix-desktop-download', { detail: JSON.stringify(download) }));
+});
+// What the person did with a notification of this page: opened it, pressed a button, or replied.
+ipcRenderer.on('kortix:notification', (_event, answer) => {
+  window.dispatchEvent(new CustomEvent('kortix-desktop-notification', { detail: JSON.stringify(answer) }));
+});
+ipcRenderer.on('kortix:update', (_event, state) => {
+  window.dispatchEvent(new CustomEvent('kortix-desktop-update', { detail: JSON.stringify(state) }));
 });
 
 const setFullscreenState = (fullscreen) => {

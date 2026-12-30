@@ -1,3 +1,4 @@
+import { withCacheLease } from '../../shared/cache-leases';
 // Commit reads + in-file git-log parsing primitives (FIELD/RECORD
 // separators, LOG_FORMAT, parseLogStdout, decodeStatusChar). branches.ts
 // imports FIELD_SEP for its branch listing.
@@ -110,18 +111,22 @@ export async function resolveCommitSha(
   ref?: string,
   freshness: MirrorRefresh = false,
 ): Promise<string> {
-  const treeRef = validateRef(ref || project.defaultBranch);
-  const repoPath = await (freshness
-    ? refreshMirror(project, freshness, { freshRef: treeRef })
-    : refreshMirror(project));
-  return resolveCommitShaAt(repoPath, treeRef);
+  return withCacheLease(repoCachePath(project), async () => {
+    const treeRef = validateRef(ref || project.defaultBranch);
+    const repoPath = await (freshness
+      ? refreshMirror(project, freshness, { freshRef: treeRef })
+      : refreshMirror(project));
+    return resolveCommitShaAt(repoPath, treeRef);
+  });
 }
 
 /** `ref` as this replica's mirror holds it now: no refresh, no network. Null without a mirror. */
 export async function readMirrorCommitSha(project: GitBackedProject, ref?: string): Promise<string | null> {
-  const repoPath = repoCachePath(project);
-  if (!existsSync(repoPath)) return null;
-  return resolveCommitShaAt(repoPath, validateRef(ref || project.defaultBranch)).catch(() => null);
+  return withCacheLease(repoCachePath(project), async () => {
+    const repoPath = repoCachePath(project);
+    if (!existsSync(repoPath)) return null;
+    return resolveCommitShaAt(repoPath, validateRef(ref || project.defaultBranch)).catch(() => null);
+  });
 }
 
 /**
@@ -138,10 +143,12 @@ export class UnexpectedRevParseOutputError extends Error {
 }
 
 export async function resolveCommitShaAt(repoPath: string, treeRef: string): Promise<string> {
-  const result = await runGit(['rev-parse', '--verify', `${treeRef}^{commit}`], repoPath, false);
-  const sha = result.stdout.trim();
-  if (!/^[0-9a-f]{40}$/.test(sha)) throw new UnexpectedRevParseOutputError(treeRef, sha);
-  return sha;
+  return withCacheLease(repoPath, async () => {
+    const result = await runGit(['rev-parse', '--verify', `${treeRef}^{commit}`], repoPath, false);
+    const sha = result.stdout.trim();
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new UnexpectedRevParseOutputError(treeRef, sha);
+    return sha;
+  });
 }
 
 /**
@@ -219,18 +226,20 @@ export async function ensureDiffBlobs(
   operands: string[],
   maxBytes: number = DIFF_BLOB_FETCH_MAX_BYTES,
 ): Promise<boolean> {
-  // A listing that fails names no blobs. The diff that follows fails the
-  // same way and reports it.
-  const listed = await runGit([...command, '--raw', '-z', '--no-renames', '--no-abbrev', ...operands], repoPath, false)
-    .catch(() => null);
-  if (!listed) return true;
-  try {
-    await ensureStoreObjects(repoPath, blobIdsOfChanges(parseRawDiff(listed.stdout)), { maxBytes });
-    return true;
-  } catch (error) {
-    if (isObjectFetchTooLargeError(error)) return false;
-    throw error;
-  }
+  return withCacheLease(repoPath, async () => {
+    // A listing that fails names no blobs. The diff that follows fails the
+    // same way and reports it.
+    const listed = await runGit([...command, '--raw', '-z', '--no-renames', '--no-abbrev', ...operands], repoPath, false)
+      .catch(() => null);
+    if (!listed) return true;
+    try {
+      await ensureStoreObjects(repoPath, blobIdsOfChanges(parseRawDiff(listed.stdout)), { maxBytes });
+      return true;
+    } catch (error) {
+      if (isObjectFetchTooLargeError(error)) return false;
+      throw error;
+    }
+  });
 }
 
 /**
@@ -339,32 +348,34 @@ export async function listCommits(
   project: GitBackedProject,
   options: ListCommitsOptions = {},
 ): Promise<{ commits: GitLogEntry[]; hasMore: boolean }> {
-  const repoPath = await refreshMirror(project);
-  const ref = validateRef(options.ref || project.defaultBranch);
-  const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
-  const skip = Math.max(options.skip ?? 0, 0);
-  const treePath = normalizeTreePath(options.path ?? null);
+  return withCacheLease(repoCachePath(project), async () => {
+    const repoPath = await refreshMirror(project);
+    const ref = validateRef(options.ref || project.defaultBranch);
+    const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
+    const skip = Math.max(options.skip ?? 0, 0);
+    const treePath = normalizeTreePath(options.path ?? null);
 
-  // `--literal-pathspecs`: the path names a file, never a pattern. As a glob,
-  // `agents/x.m*` or `*x*` read the history of a file that the resource
-  // denier hides under its own name (KRTX-3403).
-  let entries: GitLogEntry[];
-  if (treePath) {
-    await ensureHistoryTrees(repoPath, ref);
-    entries = (await followedPathLog(repoPath, ref, treePath, skip + limit + 1)).slice(skip);
-  } else {
-    const result = await runGit(
-      ['log', ref, `--pretty=format:${LOG_FORMAT}`, '-n', String(limit + 1), '--skip', String(skip)],
-      repoPath,
-      false,
-    );
-    entries = parseLogStdout(result.stdout);
-  }
-  const hasMore = entries.length > limit;
-  return {
-    commits: hasMore ? entries.slice(0, limit) : entries,
-    hasMore,
-  };
+    // `--literal-pathspecs`: the path names a file, never a pattern. As a glob,
+    // `agents/x.m*` or `*x*` read the history of a file that the resource
+    // denier hides under its own name (KRTX-3403).
+    let entries: GitLogEntry[];
+    if (treePath) {
+      await ensureHistoryTrees(repoPath, ref);
+      entries = (await followedPathLog(repoPath, ref, treePath, skip + limit + 1)).slice(skip);
+    } else {
+      const result = await runGit(
+        ['log', ref, `--pretty=format:${LOG_FORMAT}`, '-n', String(limit + 1), '--skip', String(skip)],
+        repoPath,
+        false,
+      );
+      entries = parseLogStdout(result.stdout);
+    }
+    const hasMore = entries.length > limit;
+    return {
+      commits: hasMore ? entries.slice(0, limit) : entries,
+      hasMore,
+    };
+  });
 }
 
 /**
@@ -440,45 +451,47 @@ export async function getCommit(
   project: GitBackedProject,
   sha: string,
 ): Promise<GitCommitDetail | null> {
-  const repoPath = await refreshMirror(project);
-  validateSha(sha);
+  return withCacheLease(repoCachePath(project), async () => {
+    const repoPath = await refreshMirror(project);
+    validateSha(sha);
 
-  const log = await runGit(
-    ['log', `--pretty=format:${LOG_FORMAT}`, '-n', '1', sha],
-    repoPath,
-    false,
-  );
-  const entries = parseLogStdout(log.stdout);
-  if (entries.length === 0) return null;
-  const entry = entries[0];
-
-  // diff-tree gives us the file change list for a single commit; -m makes
-  // merge commits emit per-parent diffs (we just take the first parent for
-  // listing).
-  //
-  // On a partial store the list reads the trees of the commit and its parent.
-  // Line counts and rename detection also read the changed files. Without -m
-  // a merge commit lists nothing, so its parents' trees are not needed.
-  await ensureCommitTrees(repoPath, [entry.hash, ...(entry.parents.length === 1 ? entry.parents : [])]);
-  const withContent = await ensureDiffBlobs(repoPath, ['diff-tree', '-r', '--no-commit-id', '--root'], [sha]);
-  const renames = withContent ? ['-M'] : [];
-  const [nameStatus, numstat] = await Promise.all([
-    runGit(
-      ['diff-tree', '-r', '--no-commit-id', '--name-status', '-z', '--root', ...renames, sha],
+    const log = await runGit(
+      ['log', `--pretty=format:${LOG_FORMAT}`, '-n', '1', sha],
       repoPath,
       false,
-    ).catch(() => ({ stdout: '', stderr: '' })),
-    withContent
-      ? runGit(
-          ['diff-tree', '-r', '--no-commit-id', '--numstat', '--root', '-M', sha],
-          repoPath,
-          false,
-        ).catch(() => ({ stdout: '', stderr: '' }))
-      : { stdout: '', stderr: '' },
-  ]);
+    );
+    const entries = parseLogStdout(log.stdout);
+    if (entries.length === 0) return null;
+    const entry = entries[0];
 
-  const { files } = parseGitFileChanges(nameStatus.stdout, numstat.stdout);
-  return { ...entry, files };
+    // diff-tree gives us the file change list for a single commit; -m makes
+    // merge commits emit per-parent diffs (we just take the first parent for
+    // listing).
+    //
+    // On a partial store the list reads the trees of the commit and its parent.
+    // Line counts and rename detection also read the changed files. Without -m
+    // a merge commit lists nothing, so its parents' trees are not needed.
+    await ensureCommitTrees(repoPath, [entry.hash, ...(entry.parents.length === 1 ? entry.parents : [])]);
+    const withContent = await ensureDiffBlobs(repoPath, ['diff-tree', '-r', '--no-commit-id', '--root'], [sha]);
+    const renames = withContent ? ['-M'] : [];
+    const [nameStatus, numstat] = await Promise.all([
+      runGit(
+        ['diff-tree', '-r', '--no-commit-id', '--name-status', '-z', '--root', ...renames, sha],
+        repoPath,
+        false,
+      ).catch(() => ({ stdout: '', stderr: '' })),
+      withContent
+        ? runGit(
+            ['diff-tree', '-r', '--no-commit-id', '--numstat', '--root', '-M', sha],
+            repoPath,
+            false,
+          ).catch(() => ({ stdout: '', stderr: '' }))
+        : { stdout: '', stderr: '' },
+    ]);
+
+    const { files } = parseGitFileChanges(nameStatus.stdout, numstat.stdout);
+    return { ...entry, files };
+  });
 }
 
 export async function getCommitDiff(
@@ -486,61 +499,63 @@ export async function getCommitDiff(
   sha: string,
   options: GetCommitDiffOptions = {},
 ): Promise<CommitDiff> {
-  const repoPath = await refreshMirror(project);
-  validateSha(sha);
+  return withCacheLease(repoCachePath(project), async () => {
+    const repoPath = await refreshMirror(project);
+    validateSha(sha);
 
-  const treePath = normalizeTreePath(options.path ?? null);
-  const pathspec = treePath ? ['--', treePath] : [];
+    const treePath = normalizeTreePath(options.path ?? null);
+    const pathspec = treePath ? ['--', treePath] : [];
 
-  // `<commit> <parent>...`, read from the commit object alone.
-  let ids: string[] = [];
-  try {
-    const parentRes = await runGit(
-      ['rev-list', '--parents', '-n', '1', sha],
-      repoPath,
-      false,
-    );
-    ids = parentRes.stdout.trim().split(/\s+/).filter(Boolean);
-  } catch {
-    ids = [];
-  }
-
-  // The patch reads the trees of the commit and its parent and both versions
-  // of every changed file (of `path` only, when set). Fetch them first, in
-  // one request each. Without -m a merge commit prints no patch.
-  await ensureCommitTrees(repoPath, ids.length === 2 ? ids : ids.slice(0, 1));
-  if (!(await ensureDiffBlobs(repoPath, ['--literal-pathspecs', 'diff-tree', '-r', '--root'], [sha, ...pathspec]))) {
-    throw new CommitDiffTooLargeError(sha);
-  }
-
-  // A changed file `hide` denies, under its new or its old name, is left out:
-  // each of its names becomes an exclude pathspec. Never an include list of
-  // the kept files: a pathspec also selects every path below the one it
-  // names, so a kept `skills` would select a denied `skills/notes/SKILL.md`.
-  // An exclude also drops what is below it, so it can only hide more. A name
-  // git printed with a byte that is not UTF-8 is excluded by a glob
-  // ({@link excludePathspec}).
-  let args = ['--literal-pathspecs', 'diff-tree', '-p', '--root', '-M', '--no-color', sha, ...pathspec];
-  if (options.hide) {
-    const { isDenied } = options.hide;
-    const nameStatus = await runGit(
-      ['--literal-pathspecs', 'diff-tree', '-r', '--no-commit-id', '--name-status', '-z', '--root', '-M', sha, ...pathspec],
-      repoPath,
-      false,
-    );
-    const { files } = parseGitFileChanges(nameStatus.stdout, '');
-    const hidden = files.filter((f) => isDenied(f.path) || (f.old_path !== null && isDenied(f.old_path)));
-    if (hidden.length > 0) {
-      if (hidden.length === files.length) return { hash: sha, parent: ids[1] ?? null, patch: '' };
-      // Without `--literal-pathspecs` the magic is read: each name is marked literal, a glob only where a byte was not UTF-8.
-      const excludes = [...new Set(hidden.flatMap((f) => (f.old_path ? [f.old_path, f.path] : [f.path])))].map(excludePathspec);
-      args = ['diff-tree', '-p', '--root', '-M', '--no-color', sha, '--', ...(treePath ? [`:(literal)${treePath}`] : []), ...excludes];
+    // `<commit> <parent>...`, read from the commit object alone.
+    let ids: string[] = [];
+    try {
+      const parentRes = await runGit(
+        ['rev-list', '--parents', '-n', '1', sha],
+        repoPath,
+        false,
+      );
+      ids = parentRes.stdout.trim().split(/\s+/).filter(Boolean);
+    } catch {
+      ids = [];
     }
-  }
 
-  const result = await runGit(args, repoPath, false);
+    // The patch reads the trees of the commit and its parent and both versions
+    // of every changed file (of `path` only, when set). Fetch them first, in
+    // one request each. Without -m a merge commit prints no patch.
+    await ensureCommitTrees(repoPath, ids.length === 2 ? ids : ids.slice(0, 1));
+    if (!(await ensureDiffBlobs(repoPath, ['--literal-pathspecs', 'diff-tree', '-r', '--root'], [sha, ...pathspec]))) {
+      throw new CommitDiffTooLargeError(sha);
+    }
 
-  return { hash: sha, parent: ids[1] ?? null, patch: result.stdout };
+    // A changed file `hide` denies, under its new or its old name, is left out:
+    // each of its names becomes an exclude pathspec. Never an include list of
+    // the kept files: a pathspec also selects every path below the one it
+    // names, so a kept `skills` would select a denied `skills/notes/SKILL.md`.
+    // An exclude also drops what is below it, so it can only hide more. A name
+    // git printed with a byte that is not UTF-8 is excluded by a glob
+    // ({@link excludePathspec}).
+    let args = ['--literal-pathspecs', 'diff-tree', '-p', '--root', '-M', '--no-color', sha, ...pathspec];
+    if (options.hide) {
+      const { isDenied } = options.hide;
+      const nameStatus = await runGit(
+        ['--literal-pathspecs', 'diff-tree', '-r', '--no-commit-id', '--name-status', '-z', '--root', '-M', sha, ...pathspec],
+        repoPath,
+        false,
+      );
+      const { files } = parseGitFileChanges(nameStatus.stdout, '');
+      const hidden = files.filter((f) => isDenied(f.path) || (f.old_path !== null && isDenied(f.old_path)));
+      if (hidden.length > 0) {
+        if (hidden.length === files.length) return { hash: sha, parent: ids[1] ?? null, patch: '' };
+        // Without `--literal-pathspecs` the magic is read: each name is marked literal, a glob only where a byte was not UTF-8.
+        const excludes = [...new Set(hidden.flatMap((f) => (f.old_path ? [f.old_path, f.path] : [f.path])))].map(excludePathspec);
+        args = ['diff-tree', '-p', '--root', '-M', '--no-color', sha, '--', ...(treePath ? [`:(literal)${treePath}`] : []), ...excludes];
+      }
+    }
+
+    const result = await runGit(args, repoPath, false);
+
+    return { hash: sha, parent: ids[1] ?? null, patch: result.stdout };
+  });
 }
 
 /**
@@ -555,10 +570,12 @@ export function excludePathspec(path: string): string {
 
 /** The parents of commit `sha`, the first parent first: none for a root commit. */
 export async function commitParents(project: GitBackedProject, sha: string): Promise<string[]> {
-  const repoPath = await refreshMirror(project);
-  validateSha(sha);
-  const result = await runGit(['rev-list', '--parents', '-n', '1', sha], repoPath, false);
-  return result.stdout.trim().split(/\s+/).filter(Boolean).slice(1);
+  return withCacheLease(repoCachePath(project), async () => {
+    const repoPath = await refreshMirror(project);
+    validateSha(sha);
+    const result = await runGit(['rev-list', '--parents', '-n', '1', sha], repoPath, false);
+    return result.stdout.trim().split(/\s+/).filter(Boolean).slice(1);
+  });
 }
 
 /** Git's blob id of `bytes`: sha1 over `blob <length>\0` and the bytes. */
@@ -708,8 +725,10 @@ export async function resolveBranchTip(
   ref: string,
   freshness: MirrorRefresh = false,
 ): Promise<string> {
-  validateRef(ref);
-  const repoPath = await (freshness ? refreshMirror(project, freshness, { freshRef: ref }) : refreshMirror(project));
-  // refs/heads/<ref> stays fully qualified: a tag must never shadow a branch.
-  return resolveCommitShaAt(repoPath, `refs/heads/${ref}`);
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(ref);
+    const repoPath = await (freshness ? refreshMirror(project, freshness, { freshRef: ref }) : refreshMirror(project));
+    // refs/heads/<ref> stays fully qualified: a tag must never shadow a branch.
+    return resolveCommitShaAt(repoPath, `refs/heads/${ref}`);
+  });
 }

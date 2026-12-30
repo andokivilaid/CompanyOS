@@ -109,7 +109,7 @@ describe('update dialogs', () => {
     mainWindow = liveWindow;
     answer = 0;
     checkForUpdatesInteractive();
-    expect(boxes[1]).toEqual([liveWindow, { ...ready, message: 'A Kortix update is ready to install.' }]);
+    expect(boxes[1]).toEqual([liveWindow, ready]);
     await new Promise(setImmediate);
     await new Promise(setImmediate);
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledTimes(1);
@@ -153,5 +153,28 @@ describe('update dialogs', () => {
     // Silent boot check produces no dialog because interactive was already cleared.
     autoUpdater.emit('update-not-available');
     expect(boxes).toHaveLength(1);
+  });
+});
+
+describe('a staged update', () => {
+  it('goes to the sidebar row, with no dialog, once the page shows it', () => {
+    const updater = require('./updater');
+    const told = [];
+    updater.configureAutoUpdater({ notifyPage: (state) => told.push(state) });
+    expect(updater.pageUpdateState()).toEqual({ ready: false, version: null });
+    expect(updater.installUpdate()).toBe(false);
+    autoUpdater.emit('update-downloaded', { version: '1.3.0' });
+    expect(told).toEqual([{ ready: true, version: '1.3.0' }]);
+    expect(boxes).toEqual([]);
+    expect(updater.pageUpdateState()).toEqual({ ready: true, version: '1.3.0' });
+    expect(updater.installUpdate()).toBe(true);
+  });
+
+  it('still asks with a dialog when the page cannot show it', () => {
+    const updater = require('./updater');
+    updater.pageUpdateState();
+    updater.pageGone();
+    autoUpdater.emit('update-downloaded', { version: '1.3.0' });
+    expect(boxes.length).toBe(1);
   });
 });

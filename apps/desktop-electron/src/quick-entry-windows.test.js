@@ -1,5 +1,7 @@
 const { afterEach, describe, it, expect, mock } = require('bun:test');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 // quick-entry.js loads only inside Electron: a fake BrowserWindow records the
@@ -70,6 +72,31 @@ it('Close Tab on the bar hides it and keeps the typed prompt; another window is 
   expect(bar.destroy).not.toHaveBeenCalled();
 });
 
+it('files dropped on the Dock are read once; a folder, a pipe, a missing or an over-size file is left out', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quick-entry-'));
+  try {
+    const at = (name) => path.join(dir, name);
+    fs.writeFileSync(at('notes.txt'), 'hello');
+    fs.mkdirSync(at('folder'));
+    fs.writeFileSync(at('big.bin'), '');
+    fs.truncateSync(at('big.bin'), 20 * 1024 * 1024 + 1);
+    const names = ['folder', 'missing.txt', 'big.bin', 'notes.txt'];
+    if (process.platform !== 'win32') {
+      require('node:child_process').execFileSync('mkfifo', [at('pipe')]);
+      names.unshift('pipe');
+    }
+    const send = mock(() => {});
+    const quickEntry = setupQuickEntry({ dir: '/nonexistent', openMainWindow() {}, getMainWindow: () => ({ webContents: { send } }) });
+    quickEntry.attachFiles(names.map(at));
+    expect(send).toHaveBeenCalledWith('kortix:quick-entry');
+    const taken = quickEntry.take();
+    expect(taken.draft).toBe(true);
+    expect(taken.files.map((file) => [file.name, Buffer.from(file.bytes).toString()])).toEqual([['notes.txt', 'hello']]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 /** Open the bar on `os` and return the options of the bar and of its scrim. */
 function openOn(os) {
   Object.defineProperty(process, 'platform', { value: os });
@@ -120,5 +147,16 @@ describe('Quick Entry windows', () => {
       webPreferences: { preload: path.join(__dirname, 'quick-entry-preload.js'), ...hardened },
     });
     expect(scrim).toStrictEqual({ ...overlay, webPreferences: hardened });
+  });
+});
+
+describe('isWayland', () => {
+  const { isWayland } = require('./quick-entry');
+  it('is true only for a Linux session that says Wayland', () => {
+    expect(isWayland('linux', { XDG_SESSION_TYPE: 'wayland' })).toBe(true);
+    expect(isWayland('linux', { WAYLAND_DISPLAY: 'wayland-0' })).toBe(true);
+    expect(isWayland('linux', { XDG_SESSION_TYPE: 'x11', WAYLAND_DISPLAY: 'wayland-0' })).toBe(false);
+    expect(isWayland('linux', {})).toBe(false);
+    expect(isWayland('darwin', { XDG_SESSION_TYPE: 'wayland' })).toBe(false);
   });
 });

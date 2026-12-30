@@ -42,7 +42,7 @@ interface PromoState {
   /** Opens the set-up of Chrome, a chat app or this computer. The sidebar holds those dialogs, so it is null without one. Not kept. */
   openSetup: ((id: SetupId) => void) | null;
   offerSetup: (openSetup: ((id: SetupId) => void) | null) => void;
-  closeCards: (ids: readonly PromoId[]) => void;
+  closeCard: (id: PromoId) => void;
   closeTip: (id: PromoId) => void;
   /** Its button was pressed: neither the card nor the tip has anything left to say. */
   follow: (id: PromoId) => void;
@@ -64,7 +64,7 @@ export const usePromoStore = create<PromoState>()(
       tipOnScreen: null,
       openSetup: null,
       offerSetup: (openSetup) => set({ openSetup }),
-      closeCards: (ids) => set((state) => ({ cards: union(state.cards, ids) })),
+      closeCard: (id) => set((state) => ({ cards: union(state.cards, [id]) })),
       closeTip: (id) => set((state) => ({ tips: union(state.tips, [id]) })),
       follow: (id) => set((state) => ({ cards: union(state.cards, [id]), tips: union(state.tips, [id]) })),
       tipShown: (id, sessionId) =>

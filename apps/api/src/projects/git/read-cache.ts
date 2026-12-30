@@ -1,3 +1,4 @@
+import { withCacheLease } from '../../shared/cache-leases';
 /**
  * Commit-addressed cache for reads from a project's bare git mirror.
  *
@@ -163,27 +164,29 @@ async function resolveDiskRef(repoPath: string, ref: string, depth = 0): Promise
  * or an unusual ref spelling pays a `git rev-parse`.
  */
 export async function resolveRefSha(repoPath: string, ref: string): Promise<string | null> {
-  if (FULL_SHA.test(ref)) return ref;
-  const candidates = ref === 'HEAD' || ref.startsWith('refs/')
-    ? [ref]
-    : [`refs/heads/${ref}`, `refs/tags/${ref}`, `refs/remotes/${ref}`];
-  for (const candidate of candidates) {
-    const sha = await resolveDiskRef(repoPath, candidate);
-    if (sha) return sha;
-  }
-  stats.refFallbacks += 1;
-  try {
-    traceGitCall(['rev-parse'], repoPath);
-    const { stdout } = await execFileAsync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{object}`], {
-      cwd: repoPath,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-      timeout: 10_000,
-    });
-    const sha = stdout.toString().trim();
-    return FULL_SHA.test(sha) ? sha : null;
-  } catch {
-    return null;
-  }
+  return withCacheLease(repoPath, async () => {
+    if (FULL_SHA.test(ref)) return ref;
+    const candidates = ref === 'HEAD' || ref.startsWith('refs/')
+      ? [ref]
+      : [`refs/heads/${ref}`, `refs/tags/${ref}`, `refs/remotes/${ref}`];
+    for (const candidate of candidates) {
+      const sha = await resolveDiskRef(repoPath, candidate);
+      if (sha) return sha;
+    }
+    stats.refFallbacks += 1;
+    try {
+      traceGitCall(['rev-parse'], repoPath);
+      const { stdout } = await execFileAsync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{object}`], {
+        cwd: repoPath,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        timeout: 10_000,
+      });
+      const sha = stdout.toString().trim();
+      return FULL_SHA.test(sha) ? sha : null;
+    } catch {
+      return null;
+    }
+  });
 }
 
 export function gitReadCacheStats() {

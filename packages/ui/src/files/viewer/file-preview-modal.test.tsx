@@ -32,7 +32,7 @@ afterAll(() => {
 });
 
 describe('file preview modal source toggle', () => {
-  test('markdown opens previewed, and the toggle is pressed while the preview shows', () => {
+  test('markdown opens previewed, and its switch stands before the name', () => {
     const html = renderToStaticMarkup(
       <FilePreviewModal
         selectedFilePath="/workspace/a.md"
@@ -49,14 +49,32 @@ describe('file preview modal source toggle', () => {
       />,
     );
 
-    // The polarity file-header pins through file-content-renderer.test.tsx:
-    // `aria-pressed` follows the markdown preview, not the source view.
-    const toggle = (html.match(/<button[^>]*>/g) ?? []).find((tag) =>
-      tag.includes('aria-label="View source"'),
-    );
-    expect(toggle).toBeDefined();
-    expect(toggle).toContain('aria-pressed="true"');
+    // One switch, before the file name: Preview on, Source one press away.
+    expect(html).toContain('aria-checked="true" aria-label="Preview"');
+    expect(html).toContain('aria-checked="false" aria-label="Source"');
+    expect(html.indexOf('role="radiogroup"')).toBeLessThan(html.indexOf('>a.md<'));
   });
+});
+
+test('an HTML file has the same switch, also where it is read only', () => {
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>
+      <FilePreviewModal
+        selectedFilePath="/workspace/report.html"
+        panelMode="viewer"
+        filePathList={['/workspace/report.html']}
+        currentFileIndex={0}
+        onClose={() => {}}
+        onNext={() => {}}
+        onPrev={() => {}}
+        source={{ ...source, bytesOnly: true }}
+        renderFileIcon={() => null}
+        embedded
+      />
+    </QueryClientProvider>,
+  );
+  expect(html).toContain('aria-checked="true" aria-label="Preview"');
+  expect(html).toContain('aria-checked="false" aria-label="Source"');
 });
 
 describe('file preview modal header', () => {
@@ -122,7 +140,7 @@ describe('file preview modal at "Can list" (AD82)', () => {
     const refusal = () => ({ workspaceId: 'synthetic-workspace', request: { resourceType: 'folder' as const, resourceId: 'synthetic-drive:/Handbook/notes.md', level: 'read' as const } });
     const html = render(refusal, '/Handbook/notes.md');
     expect(html).toContain('Request access to notes.md');
-    expect(html).not.toContain('aria-label="View source"');
+    expect(html).not.toContain('aria-label="Source"');
     expect(html).not.toContain('aria-label="Preview"');
   });
 

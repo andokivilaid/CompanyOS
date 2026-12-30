@@ -420,6 +420,44 @@ describe('ai-sdk request conversion', () => {
     );
   });
 
+  // Bedrock 400s the whole request when any key in a replayed tool input is blank.
+  const replayedInput = (input: unknown) => {
+    const { messages } = toModelMessages([
+      { role: 'user', content: 'go' },
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'c1', function: { name: 'bash', arguments: JSON.stringify(input) } }],
+      },
+      { role: 'tool', tool_call_id: 'c1', name: 'bash', content: 'failed' },
+    ]);
+    const assistant = messages.find((m) => m.role === 'assistant');
+    return (assistant?.content as Array<{ type: string; input?: unknown }>).find(
+      (p) => p.type === 'tool-call',
+    )?.input;
+  };
+
+  it('renames blank keys in a replayed tool input at every depth and keeps their values', () => {
+    expect(replayedInput({ command: 'echo', ' ': 'rest', timeout: 1 })).toEqual({
+      command: 'echo',
+      _: 'rest',
+      timeout: 1,
+    });
+    expect(replayedInput({ a: { '': 1 }, b: [{ '\t\n': 2 }, { '\u001f': 3 }, { '\u3000': 4 }] })).toEqual({
+      a: { _: 1 },
+      b: [{ _: 2 }, { _: 3 }, { _: 4 }],
+    });
+  });
+
+  it('gives several blank keys distinct names and never overwrites a real key', () => {
+    expect(replayedInput({ '': 1, ' ': 2, _: 3, _3: 4 })).toEqual({ _2: 1, _4: 2, _: 3, _3: 4 });
+  });
+
+  it('leaves tool inputs without a blank key unchanged', () => {
+    const input = { ' a': 1, 'b c': [null, 'x', { d: '' }], _: { e: ' ' } };
+    expect(replayedInput(input)).toEqual(input);
+  });
+
   it('repairs replayed mixed tool pairs without losing text or the matched result', () => {
     const { messages } = toModelMessages([
       { role: 'user', content: 'run tools' },

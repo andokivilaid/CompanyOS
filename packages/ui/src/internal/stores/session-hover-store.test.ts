@@ -5,8 +5,10 @@ import {
   HOVER_MOVE_DEBOUNCE_MS,
   HOVER_OPEN_DELAY_MS,
   clearIfActive,
+  headingToCard,
   hoverOpenDelayMs,
   sessionRowHoverHandlers,
+  setAimCheck,
   useSessionHoverStore,
 } from './session-hover-store';
 
@@ -27,6 +29,7 @@ async function settled(check: () => boolean): Promise<boolean> {
 const opened = (sessionId: string) => settled(() => active() === sessionId);
 
 beforeEach(() => {
+  setAimCheck(null);
   store.getState().dismiss();
   store.setState({ suppressedSessionId: null });
 });
@@ -256,4 +259,79 @@ describe('session row wiring', () => {
     await sleep(HOVER_OPEN_DELAY_MS + 120);
     expect(active()).toBeNull();
   });
+});
+
+describe('a pointer on its way to the card', () => {
+  const card = { left: 300, top: 100, bottom: 300 };
+
+  test('aims when its line meets the card, and not when it goes down the list or away', () => {
+    expect(headingToCard({ x: 200, y: 110 }, { x: 230, y: 140 }, card)).toBe(true);
+    expect(headingToCard({ x: 200, y: 110 }, { x: 201, y: 140 }, card)).toBe(false);
+    expect(headingToCard({ x: 200, y: 110 }, { x: 210, y: 160 }, card)).toBe(false);
+    expect(headingToCard({ x: 230, y: 110 }, { x: 200, y: 110 }, card)).toBe(false);
+  });
+
+  test('rows it crosses do not take the card; the one it stops on does', async () => {
+    let aiming = true;
+    store.getState().openSession('a');
+    expect(await opened('a')).toBe(true);
+    setAimCheck(() => aiming);
+
+    store.getState().closeSession('a');
+    store.getState().openSession('b');
+    await sleep(HOVER_MOVE_DEBOUNCE_MS * 4);
+    expect(active()).toBe('a');
+
+    aiming = false;
+    expect(await opened('b')).toBe(true);
+  });
+
+  test('reaching the card drops the row that was waiting', async () => {
+    store.getState().openSession('a');
+    expect(await opened('a')).toBe(true);
+    setAimCheck(() => true);
+    store.getState().closeSession('a');
+    store.getState().openSession('b');
+
+    store.getState().openSession('a');
+    setAimCheck(null);
+    await sleep(HOVER_MOVE_DEBOUNCE_MS * 4);
+    expect(active()).toBe('a');
+  });
+});
+
+describe('a reply being written', () => {
+  test('holds its card against other rows and the pointer leaving, then closes with it', async () => {
+    store.getState().openSession('a');
+    expect(await opened('a')).toBe(true);
+    store.getState().hold('a', true);
+
+    store.getState().closeSession('a');
+    store.getState().openSession('b');
+    await sleep(HOVER_CLOSE_DELAY_MS * 2);
+    expect(active()).toBe('a');
+
+    store.getState().hold('a', false);
+    expect(active()).toBeNull();
+  });
+
+  test('let go with the pointer in the card, it stays', async () => {
+    store.getState().openSession('a');
+    expect(await opened('a')).toBe(true);
+    store.getState().hold('a', true);
+    store.getState().closeSession('a');
+    store.getState().openSession('a');
+
+    store.getState().hold('a', false);
+    expect(active()).toBe('a');
+  });
+});
+
+test('two lists that each bring a card draw one, and the second takes over', () => {
+  const drop = store.getState().addHost('needs-you');
+  const dropSecond = store.getState().addHost('agents');
+  expect(store.getState().hosts[0]).toBe('needs-you');
+  drop();
+  expect(store.getState().hosts[0]).toBe('agents');
+  dropSecond();
 });

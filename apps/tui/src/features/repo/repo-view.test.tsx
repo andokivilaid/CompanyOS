@@ -79,13 +79,6 @@ function loaders(calls: Calls, over: Partial<RepoLoaders> = {}): RepoLoaders {
   };
 }
 
-async function settle(flush: () => Promise<void>, ms = 60): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
-  await flush();
-}
-
 async function press(
   input: { pressKey: (key: string) => void },
   flush: () => Promise<void>,
@@ -94,7 +87,7 @@ async function press(
   await act(async () => {
     input.pressKey(key);
   });
-  await settle(flush);
+  await flush();
 }
 
 async function pressEnter(
@@ -104,7 +97,7 @@ async function pressEnter(
   await act(async () => {
     input.pressEnter();
   });
-  await settle(flush);
+  await flush();
 }
 
 function element(calls: Calls, over: Partial<RepoViewProps> = {}) {
@@ -139,7 +132,7 @@ describe('<RepoView/>', () => {
   test('lists the root of the default branch: directories first, dotfiles hidden', async () => {
     const calls = fresh();
     const { captureCharFrame, flush, renderer } = await testRender(element(calls), SIZE);
-    await settle(flush, 120);
+    await flush();
     const frame = captureCharFrame();
     expect(calls.listed[0]).toEqual(['/', undefined]);
     expect(frame).toContain('branch main');
@@ -153,7 +146,7 @@ describe('<RepoView/>', () => {
   test('Enter on a file reads it and shows the text', async () => {
     const calls = fresh();
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element(calls), SIZE);
-    await settle(flush, 120);
+    await flush();
     await press(mockInput, flush, 'j'); // src -> README.md
     await pressEnter(mockInput, flush);
     expect(calls.read).toEqual([['/README.md', undefined]]);
@@ -170,7 +163,7 @@ describe('<RepoView/>', () => {
       element(calls, { onCopy: (text) => copied.push(text) }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await press(mockInput, flush, 'j');
     await press(mockInput, flush, 'h');
     expect(calls.history).toEqual([['README.md', undefined]]);
@@ -189,7 +182,7 @@ describe('<RepoView/>', () => {
   test('b lists branches; Enter on another branch re-reads the tree at that ref', async () => {
     const calls = fresh();
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element(calls), SIZE);
-    await settle(flush, 120);
+    await flush();
     await press(mockInput, flush, 'b');
     let frame = captureCharFrame();
     expect(frame).toContain('main (default)');
@@ -197,7 +190,7 @@ describe('<RepoView/>', () => {
     await act(async () => {
       mockInput.pressArrow('down');
     });
-    await settle(flush);
+    await flush();
     await pressEnter(mockInput, flush);
     expect(calls.listed.at(-1)).toEqual(['/', 'feature-x']);
     frame = captureCharFrame();
@@ -216,7 +209,7 @@ describe('<RepoView/>', () => {
       element(calls, { loaders: failing }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     expect(captureCharFrame()).toContain('403 Forbidden');
     renderer.destroy();
   });
@@ -228,7 +221,7 @@ describe('<RepoView/>', () => {
       element(calls, { loaders: empty }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     expect(captureCharFrame()).toContain('Empty repository.');
     renderer.destroy();
   });
@@ -244,7 +237,7 @@ describe('<RepoView/>', () => {
       element(calls, { loaders: bad }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await press(mockInput, flush, 'h');
     const frame = captureCharFrame();
     expect(frame).toContain('history · src');
@@ -259,7 +252,7 @@ describe('<RepoView/>', () => {
       element(calls, { onOpenWeb: () => (opened += 1) }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await press(mockInput, flush, 'o');
     expect(opened).toBe(1);
     renderer.destroy();
@@ -287,7 +280,7 @@ async function pickFeatureBranch(
   await act(async () => {
     input.pressArrow('down');
   });
-  await settle(flush);
+  await flush();
   await pressEnter(input, flush);
 }
 
@@ -312,7 +305,7 @@ describe('<RepoView/> generation guard', () => {
       element(calls, { loaders: lazy }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await pickFeatureBranch(mockInput, flush);
     expect(calls.listed.at(-1)).toEqual(['/', 'feature-x']);
     await act(async () => {
@@ -321,7 +314,7 @@ describe('<RepoView/> generation guard', () => {
         nodes: [{ name: 'STALE.md', path: '/STALE.md', type: 'file' }],
       });
     });
-    await settle(flush, 120);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('branch feature-x');
     expect(frame).toContain('README.md');
@@ -342,7 +335,7 @@ describe('<RepoView/> generation guard', () => {
       element(calls, { loaders: slow }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await press(mockInput, flush, 'j'); // src -> README.md
     await pressEnter(mockInput, flush);
     expect(calls.read).toEqual([['/README.md', undefined]]);
@@ -350,7 +343,7 @@ describe('<RepoView/> generation guard', () => {
     await act(async () => {
       stale.resolve({ content: 'STALE CONTENT\n' });
     });
-    await settle(flush, 120);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('branch feature-x');
     expect(frame).not.toContain('STALE CONTENT');
@@ -370,7 +363,7 @@ describe('<RepoView/> generation guard', () => {
       element(calls, { loaders: slow }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await press(mockInput, flush, 'j');
     await press(mockInput, flush, 'h');
     expect(calls.history).toEqual([['README.md', undefined]]);
@@ -380,7 +373,7 @@ describe('<RepoView/> generation guard', () => {
     await act(async () => {
       stale.resolve(COMMITS);
     });
-    await settle(flush, 120);
+    await flush();
     const frame = captureCharFrame();
     expect(frame).toContain('branch feature-x');
     expect(frame).not.toContain('history · README.md');
@@ -393,7 +386,7 @@ describe('<RepoView/> history target', () => {
   test('h on a file row reads that file at the current ref', async () => {
     const calls = fresh();
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element(calls), SIZE);
-    await settle(flush, 120);
+    await flush();
     await pickFeatureBranch(mockInput, flush);
     await press(mockInput, flush, 'j'); // src -> README.md
     await press(mockInput, flush, 'h');
@@ -405,7 +398,7 @@ describe('<RepoView/> history target', () => {
   test('h on a directory row reads that directory at the current ref', async () => {
     const calls = fresh();
     const { captureCharFrame, flush, mockInput, renderer } = await testRender(element(calls), SIZE);
-    await settle(flush, 120);
+    await flush();
     await pickFeatureBranch(mockInput, flush);
     await press(mockInput, flush, 'h');
     expect(calls.history).toEqual([['src', 'feature-x']]);
@@ -420,7 +413,7 @@ describe('<RepoView/> history target', () => {
       element(calls, { loaders: empty }),
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await press(mockInput, flush, 'h');
     expect(calls.history).toEqual([[null, undefined]]);
     expect(captureCharFrame()).toContain('history · repository');

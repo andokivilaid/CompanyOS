@@ -11,8 +11,8 @@ import { useMediaQuery } from '../../hooks/use-media-query';
 import { useTranslations } from '../../i18n';
 import { useProjectCans } from '../../internal/lib/use-project-can';
 import { reviewItemLink, uiRoutes } from '../../lib/routes';
+import { SIDE_BY_SIDE } from '../../internal/layout/side-by-side';
 import { cn } from '../../lib/utils';
-import { hasOpenFloatingLayer } from '../../lib/z-stack';
 import { Button } from '../../primitives/button';
 import {
   DropdownMenu,
@@ -23,7 +23,7 @@ import {
 } from '../../primitives/dropdown-menu';
 import { ErrorState } from '../../primitives/error-state';
 import { Hint } from '../../primitives/hint';
-import { Modal, ModalContent, modalDismissesOnOutsideInteraction, ModalTitle } from '../../primitives/modal';
+import { Modal, ModalContent, ModalTitle } from '../../primitives/modal';
 import { Skeleton } from '../../primitives/skeleton';
 import { errorToast, infoToast, successToast } from '../../primitives/toast';
 import { useUiRouter } from '../../providers/ui-provider';
@@ -37,17 +37,14 @@ import { afterAnswer, useAutoAdvance, useReviewQueue } from './review-queue';
 import { ReviewCard, ReviewNote } from './review-card';
 import { reviewStatusLabel } from './review-meta';
 import { CloseAction } from '../../session/agents/subagent-dialog-content';
+import { chatAbout } from './review-context';
+import { CHAT_COLUMN, noteTyped, OVER_PAGE_FRAME, OVER_PAGE_WIDE, useOverPageWindow } from './over-page-window';
 import { ReviewChat } from './review-chat';
 import { ActivitySide, ReviewSideButtons, type ReviewSide } from './review-side';
 import { SnoozeMenu, useSnoozeLabel } from './snooze-menu';
 import { WorkCard } from './work-card';
 
 const ReviewDetail = lazy(() => import('./review-detail').then((m) => ({ default: m.ReviewDetail })));
-/** Room for the work and its conversation side by side; below it an output is a card. */
-const SIDE_BY_SIDE = '(min-width: 1024px)';
-
-const CHAT_COLUMN = 'w-[26rem] shrink-0 border-s xl:w-[29rem]';
-
 const KindBody = lazy(() => import('./review-detail').then((m) => ({ default: m.KindBody })));
 
 /**
@@ -75,7 +72,7 @@ export function ReviewItemOverPage({
   if (itemId && itemId !== shownId) setShownId(itemId);
   const reviewPath = uiRoutes().review?.(projectId);
   const close = () => onChange(null);
-  const content = useRef<HTMLDivElement>(null);
+  const { content, guards } = useOverPageWindow();
   const router = useUiRouter();
   const { queue, besideChat } = useReviewQueue(projectId, itemId, row?.agent ?? null);
   const place = itemId ? queue.indexOf(itemId) : -1;
@@ -84,7 +81,7 @@ export function ReviewItemOverPage({
   const answered = () => onChange(autoAdvance && itemId ? afterAnswer(queue, itemId) : null);
   const step = (by: number) => {
     const to = queue[place + by];
-    if (to && !noteTyped()) onChange(to);
+    if (to && !noteTyped(content.current)) onChange(to);
   };
   const snoozeLabel = useSnoozeLabel();
   const heading = (item: ApiReviewItem) => {
@@ -99,10 +96,6 @@ export function ReviewItemOverPage({
   // The window opens at its final size: it never grows once the item has loaded.
   const wide = row ? !!chatId : roomy && besideChat && !isError;
   const ownBar = !!row && !chatId && drawsOwnBar(row);
-  /** A note or a reply is typed and not sent: Escape and a click outside must not discard it. */
-  const noteTyped = () =>
-    [...(content.current?.querySelectorAll('textarea') ?? [])].some((field) => !field.readOnly && field.value.trim() !== '') ||
-    [...(content.current?.querySelectorAll('[contenteditable="true"]') ?? [])].some((field) => field.textContent?.trim());
   const menu =
     shownId && reviewPath ? (
       <DropdownMenu>
@@ -134,32 +127,11 @@ export function ReviewItemOverPage({
         <ModalContent
           ref={content}
           variant="base"
-          onEscapeKeyDown={(event) => {
-            if (hasOpenFloatingLayer()) return event.preventDefault();
-            // The first Escape leaves the field; the next one closes.
-            if (noteTyped() && document.activeElement?.matches('textarea, input, [contenteditable="true"]') && content.current?.contains(document.activeElement)) {
-              event.preventDefault();
-              content.current.focus();
-            }
-          }}
-          onInteractOutside={(event) => {
-            if (noteTyped() || !modalDismissesOnOutsideInteraction(event.detail.originalEvent.target, true)) event.preventDefault();
-          }}
+          {...guards}
           aria-describedby={undefined}
           data-testid="review-item-over-page"
           overlayClassName="bg-black/40 backdrop-blur-none" /* audit:allow the dimmer is black in both themes, as in ModalOverlay */
-          onOpenAutoFocus={(event) => {
-            // The title, not the first button: a long card is read from the top.
-            event.preventDefault();
-            (content.current?.querySelector<HTMLElement>('[data-autofocus]') ?? content.current)?.focus();
-          }}
-          className={cn(
-            'flex max-h-[90dvh] min-h-0 w-full flex-col gap-0 space-y-0 overflow-hidden p-0 outline-none',
-            wide
-              ? // Nearly the whole screen: a smaller zoom, or its edges travel too far.
-                'h-[92dvh] max-h-[92dvh] lg:h-[92dvh] lg:max-w-[min(96vw,100rem)] lg:data-[state=closed]:zoom-out-[0.98] lg:data-[state=open]:zoom-in-[0.98]'
-              : ownBar ? 'lg:max-w-3xl' : 'lg:max-w-xl',
-          )}
+          className={cn(OVER_PAGE_FRAME, wide ? OVER_PAGE_WIDE : ownBar ? 'lg:max-w-3xl' : 'lg:max-w-xl')}
           showCloseButton={!chatId}
           closeButtonChildren={chatId ? null : menu}
         >
@@ -171,7 +143,7 @@ export function ReviewItemOverPage({
                 projectId={projectId}
                 projectName={project.data?.name ?? ''}
                 row={row}
-                chat={<ReviewChat key={chatId} projectId={projectId} sessionId={chatId} item={toItem(row, project.data?.name ?? '')} onClose={close} onLeave={close} />}
+                chat={<ReviewChat key={chatId} projectId={projectId} sessionId={chatId} {...chatAbout(toItem(row, project.data?.name ?? ''))} onClose={close} onLeave={close} />}
                 side={side}
                 activityTarget={side === 'activity' ? activity : null}
                 activity={<ActivitySide target={setActivity} end={<CloseAction onClose={close} />} />}

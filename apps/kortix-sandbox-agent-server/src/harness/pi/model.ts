@@ -220,7 +220,10 @@ export async function createPiModels(input: {
   const models = createModels({ credentials })
 
   const target = resolveGatewayTarget(env)
-  if (!target) throw new Error('pi harness needs KORTIX_LLM_BASE_URL and KORTIX_TOKEN (the Kortix LLM gateway)')
+  if (!target) {
+    const missing = ['KORTIX_LLM_BASE_URL', 'KORTIX_TOKEN'].filter((name) => !env[name]?.trim())
+    throw new Error(`pi harness needs ${missing.join(' and ')} (the Kortix LLM gateway)`)
+  }
   const live = input.catalog === undefined ? await fetchPickerCatalog(env) : input.catalog
   const catalog = live ?? {}
   const provider = createProvider({

@@ -180,7 +180,9 @@ async function key(view: Mounted, name: string): Promise<void> {
     else if (name === 'escape') view.mockInput.pressEscape();
     else view.mockInput.pressKey(name);
   });
-  await settle(view.flush);
+  // OpenTUI buffers a lone Escape to distinguish it from a control sequence.
+  if (name === 'escape') await settle(view.flush);
+  else await view.flush();
 }
 
 async function type(view: Mounted, text: string): Promise<void> {
@@ -191,7 +193,7 @@ async function paste(view: Mounted, text: string): Promise<void> {
   await act(async () => {
     await view.mockInput.pasteBracketedText(text);
   });
-  await settle(view.flush);
+  await view.flush();
 }
 
 describe('<ConnectorSheet/> credential', () => {

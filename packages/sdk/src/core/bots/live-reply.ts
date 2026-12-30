@@ -14,7 +14,7 @@
  */
 import { sessionLogMessageDelivery } from '../session-log/prompts-view';
 import { sessionLogActivityText } from '../session-log/turns/blocks';
-import type { SessionLogMessage } from '../session-log/types';
+import type { SessionLogBlock, SessionLogMessage } from '../session-log/types';
 import type { BotChat, BotMessage } from '../rest/projects-client/bots';
 
 /** The live reply of a Bot chat session's turn. */
@@ -29,6 +29,8 @@ export interface BotLiveReply {
   at: string;
   /** What the busy turn does now ("Reading files..."); `''` while it writes its reply, before its first step, and once idle. */
   activity: string;
+  /** What that step works on: a file's name, the words of a search, a web page's site. Absent: the step names nothing a person can picture. */
+  activityTarget?: string;
   /** The stored message that carries the reply now; null until one does. A host shows that message, not this reply. */
   postedAs: string | null;
   /**
@@ -105,6 +107,7 @@ export function botLiveReply(
   const writing = blocks.at(-1)?.type === 'text';
   const activity = options.busy && blocks.length > 0 && !writing ? sessionLogActivityText({ blocks }) : '';
 
+  const target = activity ? activityTargetOf(blocks) : null;
   const postedAs = reply ? postOf(messages, options.sessionId, reply, text, prompt, (m) => !options.busy && m.source === 'auto') : null;
 
   return {
@@ -113,9 +116,38 @@ export function botLiveReply(
     streaming: options.busy && reply?.status === 'streaming',
     at: reply ? (reply.completed_at || reply.created_at) : '',
     activity,
+    ...(target ? { activityTarget: target } : {}),
     postedAs,
     ...(earlier ? { earlier } : {}),
   };
+}
+
+/** The longest target named beside a step (characters): one line. */
+const TARGET_MAX = 60;
+
+const firstString = (input: Record<string, unknown>, keys: readonly string[]): string | null => {
+  for (const key of keys) {
+    const value = input[key];
+    if (typeof value === 'string' && value.trim()) return value.replace(/\s+/g, ' ').trim();
+  }
+  return null;
+};
+
+/**
+ * What the newest tool call works on, in words a person knows: the name of a
+ * file, the words of a search, the site of a web page. Null for any other
+ * tool: a shell command can hold a secret and says nothing to a reader.
+ */
+function activityTargetOf(blocks: readonly SessionLogBlock[]): string | null {
+  const last = blocks[blocks.length - 1];
+  if (last?.type !== 'tool_call' || !last.input || typeof last.input !== 'object') return null;
+  const input = last.input as Record<string, unknown>;
+  const name = last.name.toLowerCase().replace(/-/g, '_');
+  const cut = (text: string | null) => (text ? text.slice(0, TARGET_MAX) : null);
+  if (['read', 'edit', 'write', 'morph_edit'].includes(name)) return cut(firstString(input, ['path', 'filePath', 'file_path', 'target_file'])?.split('/').filter(Boolean).pop() ?? null);
+  if (['websearch', 'web_search', 'image_search'].includes(name)) return cut(firstString(input, ['query', 'q']));
+  if (['webfetch', 'web_fetch', 'scrape_webpage'].includes(name)) return cut(/^https?:\/\/(?:www\.)?([^/:?#@\s]+)(?=[/:?#]|$)/i.exec(firstString(input, ['url', 'urls']) ?? '')?.[1] ?? null);
+  return null;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { act } from 'react';
 
 import type { TestRendererSetup } from '@opentui/core/testing';
@@ -17,6 +17,7 @@ let active: TestRendererSetup | null = null;
 let server: ReturnType<typeof Bun.serve> | null = null;
 afterEach(() => {
   active?.renderer.destroy();
+  jest.useRealTimers();
   active = null;
   server?.stop(true);
   server = null;
@@ -76,6 +77,18 @@ function symbolCell(frame: string): { x: number; y: number } {
   return { x: (rows[y] ?? '').indexOf('█') + 2, y };
 }
 
+// mockMouse.click sleeps between down and up, which would stall on the paused clock.
+async function clickAndAdvance(setup: TestRendererSetup, x: number, y: number, ms: number) {
+  await act(async () => {
+    await setup.mockMouse.pressDown(x, y);
+    await setup.mockMouse.release(x, y);
+  });
+  await act(async () => {
+    jest.advanceTimersByTime(ms);
+  });
+  await setup.renderOnce();
+}
+
 describe('the empty draft: a click on the symbol plays Game of Life', () => {
   test('a click starts it, a second click sends it back to the symbol', async () => {
     const setup = await mount();
@@ -83,16 +96,13 @@ describe('the empty draft: a click on the symbol plays Game of Life', () => {
     const { x, y } = symbolCell(resting);
     expect(y).toBeGreaterThan(0);
 
-    await act(async () => setup.mockMouse.click(x, y));
-    await wait(1100);
-    await setup.renderOnce();
+    jest.useFakeTimers();
+    await clickAndAdvance(setup, x, y, 1100);
     const living = setup.captureCharFrame();
     expect(living).toMatch(BRAILLE);
     expect(living).toContain('Type a prompt to start.');
 
-    await act(async () => setup.mockMouse.click(x, y));
-    await wait(2500);
-    await setup.renderOnce();
+    await clickAndAdvance(setup, x, y, 2500);
     // Home again: the very frame it started from, symbol on the same rows.
     expect(setup.captureCharFrame()).toBe(resting);
   });
@@ -101,9 +111,8 @@ describe('the empty draft: a click on the symbol plays Game of Life', () => {
     const setup = await mount();
     const rows = setup.captureCharFrame().split('\n');
     const inputRow = rows.findIndex((row) => row.includes('What should Kortix do?'));
-    await act(async () => setup.mockMouse.click(10, inputRow));
-    await wait(1100);
-    await setup.renderOnce();
+    jest.useFakeTimers();
+    await clickAndAdvance(setup, 10, inputRow, 1100);
     expect(setup.captureCharFrame()).not.toMatch(BRAILLE);
   });
 });

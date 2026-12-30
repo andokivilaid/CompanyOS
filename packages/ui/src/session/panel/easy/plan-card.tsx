@@ -32,10 +32,10 @@ import { useTranslations } from '../../../i18n';
  * and the step rows both surfaces draw.
  */
 
-import { useRuntimeSessionTodo } from '@kortix/sdk/react';
+import { useSessionPlan } from '../../turn/session-plan';
 import { useMemo } from 'react';
 
-import { parseTodos, type TodoItem } from '../../tool/shared/todo-helpers';
+import type { TodoItem } from '../../tool/shared/todo-helpers';
 import {
   keyTodos,
   planListTodos,
@@ -96,9 +96,7 @@ export function planPanelRows(
 /** @deprecated Renders an OpenCode-only tool or todo list (pi has none). Only a transcript OpenCode wrote holds one; this keeps it readable. No new code. */
 export function PlanPanelCard({ sessionId }: { sessionId: string }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const { data } = useRuntimeSessionTodo(sessionId);
-
-  const todos = useMemo(() => parseTodos(data), [data]);
+  const todos = useSessionPlan(sessionId);
   const rows = useMemo(() => planPanelRows(todos), [todos]);
 
   const { done, total, current, label, complete } = planSummary(todos);

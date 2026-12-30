@@ -5,16 +5,19 @@ import { useArtifact, useArtifacts, useFeatureFlag, useSessionGoal, useWorkspace
 import { ArrowsSplitIcon, BroadcastIcon, GitDiffIcon, TargetIcon } from '@phosphor-icons/react';
 import { formatDistanceToNowStrict } from 'date-fns';
 import { Slot } from '../../lib/base-ui-compat';
-import { useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocale, useTranslations } from '../../i18n';
 import { HoverPrefetchLink } from '../../internal/components/hover-prefetch-link';
 import { goalHref, goalPaused, GoalStatusBadge } from '../../internal/goals/goal-meta';
 import { reviewHref } from '../../internal/lib/capability-tab-routes';
 import {
+  headingToCard,
   sessionRowHoverHandlers,
+  setAimCheck,
   useSessionHoverStore,
 } from '../../internal/stores/session-hover-store';
+import { useMediaQuery } from '../../internal/hooks';
 import { usePortalContainer } from '../../lib/portal-container';
 import { uiRoutes } from '../../lib/routes';
 import { cn } from '../../lib/utils';
@@ -409,10 +412,26 @@ function SessionBriefContentInner({
 }
 
 const CARD_EDGE_PX = 8;
+/** How far back the pointer's direction is read, and how long after its last move it still counts. */
+const AIM_WINDOW_MS = 100;
 
 /**
- * The one card for the whole session list. Rows do not own a card: the active
- * row renders its brief into this host's slot (`SessionBriefCard`), and the
+ * Mount it beside any sidebar list whose rows are `SidebarCard`s. Several lists
+ * can each mount one: the first draws the one card they all share. Nothing where
+ * hover cards cannot show (a phone, a touch screen).
+ */
+export function SessionBriefCardHost() {
+  const id = useId();
+  const addHost = useSessionHoverStore((state) => state.addHost);
+  const first = useSessionHoverStore((state) => state.hosts[0] === id);
+  const canHover = useMediaQuery('(min-width: 768px) and (hover: hover) and (pointer: fine)');
+  useEffect(() => (canHover ? addHost(id) : undefined), [addHost, canHover, id]);
+  return first ? <SharedCard /> : null;
+}
+
+/**
+ * The one card for the sidebar's lists. Rows do not own a card: the active
+ * row renders its brief into this host's slot (`SidebarCard`), and the
  * host lines up with that row. Moving to the next row therefore moves the same
  * card, with a 150ms glide, instead of unmounting one card and mounting another
  * at a new place. `HoverCard` cannot do this: it has no anchor part, so a
@@ -425,10 +444,8 @@ const CARD_EDGE_PX = 8;
  * The left padding is the gap between row and card. It is part of the card's
  * box, so the pointer never leaves on its way in and the card needs no close
  * grace for the crossing beyond the store's own.
- *
- * Mount it once, client-side only, where hover cards can show at all.
  */
-export function SessionBriefCardHost() {
+function SharedCard() {
   const activeSessionId = useSessionHoverStore((state) => state.activeSessionId);
   const anchor = useSessionHoverStore((state) => state.anchor);
   const via = useSessionHoverStore((state) => state.via);
@@ -495,21 +512,59 @@ export function SessionBriefCardHost() {
     };
   }, [openSession, closeSession]);
 
-  // WCAG 1.4.13: dismissible without moving the pointer. A scroll moves the
-  // row away from the card, so it closes too, unless it scrolls the card itself.
+  // Which way the pointer goes, while a card is open: see `headingToCard`.
   useEffect(() => {
     if (!visible) return;
-    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && dismiss();
+    let trail: { x: number; y: number; at: number }[] = [];
+    const onMove = (event: PointerEvent) => {
+      const now = performance.now();
+      trail = [...trail.filter((point) => now - point.at < AIM_WINDOW_MS), { x: event.clientX, y: event.clientY, at: now }];
+    };
+    setAimCheck(() => {
+      const first = trail[0];
+      const last = trail.at(-1);
+      const card = wrapperRef.current?.firstElementChild?.getBoundingClientRect();
+      return !!first && !!last && !!card && performance.now() - last.at < AIM_WINDOW_MS && headingToCard(first, last, card);
+    });
+    document.addEventListener('pointermove', onMove, { passive: true });
+    return () => {
+      document.removeEventListener('pointermove', onMove);
+      setAimCheck(null);
+    };
+  }, [visible]);
+
+  // WCAG 1.4.13: dismissible without moving the pointer. A scroll moves the
+  // row away from the card, so it closes too, unless it scrolls the card itself.
+  // A reply being written outlives a scroll and a resize; a press elsewhere drops
+  // it, and Escape in its field belongs to the field.
+  useEffect(() => {
+    if (!visible) return;
+    const inCard = (event: Event) => !!wrapperRef.current?.contains(event.target as Node);
+    const held = () => !!useSessionHoverStore.getState().heldId;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !(held() && inCard(event))) dismiss();
+    };
     const onScroll = (event: Event) => {
-      if (!wrapperRef.current?.contains(event.target as Node)) dismiss();
+      if (!held() && !inCard(event)) dismiss();
+    };
+    const onResize = () => {
+      if (!held()) dismiss();
+    };
+    const onPress = (event: Event) => {
+      if (held() && !inCard(event)) dismiss();
     };
     document.addEventListener('keydown', onKey);
     window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', dismiss);
+    window.addEventListener('resize', onResize);
+    document.addEventListener('pointerdown', onPress, true);
+    // A row dragged to another place takes its card with it: none while it moves.
+    document.addEventListener('dragstart', dismiss);
     return () => {
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('pointerdown', onPress, true);
+      document.removeEventListener('dragstart', dismiss);
     };
   }, [visible, dismiss]);
 
@@ -522,7 +577,7 @@ export function SessionBriefCardHost() {
     >
       <div
         ref={setSlot}
-        className={cn(FLOATING_PANEL_SURFACE, 'w-72 overflow-hidden rounded-lg shadow-xs')}
+        className={cn(FLOATING_PANEL_SURFACE, 'w-fit overflow-hidden rounded-lg shadow-xs')}
       />
     </div>,
     container ?? document.body,
@@ -530,17 +585,21 @@ export function SessionBriefCardHost() {
 }
 
 /**
- * A row's trigger plus its brief, rendered into the shared card while the row
+ * A sidebar row plus its card (a session, an Agent, an item that waits), rendered into the shared card while the row
  * is active. Timing and exclusivity belong to `useSessionHoverStore`: only one
  * card may show at a time, and the second row the pointer visits must not pay
  * the opening delay again.
  */
-function SessionBriefCard({
+export function SidebarCard({
   id,
   children,
   content,
+  className = 'w-72',
 }: {
+  /** Unique among every list of the sidebar: `agent:<id>`, a session's own id. */
   id: string;
+  /** The card's width. Rows of one list share it, so the card never changes width under the pointer. */
+  className?: string;
   children: ReactElement;
   content: ReactNode;
 }) {
@@ -566,7 +625,7 @@ function SessionBriefCard({
       <Slot data-state={open ? 'open' : 'closed'} {...sessionRowHoverHandlers(id)}>
         {children}
       </Slot>
-      {open && slot ? createPortal(content, slot) : null}
+      {open && slot ? createPortal(<div className={className}>{content}</div>, slot) : null}
     </>
   );
 }
@@ -582,12 +641,12 @@ export function SessionBriefHoverCard({
   }) {
   const dismiss = useSessionHoverStore((state) => state.dismiss);
   return (
-    <SessionBriefCard
+    <SidebarCard
       id={sessionId}
       content={<SessionBriefContent {...brief} sessionId={sessionId} onDismiss={dismiss} />}
     >
       {children}
-    </SessionBriefCard>
+    </SidebarCard>
   );
 }
 
@@ -671,7 +730,7 @@ export function SubagentHoverCard({
   const createdIso = created ? new Date(created).toISOString() : null;
 
   return (
-    <SessionBriefCard
+    <SidebarCard
       id={id}
       content={
         <div className="space-y-1.5 px-3.5 py-2.5">
@@ -692,6 +751,6 @@ export function SubagentHoverCard({
       }
     >
       {children}
-    </SessionBriefCard>
+    </SidebarCard>
   );
 }

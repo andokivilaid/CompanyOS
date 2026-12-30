@@ -16,18 +16,22 @@ import { readLastProjectId } from '@kortix/ui/internal/lib/onboarding/last-proje
 import { useComposerPrefillStore } from '@kortix/ui/internal/stores/composer-prefill-store';
 import { projectIdFromPathname } from '@kortix/ui/internal/stores/project-switch-store';
 import { useSessionComposerPrefillStore } from '@kortix/ui/composer';
-import { getProjectDetail, type ProjectSession } from '@kortix/sdk';
+import { getProjectDetail, type Bot, type ProjectSession } from '@kortix/sdk';
+import { uiRoutes } from '@kortix/ui';
+import { agentComposerKey } from '@kortix/ui/workspace/bots/agent-composer-key';
 import {
   KortixProjectProvider,
   contract,
   flattenProjectSessionPages,
   qk,
+  useBots,
   useProjectSessions,
 } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { DesktopActivityFeed } from './desktop-activity';
 import {
   QuickEntryComposer,
   type QuickEntryComposerSnapshot,
@@ -62,6 +66,23 @@ export function quickEntryRecentSessions(
       title: getSessionDisplayTitle(session),
       status: sessionDisplayStatus(session),
       lastActiveAt: sessionLastActivityAt(session),
+    }));
+}
+
+/** The picker's id of an agent's chat, beside the session ids. */
+const AGENT_TARGET = 'agent:';
+
+/** The agents the picker offers: the three this person talked to last. */
+export function quickEntryAgents(bots: readonly Pick<Bot, 'bot_id' | 'name' | 'status' | 'last_message'>[]) {
+  return bots
+    .filter((bot) => bot.last_message?.at)
+    .sort((a, b) => Date.parse(b.last_message!.at) - Date.parse(a.last_message!.at))
+    .slice(0, 3)
+    .map((bot) => ({
+      id: `${AGENT_TARGET}${bot.bot_id}`,
+      title: bot.name,
+      status: (bot.status === 'working' ? 'running' : bot.status === 'waiting' ? 'needs-you' : 'done') as SessionDisplayStatus,
+      lastActiveAt: bot.last_message!.at,
     }));
 }
 
@@ -125,9 +146,10 @@ export function DesktopQuickEntry() {
   });
   // Keyed on the query data, which keeps its identity until the list changes:
   // the hook's flat `sessions` is a new array on every render.
+  const { data: bots } = useBots(projectId ?? '', { enabled: projectId !== null });
   const recent = useMemo(
-    () => quickEntryRecentSessions(flattenProjectSessionPages(sessionPages)),
-    [sessionPages],
+    () => [...quickEntryAgents(bots ?? []), ...quickEntryRecentSessions(flattenProjectSessionPages(sessionPages))],
+    [sessionPages, bots],
   );
 
   // The composer snapshot changes identity on every render; publish on content.
@@ -188,6 +210,17 @@ export function DesktopQuickEntry() {
       const prompt = await takeDesktopQuickEntryPrompt();
       if (!prompt) return;
       const files = (prompt.files ?? []).map(quickEntryAttachedFile);
+      const agentId = prompt.sessionId?.startsWith(AGENT_TARGET) ? prompt.sessionId.slice(AGENT_TARGET.length) : null;
+      if (agentId && prompt.projectId) {
+        // An agent picked in the bar: its chat's composer sends the message.
+        useSessionComposerPrefillStore
+          .getState()
+          .setPrefill(agentComposerKey(prompt.projectId, agentId), prompt.text, files.length ? files : undefined, 'replace', { submit: true });
+        const href = uiRoutes().bots?.(prompt.projectId, agentId);
+        // nav-contract: prefetch-only — the agent was picked in the native bar
+        if (href) router.push(href);
+        return;
+      }
       if (prompt.sessionId && prompt.projectId) {
         // A session picked in the bar: its composer sends the prompt, replacing
         // an unsent draft there rather than merging into it. It keeps its own
@@ -214,7 +247,8 @@ export function DesktopQuickEntry() {
       // draft in that composer.
       const composer = composerRef.current?.projectId === target ? composerRef.current : null;
       useComposerPrefillStore.getState().setPrefill(target, prompt.text, {
-        submit: quickEntryCanSubmit(files, composer),
+        // Files dropped on the Dock icon only fill the composer: the person says what to do with them.
+        submit: !prompt.draft && quickEntryCanSubmit(files, composer),
         ...(files.length ? { files } : {}),
         ...(composer ? { options: composer.overrides } : {}),
       });
@@ -234,6 +268,7 @@ export function DesktopQuickEntry() {
         onChange={onComposer}
         selectRef={selectRef}
       />
+      <DesktopActivityFeed projectId={projectId} />
     </KortixProjectProvider>
   ) : null;
 }

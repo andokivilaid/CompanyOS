@@ -3,7 +3,7 @@ export const MENU_TRANSLATION_KEYS: Readonly<Record<string, string>> = {
   'All agents': 'text54c32d3e2cfa',
   'Tasks': 'textb3a60e61a523',
   'Library': 'textdc20b3d5d2cd',
-  'agents agent all agents bots bot assistant teammate chat needs you sessions point of contact':
+  'agents agent all agents bots bot assistant teammate chat needs you sessions tasks point of contact':
     'textb9956d5895ce',
   'Spaces': 'text077a293d1263',
   'Inbox': 'text94835ea2fcf7',
@@ -43,7 +43,6 @@ export const MENU_TRANSLATION_KEYS: Readonly<Record<string, string>> = {
   'Conversation Density': 'textd0fffb7fa940',
   'Credits & usage': 'text23715dba027a',
   Customize: 'textc5276e27afba',
-  'Customize Sidebar': 'texta37dd5ef6ef2',
   'Dark Theme': 'text6f2a09157622',
   Dashboard: 'text67b696468610',
   Desktop: 'text9bd88f2485ac',
@@ -61,6 +60,8 @@ export const MENU_TRANSLATION_KEYS: Readonly<Record<string, string>> = {
   Loops: 'textc08f99e3947d',
   Models: 'textd17d2d78d76e',
   'New Session': 'textfc0bb85f3867',
+  'New agent': 'text98a23e6db343',
+  'create agent add agent new bot': 'textab9963284132',
   'Open Audit': 'textc4f66b77033b',
   'Open Browser': 'text8b3453d30dd9',
   'Open Files': 'text6e60f9c42ef8',
@@ -109,7 +110,7 @@ export const MENU_TRANSLATION_KEYS: Readonly<Record<string, string>> = {
   'capture recording screen devices install enrollment': 'textf12162aa6ac0',
   'channels channel slack teams discord email telegram inbox inbound messaging':
     'textbc0c928676d0',
-  'connectors connections mcp openapi postman collections connector': 'texte3b9f31f9549',
+  'connectors connections mcp openapi postman collections connector integrations gmail google calendar notion github': 'texte3b9f31f9549',
   'credits coins billing usage tokens cost explain explained': 'text5cc7f54069fc',
   'customize configure setup capabilities overview hub': 'textc6bd146b2125',
   'density conversation verbosity compact minimal normal quiet activity thinking text detail steps working burst':
@@ -148,7 +149,7 @@ export const MENU_TRANSLATION_KEYS: Readonly<Record<string, string>> = {
   'sessions runs threads conversations open': 'text390ae89f8320',
   'sidebar customize reorder hide show navigation rows': 'text8c712bd7c1ec',
   'skills abilities': 'text871b6d3b6b19',
-  'support help faq contact refund bug report issue question': 'text45a12827a72e',
+  'support help faq contact refund bug report issue question feedback': 'text45a12827a72e',
   'switch workspace workspaces project projects change move open all list': 'text544792b85010',
   'terminal shell console pty session': 'text74c8ee02d2f0',
   'theme dark mode night': 'textca21f6f6e1c1',

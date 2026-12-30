@@ -1,17 +1,5 @@
 'use client';
 
-import { Button } from '@kortix/ui/button';
-import { ButtonGroup } from '@kortix/ui/button-group';
-
-import Hint from '@kortix/ui/hint';
-
-import { localizeUiCatalog } from '@kortix/ui/i18n';
-import { PRODUCT_CATALOG_TRANSLATION_KEYS } from '@kortix/ui/i18n/ui-catalog/product-catalog-translation-keys.generated';
-import type { UiTranslator } from '@/i18n/translator';
-import { useTranslations } from '@/i18n/use-translations';
-
-import { GridNineIcon, SquaresFourIcon, type Icon as PhosphorIcon } from '@phosphor-icons/react';
-
 import { useCallback, useSyncExternalStore } from 'react';
 
 
@@ -55,7 +43,7 @@ export const APP_GRID_CONTAINER = '@container/apps';
  * default: at the `max-w-7xl` cap that is a ~405px tile, where four is ~300px,
  * and the tile width is the only thing that decides whether the scaled-down
  * desktop page inside it reads as a page or as a swatch. Someone with twenty
- * Apps wants to see twenty Apps, so the control trades size for count — but
+ * Apps wants to see twenty Apps, so the choice trades size for count — but
  * nobody has to touch it to get a sane page.
  *
  * Both ladders share every step below their cap, so switching only ever changes
@@ -72,31 +60,17 @@ export const APP_GRID_DEFAULT_COLUMNS: AppGridColumns = 3;
 
 export const APP_GRID_COLUMN_OPTIONS: Record<
   AppGridColumns,
-  { label: string; grid: string; icon: PhosphorIcon }
+  { grid: string }
 > = {
   3: {
-    label: 'Comfortable — up to 3 per row',
     grid: 'grid-cols-1 @lg/apps:grid-cols-2 @3xl/apps:grid-cols-3',
-    icon: SquaresFourIcon,
   },
   4: {
-    label: 'Compact — up to 4 per row',
     grid: 'grid-cols-1 @lg/apps:grid-cols-2 @3xl/apps:grid-cols-3 @5xl/apps:grid-cols-4',
-    icon: GridNineIcon,
   },
 };
 
-function localizedAppCopy(tI18nComplete: UiTranslator) {
-  return localizeUiCatalog(
-    {
-      grid: APP_GRID_COLUMN_OPTIONS,
-    },
-    tI18nComplete,
-    PRODUCT_CATALOG_TRANSLATION_KEYS,
-  );
-}
-
-/** Left to right in the control: biggest tile first, densest last. */
+/** Biggest tile first, densest last. */
 export const APP_GRID_COLUMN_ORDER = [3, 4] as const;
 
 export const APP_GRID_COLUMNS_STORAGE_KEY = 'kortix.apps.grid-columns';
@@ -119,7 +93,7 @@ export function parseAppGridColumns(value: string | null): AppGridColumns | null
  * Where the choice lives when `localStorage` will not take it.
  *
  * A browser set to block site data throws on `setItem`, and the reader who
- * clicked a density button is owed the density they clicked whether or not it
+ * picked a density is owed the density they picked whether or not it
  * can outlive the tab. Module scope, so it survives a remount the way the real
  * store would.
  */
@@ -176,48 +150,4 @@ export function useAppGridColumns(): [AppGridColumns, (next: AppGridColumns) => 
   );
   const setValue = useCallback((next: AppGridColumns) => writeAppGridColumns(next), []);
   return [value, setValue];
-}
-
-/**
- * Column count, as two states of one control rather than a menu.
- *
- * A segmented `ButtonGroup` of icon buttons is the pattern this product already
- * uses for a small closed set of view choices. Two options is few enough that
- * both are visible without opening anything, and the glyphs read as the thing
- * they do: four squares, then nine, the second denser than the first.
- */
-export function AppGridColumnsControl({
-  value,
-  onChange,
-}: {
-  value: AppGridColumns;
-  onChange: (next: AppGridColumns) => void;
-}) {
-  const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const appCopy = localizedAppCopy(tI18nComplete);
-  return (
-    <ButtonGroup aria-label={tI18nComplete.raw('texte39d334ebb3c')}>
-      {APP_GRID_COLUMN_ORDER.map((key) => {
-        const option = appCopy.grid[key];
-        const Glyph = option.icon;
-        const active = value === key;
-        return (
-          <Hint key={key} side="bottom" label={option.label}>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
-              aria-pressed={active}
-              aria-label={option.label}
-              onClick={() => onChange(key)}
-              // Outline like search and sort beside it; the chosen density is filled.
-              className={active ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}
-            >
-              <Glyph className="size-4" />
-            </Button>
-          </Hint>
-        );
-      })}
-    </ButtonGroup>
-  );
 }

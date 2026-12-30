@@ -50,8 +50,9 @@ export function botVisible(access: BotAccess): boolean {
 }
 
 /**
- * The keys of a Bot change that My Kortix accepts: its prompt, name and model
- * are platform-owned, and it has no Drive folder (`drive_enabled` would be
+ * The keys of a Bot change that My Kortix accepts: its prompt and name are
+ * platform-owned, its model is a workspace setting (`PUT /model-defaults`, scope
+ * `agent`) and not a key of its config block, and it has no Drive folder (`drive_enabled` would be
  * stored and never applied).
  */
 export const BUILTIN_BOT_EDITABLE = ['capabilities', 'review_policy'] as const;

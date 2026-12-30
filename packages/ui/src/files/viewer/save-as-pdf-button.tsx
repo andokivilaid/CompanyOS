@@ -48,6 +48,7 @@ export function SaveAsPdfButton({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const label = tI18nComplete.raw('text4cab70e9226b');
+  const tWhy = useTranslations('fileActions.why');
   const { proxyUrl } = useSandboxProxy();
   const [pending, setPending] = useState(false);
   const blocker = markdownPdfBlocker(content);
@@ -75,7 +76,7 @@ export function SaveAsPdfButton({
   }, [pending, content, blocker, proxyUrl, fileName, tI18nComplete]);
 
   return (
-    <Hint label={label} side="bottom">
+    <Hint label={label} side="bottom" disabledReason={blocker === 'empty' && !pending ? tWhy(content === undefined ? 'loading' : 'empty') : null}>
       <Button
         variant={variant}
         size="icon"

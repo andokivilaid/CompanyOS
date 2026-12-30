@@ -18,6 +18,7 @@ import { useTranslations } from '../../../i18n';
  */
 
 import { Button } from '../../../primitives/button';
+import { Hint } from '../../../primitives/hint';
 import { NativeSlider } from '../../../primitives/slider-native';
 import { cn } from '../../../lib/utils';
 import type { ToolCallBlock } from '@kortix/sdk';
@@ -50,6 +51,7 @@ export function ActionNavigator({
   className?: string;
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
+  const tWhy = useTranslations('fileActions.why');
   const count = calls.length;
 
   const [mounted, setMounted] = useState(false);
@@ -103,6 +105,7 @@ export function ActionNavigator({
       )}
     >
       <div className="flex shrink-0 items-center">
+        <Hint side="top" label={tI18nComplete.raw('text730c9f9f651f')} disabledReason={index === 0 ? tWhy('first') : null}>
         <Button
           variant="ghost"
           size="icon"
@@ -113,6 +116,8 @@ export function ActionNavigator({
         >
           <ChevronLeft className="size-4" />
         </Button>
+        </Hint>
+        <Hint side="top" label={tI18nComplete.raw('text365987d015f7')} disabledReason={atLatest ? tWhy('last') : null}>
         <Button
           variant="ghost"
           size="icon"
@@ -123,6 +128,7 @@ export function ActionNavigator({
         >
           <ChevronRight className="size-4" />
         </Button>
+        </Hint>
       </div>
 
       <NativeSlider

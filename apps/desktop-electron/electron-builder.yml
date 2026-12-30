@@ -82,6 +82,14 @@ mac:
       to: cua-driver/cua-driver
   x64ArchFiles: Contents/Resources/cua-driver/cua-driver
   extendInfo:
+    # Files dropped on the Dock icon start a message in Quick Entry. Rank None:
+    # Kortix is never the default app for a file.
+    CFBundleDocumentTypes:
+      - CFBundleTypeName: File
+        CFBundleTypeRole: Viewer
+        LSHandlerRank: None
+        LSItemContentTypes:
+          - public.data
     NSAppleEventsUsageDescription: Kortix agents use this to work with the apps on this computer when you allow Computer Use.
     NSScreenCaptureUsageDescription: Kortix agents see this computer's screen when you allow Computer Use.
     # Dictation and voice calls: the composer's microphone. Without this

@@ -19,6 +19,7 @@ import {
   listBotRuns,
   listBots,
   markBotRead,
+  markBotUnread,
   openBotChat,
   removeBotChannel,
   removeBotImessageHandle,
@@ -40,6 +41,7 @@ import {
   type BotUpdateInput,
 } from '../core/rest/projects-client';
 import { addWorkspaceMemoryNote } from '../core/rest/projects-client/memory';
+import { stopSessions } from './stop-sessions';
 import { prefetchSessionOpen } from './prefetch-session-open';
 import { contract } from './query-contracts';
 import { invalidateProject } from './invalidate-project';
@@ -52,6 +54,8 @@ type ReadOptions = { enabled?: boolean };
 const inventory = contract('inventory');
 /** How often the needs-you feed and the Bot reads re-read (`useNeedsYou`, `useBots`, `useBot`). */
 const NEEDS_YOU_POLL_MS = 15_000;
+/** The poll stops while the page is hidden: coming back to it reads at once, not at the next tick. */
+const feedReads = { refetchInterval: NEEDS_YOU_POLL_MS, refetchOnWindowFocus: 'always' } as const;
 const on = (options: ReadOptions | undefined, ...ids: Id[]) => options?.enabled !== false && ids.every((id) => !!id);
 /** A missing or forbidden Bot does not appear on a retry. */
 const retryUnlessRefused = (count: number, error: unknown) =>
@@ -103,7 +107,7 @@ export function useBots(projectId: Id, options?: ReadOptions & { archived?: bool
     queryFn: async () => withoutDeleted(projectId as string, await listBots(projectId as string, { archived })),
     enabled: on(options, projectId),
     ...inventory,
-    refetchInterval: NEEDS_YOU_POLL_MS,
+    ...feedReads,
   });
 }
 
@@ -242,7 +246,7 @@ export function useAllBotRuns(projectId: Id, options?: ReadOptions) {
 /**
  * What waits on the caller across the workspace (`GET /workspaces/:id/needs-you`):
  * `{ items, resolved_today, by_bot }`. `bot` keeps one Bot's items (its slug).
- * Re-reads every 15 s. Each item resolves at its own `href`; this read never
+ * Re-reads every 15 s, and when the page comes back to the front. Each item resolves at its own `href`; this read never
  * resolves anything.
  */
 export function useNeedsYou(projectId: Id, options?: ReadOptions & { bot?: string }) {
@@ -253,7 +257,7 @@ export function useNeedsYou(projectId: Id, options?: ReadOptions & { bot?: strin
     queryFn: () => getNeedsYou(projectId as string, { ...(bot ? { bot } : {}), ...localTimeZone() }),
     enabled: on(options, projectId),
     ...inventory,
-    refetchInterval: NEEDS_YOU_POLL_MS,
+    ...feedReads,
   });
 }
 
@@ -327,6 +331,23 @@ export function useMarkBotRead(projectId: string) {
         queryClient.cancelQueries({ queryKey: qk.project.botLists(projectId) }),
       ]);
       return patchBot(queryClient, projectId, botId, (bot) => ({ ...bot, unread: false }));
+    },
+    onError: (_error, _botId, snapshot) => restore(queryClient, snapshot),
+    onSettled: (): void => refresh(queryClient, qk.project.botLists(projectId)),
+  });
+}
+
+/** Mark the caller's chat with a Bot unread, to come back to it later. The dot shows at once and goes when the server refuses. */
+export function useMarkBotUnread(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation<void, unknown, string, Snapshot>({
+    mutationFn: (botId) => markBotUnread(projectId, botId),
+    onMutate: async (botId) => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: qk.project.bot(projectId, botId) }),
+        queryClient.cancelQueries({ queryKey: qk.project.botLists(projectId) }),
+      ]);
+      return patchBot(queryClient, projectId, botId, (bot) => ({ ...bot, unread: true }));
     },
     onError: (_error, _botId, snapshot) => restore(queryClient, snapshot),
     onSettled: (): void => refresh(queryClient, qk.project.botLists(projectId)),
@@ -521,6 +542,26 @@ const nextEdit = (projectId: string, botId: string) => {
   return seq;
 };
 const isLatestEdit = (projectId: string, botId: string, seq: number) => editSeq.get(`${projectId}:${botId}`) === seq;
+
+/**
+ * Stop the turns that run for an Agent's chat: `mutate(sessionIds)`, the
+ * running workers of the chat (`BotChatWorker.session_id`). Each session's
+ * prompt inbox is held first, as Stop on a session does, so a message queued
+ * behind the turn does not start it again; then the turn is aborted. The chat,
+ * its runs and the Bot lists read again after.
+ */
+export function useStopBotWork(projectId: string, botId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (sessionIds: readonly string[]) => stopSessions(projectId, sessionIds),
+    onError: callerShowsError,
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.project.botChat(projectId, botId) });
+      void queryClient.invalidateQueries({ queryKey: qk.project.botRuns(projectId, botId) });
+      void queryClient.invalidateQueries({ queryKey: qk.project.botLists(projectId) });
+    },
+  });
+}
 
 /**
  * Archive a Bot by id.

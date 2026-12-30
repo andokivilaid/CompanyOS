@@ -47,6 +47,8 @@ configureKortix({ backendUrl: 'https://api.example.test/v1', getToken: async () 
   if (childVolume && url.includes('/sessions/ses_child/workspace-volume/files/content')) return new Response('VOLUME CONTENT', { headers: { etag: '"v1"' } });
   if (slowFirst && url.includes('/file/content')) { const wait = slowFirst; slowFirst = null; await wait; return Response.json({ error: 'sandbox not ready (status: stopped)', code: 'sandbox_not_ready' }, { status: 503 }); }
   if (childAsleep && url.includes('/p/child-box/')) return Response.json({ error: 'sandbox not ready (status: stopped)', code: 'sandbox_not_ready' }, { status: 503 });
+  if (url.endsWith('/sessions/ses_child/drives')) return Response.json({ drives: [{ driveId: 'drive_1', name: 'Agent', kind: 'project', mountPath: '/drives/agent', readOnly: false, subdir: '/Agents/pilot' }] });
+  if (url.includes('/drives/drive_1/files/content')) return new Response('DRIVE CONTENT');
   if (url.includes('/sessions/')) return Response.json({ session_id: 'ses_child', sandbox_url: childAvailable ? 'https://stale-origin.example.test/v1/p/child-box/8000' : null });
   if (url.includes('/p/child-box/8000/file/content')) return Response.json({ type: 'text', content: 'CHILD CONTENT' });
   if (url.includes('/p/child-box/8000/file/raw')) return new Response('CHILD BYTES');
@@ -57,10 +59,10 @@ function Content() {
   const owner = useFilePreviewStore((s) => s.owner);
   return owner ? <OwnedContent owner={owner} /> : null;
 }
-function OwnedContent({ owner, asleep }: { owner: { projectId: string; sessionId: string }; asleep?: 'skip' | 'wake' }) {
+function OwnedContent({ owner, asleep, path = PATH }: { owner: { projectId: string; sessionId: string }; asleep?: 'skip' | 'wake'; path?: string }) {
   const source = useSessionFileSource(owner, asleep);
-  const text = source.useFileContent(PATH);
-  const binary = source.useBinaryBlob(PATH);
+  const text = source.useFileContent(path);
+  const binary = source.useBinaryBlob(path);
   return <div data-content>{text.error instanceof Error ? text.error.message : text.data?.content}{binary.error ?? ''}<span data-binary>{binary.blob?.size}</span></div>;
 }
 const PATH = '/workspace/report.txt';
@@ -115,6 +117,13 @@ test('a child read opens a child-owned preview, never the active parent panel', 
   expect(requests.some((url) => url.includes('/p/child-box/8000/file/raw'))).toBe(true);
   expect(requests.some((url) => url.includes('parent-box'))).toBe(false);
   expect(useKortixComputerStore.getState()._activeProjectSessionId).toBe('ses_parent');
+});
+test("a file in the child's drive mount reads the drive, not the child's computer", async () => {
+  const host = await mount(<OwnedContent owner={{ projectId: 'proj_test', sessionId: 'ses_child' }} path="/drives/agent/Files/critique.md" />);
+  const content = () => host.querySelector('[data-content]')?.textContent;
+  for (let i = 0; i < 20 && !content()?.includes('DRIVE CONTENT13'); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(content()).toContain('DRIVE CONTENT13');
+  expect(requests.some((url) => url.includes('/p/child-box/'))).toBe(false);
 });
 test('the same main-session read still opens the ordinary active panel', async () => {
   const host = await mount(read());

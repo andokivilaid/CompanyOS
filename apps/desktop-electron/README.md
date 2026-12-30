@@ -248,7 +248,8 @@ Enter starts a new session with that prompt. The same bar opens from
 - **macOS.** The bar is a non-activating panel: it takes keys over a
   full-screen app and on every Space, and the app you typed over stays active
   until you press Enter. A Kortix hidden with Command+H stays hidden after Esc.
-- **Linux.** Electron has no global shortcuts under Wayland. Use the menu item.
+- **Linux.** Electron has no global shortcuts under Wayland. Settings says so in
+  place of the shortcut choice, and the menu item opens the bar.
 
 Files: `src/quick-entry.js` (window, shortcut, IPC), `src/quick-entry-rules.js`
 (choices, placement, expiry; tested), `src/quick-entry-preload.js`,
@@ -280,6 +281,48 @@ in-app toast fades after 8 s; the badge stays until you look.
 - **When it clears.** At 0, on every new document in the window (reload,
   server switch), and when the window closes.
 
+## Files, windows and what the system shows
+
+The page asks for these through `kortix:invoke`; `src/native-files.js`,
+`src/clipboard-file.js`, `src/native-notifications.js`, `src/send-to.js`,
+`src/shell-activity.js` and `src/last-place.js` do the work.
+
+| What | Where |
+|---|---|
+| Open in default app, Show in Finder / File Explorer / folder, Copy file, Quick Look (macOS), Share (macOS), Save As, Copy path | a file's right-click menu, its ⋯ and the File menu |
+| An image's right-click menu: Copy image, Save image, Copy ▸ (Absolute path, Relative path, Filename), Show in Finder / File Explorer / folder. An image not on this computer yet is saved to Downloads first | any picture in a chat, the panel or the full-screen viewer (`ImageMenuRows`) |
+| Drag a file out to the desktop, a folder or an email | file cards in a chat |
+| Download progress on the Dock or taskbar icon; a finished download offers Open and Show | every download |
+| Dock menu (macOS), jump list (Windows), tray: new session, the last 3 agents, what works and what needs you | the page sends the list (`set_shell_activity`) |
+| Open in new window, Keep on top, the last place on start | tabs, agent rows, files, the Window menu |
+| Open at login | Settings, Preferences (`login_item`); macOS and Windows |
+| Print: Markdown, images, PDF, web pages, tables, text and code; an Office file opens in its own app | the File menu; grey with no printable file open |
+| The line a chat or a file stood at, after a restart or an update | `data-reopen-scroll` in the page (`packages/ui/src/internal/lib/reopen-scroll.ts`) |
+| "Send to ▸ Kortix" (Windows): the files start a new message in Quick Entry | Explorer; the installed app adds the entry on start, the uninstaller removes it |
+| Find on this page: ⌘F / Ctrl+F | the page's find bar; docs, sheets and transcripts keep their own |
+
+Paths from the page are data: a file is opened, shown or dragged only when this
+run of the app saved it. Files staged for another app live in the app's temp
+folder. Files dropped on the Dock icon fill Quick Entry and are never sent on
+their own.
+
+### System notifications
+
+The page says what happened and what the person can answer
+(`packages/ui/src/internal/lib/desktop-notifications.ts`); the system shows it.
+
+- **Words.** The agent's name and its need ("Worker has a question"), then the
+  question or the action it asks for.
+- **Answers.** macOS and Windows show buttons and a reply field. An approval gets
+  Allow and Deny only when its whole text fits; standing access always opens the
+  chat. A locked screen never answers. Linux: a click opens the chat.
+- **Do Not Disturb.** macOS and Windows give an app no reliable way to read it, so
+  the app does not try. The system holds the banner and its sound back, and the app
+  adds no sound and, in the background, no toast. The badge still counts. While the
+  Kortix window is in front, its own toast still shows.
+- **Refused.** Notifications off for Kortix, or an unsigned build: the in-app toast
+  and sound stand in.
+
 ## Right-click menu
 
 A right-click in the app window or the Quick Entry bar shows the menu a browser
@@ -290,7 +333,7 @@ Chromium shows nothing.
 | --- | --- |
 | A misspelled word | up to 5 suggestions (or **No Guesses Found**), **Add to Dictionary** |
 | A link | **Open Link in Browser** (web and mail links only), **Copy Link** |
-| An image | **Copy Image**, **Copy Image Address** |
+| An image | **Copy Image**, **Copy Image Address**, **Save Image As…** |
 | A text field | Undo, Redo, Cut, Copy, Paste, Paste and Match Style, Select All, each enabled as the field allows |
 | Selected text elsewhere | Copy |
 
@@ -455,8 +498,9 @@ Flow (`src/updater.js`, wired from `src/main.js`):
    shows `Checking…/Downloading… N%`.
 2. A newer version downloads in the **background** — the window stays usable; we
    never block on the download.
-3. Once staged, a native **"Restart to update"** dialog appears. Declining keeps
-   the update; it installs on the next quit (`autoInstallOnAppQuit`). A 6-hour
+3. Once staged, a **Restart to update** row appears in the sidebar.
+   A web page older than that row gets the native dialog. An
+   update nobody takes installs on the next quit (`autoInstallOnAppQuit`). A 6-hour
    re-check covers long sessions, and **Kortix → Check for Updates…** runs it on
    demand with explicit feedback.
 

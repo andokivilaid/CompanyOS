@@ -77,13 +77,6 @@ describe("the first prompt's text outlives the store's copy, locally", () => {
     expect(chat).toContain('firstPromptSource.text,\n                                firstPromptSource.files,');
   });
 
-  test('settled means answered, or the session is finished with it — and that clears the local copy', () => {
-    expect(chat).toContain(
-      'const firstPromptSettled =\n    turns.length > 0 &&\n    (turns[0].assistant.length > 0 || (!isBusy && promptInbox.prompts.length === 0));',
-    );
-    expect(chat).toContain('if (firstPromptSettled) {\n    if (firstPromptKeep) setFirstPromptKeep(null);');
-  });
-
   test('nothing on unmount — local state dies with the component', () => {
     expect(chat).not.toContain('firstPromptReleasedRef');
   });

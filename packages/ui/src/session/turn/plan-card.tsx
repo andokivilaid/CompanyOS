@@ -28,16 +28,16 @@ import { useTranslations } from '../../i18n';
  * `useRuntimeSessionTodo` reads, so the card tracks the agent in real time.
  */
 
-import { useRuntimeSessionTodo } from '@kortix/sdk/react';
+import { useSessionPlan } from './session-plan';
 import { useId, useMemo, useState } from 'react';
 
 import { Disclosure, DisclosureContent, DisclosureTrigger } from '../../primitives/disclosure';
 import { STATUS_RING, STATUS_RING_PITCH } from '../../primitives/status-ring';
 import {
-  parseTodos,
   TodoStatusIcon,
   type TodoItem,
 } from '../tool/shared/todo-helpers';
+import { DONE_ROW, DONE_TEXT } from '../../lib/done-text';
 import { cn } from '../../lib/utils';
 
 // ============================================================================
@@ -347,8 +347,7 @@ export function PlanRing({
  * @deprecated Renders an OpenCode-only tool or todo list (pi has none). Only a transcript OpenCode wrote holds one; this keeps it readable. No new code.
  */
 export function useHasPlan(sessionId: string): boolean {
-  const { data } = useRuntimeSessionTodo(sessionId);
-  return parseTodos(data).length > 0;
+  return useSessionPlan(sessionId).length > 0;
 }
 
 /** @deprecated Renders an OpenCode-only tool or todo list (pi has none). Only a transcript OpenCode wrote holds one; this keeps it readable. No new code. */
@@ -409,10 +408,9 @@ export function keyTodos(todos: ReadonlyArray<TodoItem>): Array<{ todo: TodoItem
 /** @deprecated Renders an OpenCode-only tool or todo list (pi has none). Only a transcript OpenCode wrote holds one; this keeps it readable. No new code. */
 export function PlanCard({ sessionId }: { sessionId: string }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  const { data } = useRuntimeSessionTodo(sessionId);
   const [open, setOpen] = useState(false);
 
-  const todos = useMemo(() => parseTodos(data), [data]);
+  const todos = useSessionPlan(sessionId);
   const keyedTodos = useMemo(() => planListTodos(keyTodos(todos)), [todos]);
 
   if (todos.length === 0) return null;
@@ -530,13 +528,14 @@ export function PlanSteps({
     // implies.
     <ul className={cn('flex w-full flex-col gap-2', className)}>
       {rows.map(({ todo, key }) => (
-        <li key={key} className={cn(RAIL_ROW, 'items-start')}>
+        <li key={key} className={cn(RAIL_ROW, 'items-start', DONE_ROW)}>
           <TodoStatusIcon status={todo.status} className={cn(RAIL_SLOT, GLYPH_ON_FIRST_LINE)} />
           <p
             className={cn(
               'min-w-0 flex-1 text-pretty',
               ROW_TEXT,
-              todo.status === 'completed' && 'text-muted-foreground line-through',
+              todo.status === 'completed' && DONE_TEXT,
+              // Dropped, not done: the line says that it will not happen.
               todo.status === 'cancelled' && 'text-muted-foreground line-through',
               todo.status === 'in_progress' && 'text-foreground font-medium',
               todo.status === 'pending' && 'text-foreground/85',

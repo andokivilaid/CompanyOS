@@ -5,7 +5,7 @@ import { createWorkspaceSearchClient } from '@kortix/sdk/workspace-search';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 
-import { blobToFileContent } from '../../internal/files/session-drive-files';
+import { blobToFileContent, readSessionDriveBlob, sessionDriveFileFor } from '../../internal/files/session-drive-files';
 import { listVolumeFolder, ownerVolumeForRead, readVolumeBlob } from '../../internal/files/session-workspace-volume';
 import { type FileOwner, fileOwnerScope } from '../../internal/stores/file-preview-store';
 import type { FileSource } from '../viewer/file-source';
@@ -83,7 +83,8 @@ export type AsleepPolicy = 'report' | 'skip' | 'wake';
  * Read-only live bytes from an explicit session. Never adopts its runtime. The
  * bytes come from its Workspace Volume when it has one, whatever its computer
  * does, so that read never starts it; a session without one reads its
- * computer, which starts only as `asleep` says.
+ * computer, which starts only as `asleep` says. A path in one of its drive
+ * mounts (`/drives/agent/…`) reads that drive: neither of the two has it.
  */
 export function useSessionFileSource(owner: FileOwner, asleep: AsleepPolicy = 'report'): FileSource {
   const { projectId, sessionId } = owner;
@@ -107,10 +108,15 @@ export function useSessionFileSource(owner: FileOwner, asleep: AsleepPolicy = 'r
         return read(await ownerRuntimeUrl(owner));
       }
     }
-    /** The bytes at `path`: from the session's Workspace Volume when it has one, else from its computer under `policy`. */
-    async function bytes(path: string, policy: AsleepPolicy): Promise<Blob> {
+    /** The bytes at `path` from the session's drive mount or its Workspace Volume; null: only its computer has them. */
+    async function storedBytes(path: string): Promise<Blob | null> {
+      const drive = await sessionDriveFileFor(path, { projectId, sessionId, queryClient: client });
+      if (drive) return readSessionDriveBlob(drive);
       const volume = await ownerVolumeForRead(owner, path);
-      return volume ? readVolumeBlob(volume, path) : readFrom((url) => readBlob(path, url), policy);
+      return volume ? readVolumeBlob(volume, path) : null;
+    }
+    async function bytes(path: string, policy: AsleepPolicy): Promise<Blob> {
+      return (await storedBytes(path)) ?? readFrom((url) => readBlob(path, url), policy);
     }
     const scope = fileOwnerScope({ projectId, sessionId });
     const source: FileSource = {
@@ -124,8 +130,8 @@ export function useSessionFileSource(owner: FileOwner, asleep: AsleepPolicy = 'r
         queryKey: [...filesKey, 'text', path, ...policyKey],
         queryFn: async () => {
           if (!path) throw new Error('No file selected.');
-          const volume = await ownerVolumeForRead({ projectId, sessionId }, path);
-          return volume ? blobToFileContent(await readVolumeBlob(volume, path)) : readFrom((url) => readFile(path, url), asleep);
+          const stored = await storedBytes(path);
+          return stored ? blobToFileContent(stored) : readFrom((url) => readFile(path, url), asleep);
         },
         enabled: !!path,
         retry: false,
@@ -153,6 +159,7 @@ export function useSessionFileSource(owner: FileOwner, asleep: AsleepPolicy = 'r
         }, [query.data]);
         return { blobUrl, blob: query.data ?? null, isLoading: query.isLoading, error: query.error?.message ?? null };
       },
+      read: (path) => bytes(path, asleep === 'report' ? 'report' : 'wake'),
       download: async (path, name) => {
         const url = URL.createObjectURL(await bytes(path, asleep === 'report' ? 'report' : 'wake'));
         const link = document.createElement('a');

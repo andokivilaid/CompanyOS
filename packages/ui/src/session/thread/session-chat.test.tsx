@@ -5,7 +5,7 @@ import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { SidebarProvider } from '../../primitives/sidebar';
-import type { ChangeRequest, CreateSessionPromptInput, SessionLogMessage, SessionLogPage, SessionLogThread, SessionPrompt, SessionSentPrompt, SessionTurnOutcome } from '@kortix/sdk';
+import type { ChangeRequest, CreateSessionPromptInput, SessionLogMessage, SessionLogPage, SessionLogThread, SessionMessageAuthors, SessionPrompt, SessionSentPrompt, SessionTurnOutcome } from '@kortix/sdk';
 import { defaultUiMessages as enMessages } from '../../i18n';
 import { TestUiHost } from '../../test-utils/ui-host';
 import { TranscriptRowsContext, type TranscriptRows } from './transcript-rows';
@@ -65,6 +65,7 @@ let workingTurnId: string | null = 'user-fixture';
 let pendingDelivery = false;
 let persistedOutcome: SessionTurnOutcome = {};
 let auditPending = false;
+let messageAuthors: SessionMessageAuthors | undefined;
 /** The `useRuntimeCommands` query's `data`: `undefined` while it loads, the list once it has answered. */
 let runtimeCommandsData: { name: string }[] | undefined = [];
 /** The `data` the agent-scoped call (`useRuntimeCommands({ agent })`) sees — same cache today, its own hook instance. */
@@ -109,7 +110,7 @@ mock.module('@kortix/sdk/react', () => ({
     realInbox
       ? realUseSessionPrompts(projectId, sessionId)
       : { prompts: inboxPrompts, refetch: async () => {}, hold: async () => ({ prompts: inboxPrompts }), enqueue: (input: CreateSessionPromptInput) => enqueuePrompt(input) },
-  useSessionMessageAuthors: () => ({ data: undefined }),
+  useSessionMessageAuthors: () => ({ data: messageAuthors }),
   // The session tip asks for the person's paired machines; the stubbed fetch answers one object for every route.
   useTunnelConnections: () => ({ data: [], isSuccess: true, isPending: false }),
   useFeatureFlag: () => ({ enabled: true, isLoading: false }),
@@ -1143,6 +1144,166 @@ test('a model pick clears a stale provider failure from the mounted transcript',
     globalThis.fetch = originalFetch;
     fixtureMessages = baseFixtureMessages;
     persistedOutcome = {};
+  }
+});
+
+test('the first prompt keeps its text when its answer lands before the text of its own message, with the preview store already cleared (KRTX-6064)', async () => {
+  const { Window } = await import('happy-dom');
+  const browser = new Window();
+  Object.defineProperty(globalThis, 'window', { value: browser, configurable: true });
+  Object.defineProperty(globalThis, 'document', { value: browser.document, configurable: true });
+  for (const name of ['Element', 'HTMLElement', 'Node', 'ShadowRoot']) {
+    Object.defineProperty(globalThis, name, { value: Reflect.get(browser, name), configurable: true });
+  }
+  const { act, create } = await import('react-test-renderer');
+  const { useFirstPromptPreviewStore } = await import('../composer/stores/session-composer-handoff-store');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const PROMPT = 'synthetic first prompt';
+  const client = new QueryClient();
+  const tree = () => <QueryClientProvider client={client}><IntlTestProvider locale="en" messages={enMessages} onError={() => {}}><TestUiHost params={ROUTE} viewerId="viewer-1"><KortixWorkspaceProvider projectId="project-fixture"><SidebarProvider><SessionChat sessionId="session-fixture" projectId="project-fixture" projectSessionId="project-session-fixture" /></SidebarProvider></KortixWorkspaceProvider></TestUiHost></IntlTestProvider></QueryClientProvider>;
+  const show = async (messages: typeof fixtureMessages) => {
+    fixtureMessages = messages;
+    await act(async () => { if (mounted) mounted.update(tree()); else mounted = create(tree()); });
+  };
+  let mounted: ReturnType<typeof create> | undefined;
+  const bubbles = () => mounted?.root.findAll((node) => node.type === 'span' && node.props.children === PROMPT).length;
+  const answer = { ...baseFixtureMessages[1], info: { ...baseFixtureMessages[1].info, time: { created: 2, completed: 3 } } };
+  busy = true;
+  try {
+    useFirstPromptPreviewStore.getState().setFirstPromptPreview('project-session-fixture', PROMPT, []);
+    await show([userFixture('user-fixture', PROMPT)]);
+    expect(bubbles()).toBe(1);
+    expect(useFirstPromptPreviewStore.getState().previewBySession).toEqual({});
+    // The runtime's echo replaces the tab's copy without its text (no part, or a part still empty), and a finished answer is already there.
+    for (const echo of [{ ...userFixture('user-fixture', PROMPT), parts: [] }, userFixture('user-fixture', '')]) {
+      await show([echo, answer]);
+      expect(JSON.stringify(mounted?.toJSON())).toContain('synthetic answer');
+      expect(bubbles()).toBe(1);
+    }
+    // The text lands: still one bubble, the transcript's own.
+    await show([userFixture('user-fixture', PROMPT), answer]);
+    expect(bubbles()).toBe(1);
+    // Once settled, an incomplete frame must not resurrect the preview copy.
+    await show([{ ...userFixture('user-fixture', PROMPT), parts: [] }, answer]);
+    expect(bubbles()).toBe(0);
+  } finally {
+    await act(async () => mounted?.unmount());
+    client.clear();
+    useFirstPromptPreviewStore.getState().clearFirstPromptPreview('project-session-fixture');
+    busy = false;
+    fixtureMessages = baseFixtureMessages;
+  }
+});
+
+test('a starting session left and reopened shows its first prompt before the server answers, with the preview store cleared (KRTX-6064)', async () => {
+  const { Window } = await import('happy-dom');
+  const browser = new Window();
+  Object.defineProperty(globalThis, 'window', { value: browser, configurable: true });
+  Object.defineProperty(globalThis, 'document', { value: browser.document, configurable: true });
+  for (const name of ['Element', 'HTMLElement', 'Node', 'ShadowRoot']) {
+    Object.defineProperty(globalThis, name, { value: Reflect.get(browser, name), configurable: true });
+  }
+  const { act, create } = await import('react-test-renderer');
+  const { useFirstPromptPreviewStore } = await import('../composer/stores/session-composer-handoff-store');
+  const { resetAllRegisteredPersistedStores } = await import('../../internal/stores/persisted-store-registry');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const PROMPT = 'synthetic prompt';
+  // Ids of its own: the SDK shares a request in flight, and this server never answers them.
+  const [PROJECT, SESSION] = ['project-reopened', 'session-reopened'];
+  const V2 = { schema: 'kortix.session/2', v: 1 } as const;
+  const at = '2020-01-01T00:00:00.000Z';
+  const producer = { harness: 'fixture', harness_version: '0', adapter_version: '0' };
+  // The running box's page: the stored log does not hold the prompt yet, so the device keeps no copy of it.
+  const page: SessionLogPage = {
+    session: { ...V2, session_id: SESSION }, generation: 1, thread_id: 'ses_runtime_fixture', has_more: false, source: 'box',
+    threads: [{ ...V2, thread_id: 'ses_runtime_fixture', parent_thread_id: null, spawned_by: null, agent: null, title: null, created_at: at }],
+    messages: [{
+      ...V2, message_id: 'user-fixture', thread_id: 'ses_runtime_fixture', seq: 1, role: 'user', kind: 'turn', status: 'complete', in_context: true, model: null, usage: null,
+      finish: null, error: null, created_at: at, completed_at: null, producer, blocks: [{ id: 'text-fixture', type: 'text', text: PROMPT }],
+    }],
+  };
+  const reply: SessionLogMessage = {
+    ...V2, message_id: 'assistant-fixture', thread_id: 'ses_runtime_fixture', seq: 2, role: 'assistant', kind: 'turn', status: 'complete', in_context: true, reply_to: 'user-fixture', model: null,
+    usage: null, finish: 'tool_calls', error: null, created_at: at, completed_at: at, producer, blocks: [],
+  };
+  // The box serves the reply, and the prompt with no text yet.
+  const textless = (id: string): SessionLogPage => ({
+    ...page,
+    messages: [...page.messages.map((message) => ({ ...message, message_id: id, blocks: [] })), { ...reply, message_id: `reply-to-${id}`, reply_to: id, blocks: [{ id: 'reply-fixture', type: 'text', text: `reply to ${id}` }] }],
+  });
+  const originalFetch = globalThis.fetch;
+  // What the server answers a read of the log with; null: it is silent, as in the first moments of a reopen.
+  let served: SessionLogPage | null = page;
+  configureKortix({ backendUrl: 'http://synthetic.local/v1', getToken: async () => 'synthetic-token' });
+  globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    if (path.endsWith('/log') && served) return Response.json(served);
+    return new Promise<Response>(() => {});
+  }, { preconnect: originalFetch.preconnect });
+  rootSdk.setSavedCopyStore(rootSdk.createSavedCopyStore({ storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} }, userId: 'viewer-1' }));
+  function OpenSession() {
+    const sessionState = realSdk.useSession(PROJECT, SESSION);
+    return <SessionChat sessionId="ses_runtime_fixture" projectId={PROJECT} projectSessionId={SESSION} sessionState={sessionState} />;
+  }
+  const client = new QueryClient();
+  let chat: ReturnType<typeof create> | undefined;
+  const open = () => act(async () => { chat = create(<QueryClientProvider client={client}><IntlTestProvider locale="en" messages={enMessages} onError={() => {}}><TestUiHost params={ROUTE} viewerId="viewer-1"><KortixWorkspaceProvider projectId={PROJECT}><SidebarProvider><OpenSession /></SidebarProvider></KortixWorkspaceProvider></TestUiHost></IntlTestProvider></QueryClientProvider>); });
+  const bubbles = () => chat?.root.findAll((node) => node.type === 'span' && node.props.children === PROMPT).length;
+  busy = true;
+  fixtureMessages = [];
+  try {
+    useFirstPromptPreviewStore.getState().setFirstPromptPreview(SESSION, PROMPT, []);
+    await open();
+    for (let i = 0; i < 50 && Object.keys(useFirstPromptPreviewStore.getState().previewBySession).length; i++) await act(async () => { await Bun.sleep(1); });
+    // The transcript shows the prompt, so the boot shell's copy is gone.
+    expect(useFirstPromptPreviewStore.getState().previewBySession).toEqual({});
+    expect(bubbles()).toBe(1);
+    const reopen = async (next: SessionLogPage | null) => {
+      await act(async () => chat?.unmount());
+      served = next;
+      await open();
+    };
+    const reopenTextless = async (id: string) => {
+      await reopen(textless(id));
+      const replied = () => JSON.stringify(chat?.toJSON()).includes(`reply to ${id}`);
+      for (let i = 0; i < 50 && !replied(); i++) await act(async () => { await Bun.sleep(1); });
+      expect(replied()).toBe(true);
+    };
+    await reopen(null);
+    expect(bubbles()).toBe(1);
+    // The transcript itself has no text for the prompt: the tab still knows it, for that message only.
+    await reopenTextless('user-fixture');
+    expect(bubbles()).toBe(1);
+    await reopenTextless('another-prompt');
+    expect(bubbles()).toBe(0);
+    await reopenTextless('user-fixture');
+    expect(bubbles()).toBe(1);
+    // The next person who signs in on this tab gets none of it.
+    resetAllRegisteredPersistedStores();
+    await reopenTextless('user-fixture');
+    expect(bubbles()).toBe(0);
+  } finally {
+    await act(async () => chat?.unmount());
+    rootSdk.setSavedCopyStore(null);
+    useFirstPromptPreviewStore.getState().clearFirstPromptPreview(SESSION);
+    client.clear();
+    globalThis.fetch = originalFetch;
+    busy = false;
+    fixtureMessages = baseFixtureMessages;
+  }
+});
+
+test('a running turn reopened before its sender is recorded holds the sender line; a finished turn with no recorded sender does not (KRTX-6064)', () => {
+  messageAuthors = { authors: {}, initial_author: null };
+  try {
+    for (const running of [true, false]) {
+      busy = running;
+      renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}><IntlTestProvider locale="en" messages={enMessages} onError={() => {}}><TestUiHost params={ROUTE} viewerId="viewer-1"><SidebarProvider><SessionChat sessionId="session-fixture" projectId="project-fixture" projectSessionId="project-session-fixture" /></SidebarProvider></TestUiHost></IntlTestProvider></QueryClientProvider>);
+      expect(lastRowProps.get('user-fixture')?.showAuthor).toBe(running);
+    }
+  } finally {
+    messageAuthors = undefined;
+    busy = false;
   }
 });
 

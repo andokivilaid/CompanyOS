@@ -174,7 +174,7 @@ function ImageGenFrame({
   fill: boolean;
 }) {
   const t = useTranslations('imageGen');
-  const { openPreview, embedded, owner } = useFilePreview();
+  const { openInPanel, embedded, owner } = useFilePreview();
   const { enabled: navigationEnabled } = useToolNavigation();
   const filePath = image.imagePath && isLocalSandboxFilePath(image.imagePath) ? image.imagePath : null;
   // The page's shared image store: the viewer and a `show` of the same bytes draw this URL too (R38).
@@ -201,7 +201,7 @@ function ImageGenFrame({
   const openFullScreen =
     filePath && (navigationEnabled || embedded)
       ? () => {
-          openPreview(filePath, undefined, caption);
+          openInPanel(filePath, undefined, caption);
           // Expand after the open, as the file actions' Full screen does: the
           // detail's own open resets the split, and `isExpanded` outranks it.
           if (!embedded) useKortixComputerStore.getState().setIsExpanded(true);
@@ -216,6 +216,7 @@ function ImageGenFrame({
       openLabel={image.prompt ? t('openFullScreenPrompt', { prompt: image.prompt }) : t('openFullScreen')}
       src={src}
       alt={image.prompt || t('generating')}
+      path={filePath}
       pending={generating || (!src && !blobError)}
       label={
         generating ? (

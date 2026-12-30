@@ -65,6 +65,7 @@ function harness(draftScope: DraftScope = scope) {
       document = next;
     },
     insertAtCursor: () => {},
+    insertMention: () => {},
     clear: () => {
       document = { type: 'doc', content: [{ type: 'paragraph' }] };
     },

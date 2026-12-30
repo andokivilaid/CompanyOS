@@ -3,27 +3,32 @@
 import type { IconProps } from '@phosphor-icons/react';
 import { forwardRef } from 'react';
 
+import { cn } from '../lib/utils';
+
 /**
- * The download glyph: an arrow into a tray. Use it for every download, never
- * Phosphor `DownloadIcon` or `DownloadSimpleIcon`. Takes Phosphor's props, so
- * it drops into any `Icon` slot; `weight` and `mirrored` do nothing here.
+ * The download glyph: an arrow into a tray. The only download icon in Kortix
+ * UI, never Phosphor `DownloadIcon` or `DownloadSimpleIcon`. `size-4` unless the
+ * caller sizes it. Takes Phosphor's props, so it drops into any `Icon` slot;
+ * `weight` and `mirrored` do nothing here.
  */
 export const DownloadIcon = forwardRef<SVGSVGElement, IconProps>(function DownloadIcon(
-  { size = '1em', color = 'currentColor', weight: _weight, mirrored: _mirrored, alt, children, ...props },
+  { size, color = 'currentColor', weight: _weight, mirrored: _mirrored, alt, children, className, ...props },
   ref,
 ) {
   return (
     <svg
       ref={ref}
       xmlns="http://www.w3.org/2000/svg"
-      width={size}
-      height={size}
+      width={size ?? 16}
+      height={size ?? 16}
       viewBox="0 0 24 24"
       fill="none"
       stroke={color}
       strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
+      aria-hidden={alt ? undefined : true}
+      className={cn('shrink-0', size === undefined && 'size-4', className)}
       {...props}
     >
       {alt ? <title>{alt}</title> : null}

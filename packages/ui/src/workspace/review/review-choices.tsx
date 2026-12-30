@@ -10,7 +10,22 @@
 
 import { useTranslations } from '../../i18n';
 import { cn } from '../../internal/lib/utils';
-import { KeyCap } from './review-composer';
+import { Kbd } from '../../primitives/kbd';
+
+/**
+ * A key cap after a text action: the key that does the same from the pane.
+ * The key is drawn from `data-key` (CSS content), so it is not part of the
+ * control's name: the control says its key in `aria-keyshortcuts`.
+ */
+export function KeyCap({ children, className }: { children: string | number; className?: string }) {
+  return (
+    <Kbd
+      aria-hidden
+      data-key={String(children)}
+      className={cn('bg-muted font-normal tabular-nums before:content-[attr(data-key)]', className)}
+    />
+  );
+}
 
 export interface ReviewChoicesProps {
   choices: { label: string; recommended: boolean }[];

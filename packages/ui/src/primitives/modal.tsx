@@ -175,7 +175,7 @@ const ModalVariants = cva(
   },
 );
 
-interface ModalContentProps extends DialogContentBaseProps, VariantProps<typeof ModalVariants> {
+export interface ModalContentProps extends DialogContentBaseProps, VariantProps<typeof ModalVariants> {
   closeClassName?: string;
   closeLabel?: string;
   modalClassName?: string;

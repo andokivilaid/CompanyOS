@@ -47,11 +47,11 @@ export type GrantPrincipal = { type: 'user' | 'group' | 'service_account'; id: s
  * share would: `config` (the config tree) or `folder` (Files). The `config`
  * object type needs {@link allowConfigGrants} first.
  */
-export async function storeGrant(w: Workspace, objectType: 'config' | 'folder', path: string, principal: GrantPrincipal, level: 'read' | 'write' | 'manage') {
+export async function storeGrant(w: Workspace, objectType: 'config' | 'folder', path: string, principal: GrantPrincipal, level: 'read' | 'write' | 'manage', source: 'manual' | 'seed' = 'manual') {
   const key = { read: 'folder-reader', write: 'folder-writer', manage: 'folder-manager' }[level];
   await db.execute(sql`
     insert into kortix.role_assignments (account_id, principal_type, principal_id, role_id, scope_type, scope_id, object_type, object_id, source)
-    select ${w.accountId}, ${principal.type}, ${principal.id}, r.role_id, 'project', ${w.projectId}, ${objectType}, ${path}, 'manual'
+    select ${w.accountId}, ${principal.type}, ${principal.id}, r.role_id, 'project', ${w.projectId}, ${objectType}, ${path}, ${source}
       from kortix.roles r where r.account_id is null and r.key = ${key}`);
   clearAuthorizeCaches();
 }

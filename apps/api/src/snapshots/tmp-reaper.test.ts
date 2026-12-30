@@ -7,6 +7,7 @@ import { TreeJobs } from '../config-releases/tree-jobs';
 
 mock.module('../lib/logger', () => ({ logger: { info() {}, warn() {} } }));
 mock.module('../projects/git/mirror', () => ({
+  reapAbandonedSessionBranches: async () => 0,
   reapGitCacheOverBudget: async () => ({ totalBytes: 0, deleted: 0, freedBytes: 0 }),
   // projects/config-volume/project-folder-import.ts imports these; never called here.
   ensureCommitTrees: async () => {},

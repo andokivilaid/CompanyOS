@@ -301,6 +301,7 @@ const SIMPLE_EDITOR_LOCATION_OF: Readonly<Record<string, AgentEditorLocation>> =
 
 /** A sub-section a link may point at inside its row: the old rail row's word. */
 export type AgentEditorFocus =
+  | 'review'
   | 'basics'
   | 'skills'
   | 'commands'
@@ -343,6 +344,8 @@ const EDITOR_LOCATION_OF: Record<string, AgentEditorLocation> = {
   // Old tabs.
   overview: { row: 'general' },
   basics: { row: 'general', focus: 'basics' },
+  // The command palette's Auto review row.
+  review: { row: 'general', focus: 'review' },
   // The old Access tab opened its first view, Tools.
   access: { row: 'tools' },
   runtime: { row: 'model' },

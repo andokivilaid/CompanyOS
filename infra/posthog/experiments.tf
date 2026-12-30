@@ -95,9 +95,8 @@ resource "posthog_experiment" "signup_workspace_name_step" {
 }
 
 resource "posthog_feature_flag" "signup_chat" {
-  key = "signup-chat"
-  # Not launched. Launch = `true` here and `running` below, in one apply.
-  active = false
+  key    = "signup-chat"
+  active = true
   name   = "Experiment: a new person's setup is one chat that starts the first job and ends on the signup-trial card (web)."
   filters = jsonencode({
     multivariate = { variants = [
@@ -179,6 +178,6 @@ resource "posthog_experiment" "signup_chat" {
   exposure_criteria = jsonencode({ filterTestAccounts = true })
 
   status {
-    state = "draft"
+    state = "running"
   }
 }

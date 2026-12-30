@@ -21,12 +21,22 @@ export const fileKeys = {
 // Reads
 // ============================================================================
 
+/**
+ * Frees a blob's bytes. React Native holds them, on Android in the app's Java
+ * heap, until `close()` or until the JS engine collects the blob: dropping the
+ * last reference can free nothing for minutes.
+ */
+function releaseBlob(blob: Blob): void {
+  if ('close' in blob && typeof blob.close === 'function') blob.close();
+}
+
 // React Native Blob has no text() method.
 function attachmentText(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
     reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onloadend = () => releaseBlob(blob);
     reader.readAsText(blob);
   });
 }
@@ -53,26 +63,45 @@ export function useSandboxFileContent(
   });
 }
 
-/** Read a file as a Blob: raw bytes first, the base64 content read as the fallback. */
-export function useSandboxFileBlob(
+/**
+ * Read a file as a data URL; one that `tooLarge` refuses reports its size alone.
+ * The bytes go through a cache file: every body `fetch` reads leaves a copy in
+ * Android's Java heap until the JS engine collects it. A failed download falls
+ * back to the blob read (raw bytes, then the base64 content read).
+ */
+export function useSandboxFileDataUrl(
   sandboxUrl: string | undefined,
   filePath: string | undefined,
-  options?: Omit<UseQueryOptions<Blob, Error>, 'queryKey' | 'queryFn'>
+  fileName: string | undefined,
+  tooLarge: (size: number | undefined) => boolean,
 ) {
   const source = useSessionFileSource();
   return useQuery({
     queryKey: fileKeys.blob(source?.key ?? sandboxUrl ?? '', filePath || ''),
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<{ size: number | undefined; dataUrl?: string }> => {
       if (!filePath) throw new Error('Missing path');
-      if (isSessionAttachmentRef(filePath)) return fetchSessionAttachment(filePath, signal);
-      if (!source && !sandboxUrl) throw new Error('Missing source');
-      return source ? source.files.readBlob(filePath, signal) : readBlob(filePath, sandboxUrl, signal);
+      const file = await downloadSandboxFileForPreview(sandboxUrl, filePath, source, fileName).catch(() => null);
+      if (file) {
+        try {
+          signal.throwIfAborted();
+          return { size: file.size, dataUrl: tooLarge(file.size) ? undefined : await fileToDataURL(file.uri, fileName ?? filePath) };
+        } finally {
+          FileSystem.deleteAsync(file.uri, { idempotent: true }).catch(() => {});
+        }
+      }
+      const blob = await (isSessionAttachmentRef(filePath) ? fetchSessionAttachment(filePath, signal)
+        : source ? source.files.readBlob(filePath, signal) : readBlob(filePath, sandboxUrl, signal));
+      const { size } = blob;
+      if (tooLarge(size)) {
+        releaseBlob(blob);
+        return { size };
+      }
+      return { size, dataUrl: await blobToDataURL(blob, fileName) };
     },
     enabled: !!(source || sandboxUrl) && !!filePath,
     staleTime: source ? 0 : 10 * 60_000,
-    // A blob can hold a whole preview-sized file; release it soon after the viewer closes.
-    gcTime: 60_000,
-    ...options,
+    // The data URL holds the whole file: drop it when the viewer closes.
+    gcTime: 0,
   });
 }
 
@@ -160,8 +189,15 @@ function getMimeTypeFromExtension(extension: string): string | null {
   return mimeTypes[extension.toLowerCase()] || null;
 }
 
+/** A cache file as a data URL, typed by the file's name. */
+export async function fileToDataURL(uri: string, name: string): Promise<string> {
+  const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+  return `data:${getMimeTypeFromExtension(name.split('.').pop() ?? '') ?? 'application/octet-stream'};base64,${base64}`;
+}
+
 /**
- * Convert blob to data URL, optionally fixing the mime type based on file extension
+ * Convert blob to data URL, optionally fixing the mime type based on file extension.
+ * Releases the blob: the caller reads its size first.
  */
 export async function blobToDataURL(blob: Blob, filePath?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -185,7 +221,8 @@ export async function blobToDataURL(blob: Blob, filePath?: string): Promise<stri
 
       resolve(dataUrl);
     };
-    reader.onerror = reject;
+    reader.onerror = () => reject(new Error('The file could not be read.'));
+    reader.onloadend = () => releaseBlob(blob);
     reader.readAsDataURL(blob);
   });
 }

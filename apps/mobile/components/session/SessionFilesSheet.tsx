@@ -132,13 +132,7 @@ function SessionFilesBody({
   const [restHeight, setRestHeight] = React.useState<number | null>(null);
 
   const files = React.useMemo(() => deriveSessionFiles(thread?.messages), [thread]);
-  const groups = React.useMemo(() => {
-    const matches = filterSessionFiles(files, query);
-    return [
-      { title: null, files: matches.filter((file) => !isSupportingFile(file)) },
-      { title: 'Other files', files: matches.filter(isSupportingFile) },
-    ].filter((group) => group.files.length > 0);
-  }, [files, query]);
+  const matches = React.useMemo(() => filterSessionFiles(files, query), [files, query]);
 
   return (
     <SheetScrollView
@@ -170,30 +164,9 @@ function SessionFilesBody({
         />
       ) : null}
 
-      {groups.map((group) => (
-        <View key={group.title ?? ''}>
-          {group.title ? (
-            <Text variant="muted" className="mb-2 px-2">
-              {group.title}
-            </Text>
-          ) : null}
-          {/* `bg-secondary`: in dark mode `card` equals the sheet's `popover`. */}
-          <SettingsGroup>
-            {group.files.map((file) => (
-              <SettingsRow
-                key={file.key}
-                icon={showFileTypeIcon(file.kind, file.name)}
-                label={file.name}
-                // "File" says nothing the glyph does not; only a recognized kind shows.
-                value={isSupportingFile(file) ? undefined : sessionFileKindLabel(file)}
-                onPress={() => onPreview(file)}
-              />
-            ))}
-          </SettingsGroup>
-        </View>
-      ))}
+      <SessionFileGroups files={matches} onPreview={onPreview} />
 
-      {groups.length === 0 ? (
+      {matches.length === 0 ? (
         <View className="items-center py-6">
           <Text variant="muted">
             {files.length === 0 ? 'No files in this session yet' : 'No matching files'}
@@ -202,4 +175,40 @@ function SessionFilesBody({
       ) : null}
     </SheetScrollView>
   );
+}
+
+/**
+ * The files' rows: what the user came for (under `title`), then "Other files".
+ * Shared with the session panel (`SessionPanelSheet`).
+ */
+export function SessionFileGroups({
+  files,
+  title,
+  onPreview,
+}: {
+  files: SessionFile[];
+  /** The first group's title. Omit where the sheet's title already names it. */
+  title?: string;
+  onPreview: (file: SessionFile) => void;
+}) {
+  // A group without a row draws nothing (`SettingsGroup`).
+  const groups = [
+    { title, files: files.filter((file) => !isSupportingFile(file)) },
+    { title: 'Other files', files: files.filter(isSupportingFile) },
+  ];
+
+  return groups.map((group) => (
+    <SettingsGroup key={group.title ?? ''} title={group.title}>
+      {group.files.map((file) => (
+        <SettingsRow
+          key={file.key}
+          icon={showFileTypeIcon(file.kind, file.name)}
+          label={file.name}
+          // "File" says nothing the glyph does not; only a recognized kind shows.
+          value={isSupportingFile(file) ? undefined : sessionFileKindLabel(file)}
+          onPress={() => onPreview(file)}
+        />
+      ))}
+    </SettingsGroup>
+  ));
 }

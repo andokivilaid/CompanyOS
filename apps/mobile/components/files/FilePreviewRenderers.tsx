@@ -433,12 +433,12 @@ export function FilePreview({
   // the renderers a new truncated string (which would rebuild WebView HTML).
   const textPreview = useMemo(() => {
     if (typeof content !== 'string' || !content) return null;
-    const decision = previewDecision({ size: content.length, previewType });
+    const decision = previewDecision({ size: content.length, previewType, os: Platform.OS });
     if (decision !== 'truncate') return { decision, text: content };
     return { decision, text: truncateForPreview(content).text };
   }, [content, previewType]);
 
-  const sizeDecision = previewDecision({ size, previewType });
+  const sizeDecision = previewDecision({ size, previewType, os: Platform.OS });
 
   // An HTML file with a sandbox URL loads the page by URL, not through JS, so
   // the size limits do not apply to it.

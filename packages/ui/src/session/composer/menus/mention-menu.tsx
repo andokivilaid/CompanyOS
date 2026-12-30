@@ -10,6 +10,7 @@ import {
   contract,
   qk,
   useArtifacts,
+  useBots,
   useChangeRequests,
   useFeatureFlag,
   useProjectSearch,
@@ -64,10 +65,13 @@ export function MentionMenu({
   onHover,
   space = false,
   notice,
+  working,
 }: {
   sections: MentionSection[];
   selectedIndex: number;
   loading: boolean;
+  /** The agents that work now, by slug. */
+  working?: ReadonlySet<string>;
   /** One quiet status line under the rows, e.g. a Drive search that failed. */
   notice?: string;
   /** A space's menu: each row is a face, a name and a quiet second line. */
@@ -153,6 +157,12 @@ export function MentionMenu({
                       <RowIcon row={row} />
                     )}
                     <span className="min-w-0 flex-1 truncate text-sm">{rowTitle(row)}</span>
+                    {row.kind === 'agent' && working?.has(row.value) ? (
+                      <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-xs">
+                        <span aria-hidden className="bg-kortix-green size-1.5 rounded-full" />
+                        {t('agentWorking')}
+                      </span>
+                    ) : null}
                     {row.description && (
                       <span
                         className={cn(
@@ -503,6 +513,10 @@ export function MentionMenuHost({
     agentName, currentSessionId, artifactsQuery.data, madeApps.data, appsQuery.data, goalsQuery.data, ownReviews.data,
     workspaceSessions.sessions, agentConfig.data, skills,
   ]);
+  // Which agents work now: the sidebar's own list, so no extra read where agent pages are on.
+  const agentPages = useFeatureFlag(projectId, 'kortix_v2_ux').enabled === true;
+  const bots = useBots(agentPages && !spaceMentions ? projectId : null);
+  const working = useMemo(() => new Set((bots.data ?? []).filter((bot) => (bot.working_count ?? 0) > 0).map((bot) => bot.bot_id)), [bots.data]);
   const sections = useMemo(
     () =>
       spaceMentions ? buildSpaceMentionSections(spaceMentions, query) : buildMentionSections({
@@ -554,6 +568,7 @@ export function MentionMenuHost({
       onSelect={onSelect}
       onHover={onHover}
       space={!!spaceMentions}
+      working={working}
       notice={driveFailed ? t('driveSearchFailed') : undefined}
     />
   );

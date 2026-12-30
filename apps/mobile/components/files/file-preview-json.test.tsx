@@ -56,8 +56,7 @@ mock.module('@/lib/utils/html-embed', () => ({
 mock.module('@/lib/icons', () => ({ WarningCircleIcon: none, FileTextIcon: none, MusicNotesIcon: none }));
 mock.module('@/lib/files/hooks', () => ({
   useSandboxFileContent: none,
-  useSandboxFileBlob: none,
-  blobToDataURL: none,
+  useSandboxFileDataUrl: none,
 }));
 
 let FilePreview: typeof import('./FilePreviewRenderers').FilePreview;

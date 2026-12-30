@@ -40,6 +40,20 @@ test('GC uses the resolved upstream rather than the stale project URL', async ()
 });
 
 
+test('GC defers an anonymous hosted remote without reading or deleting its branch', async () => {
+  const realGit = await import('../lib/git');
+  mock.module('../lib/git', () => ({
+    ...realGit,
+    resolveProjectGitAccessById: async () => ({ repoUrl: 'https://github.com/synthetic/repository.git', token: null, headers: {} }),
+  }));
+  try {
+    const { deleteRemoteSessionBranch } = await import('./branches');
+    expect(await deleteRemoteSessionBranch({ projectId: crypto.randomUUID(), repoUrl: '/synthetic', defaultBranch: 'main', manifestPath: 'kortix.yaml' }, 'expired')).toBeNull();
+  } finally {
+    mock.restore();
+  }
+});
+
 test('GC preserves a known disconnect instead of attempting anonymous git', async () => {
   const realGit = await import('../lib/git');
   const disconnected = new RepositoryDisconnectedError({ reason: 'app_uninstalled', repository: 'synthetic/repository', installationId: null });

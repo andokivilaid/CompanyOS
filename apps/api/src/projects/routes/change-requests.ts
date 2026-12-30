@@ -28,8 +28,8 @@ import {
   invalidateProjectMirror,
   previewMerge,
   resolveBranchAheadState,
-  resolveLiveBranchTips,
 } from '../git';
+import { refreshCrTips } from '../change-request-tip-refresh';
 import { transientGitMirrorCause } from '../git/mirror';
 import { createRoute, z } from '@hono/zod-openapi';
 import { changeRequests, projectSessions, sessionSandboxes } from '@kortix/db';
@@ -113,47 +113,6 @@ async function heldPreview(
   cr: typeof changeRequests.$inferSelect,
 ) {
   return heldMergePreview(loaded.row, cr, heldChangeScope(loaded), () => viewHistoryHides(loaded.actor, loaded.row, false, sessionReadsConfigOnly(c)));
-}
-
-/**
- * Refresh the CR's cached head/base SHAs against the live git tips. Used by
- * read endpoints so the UI never shows stale "X commits behind" state, and
- * `head_commit_sha` names the commit a merge would land. No-op when the SHAs
- * already match or the CR is no longer open.
- */
-async function refreshCrTips(input: {
-  cr: typeof changeRequests.$inferSelect;
-  project: {
-    projectId: string;
-    repoUrl: string;
-    defaultBranch: string;
-    manifestPath: string;
-    gitAuthToken?: string | null;
-  };
-}) {
-  const { cr, project } = input;
-  if (cr.status !== 'open') return;
-  try {
-    const { baseSha, headSha } = await resolveLiveBranchTips(project, cr.baseRef, cr.headRef);
-    if (cr.headCommitSha === headSha && cr.baseCommitSha === baseSha) return;
-    await db
-      .update(changeRequests)
-      .set({
-        headCommitSha: headSha,
-        baseCommitSha: baseSha,
-        updatedAt: new Date(),
-      })
-      // Open only: a merge that lands between the read above and this write
-      // has recorded the base before the merge, which a revert reads.
-      .where(and(eq(changeRequests.crId, cr.crId), eq(changeRequests.status, 'open')));
-  } catch (error) {
-    // Repo unreachable or branch missing — leave the CR alone so the UI can
-    // still render the metadata it has.
-    console.warn('[change-requests] tip refresh failed', {
-      crId: cr.crId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
 }
 
 export function registerChangeRequestsRoutes(): void {
@@ -755,7 +714,7 @@ export function registerChangeRequestsRoutes(): void {
       if (cr.status === 'open' && !isHeldChangeRequest(cr)) {
         await refreshCrTips({
           cr,
-          project: await withProjectGitAuth(loaded.row),
+          project: () => withProjectGitAuth(loaded.row),
         });
         cr = (await getCrById(crId, projectId))!;
       }

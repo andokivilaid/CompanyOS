@@ -17,6 +17,8 @@
 import { parseOutcomeLine, type OutcomeFileLine } from '@kortix/shared/outcome-line';
 import type { ReviewChangeDetail } from '@kortix/sdk';
 
+import { ANDROID_PAGE_MAX_BYTES, BINARY_PREVIEW_MAX_BYTES } from '@/lib/files/preview-limits';
+
 /** A diff file, as the sheet reads it: the live diff's list, else the item's own. */
 export interface OutputDiffFile {
   path: string;
@@ -197,11 +199,12 @@ export function outputViewerInput(kind: OutputViewerKind): 'text' | 'data-url' |
 }
 
 /** Largest file the preview draws: over it the sheet offers Share and Download only. */
-export const OUTPUT_PREVIEW_MAX_BYTES: Record<'text' | 'data-url' | 'file', number> = {
-  text: 5 * 1024 * 1024,
-  'data-url': 15 * 1024 * 1024,
-  file: 64 * 1024 * 1024,
-};
+export function outputPreviewMaxBytes(input: 'text' | 'data-url' | 'file', os: string): number {
+  if (input === 'text') return 5 * 1024 * 1024;
+  if (input === 'file') return 64 * 1024 * 1024;
+  // Every data URL is drawn by a WebView page that carries it.
+  return os === 'android' ? ANDROID_PAGE_MAX_BYTES : BINARY_PREVIEW_MAX_BYTES;
+}
 
 /** Rows and columns the CSV grid draws. */
 export const CSV_GRID_MAX_ROWS = 500;

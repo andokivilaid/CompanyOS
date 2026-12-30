@@ -21,7 +21,7 @@ interface Connection {
   session: string;
   open: boolean;
   draft: (state: string, text: string, id?: string) => void;
-  event: (type: string) => void;
+  event: (type: string, payload?: unknown) => void;
   audit: (pending: number) => void;
 }
 let connections: Connection[] = [];
@@ -42,8 +42,8 @@ beforeEach(() => {
           pending.push({ data: JSON.stringify({ channel: 'runtime', epoch: 'e', seq: ++seq, type: 'kortix.chat.draft', payload: { draft_id: id, state, text } }) });
           wake();
         },
-        event: (type) => {
-          pending.push({ data: JSON.stringify({ channel: 'runtime', epoch: 'e', seq: ++seq, type, payload: {} }) });
+        event: (type, payload = {}) => {
+          pending.push({ data: JSON.stringify({ channel: 'runtime', epoch: 'e', seq: ++seq, type, payload }) });
           wake();
         },
         audit: (pendingApprovals) => {
@@ -142,4 +142,29 @@ test('no session, no stream', async () => {
   await show([]);
   expect(connections).toEqual([]);
   expect(view.drafts).toEqual([]);
+});
+
+test('a finished kortix command is read once: it may have opened a change request', async () => {
+  await show(['s1']);
+  const v1 = (id: string, status: string, command: string) =>
+    connections[0]!.event('message.part.updated', { part: { type: 'tool', callID: id, state: { status, input: { command } } } });
+  v1('c1', 'running', 'git push && kortix cr open --title "Add a page"');
+  v1('c2', 'completed', 'ls /workspace/kortix');
+  await settle();
+  expect(asked).toBe(0);
+  v1('c1', 'completed', 'git push && kortix cr open --title "Add a page"');
+  v1('c1', 'completed', 'git push && kortix cr open --title "Add a page"');
+  await settle();
+  expect(asked).toBe(1);
+  // The same fact on a stream that carries the session log.
+  const v2 = (done: boolean) =>
+    connections[0]!.event('log.message', { rev: 1, message: { blocks: [{ type: 'text' }, { type: 'tool_call', call_id: 'c3', input: { command: 'kortix cr open' }, status: done ? 'complete' : 'running' }] } });
+  v2(false);
+  await settle();
+  expect(asked).toBe(1);
+  v2(true);
+  v2(true);
+  connections[0]!.event('log.message', { rev: 2, message_id: 'gone' });
+  await settle();
+  expect(asked).toBe(2);
 });

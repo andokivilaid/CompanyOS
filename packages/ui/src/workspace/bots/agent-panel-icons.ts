@@ -1,6 +1,7 @@
 import {
   BrowserIcon,
   CardsThreeIcon,
+  ChatCircleIcon,
   GitPullRequestIcon,
   GlobeSimpleIcon,
   HardDrivesIcon,
@@ -29,3 +30,6 @@ export const SECTION_ICON: Record<PanelSection, Icon> = {
   connectors: PlugsConnectedIcon,
   terminal: TerminalWindowIcon,
 };
+
+/** An open session's glyph, and its terminal's and browser's: the sections' own. */
+export const SESSION_ICON = { session: ChatCircleIcon, terminal: TerminalWindowIcon, browser: BrowserIcon } satisfies Record<string, Icon>;

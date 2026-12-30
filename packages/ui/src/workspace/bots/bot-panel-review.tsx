@@ -37,6 +37,7 @@ import {
   type ReviewSort,
 } from './review-panel-view';
 import { TaskRowsSkeleton } from './tasks/task-row';
+import { useAgentChangeRequests } from './use-agent-change-requests';
 
 /** The server's largest page; ten of them is the most a list reads. */
 const PAGE = 200;
@@ -95,6 +96,8 @@ export function BotPanelReview() {
     combine: joinReads,
   });
   const feed = useNeedsYou(projectId, own ? { bot: bot.bot_id } : undefined);
+  // Also the ones that change this Agent and that another one opened: the header counts them.
+  const changes = useAgentChangeRequests(projectId, bot, own);
   const loading = canRead.isLoading || read.loading || feed.isPending;
   // A feed cut at a page, or with a store that did not answer, proves nothing about what it lacks.
   const asksOnly = !canAct.allowed && !canAct.isLoading && !canAct.isError && !!feed.data && !feed.data.next_cursor && !feed.data.failed_sources?.length;
@@ -102,14 +105,15 @@ export function BotPanelReview() {
   const names = listed.join('\n');
   const groups = useMemo(() => {
     const agents = names ? names.split('\n') : [];
-    const asks = (feed.data?.items ?? []).filter((ask) => own || agents.length === 0 || agents.some((name) => name === ask.bot_id || name === ask.agent_name));
+    const waits = feed.data?.items ?? [];
+    const asks = (own ? [...waits, ...changes.filter((one) => !waits.some((ask) => ask.id === one.id))] : waits).filter((ask) => own || agents.length === 0 || agents.some((name) => name === ask.bot_id || name === ask.agent_name));
     const rows = reviewOrder(
       reviewRows(read.rows, asks, asksOnly).filter((row) => reviewMatches(row, needle, { kinds: view.kinds, statuses: view.statuses, dates: view.dates })),
       view.sort,
       view.direction,
     );
     return REVIEW_GROUPS.map((id) => ({ id, rows: rows.filter((row) => rowGroup(row) === id) })).filter((group) => group.rows.length > 0);
-  }, [read.rows, feed.data, asksOnly, own, names, needle, view.kinds, view.statuses, view.dates, view.sort, view.direction]);
+  }, [read.rows, feed.data, changes, asksOnly, own, names, needle, view.kinds, view.statuses, view.dates, view.sort, view.direction]);
   const setScope = (next: PanelScope) => {
     set({ scope: next });
     view.set({ agents: [] });

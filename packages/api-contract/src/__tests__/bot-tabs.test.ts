@@ -10,6 +10,8 @@ describe('BotTabsInputSchema', () => {
         { id: 'plan', title: 'Plan', kind: 'artifact', ref: '7c1d3f0e-2b4a-4c55-9e1f-0a1b2c3d4e5f' },
         { id: 'crm', title: 'CRM', kind: 'app', ref: 'crm' },
         { id: 'launch', title: 'Launch', kind: 'goal', ref: 'goal_1' },
+        // One session is three targets: its chat, its shell and its preview browser.
+        ...['session', 'terminal', 'browser'].map((kind) => ({ id: kind, title: 'Audit', kind, ref: 'session_1' })),
         ...BOT_TAB_PAGES.map((page) => ({ id: page, title: page, kind: 'page', ref: page })),
       ]),
     ).toBe(true);
@@ -17,7 +19,7 @@ describe('BotTabsInputSchema', () => {
 
   test('a Space kind, Chat, or a missing ref is refused', () => {
     for (const kind of ['chat', 'file', 'folder', 'link']) expect(ok([{ id: 'a', title: 'A', kind, ref: '/x' }])).toBe(false);
-    for (const kind of ['artifact', 'app', 'goal', 'page']) expect(ok([{ id: 'a', title: 'A', kind }])).toBe(false);
+    for (const kind of ['artifact', 'app', 'goal', 'session', 'terminal', 'browser', 'page']) expect(ok([{ id: 'a', title: 'A', kind }])).toBe(false);
   });
 
   test('a page tab names a page the Agent page knows', () => {

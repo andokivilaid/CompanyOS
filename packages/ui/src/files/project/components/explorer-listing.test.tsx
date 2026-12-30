@@ -243,7 +243,7 @@ describe('FileExplorerPage is read-only', () => {
   test('a file row menu offers no copy, cut, rename or remove', async () => {
     sortListing('name', 'asc');
     await mount(<FileExplorerPage />);
-    expect(await rowMenu('b.txt')).toEqual(['Preview', 'Download', 'Version history', 'Copy path']);
+    expect(await rowMenu('b.txt')).toEqual(['Preview', 'Download', 'Version history', 'Absolute path', 'Relative path']);
   });
 
   test('a folder row menu offers no copy, cut, rename or remove', async () => {

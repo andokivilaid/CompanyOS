@@ -150,6 +150,7 @@ Source: `src/files/viewer/index.ts`. Render any file kind (pdf, docx, xlsx, csv,
 Mount: `FileViewer` with `content` needs no provider, no SDK client and no `QueryClientProvider`; with a `shareContext` it needs both (its Copy link reads the session). `FileContentRenderer`: inside `FileSourceProvider` (where the bytes come from).
 `DetailSidebarToggle` opens the collapsed sidebar from a fullscreen file detail on desktop.
 `InPanelTabProvider` marks a viewer that stands in a tab of a side panel, whose strip already has close and full screen; `useInPanelTab` reads it.
+`useOverPage` reads the window over the page that holds the viewer (null outside it). `PanelWidthButton` widens the side panel, or moves a file from that window to the right panel.
 
 Props: `FileViewer`: `content`, `fileName`, optional `path`, `onClose`, `refresh`, `className`. `HTML_PREVIEW_IFRAME_CLASS` is the class list of the HTML preview's iframe, for a host that draws its own. `FileContentRenderer`: `filePath`, `showHeader`, `readOnly`, `targetLine`, `onSaved`. `FileSource`: `id`, `useFileContent`, `useBinaryBlob`, `download`, `upload`, optional `save`, `bytesOnly`. `save` resolves `FILE_SAVE_SUGGESTED` when the write went to a person as a suggestion and the source already said so: the viewer shows no "Saved" and puts the file's own content back. `FileAnnotationsProvider` (`diagnosticsFor(filePath)`) adds diagnostics the LSP store does not hold, such as `kortix.yaml` issues; `useFileAnnotations(filePath)` reads them, none outside a provider.
 

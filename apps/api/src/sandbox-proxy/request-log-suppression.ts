@@ -58,6 +58,14 @@ export function shouldSuppressRequestLog(input: {
   upstreamStatus: number | null;
 }): boolean {
   const { method, path, status, durationMs, proxyHop, upstreamStatus } = input;
+  // The SDK's best-effort app.log sink is not a user mutation. An inactive
+  // runtime refuses it before dialing; counting that telemetry refusal as an
+  // outage makes a reconnect's diagnostic burst page the proxy (KRTX-6253).
+  // Keep actual upstream failures, other ports, and every user mutation visible.
+  if (
+    method === 'POST' && status === 503 && proxyHop === 'control_plane' &&
+    /^\/v1\/p\/[^/]+\/8000\/log(?:\?.*)?$/.test(path)
+  ) return true;
   // A HEAD is a read like a GET: the proxy never wakes a box on either
   // (`shouldAutoResumeStoppedSandbox`), so a parked box answers both the same
   // designed way (KRTX-4905: a HEAD `.../file/raw` probe burst against a parked box).

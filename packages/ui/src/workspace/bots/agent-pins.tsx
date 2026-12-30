@@ -2,7 +2,7 @@
 
 import type { App, BotTab as StoredBotTab, BotTabKind } from '@kortix/sdk';
 import { useAppAccess, useArtifact, useBot, useFeatureFlag, useProjectApps, useSetBotTabs } from '@kortix/sdk/react';
-import { CaretDownIcon, DotsThreeIcon, GlobeSimpleIcon, PushPinSlashIcon, TargetIcon } from '@phosphor-icons/react';
+import { CaretDownIcon, DotsThreeIcon, GlobeSimpleIcon, PencilSimpleIcon, PushPinSlashIcon, TargetIcon } from '@phosphor-icons/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { AppIcon } from '../../apps/app-icon';
@@ -16,11 +16,15 @@ import { artifactKindOf, KIND_GLYPH } from '../../primitives/kind-glyphs';
 import { Skeleton } from '../../primitives/skeleton';
 import { errorToast, undoToast } from '../../primitives/toast';
 import { itemTab, type PanelSection, type PanelTab } from './bot-panel-tabs';
-import { SECTION_ICON } from './agent-panel-icons';
+import { SECTION_ICON, SESSION_ICON } from './agent-panel-icons';
 import { useUiHostConfig } from '../../providers/ui-provider';
 import { PanelEmpty } from './bot-panel-empty';
+import { StatusDot } from '../../primitives/status';
+import { movedOnto, useDragOrder } from './drag-order';
+import { NameField } from './name-field';
+import { useArtifactChanged } from './panel-changes';
 
-/** What can be kept in the Agent's header: an artifact, an App, a goal (by id) or a section of its panel (`page`). */
+/** What can be kept in the Agent's header: an artifact, an App, a goal, a session, its terminal or its browser (by id), or a section of its panel (`page`). */
 export interface Pinnable {
   kind: BotTabKind;
   id: string;
@@ -32,21 +36,25 @@ export interface AgentPin extends Pinnable {
   tabId: string;
 }
 
+/** The longest name a pin keeps. */
+const TITLE_MAX = 60;
+/** What a dragged pin carries. */
+const PIN_DRAG = 'application/x-kortix-pin';
 /** The most tabs an Agent keeps (`SPACE_TABS_MAX` in @kortix/api-contract). */
 const TABS_MAX = 20;
 /** The panel sections a `page` pin opens (`BOT_TAB_PAGES` in @kortix/api-contract). Browser and Tasks have their own header buttons. */
 const PIN_PAGES: ReadonlySet<string> = new Set<PanelSection>(['drive', 'review', 'skills', 'triggers', 'connectors', 'artifacts', 'apps', 'goals']);
-const TAB_KINDS: ReadonlySet<string> = new Set<BotTabKind>(['artifact', 'app', 'goal', 'page']);
+const TAB_KINDS: ReadonlySet<string> = new Set<BotTabKind>(['artifact', 'app', 'goal', 'session', 'terminal', 'browser', 'page']);
 /** How long a removed pin can be brought back (ms). */
 const TAB_UNDO_MS = 8_000;
 const NO_STORED: readonly StoredBotTab[] = [];
 
-/** The pin a panel tab makes; null: nothing the header can keep (a file, a session, Browser, Tasks) (pure). */
+/** The pin a panel tab makes; null: nothing the header can keep (a file, the Browser, Terminal and Tasks sections) (pure). */
 export function pinOf(tab: PanelTab, sectionLabel: (section: PanelSection) => string): Pinnable | null {
   const { item } = tab;
   if (!item) return PIN_PAGES.has(tab.key) ? { kind: 'page', id: tab.key, label: sectionLabel(tab.key as PanelSection) } : null;
   if (item.kind === 'artifact') return item.url ? null : { kind: 'artifact', id: item.id, label: item.title };
-  return item.kind === 'app' || item.kind === 'goal' ? { kind: item.kind, id: item.id, label: item.title } : null;
+  return item.kind === 'file' ? null : { kind: item.kind, id: item.id, label: item.title };
 }
 
 /** The panel tab a pin opens (pure). */
@@ -65,7 +73,7 @@ function newTabId(tab: Pick<Pinnable, 'kind' | 'id'>, list: readonly StoredBotTa
 
 /** The stored form of a pin (pure). An empty label keeps its target as the title. */
 function storedTab(tab: Pinnable, list: readonly StoredBotTab[]): StoredBotTab {
-  return { id: newTabId(tab, list), title: (tab.label.trim() || tab.id).slice(0, 60), kind: tab.kind, ref: tab.id };
+  return { id: newTabId(tab, list), title: (tab.label.trim() || tab.id).slice(0, TITLE_MAX), kind: tab.kind, ref: tab.id };
 }
 
 /**
@@ -91,7 +99,8 @@ export function useAgentPins(projectId: string, botId: string, /** The viewer ma
   const pins = useMemo(
     () =>
       stored.flatMap((tab): AgentPin[] =>
-        (tab.kind === 'page' && !PIN_PAGES.has(tab.ref)) || (goalsOff && tab.kind === 'goal') ||
+        // A kind a newer server stores is kept, not drawn.
+        !TAB_KINDS.has(tab.kind) || (tab.kind === 'page' && !PIN_PAGES.has(tab.ref)) || (goalsOff && tab.kind === 'goal') ||
         ((goalsOff || !standaloneGoalsEnabled) && tab.kind === 'page' && tab.ref === 'goals')
           ? []
           : [{ tabId: tab.id, kind: tab.kind, id: tab.kind === 'app' ? (appOf(apps, tab.ref)?.app_id ?? tab.ref) : tab.ref, label: tab.title }],
@@ -129,7 +138,10 @@ export function useAgentPins(projectId: string, botId: string, /** The viewer ma
     },
     [stored, write, t],
   );
-  return useMemo(() => ({ pins, canEdit, find, add, remove }), [pins, canEdit, find, add, remove]);
+  const rename = useCallback((pin: AgentPin, label: string) => write(stored.map((kept) => (kept.id === pin.tabId ? { ...kept, title: label.slice(0, TITLE_MAX) } : kept))), [stored, write]);
+  /** One pin (`tabId`) to the place of another. */
+  const move = useCallback((from: string, onto: string) => write(movedOnto(stored, from, onto, (kept) => kept.id)), [stored, write]);
+  return useMemo(() => ({ pins, canEdit, find, add, remove, rename, move }), [pins, canEdit, find, add, remove, rename, move]);
 }
 export type AgentPins = ReturnType<typeof useAgentPins>;
 
@@ -221,11 +233,22 @@ export function AppTabGlyph({ projectId, id }: { projectId: string; id: string }
   return app ? <AppIcon app={app} /> : <GlobeSimpleIcon />;
 }
 
+/** The blue dot of a kept artifact that changed since this person last opened it, on the glyph's corner. */
+export function ChangedDot({ projectId, id, shown }: { projectId: string; id: string; shown: boolean }) {
+  const t = useTranslations('botPage.add');
+  if (!useArtifactChanged(projectId, id, shown)) return null;
+  return (
+    <span role="img" aria-label={t('changed')} className="absolute start-5 top-1 flex">
+      <StatusDot tone="info" className="size-1.5" />
+    </span>
+  );
+}
+
 function PinGlyph({ projectId, pin }: { projectId: string; pin: AgentPin }) {
   if (pin.kind === 'artifact') return <ArtifactTabGlyph projectId={projectId} id={pin.id} />;
   if (pin.kind === 'app') return <AppTabGlyph projectId={projectId} id={pin.id} />;
   if (pin.kind === 'goal') return <TargetIcon />;
-  const Glyph = SECTION_ICON[pin.id as PanelSection];
+  const Glyph = pin.kind === 'page' ? SECTION_ICON[pin.id as PanelSection] : SESSION_ICON[pin.kind];
   return <Glyph />;
 }
 
@@ -237,7 +260,7 @@ function PinGlyph({ projectId, pin }: { projectId: string; pin: AgentPin }) {
  */
 export function AgentPinBar({
   projectId,
-  pins: { pins, canEdit, remove },
+  pins: { pins, canEdit, remove, rename, move },
   active,
   onOpen,
 }: {
@@ -249,6 +272,10 @@ export function AgentPinBar({
 }) {
   const t = useTranslations('botPage.add');
   const { list, shown, gap } = useFit(pins.map((pin) => `${pin.tabId}:${pin.label}`).join('|'));
+  const [naming, setNaming] = useState<string | null>(null);
+  // Rename opens a field where the menu's button was: the menu must not take the focus back.
+  const renaming = useRef(false);
+  const order = useDragOrder(PIN_DRAG, pins.map((pin) => pin.tabId), move, canEdit && naming === null);
   if (pins.length === 0) return null;
   const rest = pins.slice(shown);
   const restOn = rest.some((pin) => pinTab(pin).key === active);
@@ -260,7 +287,21 @@ export function AgentPinBar({
         {pins.map((pin, at) => {
           const on = pinTab(pin).key === active;
           return (
-            <span key={pin.tabId} inert={at >= shown || undefined} className="group/tab relative flex max-w-full min-w-0 items-center">
+            <span key={pin.tabId} {...order.props(pin.tabId)} inert={at >= shown || undefined} className={cn('group/tab relative flex max-w-full min-w-0 items-center', order.className(pin.tabId))}>
+              {naming === pin.tabId ? (
+                <span className="bg-active flex h-[26px] w-44 min-w-0 items-center rounded-lg px-2">
+                  <NameField
+                    name={pin.label}
+                    label={t('rename')}
+                    maxLength={TITLE_MAX}
+                    className="md:text-sm"
+                    onDone={(name) => {
+                      setNaming(null);
+                      if (name && name !== pin.label) rename(pin, name);
+                    }}
+                  />
+                </span>
+              ) : (
               <button
                 type="button"
                 title={pin.label}
@@ -281,8 +322,10 @@ export function AgentPinBar({
                   <PinGlyph projectId={projectId} pin={pin} />
                 </span>
                 <span className="truncate">{pin.label}</span>
+                {pin.kind === 'artifact' ? <ChangedDot projectId={projectId} id={pin.id} shown={on} /> : null}
               </button>
-              {canEdit ? (
+              )}
+              {canEdit && naming !== pin.tabId ? (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
@@ -295,7 +338,21 @@ export function AgentPinBar({
                       <DotsThreeIcon />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start">
+                  <DropdownMenuContent
+                    align="start"
+                    onCloseAutoFocus={(event) => {
+                      if (renaming.current) event.preventDefault();
+                      renaming.current = false;
+                    }}
+                  >
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        renaming.current = true;
+                        setNaming(pin.tabId);
+                      }}
+                    >
+                      <PencilSimpleIcon /> {t('rename')}
+                    </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => remove(pin)}>
                       <PushPinSlashIcon /> {t('unpin')}
                     </DropdownMenuItem>

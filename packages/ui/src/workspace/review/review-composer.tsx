@@ -20,7 +20,6 @@ import type { ChangeRequestReplyMode } from '@kortix/sdk';
 import { useTranslations } from '../../i18n';
 import { SessionChatInput, type AttachedFile } from '../../session/composer/session-chat-input';
 import { errorToast } from '../../primitives/toast';
-import { Kbd } from '../../primitives/kbd';
 import { cn } from '../../internal/lib/utils';
 import { CaretDownIcon as CaretDown, XIcon as X } from '@phosphor-icons/react';
 import { Button } from '../../primitives/button';
@@ -35,21 +34,6 @@ import {
 /** Focuses the composer field (the session composer's own focus request). */
 function focusReviewComposer(): void {
   window.dispatchEvent(new CustomEvent('focus-session-textarea'));
-}
-
-/**
- * A key cap after a text action: the key that does the same from the pane.
- * The key is drawn from `data-key` (CSS content), so it is not part of the
- * control's name: the control says its key in `aria-keyshortcuts`.
- */
-export function KeyCap({ children, className }: { children: string | number; className?: string }) {
-  return (
-    <Kbd
-      aria-hidden
-      data-key={String(children)}
-      className={cn('bg-muted font-normal tabular-nums before:content-[attr(data-key)]', className)}
-    />
-  );
 }
 
 export interface ReviewComposerProps {

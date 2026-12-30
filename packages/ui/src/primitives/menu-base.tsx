@@ -127,6 +127,8 @@ export type MenuContentProps = Omit<React.ComponentPropsWithoutRef<'div'>, 'dir'
     forceMount?: true;
     loop?: boolean;
     container?: HTMLElement;
+    /** Where the menu hangs, when not from its trigger: the point of a right-click. */
+    anchor?: { getBoundingClientRect: () => DOMRect };
     onCloseAutoFocus?: (event: Event) => void;
     /** Radix menus never moved focus on open; accepted and ignored. */
     onOpenAutoFocus?: (event: Event) => void;
@@ -147,6 +149,7 @@ export const MenuContentImpl = React.forwardRef<
   (
     {
       Positioner,
+      anchor,
       varName,
       asChild,
       children,
@@ -179,6 +182,7 @@ export const MenuContentImpl = React.forwardRef<
       <MenuPrimitive.Portal container={container ?? scoped} keepMounted={forceMount}>
         <Positioner
           {...positioner}
+          {...(anchor ? { anchor } : {})}
           {...FLOATING_LAYER_ATTR}
           className="outline-none"
           style={{ zIndex: floatingZ(depth), ...radixPositionVars(varName) }}

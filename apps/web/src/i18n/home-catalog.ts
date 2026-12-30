@@ -1,3 +1,6 @@
+import { REMAINING_UI_TRANSLATION_KEYS } from '@kortix/ui/i18n/ui-catalog/remaining-ui-translation-keys.generated';
+import { AGENTS_LANDING_TRANSLATION_KEYS } from './agents-landing-translation-keys.generated';
+import { MARKETING_RELEASE_TRANSLATION_KEYS } from './marketing-release-translation-keys.generated';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import en from '../../translations/en.json';
@@ -10,14 +13,27 @@ export function homeCatalog() {
     'src/components/home', 'src/components/announcements', 'src/components/impersonation',
     'src/features/contact', 'src/features/marketing/landing-hero', 'src/features/marketing/case-studies',
     'src/features/marketing/landing-sections', 'src/features/marketing/kit',
-    '../../packages/ui/src/i18n/ui-catalog',
+    'src/features/marketing/how-it-work/step',
+    '../../packages/ui/src/session/tool', '../../packages/ui/src/session/turn',
   ]) {
     for (const name of readdirSync(dir)) {
       if (/\.tsx?$/.test(name)) collect(join(dir, name));
     }
   }
-  for (const name of ['agents-landing', 'marketing-release', 'site-config', 'footer']) {
+  for (const name of ['site-config', 'footer']) {
     collect(`src/i18n/${name}-translation-keys.generated.ts`);
+  }
+  // These maps already carry the authored English. Keep editorial overrides
+  // and all direct keys above, even when they also appear in a map.
+  const english: Record<string, string> = en.hardcodedUi.i18nComplete;
+  for (const map of [AGENTS_LANDING_TRANSLATION_KEYS, MARKETING_RELEASE_TRANSLATION_KEYS, REMAINING_UI_TRANSLATION_KEYS]) {
+    for (const [source, key] of Object.entries(map)) {
+      if (english[key] !== source) keys.add(key);
+    }
+  }
+  collect('src/app/[locale]/error.tsx');
+  for (const tool of ['bash', 'edit', 'grep', 'web-search']) {
+    collect(`../../packages/ui/src/session/tool/tools/${tool}-tool.tsx`);
   }
   collect('src/components/pwa/pwa-client.tsx');
   collect('src/components/projects/project-pending-screen.tsx');

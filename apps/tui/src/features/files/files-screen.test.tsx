@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { act } from 'react';
 
-import { testRender } from '@opentui/react/test-utils';
+import { renderWithHighlights } from '../../test-render.ts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import type { TreeNode } from './file-tree.ts';
@@ -55,14 +55,6 @@ function loaders(calls: Calls, overrides: Partial<FileLoaders> = {}): FileLoader
   };
 }
 
-/** Let React commit and the renderer paint; the loaders are microtask-async. */
-async function settle(flush: () => Promise<void>, ms = 60): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
-  await flush();
-}
-
 async function press(
   mockInput: { pressKey: (key: string) => void },
   flush: () => Promise<void>,
@@ -71,7 +63,7 @@ async function press(
   await act(async () => {
     mockInput.pressKey(key);
   });
-  await settle(flush);
+  await flush();
 }
 
 async function pressEnter(
@@ -81,7 +73,7 @@ async function pressEnter(
   await act(async () => {
     mockInput.pressEnter();
   });
-  await settle(flush);
+  await flush();
 }
 
 function view(props: Partial<React.ComponentProps<typeof FilesView>> = {}) {
@@ -102,8 +94,8 @@ function view(props: Partial<React.ComponentProps<typeof FilesView>> = {}) {
 describe('<FilesView/> through the OpenTUI test renderer', () => {
   test('lists /workspace on mount, directories first, files after', async () => {
     const { element, calls } = view();
-    const { captureCharFrame, flush, renderer } = await testRender(element, SIZE);
-    await settle(flush, 120);
+    const { captureCharFrame, flush, renderer } = await renderWithHighlights(element, SIZE);
+    await flush();
 
     const frame = captureCharFrame();
     expect(calls.listed).toEqual(['/workspace']);
@@ -120,12 +112,11 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
 
   test('Enter on a directory expands it and lists its children indented', async () => {
     const { element, calls } = view();
-    const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush, 120);
+    const { captureCharFrame, flush, mockInput, renderer } = await renderWithHighlights(element, SIZE);
+    await flush();
 
     // The cursor starts on the first row, which is `src`.
     await pressEnter(mockInput, flush);
-    await settle(flush, 120);
 
     expect(calls.listed).toEqual(['/workspace', '/workspace/src']);
     const childRow = captureCharFrame()
@@ -139,14 +130,13 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
 
   test('Enter on a file calls the loader and the viewer shows its content', async () => {
     const { element, calls } = view();
-    const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush, 120);
+    const { captureCharFrame, flush, mockInput, renderer } = await renderWithHighlights(element, SIZE);
+    await flush();
 
     // src, logo.png, README.md — two moves down reaches README.md.
     await press(mockInput, flush, 'j');
     await press(mockInput, flush, 'j');
     await pressEnter(mockInput, flush);
-    await settle(flush, 150);
 
     expect(calls.read).toEqual(['/workspace/README.md']);
     const frame = captureCharFrame();
@@ -160,12 +150,11 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
 
   test('an image renders as one placeholder line with its size', async () => {
     const { element } = view();
-    const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush, 120);
+    const { captureCharFrame, flush, mockInput, renderer } = await renderWithHighlights(element, SIZE);
+    await flush();
 
     await press(mockInput, flush, 'j');
     await pressEnter(mockInput, flush);
-    await settle(flush, 150);
 
     const frame = captureCharFrame();
     expect(frame).toContain('/workspace/logo.png');
@@ -176,14 +165,14 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
 
   test('/ filters the loaded rows by name and Esc clears it', async () => {
     const { element } = view();
-    const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush, 120);
+    const { captureCharFrame, flush, mockInput, renderer } = await renderWithHighlights(element, SIZE);
+    await flush();
 
     await press(mockInput, flush, '/');
     await act(async () => {
-      mockInput.typeText('log', 8);
+      await mockInput.typeText('log', 8);
     });
-    await settle(flush, 200);
+    await flush();
 
     const filtered = captureCharFrame();
     expect(filtered).toContain('logo.png');
@@ -207,7 +196,7 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
         throw new Error('daemon unreachable');
       },
     });
-    const { flush, mockInput, captureCharFrame, renderer } = await testRender(
+    const { flush, mockInput, captureCharFrame, renderer } = await renderWithHighlights(
       <FilesView
         loaders={failing}
         focused
@@ -217,9 +206,8 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
       />,
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await pressEnter(mockInput, flush);
-    await settle(flush, 150);
 
     const srcRow = captureCharFrame()
       .split('\n')
@@ -230,8 +218,8 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
 
   test('dot entries are hidden until . turns them on', async () => {
     const { element } = view();
-    const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush, 120);
+    const { captureCharFrame, flush, mockInput, renderer } = await renderWithHighlights(element, SIZE);
+    await flush();
     expect(captureCharFrame()).not.toContain('.git');
 
     await press(mockInput, flush, '.');
@@ -245,14 +233,13 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
 
   test('J never scrolls a short file past its last full page', async () => {
     const { element } = view();
-    const { captureCharFrame, flush, mockInput, renderer } = await testRender(element, SIZE);
-    await settle(flush, 120);
+    const { captureCharFrame, flush, mockInput, renderer } = await renderWithHighlights(element, SIZE);
+    await flush();
 
     // src, logo.png, README.md — README.md is a 3-line file.
     await press(mockInput, flush, 'j');
     await press(mockInput, flush, 'j');
     await pressEnter(mockInput, flush);
-    await settle(flush, 150);
     expect(captureCharFrame()).toContain('1-3/3');
 
     await press(mockInput, flush, 'J');
@@ -264,7 +251,7 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
   test('Esc with no filter leaves the screen', async () => {
     let backs = 0;
     const calls: Calls = { listed: [], read: [] };
-    const { flush, mockInput, renderer } = await testRender(
+    const { flush, mockInput, renderer } = await renderWithHighlights(
       <FilesView
         loaders={loaders(calls)}
         focused
@@ -276,7 +263,7 @@ describe('<FilesView/> through the OpenTUI test renderer', () => {
       />,
       SIZE,
     );
-    await settle(flush, 120);
+    await flush();
     await act(async () => {
       mockInput.pressEscape();
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -324,7 +311,7 @@ test('a session with a failed runtime can still preview its persisted file', asy
   initKortix({ name: 'synthetic', backendUrl: 'https://test.local/v1', token: 'test', accountId: 'a1', userEmail: '', source: 'config' });
   try {
     let backs = 0;
-    const { captureCharFrame, flush, mockInput, renderer } = await testRender(
+    const { captureCharFrame, flush, mockInput, renderer } = await renderWithHighlights(
       withQueryClient(
         <FilesScreen projectId="p1" sessionId="s1" focused width={SIZE.width} height={SIZE.height}
           onBack={() => { backs += 1; }} session={sessionStub({ phase: 'error', stage: 'failed' })} />,
@@ -332,10 +319,9 @@ test('a session with a failed runtime can still preview its persisted file', asy
       SIZE,
     );
     try {
-      await settle(flush);
+      await flush();
       expect(captureCharFrame()).toContain('README.md');
       await pressEnter(mockInput, flush);
-      await settle(flush);
       expect(captureCharFrame()).toContain('fresh synthetic bytes');
       expect(apiCalls.some((path) => path.startsWith('/v1/p/') || path.endsWith('/start'))).toBe(false);
       await act(async () => {

@@ -1407,17 +1407,14 @@
       "shared": "Compartilhados com você",
       "pinned": "Fixados"
     },
-    "type": {
-      "doc": "Documento",
-      "html": "HTML",
-      "file": "Arquivo"
-    },
     "loadError": "Não foi possível carregar os artefatos.",
     "retry": "Tentar novamente",
     "empty": "Nenhum artefato ainda",
     "emptyFiltered": "Nenhum artefato corresponde",
     "pin": "Fixar",
     "unpin": "Desafixar",
+    "pinned": "Fixado",
+    "public": "Público",
     "rename": "Renomear",
     "save": "Salvar",
     "cancel": "Cancelar",
@@ -1439,6 +1436,7 @@
     "saving": "Salvando…",
     "openError": "Não é possível abrir este artefato",
     "more": "Ações do artefato",
+    "actionsFor": "Ações para {{name}}",
     "unavailable": "Os artefatos não estão disponíveis neste espaço de trabalho",
     "moveToFolder": "Mover para pasta",
     "folderRoot": "Sem pasta",
@@ -1461,6 +1459,7 @@
     "kind": {
       "all": "Todos",
       "doc": "Documentos",
+      "pdf": "PDF",
       "slides": "Slides",
       "sheet": "Planilhas",
       "page": "Páginas",

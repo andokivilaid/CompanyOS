@@ -4,6 +4,7 @@ import { useMountAfterOpen } from '../../hooks/use-lazy-dialog';
 import type { Bot } from '@kortix/sdk';
 import { useBots, useFeatureFlag, usePrefetchBot } from '@kortix/sdk/react';
 import {
+  AppWindowIcon,
   DotsThreeIcon,
   LinkIcon,
   MagnifyingGlassIcon,
@@ -15,6 +16,8 @@ import {
 } from '@phosphor-icons/react';
 import { Fragment, lazy, Suspense, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 
+import { useRightClickMenu } from '../../internal/hooks/use-right-click-menu';
+import { desktopHasFiles, openDesktopWindow } from '../../internal/lib/desktop';
 import { useTranslations } from '../../i18n';
 import { HoverPrefetchLink } from '../../internal/components/hover-prefetch-link';
 import { uiRoutes } from '../../lib/routes';
@@ -31,7 +34,7 @@ import {
   DropdownMenuTrigger,
 } from '../../primitives/dropdown-menu';
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useOptionalSidebar } from '../../primitives/sidebar';
-import { successToast } from '../../primitives/toast';
+import { CopyMenuItem } from '../../internal/components/copy-menu-item';
 import type { AgentEditorRow } from '../../customize/agents/agent-tabs';
 import { UiLink as Link, useUiPathname } from '../../providers/ui-provider';
 import { createSessionOpenIntent } from '../sidebar/session-open-intent';
@@ -342,6 +345,7 @@ export function BotRowMenu({
   extra?: ReactNode;
 }) {
   const t = useTranslations('botPage.sidebar');
+  const tFile = useTranslations('fileActions');
   const pins = useBotPins(projectId);
   const railOn = useFeatureFlag(projectId, 'sidebar_rail').enabled === true;
   const [editorRow, setEditorRow] = useState<AgentEditorRow | null>(null);
@@ -350,17 +354,20 @@ export function BotRowMenu({
   const pinnedRail = pins.rail.includes(bot.bot_id);
   const canConfigure = bot.access.configure;
 
+  const rightClick = useRightClickMenu('.group\\/menu-item');
+
   const copyLink = () => {
     const url = typeof window === 'undefined' ? href : new URL(href, window.location.origin).toString();
-    void navigator.clipboard?.writeText(url).then(() => successToast(t('linkCopied')));
+    return navigator.clipboard.writeText(url);
   };
 
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu open={rightClick.open} onOpenChange={rightClick.onOpenChange}>
         <DropdownMenuTrigger asChild>
           {/* A plain <button> child: the trigger's native-button check sees it on the first render. */}
           <button
+            ref={rightClick.ref}
             type="button"
             aria-label={`${bot.name} options`}
             className={cn(
@@ -373,11 +380,16 @@ export function BotRowMenu({
             <DotsThreeIcon weight="bold" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="right" align="start" className="min-w-52">
-          <DropdownMenuItem onSelect={copyLink}>
-            <LinkIcon />
+        <DropdownMenuContent side="right" align="start" className="min-w-52" anchor={rightClick.anchor}>
+          {desktopHasFiles() ? (
+            <DropdownMenuItem onSelect={() => void openDesktopWindow(href)}>
+              <AppWindowIcon />
+              {tFile('openInNewWindow')}
+            </DropdownMenuItem>
+          ) : null}
+          <CopyMenuItem Item={DropdownMenuItem} icon={<LinkIcon />} copy={copyLink}>
             {t('copyLink')}
-          </DropdownMenuItem>
+          </CopyMenuItem>
           <DropdownMenuItem onSelect={() => pins.toggle('top', bot.bot_id)}>
             {pinnedTop ? <PushPinSlashIcon /> : <PushPinIcon />}
             {pinnedTop ? t('unpinTop') : t('pinTop')}

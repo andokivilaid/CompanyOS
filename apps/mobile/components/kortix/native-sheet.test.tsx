@@ -162,6 +162,67 @@ describe('NativeSheet', () => {
     expect(changes).toEqual([0, 1]);
   });
 
+  describe('onAnimate reports the sheet leaving from its start, and coming back', () => {
+    let calls: string[];
+    beforeEach(() => {
+      calls = [];
+      mount({
+        snapPoints: ['40%', '100%'],
+        enableDynamicSizing: false,
+        onAnimate: (from: number, to: number) => calls.push(`${from} to ${to}`),
+        onDismiss: () => calls.push('dismiss'),
+      });
+      call((r) => r.present());
+      fire('onWillAppear');
+      fire('onDidAppear');
+    });
+    /** What it reported since the last read. */
+    const reported = () => calls.splice(0);
+    const willDisappear = () => act(() => sheet().props.onWillDisappear?.({ nativeEvent: {} }));
+
+    test('it reports the detent once it is on screen', () => {
+      expect(reported()).toEqual(['-1 to 0']);
+    });
+
+    test('a close during presentation does not report it coming back', () => {
+      call((r) => r.dismiss());
+      reported();
+      fire('onDidAppear');
+      expect(reported()).toEqual([]);
+    });
+
+    test('dismiss() from code: once, although the native side reports the same close', () => {
+      reported();
+      call((r) => r.dismiss());
+      expect(reported()).toEqual(['0 to -1']);
+      willDisappear();
+      fire('onDismiss');
+      expect(reported()).toEqual(['dismiss']);
+    });
+
+    test('a swipe down or a backdrop tap: when it starts, not when it ends', () => {
+      reported();
+      willDisappear();
+      expect(reported()).toEqual(['0 to -1']);
+      fire('onNativeDismiss');
+      expect(reported()).toEqual(['dismiss']);
+    });
+
+    test('a swipe let go: the sheet comes back to the detent it left, and the next close reports again', () => {
+      fire('onDetentChanged', { index: 1 });
+      reported();
+      willDisappear();
+      expect(reported()).toEqual(['1 to -1']);
+      fire('onWillAppear');
+      expect(reported()).toEqual([]);
+      fire('onDidAppear');
+      expect(reported()).toEqual(['-1 to 1']);
+      expect(sheet().props.isOpen).toBe(true);
+      willDisappear();
+      expect(reported()).toEqual(['1 to -1']);
+    });
+  });
+
   test('dismiss() closes natively; the body unmounts and onDismiss runs once the close finishes', () => {
     mount();
     call((r) => r.present());

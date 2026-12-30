@@ -59,7 +59,7 @@ import { PRODUCT_CATALOG_TRANSLATION_KEYS } from '@kortix/ui/i18n/ui-catalog/pro
 import { Input } from '@kortix/ui/input';
 import { useAccountMembers } from '@kortix/ui/internal/account-hub/use-account-members';
 import { AgentMark } from '@kortix/ui/internal/components/agent-mark';
-import { Download } from '@kortix/ui/internal/icons/download';
+import { DownloadIcon } from '@kortix/ui/icons';
 import Loading from '@kortix/ui/loading';
 import { CopyButton, CopyOverlay, HighlightedCode } from '@kortix/ui/markdown';
 import { Modal, ModalBody, ModalContent, ModalHeader, ModalTitle } from '@kortix/ui/modal';
@@ -335,7 +335,7 @@ export function AuditTab({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="secondary" disabled={exporting}>
-          {exporting ? <Loading /> : <Download />}
+          {exporting ? <Loading /> : <DownloadIcon />}
           {tI18nComplete.raw('text3664895579f0')}
         </Button>
       </DropdownMenuTrigger>

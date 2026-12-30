@@ -11460,7 +11460,7 @@
     "operation_id": "bots.chat.read",
     "action": "project.read",
     "exposure": "human",
-    "summary": "Mark the caller's chat with a Bot read",
+    "summary": "Mark the caller's chat with a Bot read or unread",
     "tags": [
       "workspaces"
     ]

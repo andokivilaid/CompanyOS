@@ -71,7 +71,7 @@ import {
   type AgentProfile,
 } from './profiles';
 import { botPromptScope, botPrompts, loadBotRoster, type BotAgent, type BotRoster } from './roster';
-import { loadChildRunCounts, loadChildRuns, serializeAgentChatRun, setAgentChatRunPlan } from './runs';
+import { currentStep, loadChildRunCounts, loadChildRuns, serializeAgentChatRun, setAgentChatRunPlan } from './runs';
 import { botSlugFor } from './slug';
 import { AgentBotError, AgentBotPassthroughError, botForbidden, botInvalid, botNotFound, loggedError, type BotActor } from './types';
 
@@ -87,6 +87,8 @@ interface ChatFacts {
   updatedAt: Date;
   workingCount: number;
   sessionsCount: number;
+  /** What it works on now: the newest running work with a plan, else the newest one. */
+  currentWork: NonNullable<Bot['current_work']> | null;
 }
 
 /** What the caller's rights on a set of Bots need, read once for the set. */
@@ -113,7 +115,7 @@ interface BotFacts extends BotAccessFactSet {
 }
 
 /** The caller's chats in the workspace, by agent slug. One query. */
-async function loadChats(projectId: string, userId: string): Promise<Map<string, Omit<ChatFacts, 'workingCount' | 'sessionsCount'> & { agentName: string }>> {
+async function loadChats(projectId: string, userId: string): Promise<Map<string, Omit<ChatFacts, 'workingCount' | 'sessionsCount' | 'currentWork'> & { agentName: string }>> {
   const rows = await db
     .select({
       chatId: agentChats.chatId,
@@ -144,16 +146,22 @@ async function loadChatFacts(projectId: string, actor: BotActor): Promise<Map<st
   const chats = await loadChats(projectId, actor.userId);
   const runs = await loadChildRunCounts([...chats.values()].map((chat) => chat.chatId));
   const visible = await visibleSessionsOf(actor, runs.map((run) => run.sessionId));
-  const counts = new Map<string, { working: number; recent: number }>();
+  const counts = new Map<string, { working: number; recent: number; current: ChatFacts['currentWork'] }>();
   for (const run of runs) {
     if (!visible.has(run.sessionId)) continue;
-    const count = counts.get(run.chatId) ?? { working: 0, recent: 0 };
-    if (run.running) count.working += 1;
+    const count = counts.get(run.chatId) ?? { working: 0, recent: 0, current: null };
+    if (run.running) {
+      count.working += 1;
+      const plan = currentStep(run.steps);
+      const work = { session_id: run.sessionId, step: plan?.step ?? null, step_number: plan?.step_number ?? 0, steps_total: plan?.steps_total ?? 0, started_at: run.askedAt.toISOString() };
+      const best = count.current;
+      if (!best || (!!work.step !== !!best.step ? !!work.step : work.started_at > best.started_at)) count.current = work;
+    }
     if (run.recent) count.recent += 1;
     counts.set(run.chatId, count);
   }
   return new Map(
-    [...chats].map(([slug, chat]) => [slug, { ...chat, workingCount: counts.get(chat.chatId)?.working ?? 0, sessionsCount: counts.get(chat.chatId)?.recent ?? 0 }]),
+    [...chats].map(([slug, chat]) => [slug, { ...chat, workingCount: counts.get(chat.chatId)?.working ?? 0, sessionsCount: counts.get(chat.chatId)?.recent ?? 0, currentWork: counts.get(chat.chatId)?.current ?? null }]),
   );
 }
 
@@ -293,6 +301,7 @@ function serializeBot(project: ProjectRow, bot: BotAgent, actor: BotActor, facts
     chat_session_id: chat?.currentSessionId && facts.visibleChats.has(chat.currentSessionId) ? chat.currentSessionId : null,
     needs_you_count: needsYou,
     working_count: working,
+    current_work: chat?.currentWork ?? null,
     sessions_count: chat?.sessionsCount ?? 0,
     // My Kortix never mounts an agent folder (`agentFolderEligible`): no folder, switch off.
     drive_enabled: bot.builtin ? false : profile.driveEnabled,
@@ -744,12 +753,12 @@ export async function listAllAgentBotRuns(project: ProjectRow, actor: BotActor):
   return rows.map((row) => serializeAgentChatRun(row, slugOf.get(row.chatId) ?? ''));
 }
 
-/** Mark the caller's chat with a Bot read now. No chat yet: nothing to mark, no row created. */
-export async function markAgentBotRead(project: ProjectRow, actor: BotActor, botId: string): Promise<void> {
+/** Mark the caller's chat with a Bot read now, or unread again. No chat yet: nothing to mark, no row created. */
+export async function markAgentBotRead(project: ProjectRow, actor: BotActor, botId: string, unread = false): Promise<void> {
   const { bot } = await visibleAgentBot(project, actor, botId);
   await db
     .update(agentChats)
-    .set({ lastReadAt: new Date() })
+    .set({ lastReadAt: unread ? null : new Date() })
     .where(and(eq(agentChats.projectId, project.projectId), eq(agentChats.agentName, bot.slug), eq(agentChats.userId, actor.userId)));
 }
 
@@ -772,9 +781,9 @@ export async function listAgentBotMessages(project: ProjectRow, actor: BotActor,
 }
 
 /**
- * Replace a Bot task's plan. Only the task's own session writes it, with its
+ * Replace the plan of a Bot task, or of a chat thread's own worker. Only that session writes it, with its
  * own token: 403 `bot_forbidden` for any other caller, 404 `bot_not_found`
- * when the session is no child run of a Bot chat in this workspace.
+ * when the session is neither in this workspace.
  */
 export async function setAgentBotRunPlan(project: ProjectRow, actor: BotActor, sessionId: string, steps: BotRunStep[]): Promise<BotRun> {
   if (actor.sessionId !== sessionId) throw botForbidden("Only the task's own session writes its plan.");

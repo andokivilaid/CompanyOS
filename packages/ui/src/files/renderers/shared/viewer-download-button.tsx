@@ -16,7 +16,7 @@
 import { Button } from '../../../primitives/button';
 import Hint from '../../../primitives/hint';
 import Loading from '../../../primitives/loading';
-import { Download } from '../../../internal/icons/download';
+import { DownloadIcon } from '../../../icons/download';
 import { useTranslations } from '../../../i18n';
 import { cn } from '../../../lib/utils';
 
@@ -38,9 +38,10 @@ export function ViewerDownloadButton({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const label = tI18nComplete.raw('textd6eafe823591');
+  const tWhy = useTranslations('fileActions.why');
 
   return (
-    <Hint label={label} side="bottom">
+    <Hint label={label} side="bottom" disabledReason={disabled && !pending ? tWhy('nothingToDownload') : null}>
       <Button
         type="button"
         variant={variant}
@@ -60,7 +61,7 @@ export function ViewerDownloadButton({
         {pending ? (
           <Loading className="text-muted-foreground size-3.5 shrink-0 motion-reduce:animate-none" />
         ) : (
-          <Download className="size-3.5" />
+          <DownloadIcon className="size-3.5" />
         )}
       </Button>
     </Hint>

@@ -12,7 +12,8 @@
  *  3. Log out.
  *
  * With `agentsOnly`, a first group holds what the sidebar no longer lists:
- * Review (with its count), and Sessions. Drive, Apps, Artifacts and Goals open
+ * Review (with its count), Sessions, and Search (Mod+K), which a phone reaches
+ * only here. Drive, Apps, Artifacts and Goals open
  * from an Agent's detail panel and from search.
  *
  * Flat: one hover deep at most (Switch workspace), never two. Help (docs,
@@ -30,6 +31,7 @@
 export type WorkspaceMenuRow =
   | 'review'
   | 'sessions'
+  | 'search'
   | 'switch'
   | 'settings'
   | 'invite'
@@ -53,7 +55,7 @@ export interface WorkspaceMenuGates {
 /** The menu's groups, top to bottom; a separator sits between two groups. */
 export function workspaceMenuGroups(gates: WorkspaceMenuGates): WorkspaceMenuRow[][] {
   return [
-    ...(gates.agentsOnly ? [['review', 'sessions'] satisfies WorkspaceMenuRow[]] : []),
+    ...(gates.agentsOnly ? [['review', 'sessions', 'search'] satisfies WorkspaceMenuRow[]] : []),
     [
       'switch',
       ...(gates.canOpenSettings ? (['settings'] as const) : []),

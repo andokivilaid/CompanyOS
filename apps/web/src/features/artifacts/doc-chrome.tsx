@@ -22,22 +22,10 @@ import {
   ArrowUpIcon,
   CaretDownIcon,
   CheckIcon,
-  CodeBlockIcon,
-  FlowArrowIcon,
-  ImageIcon,
-  ListBulletsIcon,
-  ListChecksIcon,
-  ListNumbersIcon,
   MagnifyingGlassIcon,
-  MinusIcon,
   PencilSimpleIcon,
-  QuotesIcon,
-  TableIcon,
   TextAaIcon,
   TextAlignLeftIcon,
-  TextHOneIcon,
-  TextHThreeIcon,
-  TextHTwoIcon,
   XIcon,
   type Icon,
 } from '@phosphor-icons/react';
@@ -47,6 +35,7 @@ import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeybo
 
 import { useTranslations } from '@/i18n/use-translations';
 
+import { DOC_BLOCKS } from './doc-blocks';
 import { clearFind, readFind, replaceAll, replaceCurrent, setFind, stepFind } from './doc-find';
 import type { DocTab } from './doc-tabs';
 import { BAR_GLYPH, FLOATING_BAR } from './floating-bar';
@@ -332,44 +321,6 @@ export function DocTabStrip({
   );
 }
 
-type Block = { id: string; icon: Icon; labelKey: string; active: (e: Editor) => boolean; run: (e: Editor) => void };
-
-/**
- * Every block the toolbar inserts, in the slash menu's groups and order:
- * headings, lists, media, then the rest.
- */
-function toolGroups(onPickMedia: () => void): Block[][] {
-  return [
-    [
-      { id: 'h1', icon: TextHOneIcon, labelKey: 'styleH1', active: (e) => e.isActive('heading', { level: 1 }), run: (e) => e.chain().focus().toggleHeading({ level: 1 }).run() },
-      { id: 'h2', icon: TextHTwoIcon, labelKey: 'styleH2', active: (e) => e.isActive('heading', { level: 2 }), run: (e) => e.chain().focus().toggleHeading({ level: 2 }).run() },
-      { id: 'h3', icon: TextHThreeIcon, labelKey: 'styleH3', active: (e) => e.isActive('heading', { level: 3 }), run: (e) => e.chain().focus().toggleHeading({ level: 3 }).run() },
-    ],
-    [
-      { id: 'ul', icon: ListBulletsIcon, labelKey: 'styleBullets', active: (e) => e.isActive('bulletList'), run: (e) => e.chain().focus().toggleBulletList().run() },
-      { id: 'ol', icon: ListNumbersIcon, labelKey: 'styleNumbers', active: (e) => e.isActive('orderedList'), run: (e) => e.chain().focus().toggleOrderedList().run() },
-      { id: 'todo', icon: ListChecksIcon, labelKey: 'checklist', active: (e) => e.isActive('taskList'), run: (e) => e.chain().focus().toggleTaskList().run() },
-    ],
-    [
-      { id: 'image', icon: ImageIcon, labelKey: 'insertImage', active: () => false, run: () => onPickMedia() },
-      { id: 'table', icon: TableIcon, labelKey: 'insertTable', active: (e) => e.isActive('table'), run: (e) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
-    ],
-    [
-      { id: 'code', icon: CodeBlockIcon, labelKey: 'blockCode', active: (e) => e.isActive('codeBlock'), run: (e) => e.chain().focus().toggleCodeBlock().run() },
-      {
-        id: 'diagram',
-        icon: FlowArrowIcon,
-        labelKey: 'blockDiagram',
-        active: () => false,
-        run: (e) =>
-          e.chain().focus().insertContent({ type: 'codeBlock', attrs: { language: 'mermaid' }, content: [{ type: 'text', text: 'flowchart LR\n  A[Start] --> B[Finish]' }] }).run(),
-      },
-      { id: 'quote', icon: QuotesIcon, labelKey: 'blockQuote', active: (e) => e.isActive('blockquote'), run: (e) => e.chain().focus().toggleBlockquote().run() },
-      { id: 'hr', icon: MinusIcon, labelKey: 'blockDivider', active: () => false, run: (e) => e.chain().focus().setHorizontalRule().run() },
-    ],
-  ];
-}
-
 /**
  * The bar at the foot of the doc: every block the slash menu inserts, in its
  * groups. Only while the doc can be written; the chat lives in the header.
@@ -388,9 +339,8 @@ export function DocToolbar({
     editor,
     // The ids of the blocks the caret sits in: their buttons show pressed.
     selector: ({ editor: e }) => ({
-      active: toolGroups(() => {})
-        .flat()
-        .filter((tool) => tool.active(e))
+      active: DOC_BLOCKS.flat()
+        .filter((tool) => tool.node && e.isActive(tool.node, tool.level && { level: tool.level }))
         .map((tool) => tool.id),
     }),
   });
@@ -403,17 +353,17 @@ export function DocToolbar({
         aria-label={t('toolbar')}
         className={`pointer-events-auto max-w-full overflow-x-auto ${FLOATING_BAR}`}
       >
-        {toolGroups(onPickMedia).map((group, index) => (
+        {DOC_BLOCKS.map((group, index) => (
               <Fragment key={index}>
                 {index ? <Divider /> : null}
                 {group.map((tool) => (
                   <ToolButton
                     key={tool.id}
                     icon={tool.icon}
-                    label={t(tool.labelKey)}
+                    label={t(tool.toolLabel)}
                     active={activeSet.has(tool.id)}
                     disabled={tool.id === 'table' && activeSet.has('table')}
-                    onClick={() => tool.run(editor)}
+                    onClick={() => (tool.run ? tool.run(editor.chain().focus()).run() : onPickMedia())}
                   />
                 ))}
               </Fragment>

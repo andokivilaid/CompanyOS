@@ -83,6 +83,9 @@ function freshPrompt(pending, now) {
 
 /** The picker lists this many of the project's sessions, most recent first. */
 const RECENT_SESSIONS = 5;
+/** And this many agent chats, above the sessions. Their id starts with `agent:`. */
+const RECENT_AGENTS = 3;
+const isAgentTarget = (id) => typeof id === 'string' && id.startsWith('agent:');
 
 /** A trimmed, capped string, or `fallback`. Page script must not push unbounded text into the bar. */
 const label = (value, fallback) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : fallback);
@@ -109,7 +112,7 @@ const SESSION_STATUS_TEXT = {
 function normalizeTarget(target) {
   const projectId = label(target?.projectId, '');
   if (!projectId) return null;
-  const sessions = (Array.isArray(target.sessions) ? target.sessions : [])
+  const recent = (Array.isArray(target.sessions) ? target.sessions : [])
     .map((session) => {
       const id = label(session?.id, '');
       if (!id) return null;
@@ -122,8 +125,11 @@ function normalizeTarget(target) {
         ...(Number.isFinite(lastActiveAt) ? { lastActiveAt } : {}),
       };
     })
-    .filter(Boolean)
-    .slice(0, RECENT_SESSIONS);
+    .filter(Boolean);
+  const sessions = [
+    ...recent.filter((item) => isAgentTarget(item.id)).slice(0, RECENT_AGENTS),
+    ...recent.filter((item) => !isAgentTarget(item.id)).slice(0, RECENT_SESSIONS),
+  ];
   return { projectId, name: label(target.name, null), sessions, composer: normalizeComposer(target.composer) };
 }
 
@@ -211,6 +217,7 @@ module.exports = {
   composerMenuItems,
   freshPrompt,
   normalizeTarget,
+  isAgentTarget,
   keptPick,
   pickedSession,
   pickerItems,

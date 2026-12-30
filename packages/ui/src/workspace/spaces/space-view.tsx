@@ -68,7 +68,6 @@ import { ComposerAutoFocusContext } from '../../session/composer/composer-focus-
 import { ComposerDropZone } from '../../session/composer/composer-drop-zone';
 import type { DraftScope } from '../../session/composer/draft/composer-draft';
 import { AfterFirstPromptContext } from '../../session/thread/after-first-prompt';
-import { SessionThread } from '../../session/thread/session-thread';
 import { type TranscriptAuthor, TranscriptRowsContext } from '../../session/thread/transcript-rows';
 import { MessageReactions, QuickReactions, SessionReactionsProvider } from './message-reactions';
 import { CopyThreadLinkButton, MessageCopyMenu } from './message-toolbar';
@@ -79,6 +78,7 @@ import { channelRunnableAgents } from '../../session/composer/composer-agent-acc
 import type { SpaceDetailsTab } from './space-details-dialog';
 import { parseProfileParam, type Principal, PrincipalHover, ProfileContext, ProfilePanel, profileParam } from './principal-card';
 
+const SessionThread = lazy(() => import('../../session/thread/session-thread').then((m) => ({ default: m.SessionThread })));
 const CreateChannelDialog = lazy(() =>
   import('./create-channel-dialog').then((m) => ({ default: m.CreateChannelDialog })),
 );
@@ -1381,7 +1381,9 @@ function ThreadPanel({
           <TranscriptRowsContext.Provider value={rows}>
             <AfterFirstPromptContext.Provider value={afterFirstPrompt}>
               <ComposerAutoFocusContext.Provider value={!quietFocus}>
-                <SessionThread session={session} hideHeader composerPlaceholder={t('replyPlaceholder')} className="min-h-0 flex-1" />
+                <Suspense fallback={null}>
+                  <SessionThread session={session} hideHeader composerPlaceholder={t('replyPlaceholder')} className="min-h-0 flex-1" />
+                </Suspense>
               </ComposerAutoFocusContext.Provider>
             </AfterFirstPromptContext.Provider>
           </TranscriptRowsContext.Provider>

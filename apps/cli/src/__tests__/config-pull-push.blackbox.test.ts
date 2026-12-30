@@ -45,8 +45,6 @@ let filesPage: number | null;
  * whether it also sends `Retry-After`.
  */
 let throttle: Map<string, { times: number; seconds: number; header?: boolean }>;
-/** When the fake API received each request, in ms. */
-let requestTimes: number[];
 
 const head = () => versions.at(-1)!;
 const workspacePath = `/v1/workspaces/${PROJECT_ID}`;
@@ -74,7 +72,6 @@ function startApi() {
     async fetch(req) {
       const url = new URL(req.url);
       requests.push(`${req.method} ${url.pathname}`);
-      requestTimes.push(Date.now());
       if (req.headers.get('authorization') !== `Bearer ${TOKEN}`) return Response.json({ error: 'unauthenticated' }, { status: 401 });
       const throttleKey = url.pathname.endsWith('/files/raw') ? `raw:${url.searchParams.get('path')}` : /\/config\/versions\/[^/]+\/files$/.test(url.pathname) ? 'files' : null;
       const throttled = throttleKey ? throttle.get(throttleKey) : undefined;
@@ -252,7 +249,6 @@ beforeEach(() => {
   heldReason = null;
   filesPage = 1000;
   throttle = new Map();
-  requestTimes = [];
   server = startApi();
 });
 afterEach(() => {
@@ -334,7 +330,7 @@ describe('kortix config on a config volume', () => {
     expect(existsSync(at('.kortix', 'config-state.json'))).toBe(false);
   });
 
-  test('reads are paced to the API edge budget: 8 at once, then 4 a second; a pull past 5 s says how far it is on stderr', async () => {
+  test('a large pull with the default pacing reads every file and reports progress on stderr', async () => {
     const many: Files = { 'kortix.yaml': 'a: 1\n' };
     for (let i = 0; i < 29; i++) many[`prompts/p${String(i).padStart(2, '0')}.md`] = `p${i}\n`;
     save(many, 'thirty files');
@@ -342,16 +338,10 @@ describe('kortix config on a config volume', () => {
     expect(pulled.code).toBe(0);
     expect(pulled.stdout).toContain(`Pulled version ${V(2)}: 30 written, 0 removed`);
     expect(pulled.stderr).toMatch(/pulled \d+ of 30 files\n/);
-    // 32 reads (the version, the list, 30 files). From any read to any later one, at most 8 + 4 a second start
-    // (a bucket of 8, refilled at 4 a second), with 50 ms for the clock of two processes.
-    const reads = requestTimes.slice(requests.findIndex((r) => r === `GET ${workspacePath}/config/versions`));
+    // Exact token timing is covered by config-read-pacer.test.ts, without a second process's scheduling.
+    const reads = requests.slice(requests.findIndex((r) => r === `GET ${workspacePath}/config/versions`));
     expect(reads).toHaveLength(32);
-    let worst = -Infinity;
-    for (let j = 0; j < reads.length; j++) {
-      for (let i = j + 1; i < reads.length; i++) worst = Math.max(worst, i - j + 1 - (8 + (4 * (reads[i]! - reads[j]! + 50)) / 1000));
-    }
-    expect(worst).toBeLessThanOrEqual(0);
-    expect(reads.at(-1)! - reads[0]!).toBeGreaterThanOrEqual(5_500);
+    expect(reads.filter((r) => r === `GET ${workspacePath}/files/raw`)).toHaveLength(30);
   }, 15_000);
 
   test('an API without the files route (older): pull reads the detail; more than 1,000 files exits 1 and says the API lists at most 1,000', async () => {

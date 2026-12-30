@@ -43,6 +43,35 @@ function registry(): { highlights: HighlightRegistry; Highlight: new (...ranges:
 }
 
 /**
+ * Bring a match to the middle of what scrolls around it. Not `scrollIntoView`:
+ * that also moves the boxes that clip and never scroll (`overflow: hidden`), so
+ * a page's header slides out of view and nothing brings it back.
+ */
+export function scrollToMatch(match: Element): void {
+  let target = match;
+  for (let box = match.parentElement; box; box = box.parentElement) {
+    const style = getComputedStyle(box);
+    const page = box === document.scrollingElement;
+    const down = box.scrollHeight > box.clientHeight && (page || /auto|scroll/.test(style.overflowY));
+    const across = box.scrollWidth > box.clientWidth && (page || /auto|scroll/.test(style.overflowX));
+    if (!down && !across) continue;
+    const at = target.getBoundingClientRect();
+    const view = box.getBoundingClientRect();
+    const top = page ? 0 : view.top;
+    const left = page ? 0 : view.left;
+    // Down: to the middle. Across: only as far as it takes to see it.
+    const overRight = at.right - (left + box.clientWidth);
+    const overLeft = at.left - left;
+    box.scrollBy({
+      top: down ? at.top + at.height / 2 - (top + box.clientHeight / 2) : 0,
+      left: !across ? 0 : overLeft < 0 ? overLeft : overRight > 0 ? Math.min(overRight, overLeft) : 0,
+      behavior: 'smooth',
+    });
+    target = box;
+  }
+}
+
+/**
  * Paints the matches (CSS Custom Highlight API, `::highlight(...)`) and the
  * current one apart. Where the browser lacks the API, nothing is painted and
  * the current match still scrolls into view.
@@ -55,7 +84,8 @@ export function paintMatches(ranges: readonly Range[], active: number): void {
     if (current) api.highlights.set(ACTIVE, new api.Highlight(current));
     else api.highlights.delete(ACTIVE);
   }
-  ranges[active]?.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  const match = ranges[active]?.startContainer.parentElement;
+  if (match) scrollToMatch(match);
 }
 
 export function clearMatches(): void {

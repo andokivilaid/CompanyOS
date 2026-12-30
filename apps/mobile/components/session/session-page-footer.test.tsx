@@ -125,6 +125,7 @@ const fakes: Record<string, Record<string, unknown>> = {
     useWindowDimensions: () => ({ height: VIEWPORT }),
     FlatList,
     Platform: { OS: 'ios' },
+    Keyboard: { dismiss: noop },
     Animated: { Value: class {}, timing: () => ({ start: noop }) },
     AppState: {
       currentState: 'active',
@@ -194,8 +195,15 @@ const fakes: Record<string, Record<string, unknown>> = {
   '@/components/markdown/inline-code': { MarkdownActionsProvider: Pass },
   '@/components/session/FloatingMenuButton': {
     FLOATING_MENU_CLEARANCE: 72,
-    FloatingMenuButton: ({ title }: { title?: React.ReactNode }) => <>{title}</>,
+    FloatingMenuButton: ({ title, children }: React.PropsWithChildren<{ title?: React.ReactNode }>) => <>{title}{children}</>,
   },
+  '@/components/session/SessionPanelSheet': {
+    SessionPanelSheet: ({ ref, sessionId }: { ref?: React.Ref<unknown>; sessionId: string }) => {
+      React.useImperativeHandle(ref, () => ({ open: () => { calls.push(`panel ${sessionId}`); } }));
+      return null;
+    },
+  },
+  '@/components/kortix/liquid-glass': { GlassButtons: Pass, LIQUID_GLASS_AVAILABLE: false },
   '@/components/kortix/pressable-surface': { PressableSurface: host('pressable') },
   '@/components/kortix/composer-card': { ComposerCard: host('composer-card') },
   '@/components/session/SessionTurn': { SessionTurn: host('session-turn') },
@@ -284,6 +292,7 @@ await mockGraph(
     'components/session/SessionFileScope',
     // What the page draws around a lost stream.
     'components/session/SandboxHealthPill',
+    'components/session/ProjectHeaderActions',
     'components/session/ComposerStatusPill',
     'components/session/SessionThreadTitle',
     'hooks/useSandboxReachability',
@@ -1028,4 +1037,23 @@ test("a message whose thread is left before it is posted names no default of an 
   tree = undefined;
   pendingSwitch = null;
   resolvedAgent = null;
+});
+
+test('the thread header has a panel button that opens the previews and files of the thread on screen (KRTX-6249)', async () => {
+  thread = threadOf(rowsOf(1, false));
+  const page = (projectSessionId?: string) => (
+    <SessionPage sessionId="ses_test" projectId="p_test" projectSessionId={projectSessionId} onBack={noop} onOpenDrawer={noop} onOpenRightDrawer={noop} />
+  );
+  const panelButtons = () => tree!.root.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLabel === 'Previews and files');
+  await act(async () => { tree = create(page('kses_test')); });
+  expect(panelButtons()).toHaveLength(1);
+  await act(async () => panelButtons()[0].props.onPress());
+  expect(calls).toEqual(['panel ses_test']);
+  // The two buttons touch: neither one's touch area reaches over the other.
+  const more = () => tree!.root.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLabel === 'Session actions')[0];
+  expect(panelButtons()[0].props.hitSlop.right).toBeUndefined();
+  expect(more().props.hitSlop.left).toBe(0);
+  // A thread with no project session behind it has no panel to open.
+  await act(async () => tree!.update(page(undefined)));
+  expect(panelButtons()).toHaveLength(0);
 });

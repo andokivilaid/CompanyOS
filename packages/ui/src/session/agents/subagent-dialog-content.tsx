@@ -24,6 +24,7 @@ import { UiLink } from '../../providers/ui-provider';
 import { useSessionIds } from '../../providers/session-ids';
 import { appendMentionRefs } from '../../internal/lib/project-preamble';
 import { ProjectScope } from '../../internal/project-scope';
+import { CHAT_BOX_CARD_CLASS } from '../composer/chat-box-class';
 import { SessionChatInput } from '../composer/session-chat-input';
 import { agentRowOf, isActive, shortElapsed, type AgentRow } from './agent-model';
 import { AgentChip, AgentFailure } from './agent-surface';
@@ -107,12 +108,15 @@ export function SubagentActions({
   projectId,
   sessionId,
   onLeave,
+  openPage = true,
   children,
 }: {
   sub: Subagent;
   projectId: string | undefined;
   sessionId: string;
   onLeave: () => void;
+  /** False where the header's own menu opens the session (Review). */
+  openPage?: boolean;
   /** The last member of the group: Close. */
   children?: React.ReactNode;
 }) {
@@ -123,7 +127,7 @@ export function SubagentActions({
     // Two groups a gap apart (the primitive spaces nested groups with gap-2): a missed tap on Close never stops the agent.
     <ButtonGroup className="shrink-0">
       <ButtonGroup>
-      {projectId && sub.kind === 'peek' && (
+      {openPage && projectId && sub.kind === 'peek' && (
         <Hint label={t('openPage')} side="bottom">
           <Button asChild variant="secondary" size="icon">
             <UiLink href={uiRoutes().session(projectId, sessionId)} onClick={onLeave} aria-label={t('openPage')}>
@@ -405,7 +409,11 @@ export function SubagentMessageBox({
           typeAhead={autoFocus}
           isSending={send.isPending}
           clearOnSend
-          cardClassName="rounded-xl"
+          cardClassName={CHAT_BOX_CARD_CLASS}
+          parentClassName="max-w-none px-0"
+          // The agent keeps its own model: a message steers it, and picks none.
+          hideModelPicker
+          hideContextMeter
           underbarPlacement="inline"
           slashMenuPlacement="above"
           onSend={async (text, _files, mentions, attachments) => {

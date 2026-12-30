@@ -1,3 +1,6 @@
+import { retryAfterDiskFull, gitCacheDiskPressure } from './disk-pressure';
+import { withCacheLease, deleteIdleCachePath, retainCachePath } from '../../shared/cache-leases';
+import { logger } from '../../lib/logger';
 // Shared core for the git-backed-project operations module.
 //
 // Owns the module-level mirror cache + the private clone/mirror/exec internals
@@ -56,8 +59,10 @@ const DEFAULT_OBJECT_FETCH_MAX_BYTES = 64 * 1024 * 1024;
 /** How many missing objects one git command may fault in before it fails. */
 const MAX_FAULTS_PER_COMMAND = 32;
 
+// replica-local: refreshes write only this process's disk cache.
 const refreshLocks = new Map<string, { promise: Promise<string>; forced: boolean; epoch: number; expiry: number }>();
 /** When the last whole-mirror fetch landed. Unforced reads fetch again once it is an interval old. */
+// replica-local: freshness of this process's disk cache.
 const lastRefreshAt = new Map<string, number>();
 /**
  * When the last whole-mirror fetch landed, as proof for base-branch reads.
@@ -219,25 +224,27 @@ interface ResolvedMirrorAccess {
 }
 
 export async function ensureMirrorAccess(project: GitBackedProject): Promise<ResolvedMirrorAccess> {
-  if (project.gitAuthToken || Object.keys(project.gitAuthHeaders ?? {}).length > 0) {
-    return {
-      repoUrl: project.repoUrl,
-      token: project.gitAuthToken ?? null,
-      headers: project.gitAuthHeaders ?? {},
-    };
-  }
-  try {
-    const { resolveProjectGitAccessById } = await import('../lib/git');
-    const resolved = await resolveProjectGitAccessById(project.projectId);
-    if (resolved) return resolved;
-  } catch (err) {
-    if (isRepositoryDisconnectedError(err)) throw err;
-    console.warn(
-      `[git-mirror] lazy auth resolve failed for ${project.projectId}:`,
-      err instanceof Error ? err.message : err,
-    );
-  }
-  return { repoUrl: project.repoUrl, token: null, headers: {} };
+  return withCacheLease(repoCachePath(project), async () => {
+    if (project.gitAuthToken || Object.keys(project.gitAuthHeaders ?? {}).length > 0) {
+      return {
+        repoUrl: project.repoUrl,
+        token: project.gitAuthToken ?? null,
+        headers: project.gitAuthHeaders ?? {},
+      };
+    }
+    try {
+      const { resolveProjectGitAccessById } = await import('../lib/git');
+      const resolved = await resolveProjectGitAccessById(project.projectId);
+      if (resolved) return resolved;
+    } catch (err) {
+      if (isRepositoryDisconnectedError(err)) throw err;
+      console.warn(
+        `[git-mirror] lazy auth resolve failed for ${project.projectId}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+    return { repoUrl: project.repoUrl, token: null, headers: {} };
+  });
 }
 
 function cacheRoot() {
@@ -256,11 +263,34 @@ function sessionBranchWorkRoot() {
   return process.env.KORTIX_GIT_BRANCH_WORK_DIR || join(dirname(cacheRoot()), 'git-session-branches');
 }
 
+// replica-local: temporary directories belong to this process.
+const scratchReleases = new Map<string, () => void>();
+
+export async function removeSessionBranchRepo(path: string): Promise<void> {
+  try { await rm(path, { recursive: true, force: true }); }
+  finally { scratchReleases.get(path)?.(); scratchReleases.delete(path); }
+}
+
+export async function reapAbandonedSessionBranches(): Promise<number> {
+  const root = sessionBranchWorkRoot();
+  let deleted = 0;
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue;
+    const path = join(root, entry.name);
+    const info = await stat(path).catch(() => null);
+    if (!info || Date.now() - info.mtimeMs < 30 * 60_000) continue;
+    if (await deleteIdleCachePath(path, () => rm(path, { recursive: true, force: true }))) deleted++;
+  }
+  return deleted;
+}
+
 export async function makeSessionBranchRepo(projectId: string) {
   const root = sessionBranchWorkRoot();
   await mkdir(root, { recursive: true });
   const id = createHash('sha256').update(projectId).digest('hex').slice(0, 12);
-  return mkdtemp(join(root, `${id}-`));
+  const path = await mkdtemp(join(root, `${id}-`));
+  scratchReleases.set(path, retainCachePath(path));
+  return path;
 }
 
 /**
@@ -746,29 +776,34 @@ export async function runGitBuffer(
   authHeaders?: Record<string, string>,
   maxBufferBytes: number = 10 * 1024 * 1024,
 ): Promise<{ stdout: Buffer; stderr: string }> {
-  const authEnv = auth ? gitAuthEnv(authToken, authHost, authHeaders) : {};
-  const faulted = new Set<string>();
-  for (;;) {
-    try {
-      traceGitCall(args, cwd);
-      const result = await timeStage('git', () => execFileAsync('git', args, {
-        cwd,
-        encoding: 'buffer',
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...authEnv, ...(extraEnv || {}), ...NO_LAZY_FETCH_ENV },
-        maxBuffer: maxBufferBytes,
-        timeout: timeoutMs,
-      }));
-      const raw = result.stdout;
-      return {
-        stdout: Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), 'utf8'),
-        stderr: result.stderr.toString(),
-      };
-    } catch (error) {
-      const classified = classifyGitError(error, args, timeoutMs);
-      if (await faultInMissingObjects(cwd, classified.stderr, faulted)) continue;
-      throw classified;
+  return withCacheLease(cwd, async () => {
+    const authEnv = auth ? gitAuthEnv(authToken, authHost, authHeaders) : {};
+    const faulted = new Set<string>();
+    for (;;) {
+      try {
+        traceGitCall(args, cwd);
+        const execute = () => timeStage('git', () => execFileAsync('git', args, {
+          cwd,
+          encoding: 'buffer',
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...authEnv, ...(extraEnv || {}), ...NO_LAZY_FETCH_ENV },
+          maxBuffer: maxBufferBytes,
+          timeout: timeoutMs,
+        }));
+        // A failed clone leaves a partial destination: its caller cleans that
+        // before retrying the complete refresh, never repeat raw clone here.
+        const result = await (args[0] === 'clone' ? execute() : retryAfterDiskFull(execute, () => reapGitCacheOverBudget(0)));
+        const raw = result.stdout;
+        return {
+          stdout: Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), 'utf8'),
+          stderr: result.stderr.toString(),
+        };
+      } catch (error) {
+        const classified = classifyGitError(error, args, timeoutMs);
+        if (await faultInMissingObjects(cwd, classified.stderr, faulted)) continue;
+        throw classified;
+      }
     }
-  }
+  });
 }
 
 /**
@@ -802,17 +837,19 @@ export async function runGit(
   timeoutMs: number = GIT_DEFAULT_TIMEOUT_MS,
   authHeaders?: Record<string, string>,
 ) {
-  const result = await runGitBuffer(args, cwd, auth, authToken, extraEnv, authHost, timeoutMs, authHeaders);
-  return {
-    stdout: result.stdout.toString(),
-    stderr: result.stderr,
-  };
+  return withCacheLease(cwd, async () => {
+    const result = await runGitBuffer(args, cwd, auth, authToken, extraEnv, authHost, timeoutMs, authHeaders);
+    return {
+      stdout: result.stdout.toString(),
+      stderr: result.stderr,
+    };
+  });
 }
 
 /**
  * Like runGit, but never throws on non-zero exit codes — returns stdout, stderr
- * and exitCode. Use this for commands where a non-zero exit is part of the
- * expected control flow (e.g. `git merge-tree --write-tree` returns 1 when
+ * and exitCode (-1 when the process could not complete). Use this for commands
+ * where a non-zero exit is part of the expected control flow (e.g. `git merge-tree --write-tree` returns 1 when
  * conflicts are detected).
  */
 export async function runGitCapture(
@@ -824,28 +861,30 @@ export async function runGitCapture(
   authHeaders?: Record<string, string>,
   timeoutMs: number = GIT_DEFAULT_TIMEOUT_MS,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const faulted = new Set<string>();
-  for (;;) {
-    try {
-      traceGitCall(args, cwd);
-      const result = await timeStage('git', () => execFileAsync('git', args, {
-        cwd,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...gitAuthEnv(authToken, authHost, authHeaders), ...(extraEnv || {}), ...NO_LAZY_FETCH_ENV },
-        maxBuffer: 10 * 1024 * 1024,
-        timeout: timeoutMs,
-      }));
-      return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), exitCode: 0 };
-    } catch (error) {
-      const err = error as { stderr?: Buffer | string; stdout?: Buffer | string; code?: number };
-      const stderr = err.stderr?.toString() || '';
-      if (await faultInMissingObjects(cwd, stderr, faulted)) continue;
-      return {
-        stdout: err.stdout?.toString() || '',
-        stderr,
-        exitCode: typeof err.code === 'number' ? err.code : 1,
-      };
+  return withCacheLease(cwd, async () => {
+    const faulted = new Set<string>();
+    for (;;) {
+      try {
+        traceGitCall(args, cwd);
+        const result = await retryAfterDiskFull(() => timeStage('git', () => execFileAsync('git', args, {
+          cwd,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...gitAuthEnv(authToken, authHost, authHeaders), ...(extraEnv || {}), ...NO_LAZY_FETCH_ENV },
+          maxBuffer: 10 * 1024 * 1024,
+          timeout: timeoutMs,
+        })), () => reapGitCacheOverBudget(0));
+        return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), exitCode: 0 };
+      } catch (error) {
+        const err = error as { stderr?: Buffer | string; stdout?: Buffer | string; code?: number };
+        const stderr = err.stderr?.toString() || '';
+        if (await faultInMissingObjects(cwd, stderr, faulted)) continue;
+        return {
+          stdout: err.stdout?.toString() || '',
+          stderr,
+          exitCode: typeof err.code === 'number' ? err.code : -1,
+        };
+      }
     }
-  }
+  });
 }
 
 /**
@@ -883,7 +922,9 @@ export interface EnsureObjectsOptions {
  * thread ran (`config-releases/tree-jobs.ts`). True when any was fetched.
  */
 export async function faultInFromGitError(repoPath: string, stderr: string): Promise<boolean> {
-  return faultInMissingObjects(repoPath, stderr, new Set());
+  return withCacheLease(repoPath, async () => {
+    return faultInMissingObjects(repoPath, stderr, new Set());
+  });
 }
 
 /**
@@ -897,7 +938,9 @@ export async function ensureStoreObjectsRemembered(
   oids: readonly string[],
   options: EnsureObjectsOptions = {},
 ): Promise<number> {
-  return withOverLimitMemo(repoPath, what, options, () => ensureStoreObjects(repoPath, oids, options));
+  return withCacheLease(repoPath, async () => {
+    return withOverLimitMemo(repoPath, what, options, () => ensureStoreObjects(repoPath, oids, options));
+  });
 }
 
 /**
@@ -911,33 +954,35 @@ export async function ensureStoreObjects(
   oids: readonly string[],
   options: EnsureObjectsOptions = {},
 ): Promise<number> {
-  const project = storeOwners.get(repoPath);
-  if (!project || oids.length === 0) return 0;
-  const missing = await missingObjects(repoPath, oids);
-  if (missing.length === 0) return 0;
-  const access = await ensureMirrorAccess(project);
-  try {
-    const { receivedBytes } = await timeStage('git_objects', () => timeStage('git', () =>
-      fetchObjects(repoPath, missing, {
-        env: gitAuthEnv(access.token, hostFromRepoUrl(access.repoUrl), access.headers),
-        maxBytes: options.maxBytes ?? DEFAULT_OBJECT_FETCH_MAX_BYTES,
-        timeoutMs: options.timeoutMs,
-      }),
-    ));
-    return receivedBytes;
-  } catch (error) {
-    // The remote no longer serves an object the store still points at. Typed as
-    // a git failure so the retryable-503 classification applies, not a 500 that pages.
-    if (!isObjectNotOnRemoteError(error)) throw error;
-    throw new GitOperationError({
-      kind: 'failed',
-      message: error.message,
-      gitArgs: ['fetch'],
-      exitCode: 128,
-      stderr: error.stderr,
-      cause: error,
-    });
-  }
+  return withCacheLease(repoPath, async () => {
+    const project = storeOwners.get(repoPath);
+    if (!project || oids.length === 0) return 0;
+    const missing = await missingObjects(repoPath, oids);
+    if (missing.length === 0) return 0;
+    const access = await ensureMirrorAccess(project);
+    try {
+      const { receivedBytes } = await retryAfterDiskFull(() => timeStage('git_objects', () => timeStage('git', () =>
+        fetchObjects(repoPath, missing, {
+          env: gitAuthEnv(access.token, hostFromRepoUrl(access.repoUrl), access.headers),
+          maxBytes: options.maxBytes ?? DEFAULT_OBJECT_FETCH_MAX_BYTES,
+          timeoutMs: options.timeoutMs,
+        }),
+      )), () => reapGitCacheOverBudget(0));
+      return receivedBytes;
+    } catch (error) {
+      // The remote no longer serves an object the store still points at. Typed as
+      // a git failure so the retryable-503 classification applies, not a 500 that pages.
+      if (!isObjectNotOnRemoteError(error)) throw error;
+      throw new GitOperationError({
+        kind: 'failed',
+        message: error.message,
+        gitArgs: ['fetch'],
+        exitCode: 128,
+        stderr: error.stderr,
+        cause: error,
+      });
+    }
+  });
 }
 
 /**
@@ -957,8 +1002,10 @@ async function rootTreeIds(repoPath: string, revs: readonly string[]): Promise<s
  * An unresolvable rev is skipped; the read that follows reports it.
  */
 export async function ensureCommitTrees(repoPath: string, revs: readonly string[]): Promise<void> {
-  if (!storeOwners.has(repoPath)) return;
-  await ensureStoreObjects(repoPath, await rootTreeIds(repoPath, revs));
+  return withCacheLease(repoPath, async () => {
+    if (!storeOwners.has(repoPath)) return;
+    await ensureStoreObjects(repoPath, await rootTreeIds(repoPath, revs));
+  });
 }
 
 /**
@@ -972,12 +1019,14 @@ export async function ensurePathObjects(
   paths: readonly string[],
   options: EnsureObjectsOptions = {},
 ): Promise<void> {
-  if (!storeOwners.has(repoPath) || paths.length === 0) return;
-  await ensureCommitTrees(repoPath, [rev]);
-  // Literal: a path from a repository-controlled manifest is never a pathspec.
-  const listed = await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', rev, '--', ...paths], repoPath);
-  if (listed.exitCode !== 0) return;
-  await ensureStoreObjects(repoPath, lsTreeBlobs(listed.stdout).map((entry) => entry.revision), options);
+  return withCacheLease(repoPath, async () => {
+    if (!storeOwners.has(repoPath) || paths.length === 0) return;
+    await ensureCommitTrees(repoPath, [rev]);
+    // Literal: a path from a repository-controlled manifest is never a pathspec.
+    const listed = await runGitCapture(['--literal-pathspecs', 'ls-tree', '-z', rev, '--', ...paths], repoPath);
+    if (listed.exitCode !== 0) return;
+    await ensureStoreObjects(repoPath, lsTreeBlobs(listed.stdout).map((entry) => entry.revision), options);
+  });
 }
 
 /**
@@ -990,20 +1039,22 @@ export async function ensureTreeContents(
   treeish: string,
   options: EnsureObjectsOptions = {},
 ): Promise<void> {
-  if (!storeOwners.has(repoPath)) return;
-  if (/^[0-9a-f]{40}$/.test(treeish)) {
-    // A tree id, or a commit id: fetching the id itself covers the tree; a
-    // commit is present already and also needs its root tree.
-    await ensureStoreObjects(repoPath, [treeish]);
-    await ensureCommitTrees(repoPath, [treeish]);
-  } else {
-    await ensureCommitTrees(repoPath, [treeish.split(':', 1)[0]!]);
-  }
-  const tree = (await runGitCapture(['rev-parse', '--verify', '--quiet', `${treeish}^{tree}`], repoPath)).stdout.trim();
-  const listed = await runGitCapture(['ls-tree', '-r', '-z', treeish], repoPath);
-  if (listed.exitCode !== 0) return;
-  const blobs = lsTreeBlobs(listed.stdout).map((entry) => entry.revision);
-  await withOverLimitMemo(repoPath, `tree:${tree || treeish}`, options, () => ensureStoreObjects(repoPath, blobs, options));
+  return withCacheLease(repoPath, async () => {
+    if (!storeOwners.has(repoPath)) return;
+    if (/^[0-9a-f]{40}$/.test(treeish)) {
+      // A tree id, or a commit id: fetching the id itself covers the tree; a
+      // commit is present already and also needs its root tree.
+      await ensureStoreObjects(repoPath, [treeish]);
+      await ensureCommitTrees(repoPath, [treeish]);
+    } else {
+      await ensureCommitTrees(repoPath, [treeish.split(':', 1)[0]!]);
+    }
+    const tree = (await runGitCapture(['rev-parse', '--verify', '--quiet', `${treeish}^{tree}`], repoPath)).stdout.trim();
+    const listed = await runGitCapture(['ls-tree', '-r', '-z', treeish], repoPath);
+    if (listed.exitCode !== 0) return;
+    const blobs = lsTreeBlobs(listed.stdout).map((entry) => entry.revision);
+    await withOverLimitMemo(repoPath, `tree:${tree || treeish}`, options, () => ensureStoreObjects(repoPath, blobs, options));
+  });
 }
 
 /**
@@ -1045,19 +1096,21 @@ async function withOverLimitMemo<T>(
  * bring when the server sent them separately).
  */
 export async function ensureRangeTrees(repoPath: string, revArgs: readonly string[]): Promise<void> {
-  if (!storeOwners.has(repoPath)) return;
-  for (let round = 0; round < 3; round += 1) {
-    const listed = await runGitCapture(
-      ['rev-list', '--objects', '--filter=blob:none', '--missing=print', '--no-object-names', ...revArgs],
-      repoPath,
-    );
-    const missing = listed.stdout
-      .split('\n')
-      .filter((line) => line.startsWith('?'))
-      .map((line) => line.slice(1).trim());
-    if (missing.length === 0) return;
-    await ensureStoreObjects(repoPath, missing);
-  }
+  return withCacheLease(repoPath, async () => {
+    if (!storeOwners.has(repoPath)) return;
+    for (let round = 0; round < 3; round += 1) {
+      const listed = await runGitCapture(
+        ['rev-list', '--objects', '--filter=blob:none', '--missing=print', '--no-object-names', ...revArgs],
+        repoPath,
+      );
+      const missing = listed.stdout
+        .split('\n')
+        .filter((line) => line.startsWith('?'))
+        .map((line) => line.slice(1).trim());
+      if (missing.length === 0) return;
+      await ensureStoreObjects(repoPath, missing);
+    }
+  });
 }
 
 /**
@@ -1070,10 +1123,12 @@ export async function ensureRangeTrees(repoPath: string, revArgs: readonly strin
  * a store that is not partial (it holds every object) or not a project store.
  */
 export async function partialStoreUpstream(repoPath: string): Promise<{ url: string; env: Record<string, string> } | null> {
-  const project = storeOwners.get(repoPath);
-  if (!project || !(await isPartialStore(repoPath))) return null;
-  const access = await ensureMirrorAccess(project);
-  return { url: access.repoUrl, env: gitAuthEnv(access.token, hostFromRepoUrl(access.repoUrl), access.headers) };
+  return withCacheLease(repoPath, async () => {
+    const project = storeOwners.get(repoPath);
+    if (!project || !(await isPartialStore(repoPath))) return null;
+    const access = await ensureMirrorAccess(project);
+    return { url: access.repoUrl, env: gitAuthEnv(access.token, hostFromRepoUrl(access.repoUrl), access.headers) };
+  });
 }
 
 /** Is `repoPath` a partial store (cloned with a filter)? */
@@ -1188,15 +1243,17 @@ async function fetchBranchTip(
  * see a move made since.
  */
 export async function provenMirrorTip(project: GitBackedProject, ref: string, provenSince = 0): Promise<string | null> {
-  if (!tipProven(project.projectId, ref, provenSince)) return null;
-  const repoPath = existingProjectMirrorPath(project);
-  if (!repoPath) return null;
-  const local = await runGitCapture(
-    ['rev-parse', '--verify', '--quiet', `refs/heads/${ref}^{commit}`],
-    repoPath,
-  ).catch(() => null);
-  const sha = local?.exitCode === 0 ? local.stdout.trim() : '';
-  return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+  return withCacheLease(repoCachePath(project), async () => {
+    if (!tipProven(project.projectId, ref, provenSince)) return null;
+    const repoPath = existingProjectMirrorPath(project);
+    if (!repoPath) return null;
+    const local = await runGitCapture(
+      ['rev-parse', '--verify', '--quiet', `refs/heads/${ref}^{commit}`],
+      repoPath,
+    ).catch(() => null);
+    const sha = local?.exitCode === 0 ? local.stdout.trim() : '';
+    return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+  });
 }
 
 async function doRefreshMirror(
@@ -1427,10 +1484,15 @@ export async function refreshMirror(
   opts?: RefreshOptions,
   epochRetries = 0,
 ) {
-  recordStoreOwner(repoCachePath(project), project);
-  const repoPath = await refreshStore(project, force, opts, epochRetries);
-  await ensureRefTrees(repoPath, opts?.freshRef ?? project.defaultBranch);
-  return repoPath;
+  return withCacheLease(repoCachePath(project), async () => {
+    recordStoreOwner(repoCachePath(project), project);
+    await sweepGitCacheBeforeRead();
+    return retryAfterDiskFull(async () => {
+      const repoPath = await refreshStore(project, force, opts, epochRetries);
+      await ensureRefTrees(repoPath, opts?.freshRef ?? project.defaultBranch);
+      return repoPath;
+    }, () => reapGitCacheOverBudget(0));
+  });
 }
 
 /** Commits whose trees this replica already holds, per store. */
@@ -1440,15 +1502,17 @@ const MAX_TREES_PRESENT_PER_STORE = 2_000;
 
 /** `ensureCommitTrees` for one ref, skipped without a git process when this replica already fetched them. */
 export async function ensureRefTrees(repoPath: string, ref: string): Promise<void> {
-  if (!storeOwners.has(repoPath)) return;
-  const sha = await resolveRefSha(repoPath, ref).catch(() => null);
-  const known = sha ? treesPresent.get(repoPath) : undefined;
-  if (sha && known?.has(sha)) return;
-  await ensureCommitTrees(repoPath, [sha ?? ref]);
-  if (!sha) return;
-  const set = known ?? new Set<string>();
-  if (set.size >= MAX_TREES_PRESENT_PER_STORE) set.clear();
-  treesPresent.set(repoPath, set.add(sha));
+  return withCacheLease(repoPath, async () => {
+    if (!storeOwners.has(repoPath)) return;
+    const sha = await resolveRefSha(repoPath, ref).catch(() => null);
+    const known = sha ? treesPresent.get(repoPath) : undefined;
+    if (sha && known?.has(sha)) return;
+    await ensureCommitTrees(repoPath, [sha ?? ref]);
+    if (!sha) return;
+    const set = known ?? new Set<string>();
+    if (set.size >= MAX_TREES_PRESENT_PER_STORE) set.clear();
+    treesPresent.set(repoPath, set.add(sha));
+  });
 }
 
 async function refreshStore(
@@ -1467,7 +1531,7 @@ async function refreshStore(
       const lastRefresh = lastRefreshAt.get(project.projectId) ?? 0;
       if (Date.now() - lastRefresh >= refreshIntervalMs()) {
         // Behind the response. The lock makes concurrent views share one fetch.
-        void lockedRefreshMirror(project, false).catch(() => {});
+        void withCacheLease(repoCachePath(project), () => lockedRefreshMirror(project, false)).catch(() => {});
       } else {
         const now = new Date();
         void utimes(warm, now, now).catch(() => {});
@@ -1504,16 +1568,18 @@ async function mirrorHoldingCommit(project: GitBackedProject, commit: string): P
  * not queue behind another reader's.
  */
 export async function mirrorHoldingRange(project: GitBackedProject, base: string, head: string): Promise<string | null> {
-  const repoPath = repoCachePath(project);
-  if (!looksLikeBareMirror(repoPath) || existsSync(join(repoPath, 'shallow'))) return null;
-  // Fails when either commit, or one between them and the merge base, is not here.
-  const found = await runGitCapture(['merge-base', base, head], repoPath).catch(() => null);
-  if (found?.exitCode !== 0) return null;
-  // The diff may still fetch trees and file content of these commits (`ensureStoreObjects`).
-  recordStoreOwner(repoPath, project);
-  const now = new Date();
-  void utimes(repoPath, now, now).catch(() => {});
-  return repoPath;
+  return withCacheLease(repoCachePath(project), async () => {
+    const repoPath = repoCachePath(project);
+    if (!looksLikeBareMirror(repoPath) || existsSync(join(repoPath, 'shallow'))) return null;
+    // Fails when either commit, or one between them and the merge base, is not here.
+    const found = await runGitCapture(['merge-base', base, head], repoPath).catch(() => null);
+    if (found?.exitCode !== 0) return null;
+    // The diff may still fetch trees and file content of these commits (`ensureStoreObjects`).
+    recordStoreOwner(repoPath, project);
+    const now = new Date();
+    void utimes(repoPath, now, now).catch(() => {});
+    return repoPath;
+  });
 }
 
 /**
@@ -1597,15 +1663,25 @@ async function lockedRefreshMirror(
   return next;
 }
 
+let nextCacheSweepAt = 0;
+let cacheSweep: Promise<unknown> | null = null;
+
+async function sweepGitCacheBeforeRead(): Promise<void> {
+  if (cacheSweep) { await cacheSweep; return; }
+  if (Date.now() < nextCacheSweepAt) return;
+  nextCacheSweepAt = Date.now() + 30_000;
+  cacheSweep = (async () => {
+    const disk = await gitCacheDiskPressure(cacheRoot());
+    if (disk.pressured) logger.error('[git-cache] low disk space', disk);
+    await reapGitCacheOverBudget(disk.pressured ? 0 : gitCacheMaxBytes());
+  })();
+  try { await cacheSweep; } finally { cacheSweep = null; }
+}
+
 function gitCacheMaxBytes(): number {
   const raw = Number(process.env.KORTIX_GIT_CACHE_MAX_BYTES);
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 4 * 1024 * 1024 * 1024;
 }
-
-// Must stay SHORT: a long grace window shields busy mirrors from eviction for
-// no gain. It only has to outlive a single in-flight git read that started
-// right after a refreshMirror() touch (seconds, not minutes).
-const GIT_CACHE_EVICT_GRACE_MS = 5 * 60 * 1000;
 
 async function dirSizeBytes(root: string): Promise<number> {
   let total = 0;
@@ -1629,10 +1705,8 @@ async function dirSizeBytes(root: string): Promise<number> {
  * limit and kubelet EVICTS the pod (observed: 19 prod api evictions
  * 2026-07-05→07 at the 8Gi cap). The sweep reads a mirror again only when that
  * project's default branch moved (`readManifest` `reuseAtTip`). Evict
- * least-recently-used mirrors until under budget; a mirror touched within the
- * grace window is never removed (refreshMirror bumps mtime on every access, so
- * anything an in-flight git op could be reading is inside the grace window).
- * Deleting a live mirror is safe-by-design anyway: the next access re-clones.
+ * least-recently-used idle mirrors until under budget. Operation leases, not
+ * a grace period renewed by every access, protect active readers. A frequently accessed mirror must not defeat the total byte budget.
  */
 export async function reapGitCacheOverBudget(
   maxBytes = gitCacheMaxBytes(),
@@ -1661,15 +1735,14 @@ export async function reapGitCacheOverBudget(
   let totalBytes = mirrors.reduce((sum, m) => sum + m.bytes, 0);
   if (totalBytes <= maxBytes) return { totalBytes, deleted: 0, freedBytes: 0 };
 
-  const now = Date.now();
   let deleted = 0;
   let freedBytes = 0;
   mirrors.sort((a, b) => a.mtimeMs - b.mtimeMs);
   for (const mirror of mirrors) {
     if (totalBytes <= maxBytes) break;
-    if (now - mirror.mtimeMs < GIT_CACHE_EVICT_GRACE_MS) break;
+
     try {
-      await rm(mirror.path, { recursive: true, force: true });
+      if (!(await deleteIdleCachePath(mirror.path, () => rm(mirror.path, { recursive: true, force: true })))) continue;
       treesPresent.delete(mirror.path);
       totalBytes -= mirror.bytes;
       freedBytes += mirror.bytes;
@@ -1677,6 +1750,9 @@ export async function reapGitCacheOverBudget(
     } catch {
       // in use or perms — leave it for the next sweep
     }
+  }
+  if (totalBytes > maxBytes) {
+    logger.error('[git-cache] disk budget exhausted; active repositories cannot be evicted', { totalBytes, maxBytes, freedBytes });
   }
   return { totalBytes, deleted, freedBytes };
 }
@@ -1732,23 +1808,25 @@ export function noteSessionBranchPushed(projectId: string): void {
  * must not pay a fetch per click.
  */
 export async function mirrorHoldsBranch(project: GitBackedProject, branch: string): Promise<boolean> {
-  validateRef(branch);
-  const held = async (repoPath: string) =>
-    (await runGitCapture(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], repoPath)).exitCode === 0;
-  if (await held(await refreshMirror(project, false, { freshRef: branch }))) return true;
-  const known = missingBranches.get(project.projectId);
-  if ((known?.get(branch) ?? 0) > Date.now()) return false;
-  const pushes = sessionPushes.get(project.projectId) ?? 0;
-  if (await held(await refreshMirror(project, true, { freshRef: branch, branchOnly: true }))) return true;
-  // A push during the fetch may have created it: remember nothing then.
-  if ((sessionPushes.get(project.projectId) ?? 0) === pushes) {
-    const refs = known ?? new Map<string, number>();
-    refs.delete(branch);
-    refs.set(branch, Date.now() + refreshIntervalMs());
-    while (refs.size > MISSING_BRANCHES_PER_PROJECT) refs.delete(refs.keys().next().value!);
-    missingBranches.set(project.projectId, refs);
-  }
-  return false;
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(branch);
+    const held = async (repoPath: string) =>
+      (await runGitCapture(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], repoPath)).exitCode === 0;
+    if (await held(await refreshMirror(project, false, { freshRef: branch }))) return true;
+    const known = missingBranches.get(project.projectId);
+    if ((known?.get(branch) ?? 0) > Date.now()) return false;
+    const pushes = sessionPushes.get(project.projectId) ?? 0;
+    if (await held(await refreshMirror(project, true, { freshRef: branch, branchOnly: true }))) return true;
+    // A push during the fetch may have created it: remember nothing then.
+    if ((sessionPushes.get(project.projectId) ?? 0) === pushes) {
+      const refs = known ?? new Map<string, number>();
+      refs.delete(branch);
+      refs.set(branch, Date.now() + refreshIntervalMs());
+      while (refs.size > MISSING_BRANCHES_PER_PROJECT) refs.delete(refs.keys().next().value!);
+      missingBranches.set(project.projectId, refs);
+    }
+    return false;
+  });
 }
 
 /**
@@ -1786,54 +1864,56 @@ export async function materializeRepoContext(
   ref: string,
   contextPath?: string | null,
 ): Promise<string> {
-  validateRef(ref);
-  const repoPath = await refreshMirror(project);
-  const normalized = normalizeTreePath(contextPath);
-  const treeish = normalized ? `${ref}:${normalized}` : ref;
-  const fs = await import('node:fs/promises');
-  const os = await import('node:os');
-  const path = await import('node:path');
-  const target = await fs.mkdtemp(path.join(os.tmpdir(), 'kortix-snap-'));
+  return withCacheLease(repoCachePath(project), async () => {
+    validateRef(ref);
+    const repoPath = await refreshMirror(project);
+    const normalized = normalizeTreePath(contextPath);
+    const treeish = normalized ? `${ref}:${normalized}` : ref;
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const target = await fs.mkdtemp(path.join(os.tmpdir(), 'kortix-snap-'));
 
-  async function assertNoSymlinks(dir: string): Promise<void> {
-    const entries = await fs.readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      const stat = await fs.lstat(fullPath);
-      if (stat.isSymbolicLink()) {
-        throw new Error(`Snapshot context contains unsupported symlink: ${path.relative(target, fullPath)}`);
-      }
-      if (stat.isDirectory()) {
-        await assertNoSymlinks(fullPath);
+    async function assertNoSymlinks(dir: string): Promise<void> {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const fullPath = path.join(dir, entry.name);
+        const stat = await fs.lstat(fullPath);
+        if (stat.isSymbolicLink()) {
+          throw new Error(`Snapshot context contains unsupported symlink: ${path.relative(target, fullPath)}`);
+        }
+        if (stat.isDirectory()) {
+          await assertNoSymlinks(fullPath);
+        }
       }
     }
-  }
 
-  const archivePath = `${target}.tar`;
-  try {
-    // `git archive` reads every file under `treeish`: fetch them first, bounded.
-    await ensureTreeContents(repoPath, treeish, { maxBytes: MATERIALIZE_MAX_BYTES, timeoutMs: 600_000 });
-    await runGit(['archive', '--format=tar', '-o', archivePath, treeish], repoPath, false);
-    await execFileAsync('tar', ['-xf', archivePath, '-C', target], {
-      env: { ...process.env },
-      timeout: 60_000,
-    });
-    await scrubGeneratedSnapshotFiles(target);
-  } catch (error) {
-    await fs.rm(target, { recursive: true, force: true });
-    throw error;
-  } finally {
-    await fs.rm(archivePath, { force: true }).catch(() => {});
-  }
+    const archivePath = `${target}.tar`;
+    try {
+      // `git archive` reads every file under `treeish`: fetch them first, bounded.
+      await ensureTreeContents(repoPath, treeish, { maxBytes: MATERIALIZE_MAX_BYTES, timeoutMs: 600_000 });
+      await runGit(['archive', '--format=tar', '-o', archivePath, treeish], repoPath, false);
+      await execFileAsync('tar', ['-xf', archivePath, '-C', target], {
+        env: { ...process.env },
+        timeout: 60_000,
+      });
+      await scrubGeneratedSnapshotFiles(target);
+    } catch (error) {
+      await fs.rm(target, { recursive: true, force: true });
+      throw error;
+    } finally {
+      await fs.rm(archivePath, { force: true }).catch(() => {});
+    }
 
-  try {
-    await assertNoSymlinks(target);
-  } catch (error) {
-    await fs.rm(target, { recursive: true, force: true });
-    throw error;
-  }
+    try {
+      await assertNoSymlinks(target);
+    } catch (error) {
+      await fs.rm(target, { recursive: true, force: true });
+      throw error;
+    }
 
-  return target;
+    return target;
+  });
 }
 
 async function scrubGeneratedSnapshotFiles(root: string): Promise<void> {

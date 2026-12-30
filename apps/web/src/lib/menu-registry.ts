@@ -180,6 +180,8 @@ export interface MenuItemDef {
 
   /** For kind='action': a string key identifying the action (resolved at runtime) */
   actionId?: string;
+  /** First among palette rows that match a query equally well: "new" then Enter starts a session. */
+  leads?: boolean;
 
   /** Optional sub-group for visual clustering within a group (e.g. right sidebar sections) */
   subGroup?: NavSubGroup;
@@ -239,7 +241,21 @@ export const menuRegistry: MenuItemDef[] = [
     showIn: ['commandPalette', 'leftSidebar'],
     kind: 'action',
     actionId: 'newSession',
+    leads: true,
     shortcut: 'Ctrl+J',
+  },
+  {
+    // The window the sidebar's New agent opens, for the people it shows it to
+    // (`agent-switcher.tsx`), with `kortix_v2_ux` on and off.
+    id: 'new-agent',
+    label: 'New agent',
+    icon: Plus,
+    group: 'actions',
+    showIn: ['commandPalette'],
+    kind: 'action',
+    actionId: 'newAgent',
+    requiresProject: true,
+    keywords: 'create agent add agent new bot',
   },
   {
     id: 'search',
@@ -597,7 +613,6 @@ export const menuRegistry: MenuItemDef[] = [
     kind: 'navigate',
     href: '/workspaces/{projectId}/settings/skills',
     requiresProject: true,
-    hiddenWhenFlag: 'kortix_v2_ux',
     keywords: 'skills abilities',
   },
   // Agents and Skills are declared BEFORE Connectors here, unlike the tab bar
@@ -617,7 +632,7 @@ export const menuRegistry: MenuItemDef[] = [
     // 'apps' removed: it is the label of `proj-apps` (deployments), so the
     // one-word query for that page returned Connectors as well. 'connector' /
     // 'connectors' / 'connections' still cover everything this row is called.
-    keywords: 'connectors connections mcp openapi postman collections connector',
+    keywords: 'connectors connections mcp openapi postman collections connector integrations gmail google calendar notion github',
   },
   {
     // The person's notification inbox, across projects: the workspace menu's
@@ -774,7 +789,7 @@ export const menuRegistry: MenuItemDef[] = [
     href: '/workspaces/{projectId}/agent',
     requiresProject: true,
     requiresFlag: 'kortix_v2_ux',
-    keywords: 'agents agent all agents bots bot assistant teammate chat needs you sessions point of contact',
+    keywords: 'agents agent all agents bots bot assistant teammate chat needs you sessions tasks point of contact',
   },
   {
     // The project's goals (flag `goals`): the sidebar Goals row
@@ -984,7 +999,7 @@ export const menuRegistry: MenuItemDef[] = [
     // delete-account action, and a support row answering them would push the
     // real destination down the list (command-palette-search.test.ts pins the
     // exact hit set for "account" for this reason).
-    keywords: 'support help faq contact refund bug report issue question',
+    keywords: 'support help faq contact refund bug report issue question feedback',
   },
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -1335,20 +1350,6 @@ export const menuRegistry: MenuItemDef[] = [
     kind: 'action',
     actionId: 'toggleSidebar',
     shortcut: 'Ctrl+B',
-  },
-  {
-    // Opens the Customize sidebar modal (`customize-sidebar-modal.tsx`),
-    // mounted by the project sidebar, so it needs a project.
-    id: 'customize-sidebar',
-    label: 'Customize Sidebar',
-    icon: PanelLeftClose,
-    group: 'view',
-    showIn: ['commandPalette'],
-    kind: 'action',
-    actionId: 'customizeSidebar',
-    requiresProject: true,
-    hiddenWhenFlag: 'kortix_v2_ux',
-    keywords: 'sidebar customize reorder hide show rows',
   },
   {
     id: 'toggle-panel-mode',

@@ -14,12 +14,12 @@
  * scroll. Every part reads `t` and nothing else, so the page is the same
  * picture at the same scroll position, forwards or backwards.
  */
-import { clamp, ease, lerp, mix, piecewise, ramp, seeded, span } from '../engine/motion';
+import type { Cam } from '../engine/motion';
+import { cameraAt, clamp, ease, lerp, mix, piecewise, ramp, seeded, span } from '../engine/motion';
 import type { Frame, Part, Parts, Scene, Timeline } from '../engine/scroll-story';
 import type { StoryTheme } from '../scroll-story';
 
 type P = readonly [number, number];
-type Cam = { x: number; y: number; z: number };
 type Key = readonly [t: number, x: number, y: number, z: number];
 type View = { k: number; ox: number; oy: number; x0: number; x1: number };
 /** A seated pose: how far the body leans from the hip (degrees, forward is positive), where the head settles, and the arm. */
@@ -603,20 +603,6 @@ export function createCloseTheLidScene(
       [7.95, sx, sy0, sz0],
       [10, sx, sy1, sz1],
     ];
-  }
-
-  /** The camera between two keys. Zoom moves on a log scale and keeps the zoom target gliding to the center. */
-  function cam(t: number): Cam {
-    let i = 1;
-    while (i < keys.length - 1 && t > keys[i]![0]) i++;
-    const A = keys[i - 1]!,
-      B = keys[i]!;
-    const k = ease(clamp((t - A[0]) / (B[0] - A[0])));
-    const z = Math.exp(lerp(Math.log(A[3]), Math.log(B[3]), k));
-    const an = B[3] >= A[3] ? B : A;
-    const ox = lerp((an[1] - A[1]) * A[3], (an[1] - B[1]) * B[3], k);
-    const oy = lerp((an[2] - A[2]) * A[3], (an[2] - B[2]) * B[3], k);
-    return { x: an[1] - ox / z, y: an[2] - oy / z, z };
   }
 
   /** Set a layer's transform: depth `d` takes that share of the camera's zoom and pan; `slide` is how far the land has moved. */
@@ -1430,7 +1416,7 @@ export function createCloseTheLidScene(
 
   /** Everything on the canvas at time `t`. */
   function paint(t: number, reduced: boolean, pre: number, day: number) {
-    const c = cam(t);
+    const c = cameraAt(keys, t);
     const D = run(t);
     const lights = 1 - ramp(t, 7.45, 7.9);
     const tone: Tone = (n, d, y) =>

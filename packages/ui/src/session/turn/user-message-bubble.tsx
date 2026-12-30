@@ -25,7 +25,6 @@ import { isLocalSandboxFilePath, useSandboxImageSrc } from '../media/sandbox-ima
 import { cn } from '../../lib/utils';
 import { readOwnedAttachmentPart } from '../../files/runtime/session-file-source';
 import { useFilePreview } from '../../internal/stores/file-preview-store';
-import { useKortixComputerStore } from '../../internal/stores/kortix-computer-store';
 import {
   AttachmentTile,
   TILE_INTERACTIVE,
@@ -157,6 +156,7 @@ export function AttachmentImage({ file, onOpenMedia }: { file: NormalizedAttachm
       filename={file.filename}
       mime={file.mime}
       imageSrc={src}
+      imagePath={file.src}
       onOpen={src ? () => onOpenMedia(file.key, src) : undefined}
     />
   );
@@ -268,6 +268,7 @@ export function useAttachmentMedia(files: readonly NormalizedAttachment[]): { op
       {
         key: String(place),
         name: file.filename,
+        path: file.src,
         kind,
         // The pressed tile's own picture is loaded, so it opens with no wait.
         source:
@@ -429,8 +430,7 @@ export function MessageAttachments({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tComposerAttachments = useTranslations('hardcodedUi.composerAttachments');
-  const openFileInComputer = useKortixComputerStore((s) => s.openFileInComputer);
-  const { embedded, openPreview } = useFilePreview();
+  const { openPreview } = useFilePreview();
   const [expanded, setExpanded] = useState(false);
 
   const { visible, hidden } = planAttachmentGrid(attachments, expanded);
@@ -515,7 +515,7 @@ export function MessageAttachments({
                 <AttachmentTile
                   filename={file.filename}
                   mime={file.mime}
-                  onOpen={attachmentMedia(file) ? () => openMedia(file.key) : path ? () => (embedded ? openPreview(path) : openFileInComputer(path)) : undefined}
+                  onOpen={attachmentMedia(file) ? () => openMedia(file.key) : path ? () => openPreview(path) : undefined}
                 />
               </li>
             );

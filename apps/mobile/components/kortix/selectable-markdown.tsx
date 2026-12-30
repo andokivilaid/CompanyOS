@@ -36,8 +36,9 @@
  * highlights once it closes.
  *
  * Untrusted content: message markdown comes from the agent. Links open only for
- * http(s) and mailto, and images are never fetched; they render as a
- * placeholder that opens the source in the browser on tap.
+ * http(s), mailto, and an artifact's app path (`openExternalLink`), and images
+ * are never fetched; they render as a placeholder that opens the source in the
+ * browser on tap.
  */
 
 import React, { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -333,7 +334,7 @@ const createMarkdownRules = (isDark: boolean) => {
         {children}
       </MarkdownText>
     ),
-    // Links: only http(s) and mailto open.
+    // Links: only http(s), mailto, and an artifact's app path open.
     link: (node: AstNode, children: React.ReactNode, _parent: unknown, styles: any) => (
       <MarkdownText
         key={node.key}

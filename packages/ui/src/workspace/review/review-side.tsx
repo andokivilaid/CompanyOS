@@ -11,29 +11,9 @@ import { Hint } from '../../primitives/hint';
 /** What stands at the right of the work: what happened to it, or the session it came from. */
 export type ReviewSide = 'activity' | 'session';
 
-const KEY = 'kortix:review-side';
-
-/** The Review page's own choice, kept for the next review. `null`: closed. */
+/** The Review page's side panel. It opens closed on every visit; what the person opens stays open from one review to the next. */
 export function useReviewSide(): [ReviewSide | null, (side: ReviewSide | null) => void] {
-  const [side, setSide] = useState<ReviewSide | null>(() => {
-    try {
-      const saved = localStorage.getItem(KEY);
-      return saved === 'session' || saved === 'closed' ? (saved === 'closed' ? null : saved) : 'activity';
-    } catch {
-      return 'activity';
-    }
-  });
-  return [
-    side,
-    (next) => {
-      setSide(next);
-      try {
-        localStorage.setItem(KEY, next ?? 'closed');
-      } catch {
-        // Private windows refuse storage: the choice lasts while the page is open.
-      }
-    },
-  ];
+  return useState<ReviewSide | null>(null);
 }
 
 /** One button for each side panel. The lit one is open; pressing it closes it. */

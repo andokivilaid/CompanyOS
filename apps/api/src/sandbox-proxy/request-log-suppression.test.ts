@@ -45,6 +45,25 @@ describe('shouldSuppressRequestLog', () => {
     upstreamStatus: null,
   };
 
+  test('best-effort runtime telemetry refused before dialing is not a route outage (KRTX-6253)', () => {
+    const telemetry = { ...parkedRead, method: 'POST', path: '/v1/p/synthetic/8000/log' };
+    expect(shouldSuppressRequestLog(telemetry)).toBe(true);
+    expect(shouldSuppressRequestLog({ ...telemetry, path: `${telemetry.path}?level=warn` })).toBe(true);
+    for (const change of [
+      { status: 502 },
+      { proxyHop: 'daemon', upstreamStatus: 503 },
+      { proxyHop: 'provider_ingress' },
+      { proxyHop: null },
+      { method: 'PUT' },
+      { path: '/v1/p/synthetic/8765/log' },
+      { path: '/v1/p/synthetic/8000/log/other' },
+      { path: '/v1/p/synthetic/8000/session/synthetic/message' },
+      { path: '/v1/p/synthetic/8000/kortix/runtime/sessions/synthetic/abort' },
+    ]) {
+      expect(shouldSuppressRequestLog({ ...telemetry, ...change })).toBe(false);
+    }
+  });
+
   test('a control-plane not-ready 503 on a proxied GET is suppressed (KRTX-397)', () => {
     expect(shouldSuppressRequestLog(parkedRead)).toBe(true);
     // Same shape on the sibling data paths the hydrate burst hits.
@@ -225,11 +244,11 @@ describe('shouldSuppressRequestLog', () => {
     ).toBe(false);
   });
 
-  test('a mutation is never suppressed, even from the control plane', () => {
+  test('a user mutation is never suppressed, even from the control plane', () => {
     expect(
       shouldSuppressRequestLog({
         method: 'POST',
-        path: '/v1/p/<sandbox>/8000/log',
+        path: '/v1/p/<sandbox>/8000/session/synthetic/message',
         status: 503,
         durationMs: 20,
         proxyHop: 'control_plane',

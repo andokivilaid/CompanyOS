@@ -1,21 +1,21 @@
 /**
- * The small preview at the start of a Library row (KRTX-5421): the top of the
- * item's page, laid out at a desktop width and scaled into a 16:10 tile, as
- * web's gallery cards and the mobile Apps cards frame it.
+ * The preview on a Library card (KRTX-5421, KRTX-6255): the top of the item's
+ * page, laid out at a desktop width and scaled into a sheet that rises from a
+ * 16:9 well, as web's gallery cards frame it (`artifact-card.tsx`).
  *
- * The tile always shows the item's kind glyph at the same size. The page
+ * The sheet always shows the item's kind glyph at the same size. The page
  * draws over it only once it has loaded and holds something
  * (`PREVIEW_CONTENT_JS`): an item with no page (a PDF, an App with no
  * preview), an empty page, a failed or slow load (`PREVIEW_TIMEOUT_MS`) or a
  * killed web process keeps the glyph. No broken image, no layout shift.
  *
- * Cost: the page mounts a frame only for rows on screen (`live`). At most
+ * Cost: the page mounts a frame only for cards on screen (`live`). At most
  * `PREVIEW_CONCURRENCY` frames load at once (`slots`); a frame that has drawn
- * gives its slot to the next row and stays while its row is on screen.
+ * gives its slot to the next card and stays while its card is on screen.
  *
  * Snapshot: once a page has drawn, the tile captures it once
  * (`makeImageFromView`, Skia) and draws that picture in place of the frame,
- * which then unmounts. A row that comes back, or a list that regains focus,
+ * which then unmounts. A card that comes back, or a list that regains focus,
  * shows the picture at once and loads nothing. The pictures live in memory
  * for the app session (sign-out clears them), one per preview key (an edit or a new release
  * captures again). A capture that fails or comes back blank
@@ -52,7 +52,6 @@ import {
 } from '@/lib/artifacts/artifacts';
 import type { AppIcon } from '@/lib/icons';
 import {
-  PREVIEW_ASPECT,
   PREVIEW_CONTENT_JS,
   PREVIEW_INJECTED_JS,
   PREVIEW_TIMEOUT_MS,
@@ -67,7 +66,8 @@ import { librarySnapshot, rememberLibrarySnapshot } from '@/lib/projects/library
 import { decidePreviewNavigation } from '@/lib/utils/html-embed';
 import { resolveLocalUrl } from '@/lib/utils/resolve-local-url';
 
-const THUMBNAIL_WIDTH = 56;
+/** The well's width / height: web's card (`aspect-[16/9]`). */
+const WELL_ASPECT = 16 / 9;
 
 /** One preview per saved state: an edit loads again (an App: per release, `previewKey`). */
 const artifactPreviewKey = (artifact: Artifact) => `${artifact.artifact_id}:${artifact.updated_at}`;
@@ -106,9 +106,9 @@ async function captureSnapshot(view: React.RefObject<FrameView | null>): Promise
 }
 
 interface PreviewProps {
-  /** The row is on screen and its page is in front: a frame may mount. */
+  /** The card is on screen and its page is in front: a frame may mount. */
   live: boolean;
-  /** Preview keys that drew nothing: those rows keep their glyph until a pull to refresh. */
+  /** Preview keys that drew nothing: those cards keep their glyph until a pull to refresh. */
   failed: ReadonlySet<string>;
   slots: PreviewSlots;
   onFail: (key: string) => void;
@@ -155,7 +155,7 @@ export function AppThumbnail({
   // A picture is shown only while the app may still be previewed.
   const previewable = appPreviewState(app) === 'live';
   return (
-    <Tile icon={icon} iconUri={app.icon_url ?? null} snapshot={previewable ? snapshot : undefined}>
+    <Tile icon={icon} iconUri={app.icon_url} snapshot={previewable ? snapshot : undefined}>
       {!snapshot && live && previewable && !failed.has(key) ? (
         <AppPreview
           key={key}
@@ -172,13 +172,12 @@ export function AppThumbnail({
 }
 
 /**
- * The fixed tile: the glyph, and the page over it once it has drawn.
- * `iconUri` (an App's own icon, `app.icon_url`) takes the glyph's place; the
- * glyph comes back if it fails to load. Decorative: the row names the item.
+ * The fixed well and its sheet: the glyph, and the page over it once it has
+ * drawn. Decorative: the card names the item.
  */
 function Tile({
   icon,
-  iconUri = null,
+  iconUri,
   snapshot,
   children,
 }: {
@@ -189,36 +188,37 @@ function Tile({
 }) {
   // The URL that failed, not a flag: a new signed URL is tried again.
   const [failedUri, setFailedUri] = React.useState<string | null>(null);
-  const showIcon = !!iconUri && failedUri !== iconUri;
   return (
     <View
       testID="library-thumbnail"
-      className="items-center justify-center overflow-hidden rounded-md bg-muted"
-      style={{ width: THUMBNAIL_WIDTH, aspectRatio: PREVIEW_ASPECT }}
+      className="overflow-hidden rounded-2xl bg-secondary"
+      style={{ aspectRatio: WELL_ASPECT }}
       accessible={false}
       importantForAccessibility="no-hide-descendants"
       accessibilityElementsHidden>
-      {showIcon ? (
-        <Image
-          testID="library-app-icon"
-          source={{ uri: iconUri }}
-          style={{ width: 18, height: 18 }}
-          contentFit="contain"
-          onError={() => setFailedUri(iconUri)}
-        />
-      ) : (
-        <Icon as={icon} size={18} className="text-muted-foreground" />
-      )}
-      {snapshot ? (
-        <Image testID="library-snapshot" source={snapshot} style={StyleSheet.absoluteFill} />
-      ) : null}
-      {children}
+      <View className="absolute inset-x-[11%] bottom-0 top-[9%] items-center justify-center overflow-hidden rounded-t-lg border border-b-0 border-border bg-background">
+        {iconUri && failedUri !== iconUri ? (
+          <Image
+            testID="library-app-icon"
+            source={{ uri: iconUri }}
+            style={{ width: 32, height: 32 }}
+            contentFit="contain"
+            onError={() => setFailedUri(iconUri)}
+          />
+        ) : (
+          <Icon as={icon} size={32} className="text-muted-foreground" />
+        )}
+        {snapshot ? (
+          <Image testID="library-snapshot" source={snapshot} style={StyleSheet.absoluteFill} />
+        ) : null}
+        {children}
+      </View>
     </View>
   );
 }
 
 /**
- * A load turn: the row waits for one of the page's slots, and gives it back
+ * A load turn: the card waits for one of the page's slots, and gives it back
  * once its page has drawn (the frame stays) or when it leaves the screen.
  */
 function useLoadTurn(slots: PreviewSlots, id: string) {

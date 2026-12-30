@@ -11,6 +11,7 @@ import { useKortixComputerStore } from '../../internal/stores/kortix-computer-st
 import { XIcon as X } from '@phosphor-icons/react';
 import { useSyncExternalStore } from 'react';
 import { useInPanelTab } from './in-panel-tab';
+import { useOverPage } from './over-page';
 
 /** Closes the detail. Exported so a body with its own toolbar can host it. */
 export function CloseButton({
@@ -23,7 +24,9 @@ export function CloseButton({
   variant?: 'secondary' | 'ghost';
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
-  if (useInPanelTab()) return null;
+  const inTab = useInPanelTab();
+  const overPage = useOverPage();
+  if (inTab || overPage) return null;
   return (
     <Button
       variant={variant}
@@ -83,8 +86,9 @@ export function DetailSidebarToggle({ className }: { className?: string }) {
   const isMobile = useIsMobile();
   const sidebar = useOptionalSidebar();
   const inTab = useInPanelTab();
+  const overPage = useOverPage();
 
-  if (inTab || !panelFullscreen || isMobile || !sidebar) return null;
+  if (inTab || overPage || !panelFullscreen || isMobile || !sidebar) return null;
 
   const { state, toggleSidebar, peek, peekEnter, peekLeave } = sidebar;
   // Owner direction (supersedes the show-in-every-state round): the docked

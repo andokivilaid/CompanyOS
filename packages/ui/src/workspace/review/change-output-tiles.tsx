@@ -471,7 +471,7 @@ export function OutputHero({
       <div
         className={cn(
           "group bg-muted relative w-full overflow-hidden",
-          playable ? "aspect-video" : "h-96",
+          playable ? "aspect-video max-h-[50dvh]" : "h-96",
           frameClassName,
         )}
       >

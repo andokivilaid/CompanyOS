@@ -1,3 +1,5 @@
+import { withCacheLease } from '../shared/cache-leases';
+import { repoCachePath } from '../projects/surface';
 /**
  * Config release builder.
  *
@@ -27,7 +29,7 @@ import {
   faultInFromGitError,
   refreshMirror,
   runGitCapture,
-} from '../projects/git/mirror';
+} from '../projects/surface';
 import {
   agentConfigEtag,
   CompileAgentConfigError,
@@ -37,7 +39,7 @@ import {
   resolveSelectedAgentConfigForSession,
 } from '../projects/lib/compile-agent-config';
 import { buildMyKortixConfig } from '../projects/lib/my-kortix-agent';
-import type { GitBackedProject } from '../projects/git/types';
+import type { GitBackedProject } from '../projects/surface';
 import { __clearOverLimitMemoForTests, isObjectFetchTooLarge, noteOverLimit, recentOverLimit } from '../shared/over-limit-memo';
 import { bumpBounded } from '../shared/ttl-memo';
 import { configArchiveKey, configArchiveProjectPrefix, getConfigArchiveStore, type ConfigArchiveStore } from './store';
@@ -619,54 +621,56 @@ async function build(
   store: ConfigArchiveStore,
   archiveLimit?: number,
 ): Promise<ConfigRelease> {
-  // A commit the mirror holds needs no fetch (`freshRef`).
-  let mirror = await refreshMirror(project, false, { freshRef: commit });
-  // A commit the warm mirror has not fetched yet: fetch once, then give up.
-  if ((await runGitCapture(['cat-file', '-e', `${commit}^{commit}`], mirror)).exitCode !== 0) {
-    mirror = await refreshMirror(project, true);
+  return withCacheLease(repoCachePath(project), async () => {
+    // A commit the mirror holds needs no fetch (`freshRef`).
+    let mirror = await refreshMirror(project, false, { freshRef: commit });
+    // A commit the warm mirror has not fetched yet: fetch once, then give up.
     if ((await runGitCapture(['cat-file', '-e', `${commit}^{commit}`], mirror)).exitCode !== 0) {
-      throw new ConfigReleaseCommitNotFoundError(commit);
+      mirror = await refreshMirror(project, true);
+      if ((await runGitCapture(['cat-file', '-e', `${commit}^{commit}`], mirror)).exitCode !== 0) {
+        throw new ConfigReleaseCommitNotFoundError(commit);
+      }
     }
-  }
-  const base: ConfigRelease = {
-    release_id: null,
-    source_commit: commit,
-    config_dir: null,
-    config_tree_id: null,
-    archive: null,
-    files: null,
-    compiled_governance: null,
-    compiled_governance_etag: null,
-    reason: null,
-  };
+    const base: ConfigRelease = {
+      release_id: null,
+      source_commit: commit,
+      config_dir: null,
+      config_tree_id: null,
+      archive: null,
+      files: null,
+      compiled_governance: null,
+      compiled_governance_etag: null,
+      reason: null,
+    };
 
-  // Governance first: a selected-agent compile failure means no release. The
-  // session keeps its running config rather than run without its agent.
-  let governance: string | null;
-  try {
-    governance = await compileGovernance(project, commit, variant);
-  } catch (error) {
-    return { ...base, reason: `${COMPILED_GOVERNANCE_FAILED}: ${(error as Error).message}` };
-  }
-  const etag = agentConfigEtag(governance);
-  const withGovernance: ConfigRelease = {
-    ...base,
-    compiled_governance: governance,
-    compiled_governance_etag: etag,
-  };
+    // Governance first: a selected-agent compile failure means no release. The
+    // session keeps its running config rather than run without its agent.
+    let governance: string | null;
+    try {
+      governance = await compileGovernance(project, commit, variant);
+    } catch (error) {
+      return { ...base, reason: `${COMPILED_GOVERNANCE_FAILED}: ${(error as Error).message}` };
+    }
+    const etag = agentConfigEtag(governance);
+    const withGovernance: ConfigRelease = {
+      ...base,
+      compiled_governance: governance,
+      compiled_governance_etag: etag,
+    };
 
-  // The meta coordinator gets a governance-only release: its box holds no
-  // project checkout.
-  const governanceOnly = configReleaseId(null, etag);
-  if (variant === 'mykortix') return { ...withGovernance, release_id: governanceOnly };
-  try {
-    if (variant !== 'project') return await agentRelease(project, mirror, commit, variant, withGovernance, store, archiveLimit);
-    return await projectRelease(project, mirror, commit, withGovernance, store, archiveLimit);
-  } catch (error) {
-    // No release ID: nothing caches it, and the next convergence asks again.
-    if (treeJobDeferred(error)) return deferredRelease(withGovernance, variant, error.message);
-    throw error;
-  }
+    // The meta coordinator gets a governance-only release: its box holds no
+    // project checkout.
+    const governanceOnly = configReleaseId(null, etag);
+    if (variant === 'mykortix') return { ...withGovernance, release_id: governanceOnly };
+    try {
+      if (variant !== 'project') return await agentRelease(project, mirror, commit, variant, withGovernance, store, archiveLimit);
+      return await projectRelease(project, mirror, commit, withGovernance, store, archiveLimit);
+    } catch (error) {
+      // No release ID: nothing caches it, and the next convergence asks again.
+      if (treeJobDeferred(error)) return deferredRelease(withGovernance, variant, error.message);
+      throw error;
+    }
+  });
 }
 
 /**

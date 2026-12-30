@@ -49,6 +49,8 @@ mock.module('@/components/artifacts/ArtifactActionsSheet', () => ({
   ArtifactActionsSheet: (props: Props) =>
     React.createElement('actions', { ...props, 'data-artifact-actions': true }),
 }));
+// Android only (`artifact-viewer-pdf.test.tsx`): these tests run as iOS.
+mock.module('@/components/artifacts/ArtifactPdfView', () => ({ ArtifactPdfView: none }));
 mock.module('@/components/artifacts/ArtifactWebView', () => ({
   ArtifactWebView: (props: Props) => {
     React.useEffect(() => {

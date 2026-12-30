@@ -257,12 +257,11 @@ describe('queries return the rows they name', () => {
     expect(hits('invite')).toContain('nav:proj-members');
   });
 
-  test('"customize" returns the two rows that say it, not seventeen', () => {
+  test('"customize" returns the one row that says it, not seventeen', () => {
     // 12 settings tabs + 5 navigation rows carried the legacy `project
-    // customize` tail. Two rows keep the word: the Customize INDEX — the card
-    // grid that introduces every capability tab — and "Customize Sidebar",
-    // whose label says it.
-    expect(hits('customize').sort()).toEqual(['nav:customize-sidebar', 'nav:proj-customize']);
+    // customize` tail. One row keeps the word: the Customize INDEX, the card
+    // grid that introduces every capability tab.
+    expect(hits('customize').sort()).toEqual(['nav:proj-customize']);
   });
 
   test('"project" still finds the workspace switcher, by its search keyword only', () => {
@@ -601,4 +600,13 @@ describe('rankNamedChoices', () => {
   test('ties fall to the shorter label', () => {
     expect(labels('jelly').slice(0, 2)).toEqual(['Jellybeans', 'Jellybeans Light']);
   });
+});
+
+test('"new" puts New Session before New agent; "new agent" names the agent row', () => {
+  const rows = [
+    { label: 'New agent', keywords: 'create agent' },
+    { label: 'New Session', leads: true },
+  ];
+  expect(rankByLabel(rows, 'new').map((row) => row.label)).toEqual(['New Session', 'New agent']);
+  expect(rankByLabel(rows, 'new agent')[0]?.label).toBe('New agent');
 });

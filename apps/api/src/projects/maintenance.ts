@@ -274,6 +274,16 @@ export async function sweepExpiredSessionBranches(now = new Date()): Promise<{
         manifestPath: row.manifestPath,
       };
       const remoteDeleted = await deleteRemoteSessionBranch(project, row.branchName);
+      if (remoteDeleted === null) {
+        skipped += 1;
+        logger.info('[project-maintenance] Branch GC deferred: repository credentials unavailable', { projectId: row.projectId });
+        await db.update(projectSessions).set({
+          metadata: sql`coalesce(${projectSessions.metadata}, '{}'::jsonb) || ${JSON.stringify({
+            branch_gc: { failed_at: now.toISOString() },
+          })}::jsonb`,
+        }).where(eq(projectSessions.sessionId, row.sessionId));
+        continue;
+      }
       await db
         .update(projectSessions)
         .set({

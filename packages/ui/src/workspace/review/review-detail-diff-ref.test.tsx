@@ -396,10 +396,10 @@ test('Details left open does not open a large diff by itself, of any file kind',
 
 describe('the preview of a held change', () => {
   const HELD = { ...DIFF, head_ref: 'held:person', head_sha: '', files: [{ path: 'skills/outreach/SKILL.md', status: 'modified', additions: 1, deletions: 1 }] };
-  const shows = async (line: string) => {
+  const shows = async (line: string, selector = 'body') => {
     const deadline = Date.now() + 3_000;
-    while (!document.body.textContent?.includes(line) && Date.now() < deadline) await settle();
-    return document.body.textContent ?? '';
+    while (!document.querySelector(selector)?.textContent?.includes(line) && Date.now() < deadline) await settle();
+    return document.querySelector(selector)?.textContent ?? '';
   };
   const open = async () => {
     record = recordOf('held:person', 4);
@@ -416,8 +416,7 @@ describe('the preview of a held change', () => {
     client.removeQueries({ queryKey: fileContentKeys.all });
     fileRefs.length = 0;
     await act(async () => host!.querySelector<HTMLButtonElement>('[data-output-expand]')!.click());
-    await settle();
-    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('Proposed line');
+    expect(await shows('Proposed line', '[role="dialog"]')).toContain('Proposed line');
     expect(new Set(fileRefs)).toEqual(new Set(['held:cr-1:0a1b']));
     expect(document.body.textContent).not.toContain('Current line');
   });
