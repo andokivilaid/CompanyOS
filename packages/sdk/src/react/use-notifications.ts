@@ -12,7 +12,15 @@
  * it, and the returned promise rejects so the host can say so.
  */
 
-import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+  type QueryKey,
+} from '@tanstack/react-query';
 import {
   getNotificationPreferences,
   getSessionWatch,
@@ -29,6 +37,8 @@ import { contract } from './query-contracts';
 import { qk } from './query-keys';
 
 const DEFAULT_INBOX_LIMIT = 20;
+/** The API's largest page. */
+const INBOX_PAGE_LIMIT = 50;
 
 /**
  * The key, gate and freshness `useNotificationInbox` reads, without React.
@@ -42,12 +52,13 @@ export function notificationInboxQueryOptions(
   userId: string | null | undefined,
   limit: number = DEFAULT_INBOX_LIMIT,
   enabled = true,
+  poll = true,
 ) {
   return {
     queryKey: qk.notifications.inbox(userId, limit),
     enabled: enabled && !!userId,
     ...contract('inventory'),
-    refetchInterval: 60_000,
+    refetchInterval: poll ? 60_000 : (false as const),
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   };
@@ -85,6 +96,8 @@ export interface UseNotificationInboxOptions {
   limit?: number;
   /** The caller's own gate, ANDed with `userId`. */
   enabled?: boolean;
+  /** Run the 60 s interval poll. `false` pauses only the interval while keeping cached data. Default `true`. */
+  poll?: boolean;
 }
 
 /**
@@ -96,13 +109,25 @@ export function useNotificationInbox(options: UseNotificationInboxOptions) {
   const limit = options.limit ?? DEFAULT_INBOX_LIMIT;
   const key = qk.notifications.inbox(options.userId, limit);
   const query = useQuery<InboxNotificationPage>({
-    ...notificationInboxQueryOptions(options.userId, limit, options.enabled ?? true),
+    ...notificationInboxQueryOptions(options.userId, limit, options.enabled ?? true, options.poll ?? true),
     queryFn: ({ signal }) => listNotifications({ limit }, { signal }),
   });
   const mark = useMutation({
     mutationFn: markNotificationsRead,
-    onMutate: (input: MarkReadInput) =>
-      writeOptimistic<InboxNotificationPage>(client, key, (page) => markedRead(page, input)),
+    onMutate: async (input: MarkReadInput) => {
+      const [page, pages] = await Promise.all([
+        writeOptimistic<InboxNotificationPage>(client, key, (held) => markedRead(held, input)),
+        // `useNotificationPages` shows the same rows.
+        writeOptimistic<InfiniteData<InboxNotificationPage>>(client, qk.notifications.pages(options.userId), (held) => ({
+          ...held,
+          pages: held.pages.map((one) => markedRead(one, input)),
+        })),
+      ]);
+      return () => {
+        page();
+        pages();
+      };
+    },
     onError: (_error, _input, restore) => restore?.(),
     // Not returned: the write's promise settles with the write, not the refetch.
     onSettled: () => {
@@ -117,6 +142,23 @@ export function useNotificationInbox(options: UseNotificationInboxOptions) {
     markAllRead: () => mark.mutateAsync({ all: true }),
     markSessionRead: (sessionId: string) => mark.mutateAsync({ sessionId }),
   };
+}
+
+/**
+ * The caller's whole inbox, newest first, 50 rows a page: `fetchNextPage`
+ * loads older rows while `hasNextPage` is true. It does not poll: show it with
+ * `useNotificationInbox`, whose rows are the live ones and whose writes mark
+ * the rows here too.
+ */
+export function useNotificationPages(options: Pick<UseNotificationInboxOptions, 'userId' | 'enabled'>) {
+  return useInfiniteQuery({
+    queryKey: qk.notifications.pages(options.userId),
+    queryFn: ({ pageParam, signal }) => listNotifications({ limit: INBOX_PAGE_LIMIT, before: pageParam }, { signal }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (page) => page.next_before ?? undefined,
+    enabled: (options.enabled ?? true) && !!options.userId,
+    ...contract('inventory'),
+  });
 }
 
 export interface UseNotificationPreferencesOptions {

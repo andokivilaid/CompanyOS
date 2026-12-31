@@ -21,24 +21,42 @@ interface SessionChangeRequestsProviderProps {
   projectId: string | null | undefined;
   /** The project session (`origin_session_id` of the requests it opened). */
   sessionId: string | null | undefined;
-  /** A turn runs: re-read every 8 s. */
+  /** A turn runs: re-read every 8 s unless already covered by Review polling. */
   busy: boolean;
+  /**
+   * Number of change requests already observed by `SessionPage`'s Review poll.
+   * When 0, skip the duplicate 8 s poll here and refetch as soon as a change
+   * appears or the turn ends.
+   */
+  changeCount?: number;
   children: React.ReactNode;
 }
 
-export function SessionChangeRequestsProvider({ projectId, sessionId, busy, children }: SessionChangeRequestsProviderProps) {
-  const records = useSessionChangeRequestRecords(projectId ?? null, sessionId, { poll: busy });
+export function SessionChangeRequestsProvider({
+  projectId,
+  sessionId,
+  busy,
+  changeCount,
+  children,
+}: SessionChangeRequestsProviderProps) {
+  const shouldPoll = busy && (changeCount === undefined || changeCount > 0);
+  const records = useSessionChangeRequestRecords(projectId ?? null, sessionId, { poll: shouldPoll });
   const cans = useCans({ projectId: projectId ?? undefined }, REVIEW_CONTROL_ACTIONS);
   const canMerge = changeRequestControlsFrom(cans).canMerge;
   const [reverting, setReverting] = React.useState<ChangeRequest | null>(null);
 
-  // One read after a turn ends catches a request merged in its last step.
+  // One read after a turn ends catches a request merged in its last step; also
+  // refetch immediately if Review polling discovers new change requests.
   const wasBusy = React.useRef(busy);
+  const prevChangeCount = React.useRef(changeCount);
   const refetch = records.refetch;
   React.useEffect(() => {
-    if (wasBusy.current && !busy) void refetch();
+    const turnEnded = wasBusy.current && !busy;
+    const countChanged = changeCount !== undefined && prevChangeCount.current !== undefined && changeCount !== prevChangeCount.current;
     wasBusy.current = busy;
-  }, [busy, refetch]);
+    prevChangeCount.current = changeCount;
+    if (turnEnded || countChanged) void refetch();
+  }, [busy, changeCount, refetch]);
 
   const byId = React.useMemo(() => {
     const map = new Map<string, ChangeRequest>();

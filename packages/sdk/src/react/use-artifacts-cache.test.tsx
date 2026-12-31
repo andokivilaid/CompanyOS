@@ -57,6 +57,28 @@ for (const status of [403, 404]) test(`detail hides retained data after HTTP ${s
   expect(qc.getQueryCache().find({ queryKey: qk.project.artifact('p', 'a') })).toBeDefined();
 });
 
+test('a list read once does not poll; the default list does', async () => {
+  installFetch(async () => Response.json({ artifacts: [detail] }));
+  await mount(() => { useArtifacts('p', { session_id: 's1' }, { live: false }); useArtifacts('p'); }); await flush();
+  const intervals = qc.getQueryCache().findAll({ queryKey: qk.project.artifacts('p') })
+    .map((query) => (query.options as { refetchInterval?: number | false }).refetchInterval);
+  expect(intervals).toEqual([false, 10_000]);
+});
+
+test('a failed list says so; a list read once fails quietly', async () => {
+  const told: unknown[] = [];
+  installFetch(async () => Response.json({ error: 'down' }, { status: 500 }));
+  const read = async (options?: { live: boolean }) => {
+    await mount(() => { useArtifacts('p', { session_id: 's1' }, options); });
+    configureKortix({ backendUrl: 'http://artifact.test/v1', getToken: async () => 'token', onError: (error) => { told.push(error); } });
+    await act(async () => { await qc.refetchQueries(); }); await flush();
+  };
+  await read({ live: false });
+  expect(told).toHaveLength(0);
+  await read();
+  expect(told.length).toBeGreaterThan(0);
+});
+
 test('current text refetches on reopen but pinned history remains immutable', async () => {
   let text!: ReturnType<typeof useArtifactText>; let body = 'old'; let calls = 0;
   installFetch(async () => { calls++; return new Response(body); });
@@ -189,4 +211,20 @@ test('create resolves once the artifact exists, without waiting for the lists to
   expect(listReads).toBeGreaterThan(1);
   await flush();
   expect(mutations.create.isPending).toBe(false);
+});
+
+test('poll: false pauses the interval without dropping cached artifacts or changing the query key', async () => {
+  let poll = true;
+  let result!: ReturnType<typeof useArtifacts>;
+  installFetch(async () => Response.json({ artifacts: [detail] }));
+  await mount(() => { result = useArtifacts('p', {}, { poll }); });
+  await flush();
+  expect(result.data).toEqual([detail]);
+  const key = qk.project.artifactList('p', '{}');
+  expect(qc.getQueryCache().find({ queryKey: key })?.observers[0]?.options.refetchInterval).toBe(10_000);
+
+  poll = false;
+  await act(async () => rerender());
+  expect(result.data).toEqual([detail]);
+  expect(qc.getQueryCache().find({ queryKey: key })?.observers[0]?.options.refetchInterval).toBe(false);
 });

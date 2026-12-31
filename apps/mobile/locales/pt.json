@@ -23,7 +23,8 @@
     "continue": "Continuar",
     "loadMore": "Carregar mais",
     "previous": "Anterior",
-    "next": "Próximo"
+    "next": "Próximo",
+    "openLinkFailed": "Não foi possível abrir o link"
   },
   "auth": {
     "signIn": "Entrar",
@@ -139,11 +140,17 @@
     "signOutFailed": "Não foi possível sair. Verifique sua conexão e tente novamente.",
     "signingOut": "Saindo…",
     "ssoRequired": "Sua organização exige login único. Continue com SSO.",
+    "newPassword": "Nova senha",
+    "newPasswordPlaceholder": "Nova senha (8+ caracteres)",
+    "updatePassword": "Atualizar senha",
+    "updatingPassword": "Atualizando senha…",
+    "passwordUpdated": "Senha atualizada",
+    "passwordUpdateFailed": "Não foi possível atualizar sua senha. Tente novamente.",
     "mfa": {
-      "title": "Confirme que é você",
+      "title": "Autenticação em dois fatores",
       "enterCode": "Digite o código de 6 dígitos do seu app autenticador.",
       "codeLabel": "Código de 6 dígitos",
-      "verify": "Verificar",
+      "paste": "Colar código",
       "verifying": "Verificando…",
       "invalidCode": "Esse código não funcionou. Confira seu app autenticador e tente novamente.",
       "verifyFailed": "Não foi possível verificar o código. Confira sua conexão e tente novamente."
@@ -558,7 +565,40 @@
     "darkDescription": "Sempre usar tema escuro",
     "systemDescription": "Seguir configurações do dispositivo",
     "lightMode": "Modo Claro",
-    "darkMode": "Modo Escuro"
+    "darkMode": "Modo Escuro",
+    "accentTitle": "Cor de destaque",
+    "accent": {
+      "default": "Padrão",
+      "blue": "Azul",
+      "cyan": "Ciano",
+      "green": "Verde",
+      "yellow": "Amarelo",
+      "orange": "Laranja",
+      "pink": "Rosa",
+      "purple": "Roxo"
+    }
+  },
+  "sidebar": {
+    "closeMenu": "Fechar menu",
+    "files": "Arquivos",
+    "review": "Revisão",
+    "reviewPending": "Revisão, {{count}} pendentes",
+    "goals": "Metas",
+    "explore": "Explorar",
+    "triggers": "Gatilhos",
+    "sessions": "Sessões",
+    "shared": "Compartilhadas",
+    "automated": "Automatizadas",
+    "newSession": "Nova sessão",
+    "search": "Buscar",
+    "account": "Conta",
+    "accountPlan": "Conta, plano {{plan}}",
+    "loadErrorTitle": "Não foi possível carregar as sessões",
+    "loadErrorSubtitle": "O Kortix não respondeu. Suas sessões estão seguras.",
+    "tryAgain": "Tentar de novo",
+    "noSessions": "Nenhuma sessão ainda",
+    "showMore": "Mostrar mais",
+    "loading": "Carregando…"
   },
   "language": {
     "title": "Idioma",
@@ -1165,6 +1205,7 @@
     "personalPreferences": "Preferências pessoais",
     "sounds": "Sons",
     "richAnswers": "Respostas enriquecidas",
+    "reduceAnimation": "Reduzir animações",
     "workspace": "Espaço de trabalho",
     "help": "Ajuda",
     "docs": "Documentação",
@@ -1182,6 +1223,7 @@
     "currentPlan": "Plano atual",
     "includes": "{{plan}} inclui",
     "askOwner": "Peça a um proprietário ou administrador do espaço de trabalho para fazer o upgrade",
+    "loadError": "Não foi possível carregar seu plano.",
     "contactSales": "Falar com vendas",
     "upgradeTo": "Fazer upgrade para {{plan}}",
     "switchTo": "Mudar para {{plan}}",
@@ -1250,6 +1292,11 @@
     "unavailable": "Não foi possível exibir este conteúdo.",
     "website": "Site"
   },
+  "appUpdate": {
+    "installing": "Instalando atualização…",
+    "ready": "Atualização baixada",
+    "restart": "Reiniciar"
+  },
   "updateRequired": {
     "title": "Atualização necessária",
     "body": "Esta versão do Kortix não é mais compatível. Atualize o app para continuar.",
@@ -1287,7 +1334,6 @@
     "backToWorkspaces": "Voltar aos espaços de trabalho"
   },
   "approvals": {
-    "changeRequestAsk": "Aprovar esta alteração?",
     "waitingManagers": "Alguém que gerencia este espaço de trabalho pode aprovar ou negar a chamada.",
     "waitingTitle": "Aguardando aprovação",
     "waitingWho": "A pessoa que iniciou esta sessão ou alguém que gerencia este espaço de trabalho pode aprovar ou negar a chamada."
@@ -1315,14 +1361,14 @@
     "details": "Detalhes da imagem"
   },
   "sessionImage": {
-    "title": "Preparando a imagem do sandbox",
+    "title": "Preparando seu espaço de trabalho",
     "states": {
-      "resolving": "Escolhendo a imagem para esta sessão.",
-      "serving_last_ready": "Iniciando a partir da última imagem pronta. A nova é criada em segundo plano.",
-      "waiting_for_build": "A primeira imagem deste espaço de trabalho está sendo criada. A sessão começa quando ela estiver pronta.",
-      "building": "Criando a primeira imagem deste espaço de trabalho. Isso acontece uma vez e leva alguns minutos.",
-      "copying_to_region": "Copiando a imagem para a região desta sessão.",
-      "waiting_for_provider": "A imagem está sendo finalizada. A sessão começa quando ela estiver pronta."
+      "resolving": "Configurando tudo.",
+      "serving_last_ready": "Quase lá.",
+      "waiting_for_build": "A primeira vez leva alguns minutos. Depois é rápido.",
+      "building": "A primeira vez leva alguns minutos. Depois é rápido.",
+      "copying_to_region": "Quase lá.",
+      "waiting_for_provider": "Finalizando."
     }
   },
   "workspace": {
@@ -1342,6 +1388,7 @@
     "loadFailed": "Não foi possível carregar os espaços de trabalho",
     "loadFailedBody": "Verifique sua conexão e tente novamente.",
     "loadOneFailed": "Não foi possível carregar este espaço de trabalho",
+    "notFound": "Espaço de trabalho não encontrado.",
     "emptyTitle": "Nenhum espaço de trabalho ainda",
     "noMatches": "Nenhum resultado para \"{{query}}\"",
     "noMatchesBody": "Tente outro termo de busca",
@@ -1387,6 +1434,10 @@
       "serverBody": "Tente novamente ou abra outro espaço de trabalho.",
       "signInAgain": "Entrar novamente"
     },
+    "deletingOn": "Exclusão em {{date}}",
+    "setupRequired": "Pago, ainda sem repositório",
+    "restore": "Restaurar",
+    "setUp": "Configurar",
     "restoreFailed": "Não foi possível restaurar este espaço de trabalho",
     "setUpFailed": "Não foi possível configurar este espaço de trabalho",
     "heardFrom": {
@@ -1449,7 +1500,9 @@
     "askAgentLoadError": "Não foi possível anexar “{{title}}”. Toque para tentar de novo ou remova.",
     "askAgentLoading": "“{{title}}” ainda está sendo anexado. Envie de novo em instantes.",
     "download": "Baixar",
-    "fileNoPreview": "Baixe o arquivo para abri-lo neste dispositivo."
+    "fileNoPreview": "Baixe o arquivo para abri-lo neste dispositivo.",
+    "open": "Abrir",
+    "close": "Fechar"
   },
   "library": {
     "title": "Biblioteca",
@@ -1464,15 +1517,44 @@
       "sheet": "Planilhas",
       "page": "Páginas",
       "canvas": "Telas",
-      "app": "Apps"
+      "app": "Apps",
+      "appSingular": "App"
     },
     "empty": "Sua biblioteca ainda está vazia",
     "emptyFiltered": "Nada corresponde",
     "loadError": "Não foi possível carregar a biblioteca.",
     "openAppError": "Não foi possível abrir este app",
-    "clearFilter": "Mostra tudo de novo"
+    "clearFilter": "Mostra tudo de novo",
+    "urlCopied": "URL copiado",
+    "copyUrl": "Copiar URL",
+    "allTypes": "Todos os tipos",
+    "view": {
+      "grid": "Grade",
+      "list": "Lista"
+    },
+    "filter": "Filtrar",
+    "sortBy": "Ordenar por",
+    "sort": {
+      "updated": "Última atualização",
+      "name": "Nome",
+      "created": "Criação"
+    },
+    "viewSection": "Visualização",
+    "sortSection": "Ordenação",
+    "options": "Opções da biblioteca"
   },
   "review": {
+    "session": {
+      "title": "Solicitações de mudança",
+      "button": {
+        "needs_you": "Solicitações de mudança, {{count}} aguardando você",
+        "checking": "Solicitações de mudança, verificando",
+        "open": "Solicitações de mudança, aguardando revisão",
+        "changes_requested": "Solicitações de mudança, mudanças solicitadas",
+        "applied": "Solicitações de mudança, aplicadas",
+        "closed": "Solicitações de mudança, fechadas"
+      }
+    },
     "risk": {
       "level": {
         "none": "Sem risco",
@@ -1706,5 +1788,98 @@
       "answerInThread": "Responder",
       "answerFailed": "Não foi possível enviar a resposta. Tente de novo."
     }
+  },
+  "findInChat": {
+    "title": "Buscar no chat",
+    "position": "{{index}} de {{total}}",
+    "none": "Nenhum resultado",
+    "next": "Próximo resultado",
+    "previous": "Resultado anterior",
+    "close": "Fechar busca"
+  },
+  "sessionIssue": {
+    "offline": {
+      "title": "Não é possível conectar agora",
+      "message": "Verifique sua conexão com a internet e tente novamente."
+    },
+    "start": {
+      "title": "Não foi possível abrir a sessão",
+      "message": "Algo deu errado do nosso lado."
+    },
+    "slow": {
+      "title": "Está demorando mais que o normal",
+      "message": "Sua sessão ainda está sendo preparada."
+    },
+    "stopped": {
+      "title": "Esta sessão está pausada",
+      "message": "Sua conversa está segura. Retome para continuar."
+    },
+    "lost": {
+      "title": "Esta sessão precisa recomeçar",
+      "message": "Sua conversa está segura. Alterações de arquivos não salvas podem estar faltando."
+    },
+    "repository": {
+      "title": "Não foi possível abrir seus arquivos",
+      "message": "O Kortix não conseguiu acessar seu repositório de código. Verifique a conexão nas configurações do espaço de trabalho e tente novamente."
+    },
+    "missing": {
+      "title": "Esta sessão não está disponível",
+      "message": "Ela pode ter sido excluída ou não é mais compartilhada com você."
+    },
+    "signedOut": {
+      "title": "Você foi desconectado",
+      "message": "Reconecte para continuar conversando."
+    },
+    "dropped": {
+      "title": "Conexão perdida",
+      "message": "Perdemos o contato com esta sessão. Tente novamente para reconectar."
+    },
+    "actions": {
+      "tryAgain": "Tentar novamente",
+      "resume": "Retomar",
+      "continue": "Continuar sessão",
+      "reconnect": "Reconectar",
+      "restart": "Reiniciar sessão",
+      "back": "Voltar ao espaço",
+      "wait": "Um momento…"
+    },
+    "askToRestart": "Peça ao dono da sessão ou a um gerente do espaço para reiniciá-la.",
+    "messagesFailed": "Não foi possível carregar suas mensagens",
+    "messagesSlow": "Suas mensagens ainda estão carregando"
+  },
+  "turnProblem": {
+    "busy": {
+      "title": "O modelo está ocupado agora",
+      "message": "Aguarde um momento e envie sua mensagem novamente."
+    },
+    "account": {
+      "title": "Este modelo precisa ser reconectado",
+      "message": "Verifique a conexão nas configurações do espaço de trabalho ou escolha outro modelo."
+    },
+    "tooLong": {
+      "title": "Esta sessão é longa demais para o modelo",
+      "message": "Inicie uma nova sessão ou escolha outro modelo."
+    },
+    "cutOff": {
+      "title": "A resposta foi cortada",
+      "message": "Ela ficou longa demais para uma só resposta. Peça o restante ou uma parte de cada vez."
+    },
+    "blocked": {
+      "title": "O modelo não quis responder",
+      "message": "O filtro de segurança dele interrompeu a resposta. Reformule sua mensagem ou escolha outro modelo."
+    },
+    "connection": {
+      "title": "A conexão caiu",
+      "message": "Envie sua mensagem novamente para continuar."
+    },
+    "model": {
+      "title": "Este modelo não está disponível",
+      "message": "Escolha outro modelo e envie sua mensagem novamente."
+    },
+    "other": {
+      "title": "Algo deu errado",
+      "message": "Envie sua mensagem novamente para continuar."
+    },
+    "details": "Detalhes"
   }
 }

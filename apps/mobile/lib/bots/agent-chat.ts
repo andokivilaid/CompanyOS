@@ -11,6 +11,8 @@ import {
   ApiError,
   type BotChat,
   type BotMessage,
+  type BotMessageSendInput,
+  type BotRun,
   type PermissionRequest,
   type QuestionRequest,
   type SessionAsk,
@@ -63,26 +65,69 @@ export function agentChatThreads(messages: readonly BotMessage[]): AgentChatThre
   return [...byRoot.values()];
 }
 
+/**
+ * Build the send payload for a Bot chat message.
+ * A reply targets its thread root; a plain message sets `continue_thread: true`
+ * so the server continues the chat's last thread instead of spawning a new
+ * worker per message (avoiding `429 bot_thread_limit`).
+ */
+export function botMessageDraft(
+  text: string,
+  replyRootId?: string | null
+): Omit<BotMessageSendInput, 'message_id'> {
+  return replyRootId ? { text, thread_root_id: replyRootId } : { text, continue_thread: true };
+}
+
 /** A person's message with no reply after it counts as answered-soon this long (ms): "Working…" until a worker shows. */
 export const AWAIT_REPLY_MS = 2 * 60_000;
 
 /**
- * The threads an Agent works on now: every running worker's thread, and every
- * thread whose newest message is the person's, sent less than
- * `AWAIT_REPLY_MS` ago (the worker starts after the send answers).
+ * The threads an Agent works on now:
+ * - every running worker's thread (`chat.workers`),
+ * - every queued thread waiting for a worker (`chat.waiting_thread_root_ids`),
+ * - every thread whose worker or child run is still `running` (`runs`, from `useBotRuns`),
+ *   so "Working…" persists past `AWAIT_REPLY_MS` on long runs, and
+ * - every thread whose newest message is the person's, sent less than
+ *   `AWAIT_REPLY_MS` ago (the worker starts after the send answers).
  */
 export function workingThreadIds(
-  chat: Pick<BotChat, 'workers'> | undefined,
+  chat: Pick<BotChat, 'workers' | 'waiting_thread_root_ids'> | undefined,
   threads: readonly AgentChatThread[],
-  now: number
+  now: number,
+  runs?: readonly Pick<BotRun, 'run_id' | 'session_id' | 'parent_session_id' | 'status'>[]
 ): Set<string> {
   const ids = new Set<string>();
-  for (const worker of chat?.workers ?? []) if (worker.status === 'running') ids.add(worker.thread_root_id);
+  const rootByRunId = new Map<string, string>();
+  const rootBySessionId = new Map<string, string>();
+  for (const worker of chat?.workers ?? []) {
+    if (worker.run_id && worker.thread_root_id) rootByRunId.set(worker.run_id, worker.thread_root_id);
+    if (worker.session_id && worker.thread_root_id) rootBySessionId.set(worker.session_id, worker.thread_root_id);
+    if (worker.status === 'running') ids.add(worker.thread_root_id);
+  }
+  for (const rootId of chat?.waiting_thread_root_ids ?? []) {
+    if (rootId) ids.add(rootId);
+  }
   for (const thread of threads) {
+    if (thread.root?.run_id && !rootByRunId.has(thread.root.run_id)) rootByRunId.set(thread.root.run_id, thread.rootId);
+    if (thread.root?.session_id && !rootBySessionId.has(thread.root.session_id)) {
+      rootBySessionId.set(thread.root.session_id, thread.rootId);
+    }
+    for (const reply of thread.replies) {
+      if (reply.run_id && !rootByRunId.has(reply.run_id)) rootByRunId.set(reply.run_id, thread.rootId);
+      if (reply.session_id && !rootBySessionId.has(reply.session_id)) rootBySessionId.set(reply.session_id, thread.rootId);
+    }
     const last = thread.replies.at(-1) ?? thread.root;
     if (!last || last.author !== 'person') continue;
     const at = Date.parse(last.created_at);
     if (Number.isFinite(at) && now - at < AWAIT_REPLY_MS) ids.add(thread.rootId);
+  }
+  for (const run of runs ?? []) {
+    if (run.status !== 'running') continue;
+    const rootId =
+      rootByRunId.get(run.run_id) ??
+      rootBySessionId.get(run.session_id) ??
+      (run.parent_session_id ? rootBySessionId.get(run.parent_session_id) : undefined);
+    if (rootId) ids.add(rootId);
   }
   return ids;
 }

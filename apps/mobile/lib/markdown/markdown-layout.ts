@@ -1,9 +1,11 @@
 import mobileType from '../ui/type-scale.json';
 
 /**
- * Chat markdown uses the mobile conversation type scale. Block spacing and
- * compact code/table metrics still mirror web (`--spacing: 0.23rem` = 3.68px
- * per step). react-native-markdown-display takes numbers, not classes.
+ * Chat markdown uses the mobile conversation type scale (Jay, 2026-12-22):
+ * 17/26 prose, headings a step apart in semibold, wide space above a heading
+ * and little below it, so a heading belongs to the text under it. `web()` is
+ * web's spacing step, for the parts that still share its metrics.
+ * react-native-markdown-display takes numbers, not classes.
  */
 
 /** One Tailwind spacing step on web, in px. */
@@ -14,14 +16,18 @@ export function web(steps: number): number {
   return Math.round(steps * WEB_SPACING_STEP * 100) / 100;
 }
 
-/** Message typography. Headings stay at or above the body size. */
+/** Message typography. Headings stay at or above the conversation body size (17/26). */
 export const TYPE = {
   body: mobileType.conversation,
   xs: { fontSize: 13, lineHeight: 16 },
   sm: { fontSize: 14, lineHeight: 20 },
   base: mobileType.conversation,
-  lg: { fontSize: 18, lineHeight: 26 },
-  xl: { fontSize: 20, lineHeight: 28 },
+  /** Table cells. */
+  table: { fontSize: 15.5, lineHeight: 22 },
+  h4: { fontSize: 17, lineHeight: 24 },
+  h3: { fontSize: 18.5, lineHeight: 25 },
+  h2: { fontSize: 20, lineHeight: 26 },
+  h1: { fontSize: 23, lineHeight: 29 },
 } as const;
 
 /** Web radii: `rounded-sm` 6, `rounded-md` 8, `rounded-lg` 10. */
@@ -32,29 +38,27 @@ export const MARKDOWN_BORDER_WIDTH = 0.5;
 
 /** Code block (web `code-block.tsx`). */
 export const CODE_BLOCK = {
-  /**
-   * Header row, the Claude app's (Jay, 2026-10-20): 12pt sides, 6pt above and
-   * below, around 32pt round buttons. Web's caption is 29.5pt with 7.36pt sides.
-   */
+  /** Header row around the 28pt round buttons. */
   captionMinHeight: 44,
-  captionPaddingX: 12,
-  captionPaddingY: 6,
-  /** The card's corners; the body inside keeps `bodyRadius` on its top corners. */
-  radius: 14,
-  bodyRadius: 10,
-  captionFontSize: 12,
-  /** `tracking-wide` = 0.025em. */
-  captionLetterSpacing: 0.3,
+  /** The label starts on the code's own left edge. */
+  captionPaddingLeft: 16,
+  captionPaddingRight: 10,
+  /** One flat card: no inner surface, no divider (Jay, 2026-12-22). */
+  radius: 20,
+  captionFontSize: 14,
+  captionLineHeight: 20,
   bodyMaxHeight: 520,
-  bodyPaddingX: web(4),
-  bodyPaddingY: web(2.5),
-  fontSize: TYPE.xs.fontSize,
-  lineHeight: Math.round(TYPE.xs.fontSize * 1.65 * 100) / 100,
-  /** `tracking-tight` = -0.025em. */
-  letterSpacing: -0.33,
-  /** Copy and full screen: 32pt round buttons with 18pt glyphs (web: 25.76 / 14.72). */
-  copyButtonSize: 32,
-  copyIconSize: 18,
+  bodyPaddingX: 16,
+  bodyPaddingTop: 2,
+  bodyPaddingBottom: 16,
+  fontSize: 13.5,
+  lineHeight: 20,
+  letterSpacing: -0.2,
+  /** Copy and full screen: 28pt round buttons (web: 25.76) with 16pt glyphs. */
+  copyButtonSize: 28,
+  copyIconSize: 16,
+  /** The diagonal arrows read larger than the copy glyph at one size. */
+  expandIconSize: 14,
   /** Web resets the copy icon 2000 ms after a copy. */
   copiedResetMs: 2000,
 } as const;
@@ -66,40 +70,36 @@ export const CODE_BLOCK = {
  */
 const MONO = { unitsPerEm: 1000, ascent: 1018, descent: 246, advance: 630 } as const;
 
-const CHIP_FONT_SIZE = 12.8;
-const CHIP_LINE_HEIGHT = 15;
+const CHIP_FONT_SIZE = 14.5;
+const CHIP_LINE_HEIGHT = 18;
 const CHIP_PADDING_Y = 1;
-/** Half of web's 1px `border`: one device pixel at 2x (Jay, 2026-09-30). */
-const CHIP_BORDER = 0.5;
-/** Glyph content box of the code font at the chip size: 16.18px (taller than the 15px line). */
+/** No outline: a soft fill alone (Jay, 2026-12-22). */
+const CHIP_BORDER = 0;
+/** Glyph content box of the code font at the chip size. */
 const CHIP_CONTENT = ((MONO.ascent + MONO.descent) / MONO.unitsPerEm) * CHIP_FONT_SIZE;
-/** Chip text baseline above the bottom of its 15px line: half-leading (-0.59) + descent (3.15) = 2.56px. */
+/** Chip text baseline above the bottom of its line: half-leading + descent. */
 const CHIP_TEXT_BASELINE =
   (CHIP_LINE_HEIGHT - CHIP_CONTENT) / 2 + (MONO.descent / MONO.unitsPerEm) * CHIP_FONT_SIZE;
 
 /**
- * Inline code chip — web `INLINE_CODE`:
- * `rounded-[5px] border px-1.5 py-[0.08rem] text-[0.8rem] tracking-tight`.
- * The chip keeps web's 12.8px size independently of mobile prose.
- * Placement on the sentence baseline is `inlineCodeAnchor`.
+ * Inline code: mono a step under the prose size on a soft rounded fill, no
+ * outline. On iOS it is a span and `patches/react-native-uitextview` rounds its
+ * fill; on Android it is a chip, placed on the baseline by `inlineCodeAnchor`.
  */
 export const INLINE_CODE = {
   fontSize: CHIP_FONT_SIZE,
   lineHeight: CHIP_LINE_HEIGHT,
-  /** `tracking-tight` = -0.025em. */
-  letterSpacing: -0.32,
-  paddingX: web(1.5),
-  /** `py-[0.08rem]` = 1.28px, rounded to 1 to keep the chip inside a 20px table line. */
+  letterSpacing: -0.3,
+  paddingX: 5,
   paddingY: CHIP_PADDING_Y,
   borderWidth: CHIP_BORDER,
-  /** 15 + 2 × 1 + 2 × 0.5 = 18px. */
   height: CHIP_LINE_HEIGHT + 2 * CHIP_PADDING_Y + 2 * CHIP_BORDER,
-  /** Chip text baseline above the bottom of the chip's 15px text line: 2.56px. */
+  /** Chip text baseline above the bottom of the chip's text line. */
   textBaselineFromBottom: CHIP_TEXT_BASELINE,
-  /** Chip text baseline above the chip's bottom border edge: 2.56 + 1 + 0.5 = 4.06px. */
+  /** Chip text baseline above the chip's bottom edge. */
   chipBaselineFromBottom: CHIP_TEXT_BASELINE + CHIP_PADDING_Y + CHIP_BORDER,
-  /** One code character, px: Roobert Mono advance 8.06 + tracking -0.32 = 7.74. */
-  charWidth: (MONO.advance / MONO.unitsPerEm) * CHIP_FONT_SIZE - 0.32,
+  /** One code character, px: the code font's advance plus the tracking. */
+  charWidth: (MONO.advance / MONO.unitsPerEm) * CHIP_FONT_SIZE - 0.3,
   /** Hex swatch `size-[0.8em]`. */
   swatchSize: 10.24,
   swatchGap: web(1),
@@ -117,7 +117,7 @@ const IOS_ATTACHMENT_DESCENDER = 2.76;
 /**
  * Where the inline code view goes in its line.
  *
- * The inline view is the WHOLE chip (`height`, 18px at 1x text size). An
+ * The inline view is the WHOLE chip (`height`). An
  * earlier version made the view only the part above the chip's text baseline
  * and let the rest hang out of its bottom; Android clips children to their
  * parent's bounds, so the bottom 5.07px (Menlo metrics) disappeared (about 70% of the chip
@@ -127,14 +127,13 @@ const IOS_ATTACHMENT_DESCENDER = 2.76;
  * baseline. Where each platform puts the view's bottom edge:
  * - Android: on the line baseline (`TextLayoutManager.kt`:
  *   `getLineBaseline(line) - placeholderHeight`). Shift down by the chip's own
- *   baseline offset (4.06px). The paragraph's fixed line height leaves room
- *   below the baseline (body: 24pt line, about 5.5pt below the baseline).
+ *   baseline offset. The paragraph's fixed line height leaves room below the
+ *   baseline (body: 26pt line, about 6pt below the baseline).
  * - iOS: `RCTTextLayoutManager.mm` sets the bottom to the line fragment's
  *   bottom plus the fragment font's descender. The glyph rect of an
  *   attachment is the whole line fragment, and the font is Helvetica 12.
  *   That bottom sits `Roobert descent + half-leading - 2.76` above the line
- *   baseline, so the shift is the chip baseline offset minus that drop:
- *   about +0.8pt in body text, +2.2pt in table cells.
+ *   baseline, so the shift is the chip baseline offset minus that drop.
  */
 export function inlineCodeAnchor(
   os: string,
@@ -170,35 +169,41 @@ export type BlockKind =
   | 'table'
   | 'hr'
   | 'code'
-  | 'math';
+  | 'math'
+  | 'details';
 
-/** Web's margins per construct, in px. */
+/** Space above and below each construct. The larger of two neighbours wins. */
 export const BLOCK_MARGINS: Record<BlockKind, { top: number; bottom: number }> = {
-  paragraph: { top: web(4), bottom: web(4) },
-  heading1: { top: web(10), bottom: web(4) },
-  heading2: { top: web(8), bottom: web(3) },
-  heading3: { top: web(6), bottom: web(2) },
-  heading4: { top: web(6), bottom: web(2) },
-  heading5: { top: web(4), bottom: web(1) },
-  heading6: { top: web(4), bottom: web(1) },
-  list: { top: web(4), bottom: web(4) },
-  blockquote: { top: web(5), bottom: web(5) },
-  table: { top: web(5), bottom: web(5) },
-  hr: { top: web(6), bottom: web(6) },
-  code: { top: web(5), bottom: web(5) },
-  /** `$$` display math: KaTeX's `.katex-display { margin: 1em 0 }` at the body size. */
-  math: { top: TYPE.body.fontSize, bottom: TYPE.body.fontSize },
+  paragraph: { top: 8, bottom: 14 },
+  heading1: { top: 30, bottom: 10 },
+  heading2: { top: 28, bottom: 8 },
+  heading3: { top: 24, bottom: 8 },
+  heading4: { top: 20, bottom: 6 },
+  heading5: { top: 16, bottom: 4 },
+  heading6: { top: 16, bottom: 4 },
+  list: { top: 8, bottom: 16 },
+  blockquote: { top: 14, bottom: 16 },
+  table: { top: 10, bottom: 18 },
+  hr: { top: 28, bottom: 28 },
+  code: { top: 12, bottom: 18 },
+  math: { top: 16, bottom: 16 },
+  details: { top: 12, bottom: 16 },
 };
 
-/**
- * Where a construct sits changes its paragraph margins on web:
- * `ul/ol [&_p]:mb-2` and `blockquote [&>p]:my-2`.
- */
+/** Between two items of a list. */
+export const LIST_ITEM_GAP = 6;
+/** From the edge of a list to its text, at the default text size. */
+export const LIST_INDENT = 24;
+/** The circle of a task item. */
+export const TASK_CIRCLE = 20;
+
+/** Inside a list item or a quote the parts sit closer together. */
 export type StackContext = 'root' | 'list' | 'blockquote';
 
 export function marginsFor(kind: BlockKind, context: StackContext): { top: number; bottom: number } {
-  if (kind === 'paragraph' && context === 'list') return { top: web(4), bottom: web(2) };
-  if (kind === 'paragraph' && context === 'blockquote') return { top: web(2), bottom: web(2) };
+  if (context === 'list' && kind === 'paragraph') return { top: 8, bottom: 8 };
+  if (context === 'list' && kind === 'list') return { top: LIST_ITEM_GAP, bottom: 8 };
+  if (context === 'blockquote' && kind === 'paragraph') return { top: 10, bottom: 10 };
   return BLOCK_MARGINS[kind];
 }
 
@@ -253,6 +258,7 @@ const FENCE_LINE = /^ {0,3}(?:`{3,}|~{3,})/;
 const LIST_ITEM = /^ {0,3}(?:[*+-]|\d{1,9}[.)])(?:[ \t]|$)/;
 const BLOCKQUOTE = /^ {0,3}>/;
 const TABLE_ROW = /^ {0,3}\|/;
+const DETAILS_LINE = /^[ \t]*<\/?details/i;
 const RULE = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
 const INDENTED = /^(?: {4}|\t)/;
 /** A display-math delimiter line (math-plugin.ts `mathBlock`): 2+ dollars, no other dollar. */
@@ -267,6 +273,7 @@ function kindOfLine(line: string): BlockKind {
   if (LIST_ITEM.test(line)) return 'list';
   if (BLOCKQUOTE.test(line)) return 'blockquote';
   if (TABLE_ROW.test(line)) return 'table';
+  if (DETAILS_LINE.test(line)) return 'details';
   return 'paragraph';
 }
 
@@ -319,6 +326,9 @@ export function classifyBlock(block: string): { first: BlockKind; last: BlockKin
   const lastLine = lastNonBlankLine(block)!;
   if (lastLine.start === firstLine.start) return { first, last: first };
 
+  // A collapsible section is one block to its closing tag, or to the end while it streams.
+  if (first === 'details') return { first, last: first };
+
   let last = kindOfLine(lastLine.text);
   // An indented or lazy last line belongs to the construct the block opened.
   if (last === 'code' && !FENCE_LINE.test(lastLine.text) && (first === 'list' || first === 'blockquote')) {
@@ -331,13 +341,13 @@ export function classifyBlock(block: string): { first: BlockKind; last: BlockKin
 }
 
 /**
- * Reserve `pl-6` at default size, plus one Roobert tabular digit (0.632em)
+ * `LIST_INDENT` at the default size, plus one Roobert tabular digit (0.632em)
  * per extra digit. The marker scales with Dynamic Type; its 4pt gap does not.
  */
 export function orderedListGutter(itemCount: number, start = 1, fontScale = 1): number {
   const count = Math.max(itemCount, 1);
   const digits = Math.max(String(start).length, String(start + count - 1).length);
   const gap = 4;
-  const numberWidth = web(6) - gap + (digits - 1) * 0.632 * TYPE.body.fontSize;
+  const numberWidth = LIST_INDENT - gap + (digits - 1) * 0.632 * TYPE.body.fontSize;
   return Math.ceil(gap + numberWidth * fontScale);
 }

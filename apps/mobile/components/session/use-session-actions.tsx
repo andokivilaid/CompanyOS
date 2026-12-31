@@ -83,6 +83,7 @@ import { sessionDisplayStatus, sessionDisplayTitle } from '@/lib/session/session
 import { sessionStatus as readSessionStatus, useSessionStatus } from '@/lib/session/session-store';
 import { createRowStore, type RowStore } from '@/lib/session/turn-row-store';
 import { useSessionPromptRequestStore } from '@/stores/session-prompt-request-store';
+import { useFindInChat } from '@/lib/session/find-in-chat';
 import { useTabStore } from '@/stores/tab-store';
 
 /** A session that is not the open thread: no changes read. */
@@ -506,9 +507,12 @@ export function useSessionActions(projectId: string, options: UseSessionActionsO
         listActions,
         canManageLifecycle,
         running: sessionDisplayStatus(session) === 'running',
-        titles: listActions
-          ? { [listActions.pin]: t(`sessions.${listActions.pin}`), [listActions.archive]: t(`sessions.${listActions.archive}`) }
-          : undefined,
+        titles: {
+          find: t('findInChat.title'),
+          ...(listActions
+            ? { [listActions.pin]: t(`sessions.${listActions.pin}`), [listActions.archive]: t(`sessions.${listActions.archive}`) }
+            : null),
+        },
       });
     },
     [t]
@@ -536,6 +540,11 @@ export function useSessionActions(projectId: string, options: UseSessionActionsO
         case 'view-changes':
           openSheet?.(session, 'changes');
           return;
+        case 'find': {
+          const { activeSessionId } = useTabStore.getState();
+          if (activeSessionId) useFindInChat.getState().open(activeSessionId);
+          return;
+        }
         case 'files':
           onOpenFiles?.();
           return;

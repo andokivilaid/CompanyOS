@@ -2548,15 +2548,9 @@ const catalog = {
     },
     "inbox": {
       "title": "Inbox",
-      "description": "Updates about the sessions, triggers, and artifacts that concern you, from every workspace.",
       "unreadLabel": "Inbox: {count} unread",
       "unreadCount": "{count} unread",
       "markAllRead": "Mark all as read",
-      "tabAll": "All",
-      "tabNeedsYou": "Needs you",
-      "tabDone": "Done",
-      "emptyNeedsYou": "Nothing needs you right now",
-      "emptyNeedsYouDescription": "Questions, permission requests and failures show up in this tab.",
       "empty": "Notifications will show up here",
       "emptyDescription": "Kortix notifies you when a session finishes, needs your answer or fails.",
       "loadError": "Could not load notifications",
@@ -2567,7 +2561,50 @@ const catalog = {
       "turnOn": "Turn on",
       "dismiss": "Dismiss",
       "settings": "Notification settings",
-      "emailOptIn": "Email is off for most kinds until you turn it on."
+      "outcomes": "{count, plural, one {# artifact} other {# artifacts}}",
+      "showAll": "Show all {count}",
+      "showLess": "Show less",
+      "showOlder": "Show older",
+      "noMatch": "Nothing matches",
+      "noMatchDescription": "No update matches these filters.",
+      "clearFilters": "Clear filters",
+      "filter": {
+        "title": "Filter and sort",
+        "active": "{count, plural, one {# filter on} other {# filters on}}",
+        "status": "Status",
+        "types": "Type",
+        "state": "Read state",
+        "projects": "Workspace",
+        "sort": "Sort by",
+        "group": "Group by",
+        "statusOption": {
+          "needs_you": "Needs you",
+          "updates": "Updates"
+        },
+        "typesOption": {
+          "question": "Question",
+          "permission": "Permission request",
+          "review": "Waiting for review",
+          "finished": "Finished",
+          "failed": "Failed",
+          "shared": "Shared with you",
+          "recovered": "Working again"
+        },
+        "stateOption": {
+          "unread": "Unread",
+          "read": "Read"
+        },
+        "sortOption": {
+          "newest": "Newest first",
+          "oldest": "Oldest first",
+          "unread": "Unread first"
+        },
+        "groupOption": {
+          "status": "Status",
+          "workspace": "Workspace",
+          "none": "No grouping"
+        }
+      }
     },
     "arrival": {
       "inProject": "{kind} in {project}",
@@ -2983,7 +3020,7 @@ const catalog = {
     },
     "featuresFilesComponentsFileContentRenderer": {
       "line195JsxTextFileNotFound": "File not found",
-      "line201JsxTextThisFileDoesNotExistOrMayHave": "This file does not exist or may have been deleted.",
+      "line201JsxTextThisFileDoesNotExistOrMayHave": "It may have been moved or deleted, or you don’t have access to it.",
       "line554JsxTextViewOnly": "View only",
       "line586JsxAttrTitleSaveS": "Save (⌘S)",
       "line600JsxAttrTitleDiscardChanges": "Discard changes",
@@ -4720,7 +4757,6 @@ const catalog = {
       "text8630b4dd33f2": "Could not connect",
       "text86522c506bbf": "Get the app for your desktop, your phone, or your terminal.",
       "text865e89de78d9": "Upload",
-      "text866956901fd1": "All files",
       "text86771dc859f8": "What did this session change?",
       "text86781ce4c5b4": "{value0} follows the default model again",
       "text8693768c7e08": "Grant access",
@@ -7456,6 +7492,7 @@ const catalog = {
     "filterMenu": {
       "since": "Since",
       "today": "Today",
+      "yesterday": "Yesterday",
       "week": "Last week",
       "month": "Last month",
       "older": "Older",
@@ -8976,7 +9013,7 @@ const catalog = {
     "newCompanyDrive": "New company drive",
     "noCompanyDrives": "No company drives yet.",
     "noAgentDrives": "Each agent gets its own drive the first time it runs in this workspace.",
-    "loadError": "Couldn't load Files",
+    "loadError": "Couldn't load Drive",
     "retry": "Try again",
     "selectDrive": "Choose a drive",
     "files": "Files",
@@ -9103,9 +9140,8 @@ const catalog = {
     "versionDeleted": "{count, plural, one {# file deleted} other {# files deleted}}",
     "sessionChipLabel": "{count, plural, one {# folder} other {# folders}}",
     "sessionChipTitle": "Files in this session",
-    "sessionCanUse": "This session can use",
     "readOnly": "Read only",
-    "openDrive": "Open Files",
+    "openDrive": "Open Drive",
     "unavailableTitle": "Files is off for this workspace",
     "unavailableDescription": "A workspace manager can turn it on in Settings → Feature flags.",
     "grantAdminOnly": "Only a workspace owner or admin can change this.",
@@ -9243,7 +9279,9 @@ const catalog = {
     "manageFolderAccess": "Manage access",
     "viewFolderAccess": "See access",
     "myDrive": "My files",
-    "workspaceFolder": "Workspace",
+    "projectFiles": "Project files",
+    "sessionFiles": "Session files",
+    "folderUnavailable": "“{name}” isn’t in Drive, or you don’t have access. Showing the closest folder you can open.",
     "namedFolder": "{name} (folder)",
     "memory": {
       "title": "Memory",
@@ -9261,7 +9299,7 @@ const catalog = {
     "badgeEveryone": "Everyone",
     "badgePeople": "{count, plural, one {# person} other {# people}}",
     "noTeamFolders": "No team folders yet.",
-    "sessionFilesName": "Files",
+    "sessionFilesName": "Drive",
     "sessionFilesHint": "Folders it can open",
     "sessionFilesDescription": "The Drive folders this session mounts, and where the agent sees them. Share a folder in Drive to add it; stop sharing to take it away.",
     "readWrite": "Read & write",
@@ -11149,7 +11187,7 @@ const catalog = {
     "reviewVersion": "Version {number}",
     "reviewFolderName": "{agent}, {date}",
     "reviewNoSession": "No session",
-    "reviewEmpty": "Outputs an agent submits for review show here.",
+    "reviewEmpty": "What your agents make shows here.",
     "reviewLoadFailed": "Could not load the outputs for review.",
     "keepInArtifacts": "Keep in Artifacts",
     "keptInArtifacts": "Kept in Artifacts",
@@ -12387,14 +12425,13 @@ const catalog = {
     "unmount": "Remove",
     "unmountLabel": "Remove {path}",
     "unmountTitle": "Remove {path}?",
-    "unmountDescription": "New sessions of {agent} stop mounting this folder, and running ones lose it now. The files stay in Files.",
+    "unmountDescription": "New sessions of {agent} stop mounting this folder, and running ones lose it now. The files stay in Drive.",
     "skipped": "Over the limit of {slots} folders, so sessions cannot open: {list}",
     "emptyTitle": "No shared folders yet",
     "emptyDescription": "No shared folders yet.",
     "pickerTitle": "Add a folder",
-    "pickerDescription": "Pick a folder in Files. Sessions of {agent} see it under /drives.",
+    "pickerDescription": "Pick a folder in Drive. Sessions of {agent} see it under /drives.",
     "pickerPath": "Folder path",
-    "pickerRoot": "Files",
     "pickerEmpty": "No folders here.",
     "pickerChoose": "Choose a folder",
     "pickerMount": "Add {path}",
@@ -12405,16 +12442,15 @@ const catalog = {
     "retry": "Try again",
     "title": "Shared folders",
     "projectLead": "Everyone here and every new session can open these.",
-    "unmountProjectDescription": "Everyone in the workspace and its sessions lose this shared access now. The files stay in Files.",
+    "unmountProjectDescription": "Everyone in the workspace and its sessions lose this shared access now. The files stay in Drive.",
     "pickerProjectDescription": "Everyone in the workspace and every new session gets access to it.",
     "agentTitle": "Folders it can open",
-    "agentLead": "Folders from Files that {name} can open while it works.",
+    "agentLead": "Folders from Drive that {name} can open while it works.",
     "canView": "Can view",
     "canEdit": "Can edit",
     "whoAgent": "Only this agent",
     "whoProject": "Everyone in this workspace",
-    "sessionPath": "In its sessions: {path}",
-    "openFiles": "Open Files"
+    "sessionPath": "In its sessions: {path}"
   },
   "multiAgent": {
     "peer": {
@@ -14625,7 +14661,9 @@ const catalog = {
       },
       "open": "Open task {title}, {status}",
       "planning": "Planning the steps…",
-      "earlierSteps": "{count, plural, one {# earlier step} other {# earlier steps}}"
+      "earlierSteps": "{count, plural, one {# earlier step} other {# earlier steps}}",
+      "showMore": "Show {count} more",
+      "showLess": "Show less"
     },
     "sections": {
       "label": "{name} sections"
@@ -14645,6 +14683,20 @@ const catalog = {
         "files": "Files",
         "keys": "Keys"
       }
+    },
+    "made": {
+      "search": "Search artifacts and files",
+      "previous": "Previous artifact",
+      "next": "Next artifact",
+      "showToolbar": "Show toolbar",
+      "hideToolbar": "Hide toolbar",
+      "fullScreen": "Full screen",
+      "exitFullScreen": "Exit full screen",
+      "chat": "Chat",
+      "images": "Images",
+      "noMatch": "Nothing matches.",
+      "artifacts": "{count, plural, one {# artifact} other {# artifacts}}",
+      "files": "{count, plural, one {# file} other {# files}}"
     }
   },
   "botTasks": {
@@ -15315,7 +15367,6 @@ const catalog = {
     "pickerTitle": "Choose your files",
     "pickerSessionDescription": "This session sees only what you pick. Memory always stays.",
     "pickerAgentDescription": "Sessions you start with {agent} see only what you pick. Memory always stays.",
-    "pickerRoot": "Your files",
     "pickerPath": "Folder path",
     "pickerEmpty": "This folder is empty",
     "pickerLoadError": "Could not load your files",
@@ -15460,6 +15511,7 @@ const catalog = {
     "open": "Open",
     "openInNewWindow": "Open in new window",
     "openInDefaultApp": "Open in default app",
+    "openInDrive": "Open in Drive",
     "quickLook": "Quick Look",
     "copyLink": "Copy link",
     "copyAbsolutePath": "Absolute path",

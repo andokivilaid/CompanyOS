@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { mathPlugin, type MathPluginHost } from './math-plugin';
-import { isMarkdownSeparatorBlock, splitMarkdown, splitMarkdownBlocks } from './split-blocks';
+import { isMarkdownSeparatorBlock, REFERENCE_WHOLE_MAX_CHARS, splitMarkdown, splitMarkdownBlocks } from './split-blocks';
 
 // The exact markdown-it build react-native-markdown-display parses with, configured the
 // way the chat renderer configures it. Rendering the whole text and rendering every block
@@ -433,5 +433,19 @@ describe('splitMarkdown while text streams', () => {
     expect(splitMarkdown(b)).toEqual(fullSplit(b));
     splitMarkdown(b);
     expect(splitMarkdown(a)).toEqual(fullSplit(a));
+  });
+});
+
+describe('a reference definition in a very long message', () => {
+  test('a short message with one stays whole, so its links resolve', () => {
+    expect(splitMarkdown('[a][1]\n\npara\n\n[1]: https://example.com', null).blocks).toHaveLength(1);
+  });
+  test('past the limit it splits like any message: a 1 MB reply is not re-parsed whole every tick', () => {
+    const body = 'para [x][1]\n\n'.repeat(Math.ceil(1_000_000 / 13));
+    const text = `[1]: https://example.com\n\n${body}`;
+    expect(text.length).toBeGreaterThan(REFERENCE_WHOLE_MAX_CHARS);
+    const { blocks } = splitMarkdown(text, null);
+    expect(blocks.length).toBeGreaterThan(1000);
+    expect(blocks.join('\n\n')).toBe(text.trimEnd());
   });
 });

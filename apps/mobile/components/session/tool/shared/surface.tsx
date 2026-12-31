@@ -31,6 +31,7 @@ import { Icon } from '@/components/ui/icon';
 import { CaretRightIcon, CheckIcon, CopyIcon, type AppIcon } from '@/lib/icons';
 import { MOTION } from '@/lib/utils/theme';
 import { TURN_SPACE, useTurnPalette } from './styles';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 
 /**
  * A tool drawn in the activity sheet's detail view (`turn/activity-sheet.tsx`).
@@ -42,6 +43,12 @@ import { TURN_SPACE, useTurnPalette } from './styles';
 export type ToolDetailLevel = 'body' | 'nested' | null;
 
 export const ToolDetailContext = createContext<ToolDetailLevel>(null);
+
+/**
+ * What the detail shows for a tool whose renderer has no body: its raw arguments
+ * and output (`ToolDetailFallback`). Set by the activity sheet, read by `BasicTool`.
+ */
+export const ToolDetailFallbackContext = createContext<ReactNode>(null);
 
 /**
  * A tool body's capped vertical scroll area. In the transcript it scrolls
@@ -111,9 +118,15 @@ interface ToolCardFrameStyle {
   borderRadius: number;
 }
 
-/** Web `useToolCardFrame`: `border-border bg-popover rounded-md border`. Spread the result into a style. */
+/**
+ * Web `useToolCardFrame`: `border-border bg-popover rounded-md border`. Spread
+ * the result into a style. In the activity sheet's detail there is no frame:
+ * the sheet is the card, and a bordered box inside it is a box in a box.
+ */
 export function useToolCardFrame(): ToolCardFrameStyle {
   const palette = useTurnPalette();
+  const detail = useContext(ToolDetailContext);
+  if (detail) return { borderWidth: 0, borderColor: palette.border, backgroundColor: palette.popover, borderRadius: 0 };
   return {
     borderWidth: 1,
     borderColor: palette.border,
@@ -122,12 +135,17 @@ export function useToolCardFrame(): ToolCardFrameStyle {
   };
 }
 
-/** Web `useToolCardPad`: `p-3`. */
+/** Web `useToolCardPad`: `p-3`; none in the activity sheet's detail, whose own edge is the inset. */
 export function useToolCardPad(): number {
-  return TURN_SPACE.cardPad;
+  return useContext(ToolDetailContext) ? 0 : TURN_SPACE.cardPad;
 }
 
+/** A card's own Copy button. None on the activity sheet: its title row holds the one Copy button. */
 export function ToolCopyButton({ text }: { text: string }) {
+  return useContext(ToolDetailContext) === null ? <CardCopyButton text={text} /> : null;
+}
+
+function CardCopyButton({ text }: { text: string }) {
   const palette = useTurnPalette();
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -169,10 +187,12 @@ const TOOL_CARET_TIMING = { duration: MOTION.duration.normal, easing: Easing.bez
  * `FoldedSection` / `StructuredOutput`, `size-3.5` in `ToolListRow`.
  */
 export function ToolCaret({ open, color, size }: { open: boolean; color: string; size: number }) {
+  const reduceMotion = useReduceMotion();
   const rotation = useSharedValue(open ? 90 : 0);
   useEffect(() => {
-    rotation.value = withTiming(open ? 90 : 0, TOOL_CARET_TIMING);
-  }, [open, rotation]);
+    const target = open ? 90 : 0;
+    rotation.value = reduceMotion ? target : withTiming(target, TOOL_CARET_TIMING);
+  }, [open, reduceMotion, rotation]);
   const style = useAnimatedStyle(() => ({ transform: [{ rotate: `${rotation.value}deg` }] }));
   return (
     <Animated.View style={[{ flexShrink: 0 }, style]}>

@@ -24,8 +24,8 @@ import { planBelongsToChat } from '../turn/plan-anchor';
 
 /**
  * A host with no Easy panel beside the session (the Agent's panel of tabs)
- * says how the plan is drawn, and the transcript shows it under the message
- * that asked for the work. Null: the rule above.
+ * says how the plan is drawn, and the transcript shows it at the end of the
+ * response, under the live line. Null: the rule above.
  */
 export const TranscriptPlanContext = createContext<ComponentType<{ sessionId: string }> | null>(null);
 

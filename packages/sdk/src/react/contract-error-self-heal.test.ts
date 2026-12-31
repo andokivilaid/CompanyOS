@@ -42,6 +42,7 @@ const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query
 // useProjectName reads the bare project row since #11651; useProjectConfig still
 // reads the git-backed detail entry (qk.project.detail) these tests are about.
 const { useWorkspaceConfig } = await import('./use-project-config');
+const { useBots } = await import('./use-bots');
 
 // A test that times out never reaches its own `finally { jest.useRealTimers() }`.
 // Restore real timers here too, so one stuck test cannot freeze every later
@@ -243,6 +244,51 @@ test('a final 404 does not refetch when a new observer mounts the settled entry'
 
   await act(async () => second?.unmount());
   client.clear();
+});
+
+/**
+ * `useBots` also holds back a transient failure (KRTX-6337): a reader that only the list's error state mounts would
+ * restart the read each time it fails. It waits until the failure is one 15 s poll old.
+ */
+test.each([
+  { status: 500, readsAfter: { '14 s': 1, '15 s': 2 } },
+  { status: 404, readsAfter: { '14 s': 1, '15 s': 1 } },
+])('a reader that mounts on an Agents list that failed with $status: reads after 14 s and 15 s', async ({ status, readsAfter }) => {
+  let reads = 0;
+  configureKortix({
+    backendUrl: 'http://test.local',
+    getToken: async () => 'token',
+    fetch: async () => {
+      reads += 1;
+      return Response.json({ error: 'refused' }, { status });
+    },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Probe() {
+    useBots('p1');
+    return null;
+  }
+  /** Mount a new reader, let its read (if any) settle, and leave: no reader stays to poll. */
+  const visit = async () => {
+    let root: ReturnType<typeof create> | undefined;
+    await act(async () => {
+      root = create(React.createElement(QueryClientProvider, { client }, React.createElement(Probe)));
+      await flush();
+    });
+    await act(async () => root?.unmount());
+    return reads;
+  };
+  jest.useFakeTimers();
+  try {
+    expect(await visit()).toBe(1);
+    jest.advanceTimersByTime(14_000);
+    expect(await visit()).toBe(readsAfter['14 s']);
+    jest.advanceTimersByTime(1_000);
+    expect(await visit()).toBe(readsAfter['15 s']);
+  } finally {
+    jest.useRealTimers();
+    client.clear();
+  }
 });
 
 /**

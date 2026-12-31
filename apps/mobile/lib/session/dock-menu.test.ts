@@ -11,7 +11,7 @@ const pushPageIds = () =>
 describe('PROJECT_CUSTOMIZE_ITEMS', () => {
   test('Trigger, Secrets, Members, then Connectors, in that order', () => {
     expect(PROJECT_CUSTOMIZE_ITEMS.map((item) => item.label)).toEqual([
-      'Trigger',
+      'Triggers',
       'Secrets',
       'Members',
       'Connectors',
@@ -19,10 +19,10 @@ describe('PROJECT_CUSTOMIZE_ITEMS', () => {
   });
 
   test('Trigger keeps the existing schedules route and page title', () => {
-    const trigger = PROJECT_CUSTOMIZE_ITEMS.find((item) => item.label === 'Trigger');
+    const trigger = PROJECT_CUSTOMIZE_ITEMS.find((item) => item.label === 'Triggers');
     expect(trigger?.kind).toBe('item');
     expect(trigger && trigger.kind === 'item' ? trigger.pageId : null).toBe('page:schedules');
-    expect(PAGE_TABS['page:schedules']).toEqual({ id: 'page:schedules', label: 'Trigger' });
+    expect(PAGE_TABS['page:schedules']).toEqual({ id: 'page:schedules', label: 'Triggers' });
   });
 
   test('every sub-page row opens a registered page, and no page is listed twice', () => {

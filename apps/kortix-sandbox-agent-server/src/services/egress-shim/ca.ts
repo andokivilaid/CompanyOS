@@ -39,8 +39,8 @@ export interface LeafCertificate {
   readonly keyPem: string
 }
 
-/** 12h: comfortably longer than a session, far shorter than a useful theft. */
-const DEFAULT_CA_TTL_MS = 12 * 60 * 60 * 1000
+/** Keep each key's lifetime short, even when its sandbox stays up for days. */
+export const EGRESS_CA_TTL_MS = 12 * 60 * 60 * 1000
 /** Backdate so a guest whose clock trails the shim's does not reject the cert. */
 const CLOCK_SKEW_MS = 5 * 60 * 1000
 const KEY_BITS = 2048
@@ -94,7 +94,7 @@ function fingerprintOf(cert: forge.pki.Certificate): string {
  * Mint a CA for one sandbox. `label` only shows up in the subject, so a human
  * reading a cert chain in the guest can tell what issued it.
  */
-export function createEphemeralCa(label: string, ttlMs: number = DEFAULT_CA_TTL_MS): EphemeralCa {
+export function createEphemeralCa(label: string, ttlMs: number = EGRESS_CA_TTL_MS): EphemeralCa {
   const keys = forge.pki.rsa.generateKeyPair(KEY_BITS)
   const cert = forge.pki.createCertificate()
   const now = Date.now()

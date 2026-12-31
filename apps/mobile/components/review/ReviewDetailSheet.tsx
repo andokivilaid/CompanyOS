@@ -162,6 +162,8 @@ interface ReviewDetailSheetProps {
    * on screen (the thread's own change request cards): the row then hides.
    */
   onOpenSession?: (sessionId: string) => void;
+  /** Opened from a list: a Back control in the title row returns to it. */
+  onBack?: () => void;
 }
 
 interface PendingVerdict {
@@ -413,7 +415,7 @@ export interface ReviewDetailSheetRef extends SheetRef {
 
 export const ReviewDetailSheet = React.forwardRef<
 ReviewDetailSheetRef, ReviewDetailSheetProps>(
-  ({ projectId, item, onDismiss, onOpenSession, requireLiveApproval, onApprovalResolved }, ref) => {
+  ({ projectId, item, onDismiss, onOpenSession, onBack, requireLiveApproval, onApprovalResolved }, ref) => {
     const modalRef = React.useRef<BottomSheetModal>(null);
     const submitting = React.useRef(false);
     const { height } = useWindowDimensions();
@@ -725,6 +727,12 @@ ReviewDetailSheetRef, ReviewDetailSheetProps>(
       setOpenFile(null);
       modalRef.current?.snapToIndex(0);
     }, []);
+    const handleBackPress = React.useCallback(() => {
+      if (openFile) popFile();
+      else if (onBack) onBack();
+      else return false;
+      return true;
+    }, [openFile, popFile, onBack]);
     // A decision answers from its option rows; its footer holds Dismiss alone.
     // Only the verdicts this viewer may give (KRTX-1720).
     const allows = (verdict: ReviewVerdict) => !!item && reviewVerdictAllowed(item, verdict, cans);
@@ -799,8 +807,7 @@ ReviewDetailSheetRef, ReviewDetailSheetProps>(
         }
         if (!canAskChanges) return;
         if (replyAvailable) {
-          void sendReply('changes', choice.label).catch(() => undefined);
-          return;
+          return sendReply('changes', choice.label).catch(() => undefined);
         }
         // No session to reply to: the old Ask for changes carries the choice.
         send(item, 'changes', choice.label);
@@ -888,7 +895,14 @@ ReviewDetailSheetRef, ReviewDetailSheetProps>(
         <KortixBottomSheetModal
           ref={modalRef}
           title={openFile ? splitFilePath(openFile).name : item ? reviewKindLabel(item.kind) : undefined}
-          titleLeading={openFile ? <SheetBackButton onPress={popFile} /> : undefined}
+          titleLeading={
+            openFile ? (
+              <SheetBackButton onPress={popFile} />
+            ) : onBack ? (
+              <SheetBackButton onPress={onBack} />
+            ) : undefined
+          }
+          onBackPress={handleBackPress}
           enableDynamicSizing
           maxDynamicContentSize={Math.floor(height * 0.9)}
           enablePanDownToClose
@@ -1031,7 +1045,11 @@ ReviewDetailSheetRef, ReviewDetailSheetProps>(
                         icon={GlobeIcon}
                         label="Open on web"
                         external
-                        onPress={() => void openLink(changeRequestWebUrl(projectId, item)).catch(() => {})}
+                        onPress={() =>
+                          void openLink(changeRequestWebUrl(projectId, item)).catch(() => {
+                            toast.error('Could not open the link');
+                          })
+                        }
                       />
                     ) : null}
                   </SettingsGroup>

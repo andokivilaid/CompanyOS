@@ -6,7 +6,7 @@
  *   leading-relaxed text-foreground/80`, wrapped.
  */
 
-import { Text } from '@/components/ui/text';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { TerminalWindowIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
 import { PTY_TEXT, ptyWriteView } from '@/lib/session/tools/files-pty';
@@ -32,14 +32,13 @@ export function PtyWriteTool({ call, defaultOpen, forceOpen, locked }: ToolProps
     >
       {ptyInput ? (
         <ToolResultCard bodyStyle={{ paddingHorizontal: webSpace(2), paddingVertical: webSpace(1.5) }}>
-          <Text
-            variant="muted"
+          <MarkdownText
             selectable
             style={[TURN_TYPE.xsRelaxed, { fontFamily: monoFont, color: palette.foreground80 }]}
           >
-            <Text style={{ color: palette.muted50 }}>{PTY_TEXT.inputPrompt}</Text>
+            <MarkdownText style={{ color: palette.muted50 }}>{PTY_TEXT.inputPrompt}</MarkdownText>
             {ptyInput}
-          </Text>
+          </MarkdownText>
         </ToolResultCard>
       ) : null}
     </BasicTool>

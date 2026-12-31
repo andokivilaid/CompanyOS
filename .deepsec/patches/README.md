@@ -1,8 +1,8 @@
 # Audited scanner matchers
 
 `deepsec@2.1.2.patch` removes upstream's embedded minimatch 10.2.5 / glob
-11.1.0 bundle and imports the workspace's audited minimatch 11.0.10 / glob
-14.0.6 instead. Updating only the lockfile leaves the embedded code running.
+11.1.0 bundle and imports the workspace's audited minimatch 11.0.27 / glob
+15.0.5 instead. Updating only the lockfile leaves the embedded code running.
 The patch is intentionally mostly deletion; regenerate it when updating deepsec.
 The removed span includes glob's private supporting modules, which have no users
 outside that span. Scanner discovery uses `glob`, `globSync`, `escape` and

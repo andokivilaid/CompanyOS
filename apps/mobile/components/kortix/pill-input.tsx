@@ -8,13 +8,13 @@
  */
 
 import * as React from 'react';
-import { TextInput, type TextStyle, type TextInputInstance } from 'react-native';
+import { Platform, TextInput, type TextStyle, type TextInputInstance } from 'react-native';
 import mobileType from '@/lib/ui/type-scale.json';
 import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
 import { useThemePalette } from '@/lib/utils/use-theme-palette';
 
-/** Matches `Button size="lg"` (h-11, 44pt), so fields and buttons stack flush. */
-const PILL_INPUT_HEIGHT = 44;
+/** Matches `Button size="lg"` (48dp on Android; 44pt on iOS), so fields and buttons stack flush. */
+const PILL_INPUT_HEIGHT = Platform.OS === 'android' ? 48 : 44;
 
 /**
  * Input text: one size, one family, one weight for every text field in the

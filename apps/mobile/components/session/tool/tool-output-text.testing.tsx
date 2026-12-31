@@ -78,6 +78,7 @@ export async function loadToolOutputs({ iosTextView }: { iosTextView: boolean })
     [
       // The text path under test stays real: the library's JS and its wrapper.
       'components/markdown/markdown-text',
+      'lib/ui/literal-text',
       'react-native-uitextview',
       'components/session/tool/tools/bash-tool',
       'components/session/tool/tools/pty-read-tool',

@@ -139,6 +139,8 @@ export function ChangeRequestDetailDialog({ crId, onClose, onOpenChangeRequest }
   const undo = useUndoMerge();
 
   const cr = detailQuery.data?.change_request;
+  // This viewer's merge, or one the server still runs.
+  const merging = mergeMutation.isPending || cr?.merging === true;
   const risk = cr && cr.status === 'open' ? changeRequestRisk(cr) : null;
   const undoTarget = cr ? { crId: cr.cr_id, number: cr.number, title: cr.title } : null;
   const autoDismissedDays = cr?.status === 'closed' ? autoDismissedAfterDays(cr) : null;
@@ -518,7 +520,7 @@ export function ChangeRequestDetailDialog({ crId, onClose, onOpenChangeRequest }
                   <Button
                     variant="secondary"
                     onClick={handleDismiss}
-                    disabled={closeMutation.isPending}
+                    disabled={closeMutation.isPending || merging}
                     className="active:scale-[0.96]"
                   >
                     {closeMutation.isPending ? <Loading className="size-4 shrink-0" /> : null}
@@ -548,15 +550,15 @@ export function ChangeRequestDetailDialog({ crId, onClose, onOpenChangeRequest }
                 ) : (
                   <Button
                     onClick={handleApply}
-                    disabled={mergeMutation.isPending || alreadyApplied}
+                    disabled={merging || alreadyApplied}
                     className="ml-auto min-w-36 active:scale-[0.96]"
                   >
-                    {mergeMutation.isPending ? (
+                    {merging ? (
                       <Loading className="size-4 shrink-0" />
                     ) : (
                       <CheckIcon className="size-4" />
                     )}
-                    {mergeMutation.isPending
+                    {merging
                       ? tChange('merging')
                       : tChange('merge')}
                   </Button>

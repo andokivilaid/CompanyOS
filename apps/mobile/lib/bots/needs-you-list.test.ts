@@ -60,8 +60,13 @@ describe('needsYouTarget', () => {
     expect(needsYouTarget('/review')).toEqual({ kind: 'review' });
   });
 
-  test('a goal, a malformed or a foreign link opens nothing', () => {
-    expect(needsYouTarget('/goals/g1')).toBeNull();
+  test('a goal link opens the Goals page, decoded', () => {
+    expect(needsYouTarget('/goals/g1')).toEqual({ kind: 'goal', goalId: 'g1' });
+    expect(needsYouTarget('/goals/goal%2D1')).toEqual({ kind: 'goal', goalId: 'goal-1' });
+  });
+
+  test('a malformed or a foreign link opens nothing', () => {
+    expect(needsYouTarget('/goals/%E0%A4%A')).toBeNull();
     expect(needsYouTarget('/sessions/%E0%A4%A')).toBeNull();
     expect(needsYouTarget('https://example.com/sessions/x')).toBeNull();
     expect(needsYouTarget('/reviewers')).toBeNull();

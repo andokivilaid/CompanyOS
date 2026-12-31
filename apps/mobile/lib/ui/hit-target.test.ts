@@ -17,28 +17,30 @@ describe('slopToReach', () => {
 describe('defaultButtonHitSlop', () => {
   test('icon sizes reach 44pt on both axes', () => {
     for (const size of ['icon', 'icon-md'] as const) {
-      const slop = defaultButtonHitSlop(size)!;
+      const slop = defaultButtonHitSlop(size);
       const box = BUTTON_BOX[size];
-      expect(box.height + slop.top + slop.bottom).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
-      expect(box.width + slop.left + slop.right).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
+      expect(box.height + (slop ? slop.top + slop.bottom : 0)).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
+      expect(box.width + (slop ? slop.left + slop.right : 0)).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
     }
   });
 
   test('icon-sm is 44pt tall and stops short of a neighbour 2pt away', () => {
     const slop = defaultButtonHitSlop('icon-sm')!;
-    expect(28 + slop.top + slop.bottom).toBe(44);
+    expect(32 + slop.top + slop.bottom).toBe(44);
     expect(slop.left).toBe(4);
     expect(slop.right).toBe(4);
   });
 
-  test('text sizes grow vertically only', () => {
-    expect(defaultButtonHitSlop('default')).toEqual({ top: 2, bottom: 2, left: 0, right: 0 });
-    expect(defaultButtonHitSlop('sm')).toEqual({ top: 4, bottom: 4, left: 0, right: 0 });
+  test('text sizes grow vertically only when under 44pt', () => {
+    expect(defaultButtonHitSlop('default')).toBeUndefined();
+    expect(defaultButtonHitSlop('sm')).toEqual({ top: 2, bottom: 2, left: 0, right: 0 });
     expect(defaultButtonHitSlop(undefined)).toEqual(defaultButtonHitSlop('default'));
     expect(defaultButtonHitSlop(null)).toEqual(defaultButtonHitSlop('default'));
   });
 
   test('44pt and taller sizes need no slop', () => {
+    expect(defaultButtonHitSlop('default')).toBeUndefined();
+    expect(defaultButtonHitSlop('icon')).toBeUndefined();
     expect(defaultButtonHitSlop('lg')).toBeUndefined();
     expect(defaultButtonHitSlop('xl')).toBeUndefined();
   });

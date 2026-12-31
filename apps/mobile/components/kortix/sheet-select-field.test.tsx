@@ -10,8 +10,7 @@ const haptic = mock(() => {});
 const change = mock((_value: string) => {});
 const modifier = (value: unknown) => ({ value });
 
-mock.module('react-native', () => ({ Platform: platform, View: host('view'), ScrollView: host('scroll'), FlatList: host('flatlist') }));
-mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 50, bottom: 34 }) }));
+mock.module('react-native', () => ({ Platform: platform, Pressable: host('trigger'), View: host('view'), ScrollView: host('scroll'), FlatList: host('flatlist') }));
 mock.module('nativewind', () => ({ useColorScheme: () => ({ colorScheme: 'dark' }) }));
 mock.module('expo', () => ({ requireOptionalNativeModule: () => ({}) }));
 mock.module('@expo/ui/swift-ui', () => ({
@@ -27,10 +26,14 @@ mock.module('@expo/ui/swift-ui/modifiers', () => ({
 mock.module('@/lib/utils/theme', () => ({
   THEME: { dark: { foreground: 'ink', mutedForeground: 'muted' } }, toHexColor: (value: string) => value,
 }));
-mock.module('@/lib/haptics', () => ({ haptics: { selection: haptic } }));
-mock.module('@/components/ui/select', () => ({
-  Select: host('fallback'), SelectContent: host('content'), SelectItem: host('option'),
-  SelectTrigger: host('trigger'), SelectValue: host('value'),
+mock.module('@/lib/haptics', () => ({ haptics: { selection: haptic, tap: () => {} } }));
+mock.module('@/lib/icons', () => ({ CaretUpDownIcon: () => null }));
+mock.module('@/components/ui/icon', () => ({ Icon: host('icon') }));
+mock.module('@/components/ui/text', () => ({ Text: host('value') }));
+mock.module('@/components/kortix/anchored-menu', () => ({
+  MenuRow: host('option'),
+  AnchoredMenu: ({ trigger }: { trigger: (open: () => void, expanded: boolean) => React.ReactElement }) =>
+    React.createElement('fallback', null, trigger(() => {}, false)),
 }));
 
 const { SheetSelectField } = await import('./sheet-select-field');
@@ -81,5 +84,5 @@ test('disabled and empty fields cannot open a native menu', () => {
   render({ selected: undefined, options: [], emptyLabel: 'No options' });
   expect(rootOf().findAllByType('menu' as never)).toHaveLength(0);
   expect(rootOf().findByType('trigger' as never).props.disabled).toBe(true);
-  expect(rootOf().findByType('value' as never).props.placeholder).toBe('No options');
+  expect(rootOf().findByType('value' as never).props.children).toBe('No options');
 });

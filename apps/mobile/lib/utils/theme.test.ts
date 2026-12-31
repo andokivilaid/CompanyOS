@@ -184,17 +184,17 @@ describe('extractBlock parses distinct light/dark blocks', () => {
 
   it('light block does not include .dark:root declarations', () => {
     const lightBlock = extractBlock(':root');
-    // --sidebar-border differs between light (0 0% 88.6%) and dark
-    // (0 0% 10.2%); if the parser bled into the dark block the light
+    // --sidebar-border differs between light (210.1 6.7% 89.9%) and dark
+    // (239.8 2.5% 17.8%); if the parser bled into the dark block the light
     // block would contain the dark value instead of its own.
-    expect(lightBlock).toContain('--sidebar-border: 0 0% 88.6%');
-    expect(lightBlock).not.toContain('--sidebar-border: 0 0% 10.2%');
+    expect(lightBlock).toContain('--sidebar-border: 210.1 6.7% 89.9%');
+    expect(lightBlock).not.toContain('--sidebar-border: 239.8 2.5% 17.8%');
   });
 
   it('dark block does not include :root (light) declarations', () => {
     const darkBlock = extractBlock('.dark:root');
-    expect(darkBlock).toContain('--sidebar-border: 0 0% 10.2%');
-    expect(darkBlock).not.toContain('--sidebar-border: 0 0% 88.6%');
+    expect(darkBlock).toContain('--sidebar-border: 239.8 2.5% 17.8%');
+    expect(darkBlock).not.toContain('--sidebar-border: 210.1 6.7% 89.9%');
   });
 });
 
@@ -587,6 +587,32 @@ const webCss = readFileSync(WEB_CSS_PATH, 'utf8');
 // @kortix/ui since #10257.
 const WEB_THEME_PATH = join(__dirname, '../../../../packages/ui/src/styles/theme.css');
 const webThemeCss = readFileSync(WEB_THEME_PATH, 'utf8');
+// Mobile neutral surface/ink tokens may define `mobile_light` / `mobile_dark`
+// overrides in visual-system.json (1% creamy ring-accent-blue tint) while
+// keeping every non-overridden token pinned directly to web.
+const VISUAL_SYSTEM_PATH = join(
+  __dirname,
+  '../../../../.agents/skills/kortix-brand/references/visual/visual-system.json'
+);
+const visualSystem = JSON.parse(readFileSync(VISUAL_SYSTEM_PATH, 'utf8')) as {
+  color: Record<string, Record<string, { mobile_light?: string; mobile_dark?: string; ref?: string }>>;
+};
+const visualTokens = new Map<string, { mobile_light?: string; mobile_dark?: string; ref?: string }>();
+for (const group of ['semantic', 'accents', 'status_mobile_only', 'chart', 'terminal'] as const) {
+  for (const [name, entry] of Object.entries(visualSystem.color[group] ?? {})) {
+    if (name !== 'rule') visualTokens.set(name, entry);
+  }
+}
+
+function resolveMobileOverride(name: string, scope: 'light' | 'dark', depth = 0): string | null {
+  if (depth > 8) throw new Error(`visual-system ref cycle resolving --${name}`);
+  const entry = visualTokens.get(name);
+  if (!entry) return null;
+  const override = scope === 'light' ? entry.mobile_light : entry.mobile_dark;
+  if (override) return override;
+  if (entry.ref) return resolveMobileOverride(entry.ref, scope, depth + 1);
+  return null;
+}
 
 /** Max allowed difference per HSL component (degrees for H, points for S/L). */
 const HSL_TOLERANCE = 0.2;
@@ -812,19 +838,21 @@ describe('color conversion helpers are correct', () => {
   });
 });
 
-describe('global.css matches apps/web globals.css', () => {
+describe('global.css matches apps/web globals.css (with visual-system mobile overrides)', () => {
   for (const [scope, mobileScope, web] of [
     ['light', ':root', webRoot],
     ['dark', '.dark:root', webDark],
   ] as const) {
-    it(`every shared ${scope} token matches web within ±${HSL_TOLERANCE}`, () => {
+    it(`every shared ${scope} token matches its visual-system mobile override or web within ±${HSL_TOLERANCE}`, () => {
       const drift: string[] = [];
       for (const [mobileName, webName] of Object.entries(WEB_PARITY_TOKENS)) {
         const mobileValue = resolveTokenValue(mobileScope, mobileName);
-        const webValue = resolveWeb(web, webName);
-        const expected = hslaDrift(parseMobileColor(mobileValue), parseWebColor(webValue));
+        const override = resolveMobileOverride(webName, scope);
+        const sourceValue = override ?? resolveWeb(web, webName);
+        const expected = hslaDrift(parseMobileColor(mobileValue), parseWebColor(sourceValue));
         if (expected) {
-          drift.push(`--${mobileName}: ${mobileValue} → ${expected}  /* web ${webValue} */`);
+          const sourceLabel = override ? 'visual-system' : 'web';
+          drift.push(`--${mobileName}: ${mobileValue} → ${expected}  /* ${sourceLabel} ${sourceValue} */`);
         }
       }
       expect(drift).toEqual([]);

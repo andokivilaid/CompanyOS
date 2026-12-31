@@ -47,6 +47,8 @@ export function CountBadge({
       importantForAccessibility="no-hide-descendants">
       <Text
         className={cn('font-roobert-medium text-xs text-foreground', textClassName)}
+        // Grows as far as the row label beside it, not past it.
+        maxFontSizeMultiplier={1.35}
         style={{ fontVariant: ['tabular-nums'] }}>
         {count > 99 ? '99+' : String(count)}
       </Text>

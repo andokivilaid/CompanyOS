@@ -242,10 +242,27 @@ test('Review holds one folder per session, with every output of that session ins
   expect(page.text()).toContain('My plan');
 });
 
+test('Review shows what a session made, also when it was never submitted, and it stays in the other tabs', async () => {
+  const made = { ...artifact('a5', 'Hero prototypes', 'me', null), created_by_session_id: 's9', created_by_session_title: 'Hero variants', agent: 'designer' };
+  const page = await open([mine, made], '?scope=review');
+  expect(page.text()).toContain('Hero variants');
+  expect(page.text()).toContain('1 output');
+  expect(page.text()).not.toContain('needs you');
+  // A person made this one: no session, so nothing to review.
+  expect(page.text()).not.toContain('My plan');
+
+  await page.click('Hero variants');
+  expect(win.location.search).toBe('?scope=review&session=s9');
+  expect(page.href('Hero prototypes')).toBe(`/workspaces/${projectId}/artifacts/a5`);
+
+  await page.click('Yours');
+  expect(page.text()).toContain('Hero prototypes');
+});
+
 test('Review with nothing in it says what will show there', async () => {
   const page = await open([mine], '?scope=review');
   expect(page.selected()).toBe('Review');
-  expect(page.text()).toContain('Outputs an agent submits for review show here.');
+  expect(page.text()).toContain('What your agents make shows here.');
 });
 
 test('without review access there is no Review tab, and its link opens the artifacts', async () => {

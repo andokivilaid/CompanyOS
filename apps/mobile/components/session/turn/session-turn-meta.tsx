@@ -23,20 +23,18 @@ import { Text } from '@/components/ui/text';
 import { DotsThreeIcon } from '@/lib/icons';
 import { turnMetaRows, type TurnMetaCost } from '@/lib/session/turn-meta';
 import mobileType from '@/lib/ui/type-scale.json';
-import { THEME, withAlpha } from '@/lib/utils/theme';
+import { THEME } from '@/lib/utils/theme';
 import { useTone } from '@/lib/utils/tone';
 
 /** Web ticks the relative "Finished" row every 15s while the panel is open. */
 const TICK_MS = 15_000;
 
-/** Web `size-[1.05rem]` = 16.8px. */
-export const TURN_ACTION_ICON_SIZE = 17;
+export const TURN_ACTION_ICON_SIZE = 16;
 /**
- * Turn action buttons are `Button size="icon-sm"` (28pt box). 8pt above and
- * below make the touch target 44pt tall; 4pt at the sides (36pt wide) stops
- * short of the neighbouring action, which sits 2pt away.
+ * Turn action buttons are `Button size="icon-sm"` (32pt box). 6pt above and
+ * below reach the 44pt vertical touch target without visually bloating the bar.
  */
-export const TURN_ACTION_HIT_SLOP = { top: 8, bottom: 8, left: 4, right: 4 } as const;
+export const TURN_ACTION_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 } as const;
 
 /** The Activity sheet's side padding and bottom clearance. */
 const PAD_X = 18;
@@ -85,7 +83,7 @@ export function SessionTurnMeta({
         onPress={handleOpen}
         accessibilityLabel="Turn details"
         testID="session-turn-meta-trigger">
-        <Icon as={DotsThreeIcon} size={TURN_ACTION_ICON_SIZE} color={withAlpha(THEME[scheme].foreground, 0.7)} />
+        <Icon as={DotsThreeIcon} size={TURN_ACTION_ICON_SIZE} color={THEME[scheme].mutedForeground} />
       </Button>
       {open ? <TurnMetaSheet rows={rows} onDismiss={() => setOpen(false)} /> : null}
     </>

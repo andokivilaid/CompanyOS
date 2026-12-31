@@ -1,38 +1,31 @@
 /**
  * The iOS selection fallback, moved out of `selectable-markdown.tsx`
  * (KRTX-1292): on an iOS binary without `RNUITextView` (`IOS_TEXT_VIEW`
- * false), a double tap on the message opens this selection sheet — a read-only
- * live-markdown view of the raw text. This module imports only leaf modules;
- * the main markdown module passes the rendered blocks in as `children`, so
- * nothing here imports back into it.
+ * false), a double tap on the message opens this selection sheet with
+ * selectable `MarkdownText` (avoiding stock `TextInput` responder clashes
+ * with `KeyboardGestureArea`). This module imports only leaf modules; the main
+ * markdown module passes the rendered blocks in as `children`, so nothing here
+ * imports back into it.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text as RNText, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text as RNText, View } from 'react-native';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { SheetView, SheetTouchableOpacity as BottomSheetTouchable } from '@/components/kortix/sheet-parts';
+import {
+  SheetScrollView,
+  SheetView,
+  SheetTouchableOpacity as BottomSheetTouchable,
+} from '@/components/kortix/sheet-parts';
 import * as Haptics from 'expo-haptics';
 import * as Clipboard from 'expo-clipboard';
-import type { MarkdownTextInput as MarkdownTextInputComponent } from '@expensify/react-native-live-markdown';
 import { genuiToMarkdown } from '@kortix/sdk/genui';
 
 import { CopyIcon as Copy } from '@/lib/icons';
-import {
-  markdownParser,
-  lightMarkdownStyle,
-  darkMarkdownStyle,
-} from '@/lib/utils/live-markdown-config';
 import { THEME } from '@/lib/utils/theme';
 import { TYPE } from '@/lib/markdown/markdown-layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { log } from '@/lib/logger';
 import { KortixBottomSheetModal } from '@/components/kortix/sheet';
-
-// The component's own module, not the package root: the root also exports
-// `parseExpensiMark`, which loads all of `expensify-common` (1.5 MB) at boot.
-// The app passes its own parser (`markdownParser`) and never calls it. A
-// `require`, so tsc reads the root's declarations and not the package source.
-const MarkdownTextInput: typeof MarkdownTextInputComponent =
-  require('@expensify/react-native-live-markdown/src/MarkdownTextInput').default;
+import { MarkdownText } from './markdown-text';
 
 interface TextSelectionModalProps {
   sheetRef: React.RefObject<BottomSheetModal | null>;
@@ -45,28 +38,15 @@ function TextSelectionModal({ sheetRef, text, isDark, onDismiss }: TextSelection
   const insets = useSafeAreaInsets();
   const snapPoints = useMemo(() => ['70%', '95%'], []);
   const [copied, setCopied] = useState(false);
-  const [currentSnapIndex, setCurrentSnapIndex] = useState(0);
-  const { height: screenHeight } = useWindowDimensions();
   // The sheet shows and copies the raw message text, so a generative UI block
   // becomes its markdown here: selecting or copying never yields OpenUI source.
   // The sheet mounts on the first double tap, so this runs off the render path.
   const markdown = useMemo(() => genuiToMarkdown(text), [text]);
-  
-  // Calculate available height based on current snap point
-  const snapPercent = currentSnapIndex === 1 ? 0.95 : 0.70;
-  const textInputHeight = screenHeight * snapPercent - 100 - insets.bottom;
-
-  const handleSheetChange = useCallback((index: number) => {
-    if (index >= 0) {
-      setCurrentSnapIndex(index);
-    }
-  }, []);
 
   const colors = {
     text: isDark ? THEME.dark.foreground : THEME.light.foreground,
     muted: isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground,
   };
-
 
   const handleCopyAll = useCallback(async () => {
     try {
@@ -85,8 +65,8 @@ function TextSelectionModal({ sheetRef, text, isDark, onDismiss }: TextSelection
       snapPoints={snapPoints}
       index={0}
       enablePanDownToClose
+      enableContentPanningGesture={false}
       enableDynamicSizing={false}
-      onChange={handleSheetChange}
       onDismiss={onDismiss}
       style={{
         zIndex: 999,
@@ -99,9 +79,10 @@ function TextSelectionModal({ sheetRef, text, isDark, onDismiss }: TextSelection
           <RNText style={[drawerStyles.title, { color: colors.text }]}>
             Select Text
           </RNText>
-          <BottomSheetTouchable 
-            onPress={handleCopyAll} 
-            style={[drawerStyles.copyButton, { 
+          <BottomSheetTouchable
+            onPress={handleCopyAll}
+            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+            style={[drawerStyles.copyButton, {
               backgroundColor: 'transparent',
               borderColor: isDark ? THEME.dark.border : THEME.light.border,
             }]}
@@ -118,26 +99,26 @@ function TextSelectionModal({ sheetRef, text, isDark, onDismiss }: TextSelection
           Tap and hold text to select
         </RNText>
 
-        {/* Scrollable + selectable using Expensify MarkdownTextInput */}
-        <View style={{ paddingHorizontal: 24 }}>
-          <MarkdownTextInput
-            value={markdown}
-            onChangeText={() => {}}
-            parser={markdownParser}
-            markdownStyle={isDark ? darkMarkdownStyle : lightMarkdownStyle}
-            editable={false}
-            multiline={true}
-            scrollEnabled={true}
+        {/* Scrollable + natively selectable text (`RNUITextView` on iOS when available, read-only `UITextView` via `TextInput` otherwise) */}
+        <SheetScrollView
+          contentContainerStyle={{
+            paddingHorizontal: 24,
+            paddingBottom: insets.bottom + 24,
+          }}
+        >
+          <MarkdownText
+            selectable
+            iosFallbackTextInput
             style={[
-              drawerStyles.textContent, 
-              { 
-                height: textInputHeight,
+              drawerStyles.textContent,
+              {
                 color: colors.text,
-                textAlignVertical: 'top',
-              }
+              },
             ]}
-          />
-        </View>
+          >
+            {markdown}
+          </MarkdownText>
+        </SheetScrollView>
       </SheetView>
     </KortixBottomSheetModal>
   );

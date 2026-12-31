@@ -1,7 +1,14 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import type { InboxNotification } from '@kortix/sdk';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { NotificationInboxView, type NotificationInboxViewProps } from './notification-inbox';
+import { NO_INBOX_FILTERS } from '@kortix/shared/notification-inbox';
+import type { InboxOutcome, InboxRowProps } from './inbox-row';
+import type { NotificationInboxViewProps } from './notification-inbox';
+
+// A picture reads its artifact from the API: its address is enough here.
+mock.module('../../artifacts/artifact-session', () => ({ ArtifactGalleryThumb: ({ url }: { url: string }) => <i data-picture={url} /> }));
+const { InboxRow } = await import('./inbox-row');
+const { NotificationInboxView } = await import('./notification-inbox');
 
 /** The Inbox page's props-only half, rendered statically (KRTX-1742). */
 
@@ -40,15 +47,33 @@ const done: InboxNotification = {
   url: '/projects/p1/sessions/ses-c?notification=0192f0c4-0000-7000-8000-000000000003',
 };
 
+const work = (id: string): InboxOutcome => ({ artifact_id: id, project_id: 'p1', title: `Work ${id}`, type: 'doc', kind: 'doc', entry: 'index.md' });
+/** The session of the finished turn made `outcomes`; the others made nothing. */
+const withOutcomes = (...outcomes: InboxOutcome[]) =>
+  function Row(props: InboxRowProps) {
+    return <InboxRow {...props} outcomes={props.item.lead.session_id === 'ses-c' ? outcomes : []} />;
+  };
+
 function render(overrides: Partial<NotificationInboxViewProps> = {}) {
   return renderToStaticMarkup(
     <NotificationInboxView
       rows={[unread, read, done]}
       state="ready"
       unreadCount={2}
+      filters={NO_INBOX_FILTERS}
+      order="newest"
+      group="status"
+      onFilters={() => {}}
+      onOrder={() => {}}
+      onGroup={() => {}}
+      onClearFilters={() => {}}
+      older="none"
+      onOlder={() => {}}
       prompt={null}
       settings={{ href: '/settings/sessions' }}
-      onOpenRow={() => {}}
+      Row={withOutcomes()}
+      onOpenItem={() => {}}
+      onOpenOutcome={() => {}}
       onMarkAllRead={() => {}}
       onRetry={() => {}}
       onTurnOn={() => {}}
@@ -58,17 +83,13 @@ function render(overrides: Partial<NotificationInboxViewProps> = {}) {
   );
 }
 
-/** The text of each tab trigger, badge included: "Needs you1". */
-const tabs = (html: string) =>
-  [...html.matchAll(/<button[^>]*role="tab"[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1].replace(/<[^>]+>/g, ''));
+const headings = (html: string) => [...html.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, ''));
 
 describe('NotificationInboxView', () => {
-  test('the page is titled Inbox, with one line under the title', () => {
+  test('inside a project the page header holds the title', () => {
     const out = render();
-    // Inside a project: the project page header (the desktop title-bar row) holds the title.
     expect([...out.matchAll(/<h1[^>]*>Inbox<\/h1>/g)]).toHaveLength(1);
     expect(out).toContain('kx-titlebar-row');
-    expect(out).toContain('that concern you, from every workspace.');
   });
 
   test('outside a project the host header leads and the column carries the title', () => {
@@ -78,13 +99,14 @@ describe('NotificationInboxView', () => {
     expect(out).not.toContain('kx-titlebar-row');
   });
 
-  test('the tabs carry their unread counts: All, Needs you, Done', () => {
-    expect(tabs(render())).toEqual(['All2', 'Needs you1', 'Done1']);
-    // Nothing unread: no count on any tab.
-    expect(tabs(render({ rows: [read], unreadCount: 0 }))).toEqual(['All', 'Needs you', 'Done']);
+  test('what waits on the person stands first, or the list is grouped by workspace, or not at all', () => {
+    expect(headings(render())).toEqual(['Needs you2', 'Updates1']);
+    const rows = [unread, { ...done, project_id: 'p2', project_name: 'Shop' }];
+    expect(headings(render({ rows, group: 'workspace' }))).toEqual(['Website1', 'Shop1']);
+    expect(headings(render({ group: 'none' }))).toEqual([]);
   });
 
-  test('a row shows its subject, its detail, its kind, its project and its age', () => {
+  test('a row shows its subject, its detail, its workspace, its kind and its age', () => {
     const out = render();
     expect(out).toContain('>Release notes<');
     expect(out).toContain('>Continue with the changelog?<');
@@ -101,16 +123,56 @@ describe('NotificationInboxView', () => {
     expect(out).not.toContain('notification=');
   });
 
-  test('only unread rows carry the unread mark, and they come first', () => {
+  test('an unread row says so to a screen reader and draws no dot', () => {
     const out = render();
     expect([...out.matchAll(/data-unread=""/g)]).toHaveLength(2);
-    expect([...out.matchAll(/>Unread</g)]).toHaveLength(2);
-    expect(out.indexOf('Weekly digest')).toBeLessThan(out.indexOf('Nightly report'));
+    expect([...out.matchAll(/, Unread</g)]).toHaveLength(2);
+    expect(out).not.toContain('bg-kortix-blue');
+  });
+
+  test('a row with no title, and a kind this client does not know, still read as words', () => {
+    const blank = { ...done, title: '  ' };
+    const fresh = { ...done, id: 'x', session_id: 'ses-x', kind: 'brand_new' as InboxNotification['kind'], title: '' };
+    const out = render({ rows: [blank, fresh] });
+    expect([...out.matchAll(/Turn finished/g)]).toHaveLength(2);
+    expect(out).toContain('>Notifications<');
+    expect(out).not.toContain('notifications.kind');
+  });
+
+  test('one piece of work is its picture and a link to it; no work leaves no empty box', () => {
+    const out = render({ Row: withOutcomes(work('a1')) });
+    expect(out).toContain('href="/workspaces/p1/artifacts/a1"');
+    expect([...out.matchAll(/data-picture/g)]).toHaveLength(1);
+    expect(out).not.toContain('inbox-outcomes');
+    expect(render()).not.toContain('data-picture');
+  });
+
+  test('several pieces of work are one closed stack with their number', () => {
+    const out = render({ Row: withOutcomes(work('a1'), work('a2'), work('a3')) });
+    expect(out).toContain('aria-label="3 artifacts"');
+    expect(out).toContain('aria-expanded="false"');
+    // Only the front one is drawn; the list is not on the page yet.
+    expect([...out.matchAll(/data-picture/g)]).toHaveLength(1);
+    expect(out).not.toContain('Work a2');
+  });
+
+  test('a filter that keeps nothing says so and can be cleared; while older rows load it does not', () => {
+    const filters = { ...NO_INBOX_FILTERS, types: ['shared' as const] };
+    const out = render({ filters });
+    expect(out).toContain('Nothing matches');
+    expect(out).toContain('Clear filters');
+    expect(out).not.toContain('Release notes');
+    expect(render({ filters, older: 'loading' })).not.toContain('Nothing matches');
   });
 
   test('"Mark all as read" shows only while something is unread', () => {
-    expect(render()).toContain('Mark all as read');
+    expect(render()).toContain('aria-label="Mark all as read"');
     expect(render({ unreadCount: 0, rows: [read] })).not.toContain('Mark all as read');
+  });
+
+  test('older rows are one click away while there are any', () => {
+    expect(render()).not.toContain('Show older');
+    expect(render({ older: 'more' })).toContain('Show older');
   });
 
   test('an empty inbox is the empty state: one title, one sentence', () => {
@@ -128,10 +190,8 @@ describe('NotificationInboxView', () => {
 
   test('while loading no row and no empty state render', () => {
     const out = render({ state: 'loading', rows: [] });
-    expect(out).not.toContain('href="/projects/');
+    expect(out).toContain('animate-pulse');
     expect(out).not.toContain('Notifications will show up here');
-    // Three skeleton rows: the row shape is known.
-    expect([...out.matchAll(/animate-pulse/g)]).toHaveLength(3);
   });
 
   test('the offer to turn browser notifications on shows when it applies, and can be dismissed', () => {
@@ -142,14 +202,10 @@ describe('NotificationInboxView', () => {
     expect(out).toContain('aria-label="Dismiss"');
   });
 
-  test('the footer says email is opt-in and links to the per-kind settings', () => {
-    const out = render();
-    expect(out).toContain('Email is off for most kinds until you turn it on.');
-    expect(out).toContain('href="/settings/sessions"');
-    expect(out).toContain('Notification settings');
-    // Inside a project, the button opens the Settings overlay: no link.
+  test('the settings control is a link outside a project and opens the overlay inside one', () => {
+    expect(render()).toContain('href="/settings/sessions"');
     const overlay = render({ settings: { onOpen: () => {} } });
-    expect(overlay).toContain('Notification settings');
+    expect(overlay).toContain('aria-label="Notification settings"');
     expect(overlay).not.toContain('href="/settings/sessions"');
   });
 });

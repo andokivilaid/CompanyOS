@@ -18,15 +18,15 @@ export function slopToReach(box: number, min: number = MIN_TOUCH_TARGET): number
 
 /** Phone box sizes of `Button` (`components/ui/button.tsx` `size` variants). */
 export const BUTTON_BOX = {
-  default: { height: 40 },
-  sm: { height: 36 },
-  lg: { height: 44 },
-  xl: { height: 48 },
-  icon: { height: 40, width: 40 },
+  default: { height: 44 },
+  sm: { height: 40 },
+  lg: { height: 48 },
+  xl: { height: 52 },
+  icon: { height: 44, width: 44 },
   'icon-lg': { height: 44, width: 44 },
   'icon-xl': { height: 56, width: 56 },
-  'icon-md': { height: 36, width: 36 },
-  'icon-sm': { height: 28, width: 28 },
+  'icon-md': { height: 40, width: 40 },
+  'icon-sm': { height: 32, width: 32 },
 } as const;
 
 export type ButtonSize = keyof typeof BUTTON_BOX;
@@ -34,18 +34,19 @@ export type ButtonSize = keyof typeof BUTTON_BOX;
 /**
  * The hit slop a `Button` gets when the caller passes none.
  *
- * - Square icon sizes grow to 44pt on every side (`icon` 2pt, `icon-md` 4pt).
- * - `icon-sm` (28pt, the chat-message actions) grows 8pt above and below but
- *   only 4pt at the sides: those actions sit 2pt apart, and a wider slop would
- *   take taps from the neighbour's visible box.
- * - Text sizes grow vertically only; their width comes from the label.
+ * - Square icon sizes under 44pt grow to 44pt on every side (`icon-md` 2pt).
+ * - `icon-sm` (32pt, the chat-message actions) grows 6pt above and below to
+ *   reach 44pt, and 4pt at the sides: those actions sit 2pt apart, and a wider
+ *   slop would take taps from the neighbour's visible box.
+ * - Text sizes under 44pt (`sm`, 40pt) grow vertically only; their width comes
+ *   from the label.
  *
  * A `Button` whose `className` overrides its box (`h-auto w-auto`) still gets
  * this default; pass an explicit `hitSlop` there.
  */
 export function defaultButtonHitSlop(size: ButtonSize | null | undefined): HitSlopInsets | undefined {
   const key: ButtonSize = size ?? 'default';
-  if (key === 'icon-sm') return { top: 8, bottom: 8, left: 4, right: 4 };
+  if (key === 'icon-sm') return { top: 6, bottom: 6, left: 4, right: 4 };
   const box = BUTTON_BOX[key];
   const vertical = slopToReach(box.height);
   const horizontal = 'width' in box ? slopToReach(box.width) : 0;

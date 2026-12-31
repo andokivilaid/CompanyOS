@@ -13,8 +13,8 @@ import { useContext } from 'react';
 /**
  * A message another Kortix session sent this one (`send_message`). Nobody here
  * typed it, so it is never a bubble: it is an agent row, the sender's face and
- * handle, then the message on the rail, open, because a message is there to be
- * read. The header and the footer the API wrapped around it
+ * handle, then a compact disclosure. Messages open only when the reader asks.
+ * The header and the footer the API wrapped around it
  * (`peerMessagePromptText`) are for the agent, not the reader.
  *
  *   [face] reviewer  Review done, 2 comments
@@ -62,7 +62,7 @@ export function PeerMessageRow({ info, actions }: { info: PeerMessagePromptInfo;
         <BasicTool
           trigger={<AgentTrigger handle={from} title={name} subtitle={idle ? preview : info.summary?.trim()} />}
           triggerAction={<AgentStatus status={idle ? 'done' : undefined} label={kindWord} opens={!!body} />}
-          defaultOpen={!idle && !inFold}
+          defaultOpen={info.kind !== 'message' && !idle && !inFold}
         >
           {body ? (
             <AgentRowBody>

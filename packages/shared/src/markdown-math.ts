@@ -35,8 +35,32 @@ function countRun(text: string, start: number, character: string): number {
   return end - start;
 }
 
-function findInlineCodeEnd(text: string, start: number, markerLength: number): number | null {
+/** The start of the last run of exactly n backticks, per n. */
+function lastBacktickRuns(text: string): Map<number, number> {
+  const last = new Map<number, number>();
+  for (let at = text.indexOf('`'); at !== -1; ) {
+    const length = countRun(text, at, '`');
+    last.set(length, at);
+    at = text.indexOf('`', at + length);
+  }
+  return last;
+}
+
+/**
+ * `lastRuns` (`lastBacktickRuns`) answers "no closer" at once: without it,
+ * runs of every length up to ~1,400 in 1 MB each scanned to the end.
+ */
+function findInlineCodeEnd(
+  text: string,
+  start: number,
+  markerLength: number,
+  lastRuns?: Map<number, number>,
+): number | null {
   let searchFrom = start + markerLength;
+  if (lastRuns) {
+    const last = lastRuns.get(markerLength);
+    if (last === undefined || last < searchFrom) return null;
+  }
   while (searchFrom < text.length) {
     const markerStart = text.indexOf('`', searchFrom);
     if (markerStart === -1) return null;
@@ -88,6 +112,7 @@ function splitMarkdownCode(text: string): MarkdownChunk[] {
   const chunks: MarkdownChunk[] = [];
   let textStart = 0;
   let index = 0;
+  let lastRuns: Map<number, number> | undefined;
 
   const pushCode = (end: number) => {
     if (index > textStart) chunks.push({ content: text.slice(textStart, index), code: false });
@@ -105,7 +130,8 @@ function splitMarkdownCode(text: string): MarkdownChunk[] {
 
     if (text[index] === '`') {
       const markerLength = countRun(text, index, '`');
-      const inlineCodeEnd = findInlineCodeEnd(text, index, markerLength);
+      lastRuns ??= lastBacktickRuns(text);
+      const inlineCodeEnd = findInlineCodeEnd(text, index, markerLength, lastRuns);
       if (inlineCodeEnd !== null) {
         pushCode(inlineCodeEnd);
         continue;
@@ -155,6 +181,9 @@ function normalizeLatexText(text: string): string {
 
   let segmentStart = 0;
   let index = 0;
+  // No closer at or after this index. Without it every unclosed `\(` scanned to the end.
+  let noInlineCloseFrom = Infinity;
+  let noDisplayCloseFrom = Infinity;
 
   while (index < text.length) {
     const backslash = text.indexOf('\\', index);
@@ -170,8 +199,12 @@ function normalizeLatexText(text: string): string {
     }
 
     const closingDelimiter = isInline ? '\\)' : '\\]';
-    const closingStart = findClosingDelimiter(text, closingDelimiter, backslash + 2);
+    const noCloseFrom = isInline ? noInlineCloseFrom : noDisplayCloseFrom;
+    const closingStart =
+      backslash + 2 >= noCloseFrom ? -1 : findClosingDelimiter(text, closingDelimiter, backslash + 2);
     if (closingStart === -1) {
+      if (isInline) noInlineCloseFrom = Math.min(noInlineCloseFrom, backslash + 2);
+      else noDisplayCloseFrom = Math.min(noDisplayCloseFrom, backslash + 2);
       index = backslash + 2;
       continue;
     }

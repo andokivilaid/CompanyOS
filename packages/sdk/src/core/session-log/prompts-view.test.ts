@@ -43,6 +43,13 @@ describe('sessionLogThreadWithPrompts: the prompts the log does not hold yet, as
     expect(sessionLogThreadWithPrompts('ses', thread, [], [])).toBe(thread);
   });
 
+  test('an empty inbox reads no message: a long thread costs nothing per streamed update', () => {
+    let reads = 0;
+    const counted = { ...thread, messages: new Proxy(thread.messages, { get: (target, key, self) => (reads++, Reflect.get(target, key, self)) }) };
+    expect(sessionLogThreadWithPrompts('ses', counted, [], [])).toBe(counted);
+    expect(reads).toBe(0);
+  });
+
   test('no thread yet (a booting session): its initial prompt is the first message of a new root thread', () => {
     const out = sessionLogThreadWithPrompts('ses', null, [], [sent({ message_id: 'msg_initial', attachments: [{ filename: 'plan.pdf', mime: 'application/pdf' }] })])!;
     expect(out.parent_thread_id).toBeNull();

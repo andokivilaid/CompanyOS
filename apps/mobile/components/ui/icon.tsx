@@ -11,9 +11,9 @@ type IconProps = AppIconProps & {
 };
 
 function IconImpl({ as: IconComponent, color, style, ...props }: IconProps) {
-  // Phosphor fills with the `color` prop and ignores `style.color`, so the
+  // Baked icons draw with the `color` prop and ignore `style.color`, so the
   // className color (`text-*`) is read from the style here. An explicit
-  // `color` prop still wins, the same precedence lucide had.
+  // `color` prop always wins.
   const styleColor = (StyleSheet.flatten(style) as TextStyle | undefined)?.color;
   return (
     <IconComponent

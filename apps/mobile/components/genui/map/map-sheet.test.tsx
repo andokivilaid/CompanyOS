@@ -57,6 +57,7 @@ mock.module('nativewind', () => ({ useColorScheme: () => ({ colorScheme: 'dark' 
 mock.module('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }));
 mock.module('@/components/ui/button', () => ({ Button: host('button') }));
 mock.module('@/components/ui/icon', () => ({ Icon: host('icon') }));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: host('text') }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
 mock.module('@/components/ui/separator', () => ({ Separator: host('separator') }));
 mock.module('@/components/kortix/kortix-loader', () => ({ KortixLoader: host('loader') }));
@@ -71,10 +72,13 @@ mock.module('@/lib/utils/open-link', () => ({
 }));
 
 let MapSheet: typeof import('./map-sheet').MapSheet;
+let THEME: typeof import('@/lib/utils/theme').THEME;
+let withAlpha: typeof import('@/lib/utils/theme').withAlpha;
 
 beforeAll(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   ({ MapSheet } = await import('./map-sheet'));
+  ({ THEME, withAlpha } = await import('@/lib/utils/theme'));
 });
 
 let tree: ReactTestRenderer | undefined;
@@ -150,7 +154,7 @@ describe('MapSheet', () => {
     expect(html).toContain('"lngLat":[2.35,48.85]');
     expect(html).toContain('https://tiles.example.com/style.json');
     // Dark theme: the dialog's popover surface behind the tiles; the route is the charts' first series (--chart-3).
-    expect(html).toContain('background:hsla(0, 0%, 7.8%, 1)');
+    expect(html).toContain(`background:${withAlpha(THEME.dark.popover, 1)}`);
     expect(html).toContain('"routeColor":"hsla(30.1, 100%, 44.1%, 1)"');
     // The popup's buttons are translated.
     expect(html).toContain('"labels":{"directions":"Directions","website":"Website","call":"Call"}');

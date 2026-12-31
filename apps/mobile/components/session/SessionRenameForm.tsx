@@ -4,8 +4,8 @@
  * (`sheet-push`), with `SheetBackButton` in the title row to go back.
  *
  * Ported from web's RenameSessionModal: PATCH /projects/:id/sessions/:sid with
- * { name }. An empty name reverts to the automatic title, which the placeholder
- * shows. The field is `SheetTextInput`, the one text field for sheets.
+ * { name }. The field starts with the current title. An empty name reverts to
+ * the automatic title. The field is `SheetTextInput`, the one text field for sheets.
  *
  * The new name is written into the cached session lists at once (the drawer,
  * the Sessions page, the thread header), then the server's answer, then the
@@ -41,7 +41,8 @@ interface SessionRenameFormProps {
 export function SessionRenameForm({ projectId, session, onDone }: SessionRenameFormProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const currentName = session.custom_name ?? '';
+  // The title on screen, custom or automatic, ready to edit (as the iOS prompt).
+  const [currentName] = React.useState(session.custom_name ?? session.name ?? '');
   const [value, setValue] = React.useState(currentName);
 
   const rename = useMutation({

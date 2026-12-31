@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test';
 
 import {
   classifyInlineCode,
+  INLINE_CODE_CHIP_MAX_CHARS,
   INLINE_CODE_SEGMENT,
+  inlineCodeChips,
   isHexColor,
   looksLikeFilePath,
   looksLikeUrl,
@@ -98,5 +100,32 @@ describe('splitInlineCode', () => {
       expect(pieces.every((piece) => piece.length > 0)).toBe(true);
       lossless(code);
     }
+  });
+});
+
+describe('splitInlineCode in a narrow table column', () => {
+  test('no piece is longer than the column, and nothing is lost', () => {
+    expect(splitInlineCode('bun test src/lib', 10)).toEqual(['bun test ', 'src/lib']);
+    for (const code of ['bun run typecheck', 'formatPercent', 'x'.repeat(40)]) {
+      const pieces = splitInlineCode(code, 9);
+      expect(pieces.join('')).toBe(code);
+      expect(Math.max(...pieces.map((piece) => piece.length))).toBeLessThanOrEqual(9);
+    }
+  });
+});
+
+describe('inlineCodeChips', () => {
+  test('a normal span is its pieces, a hex colour one chip', () => {
+    expect(inlineCodeChips('apps/mobile/components/markdown/inline-code.tsx', 'path')).toEqual(
+      splitInlineCode('apps/mobile/components/markdown/inline-code.tsx'),
+    );
+    expect(inlineCodeChips('#ff0000', 'hex')).toEqual(['#ff0000']);
+  });
+  test('a span past the chip limit is drawn as text, decided in well under a second for 1 MB', () => {
+    expect(inlineCodeChips('x'.repeat(INLINE_CODE_CHIP_MAX_CHARS), 'plain')).not.toBeNull();
+    const code = 'abc/def '.repeat(125_000);
+    const started = performance.now();
+    expect(inlineCodeChips(code, classifyInlineCode(code))).toBeNull();
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });

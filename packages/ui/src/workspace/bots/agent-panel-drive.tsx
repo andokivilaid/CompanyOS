@@ -100,7 +100,7 @@ export function DriveFileTab({ projectId, path, title, onClose }: { projectId: s
   const driveId = drive.data?.driveId;
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <div className={cn(SESSION_BAR_CLASS, 'gap-1 px-2.5')}>
+      <div data-viewer-bar="" className={cn(SESSION_BAR_CLASS, 'gap-1 px-2.5')}>
         <ViewerPathPill icon={getFileIcon(title, { className: 'size-4', variant: 'monochrome' })} path={path} fileName={title} />
         <ViewerDownloadAction download={driveId ? { path, fileName: title, run: (file, name) => saveDriveFile(driveId, file, name) } : undefined} />
         <PanelWidthButton isMobile={false} variant="ghost" />

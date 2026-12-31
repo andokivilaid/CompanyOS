@@ -82,7 +82,7 @@ import { useSettingsPanelStore } from '@kortix/ui/internal/stores/settings-panel
 import { settingsPageHref } from '@kortix/ui/workspace/admin/simple-settings';
 import { getProject } from '@kortix/sdk';
 import { contract, qk, useFeatureFlag, useNotificationInbox } from '@kortix/sdk/react';
-import { tabUnreadCount } from '@kortix/ui/internal/notifications/notification-rows';
+import { inboxNeedsYou } from '@kortix/shared/notification-inbox';
 import { InboxLink } from '@/features/notifications/inbox-link';
 import { useAuth } from '@/features/providers/auth-provider';
 import {
@@ -124,7 +124,7 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
   const { user } = useAuth();
   const inbox = useNotificationInbox({ userId: user?.id });
   const inboxCount = inbox.unreadCount;
-  const inboxNeedsYou = tabUnreadCount(inbox.data?.notifications ?? [], 'needs') > 0;
+  const inboxWaits = inboxNeedsYou(inbox.data?.notifications ?? []);
   const sidebar = React.useContext(SidebarContext);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -310,7 +310,7 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
                 <CountBadge
                   className="ml-auto"
                   count={inboxCount}
-                  tone={inboxNeedsYou ? 'waiting' : 'neutral'}
+                  tone={inboxWaits ? 'waiting' : 'neutral'}
                   aria-label={tNotifications('inbox.unreadCount', { count: inboxCount })}
                 />
               ) : null}
@@ -404,7 +404,7 @@ export function WorkspaceSwitcher({ projectId }: { projectId: string }) {
                         emoji={project.icon}
                         size="sm"
                       />
-                      {inboxNeedsYou ? (
+                      {inboxWaits ? (
                         <span
                           data-testid="workspace-inbox-dot"
                           aria-hidden

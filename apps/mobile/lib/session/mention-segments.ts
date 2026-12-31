@@ -43,10 +43,42 @@ export function chipAccessibilityLabel(kind: string, label: string): string {
 const MENTION_REGEX = /(^|\s)@(\S+)/g;
 
 /** Trailing punctuation belongs to the sentence: `@README.md,` ends at `md`. */
-const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
+const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?', ')', ']', '}', "'", '"']);
 
-function overlaps(ranges: MentionSourceRef[], start: number, end: number): boolean {
-  return ranges.some((r) => start < r.end && end > r.start);
+/**
+ * `token` without its trailing punctuation, read from the end. The regex
+ * `/[.,;:!?)\]}'"]+$/` it replaces retried from every mark: `@` and 100,000
+ * marks before a letter took 30 s.
+ */
+function trimTrailingPunctuation(token: string): string {
+  let end = token.length;
+  while (end > 0 && TRAILING_PUNCTUATION.has(token[end - 1])) end -= 1;
+  return end === token.length ? token : token.slice(0, end);
+}
+
+/** The first of `ranges` (in order, apart) that ends after `start`. */
+function firstEndingAfter(ranges: readonly MentionSourceRef[], start: number): number {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (ranges[mid].end > start) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
+
+/**
+ * Taken ranges are kept in order and apart, so an overlap is one binary
+ * search. A scan of all of them per mention was O(mentions²).
+ */
+function overlaps(ranges: readonly MentionSourceRef[], start: number, end: number): boolean {
+  const at = firstEndingAfter(ranges, start);
+  return at < ranges.length && ranges[at].start < end;
+}
+
+function take(ranges: MentionSourceRef[], range: MentionSourceRef): void {
+  ranges.splice(firstEndingAfter(ranges, range.start), 0, range);
 }
 
 /** `ses_` ids are sessions, known agent names are agents, the rest are files. */
@@ -85,27 +117,31 @@ export function buildMentionSegments({
     const idx = text.indexOf(needle);
     if (idx === -1) continue;
     if (overlaps(ranges, idx, idx + needle.length)) continue;
-    ranges.push({ start: idx, end: idx + needle.length, type: 'session' });
+    take(ranges, { start: idx, end: idx + needle.length, type: 'session' });
   }
 
   for (const ref of sourceRefs) {
     if (ref.start >= ref.end) continue;
     if (ref.start < 0 || ref.end > text.length) continue;
     if (overlaps(ranges, ref.start, ref.end)) continue;
-    ranges.push(ref);
+    take(ranges, ref);
   }
+  // Regex mentions never overlap each other: each starts after the last one's
+  // match. They are checked against the titles and refs only.
+  const mentions: MentionSourceRef[] = [];
 
   const agentSet = new Set(agentNames);
   const regex = new RegExp(MENTION_REGEX.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
     const start = match.index + match[1].length;
-    const token = match[2].replace(TRAILING_PUNCTUATION, '');
+    const token = trimTrailingPunctuation(match[2]);
     if (!token) continue;
     const end = start + 1 + token.length;
     if (overlaps(ranges, start, end)) continue;
-    ranges.push({ start, end, type: classifyMentionToken(token, agentSet) });
+    mentions.push({ start, end, type: classifyMentionToken(token, agentSet) });
   }
+  for (const mention of mentions) ranges.push(mention);
 
   if (ranges.length === 0) return [{ text }];
 
@@ -121,4 +157,21 @@ export function buildMentionSegments({
   }
   if (cursor < text.length) segments.push({ text: text.slice(cursor) });
   return segments;
+}
+
+/**
+ * The most of a sent prompt its bubble lays out. The bubble clamps to 200pt,
+ * but React Native measures all of its text first: a 1 MB prompt froze the
+ * thread. The whole prompt stays one tap away in the message sheet, and in
+ * Copy and Edit.
+ */
+export const BUBBLE_PREVIEW_MAX_CHARS = 10_000;
+
+/** `text` cut to `BUBBLE_PREVIEW_MAX_CHARS`, never inside a surrogate pair. */
+export function bubblePreview(text: string): string {
+  if (text.length <= BUBBLE_PREVIEW_MAX_CHARS) return text;
+  let end = BUBBLE_PREVIEW_MAX_CHARS;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return text.slice(0, end);
 }

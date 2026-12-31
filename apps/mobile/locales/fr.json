@@ -23,7 +23,8 @@
     "continue": "Continuer",
     "loadMore": "Charger plus",
     "previous": "Précédent",
-    "next": "Suivant"
+    "next": "Suivant",
+    "openLinkFailed": "Impossible d’ouvrir le lien"
   },
   "auth": {
     "signIn": "Se connecter",
@@ -139,11 +140,17 @@
     "signOutFailed": "Impossible de se déconnecter. Vérifiez votre connexion et réessayez.",
     "signingOut": "Déconnexion…",
     "ssoRequired": "Votre organisation exige l’authentification unique. Continuez plutôt avec le SSO.",
+    "newPassword": "Nouveau mot de passe",
+    "newPasswordPlaceholder": "Nouveau mot de passe (8 caractères min.)",
+    "updatePassword": "Mettre à jour le mot de passe",
+    "updatingPassword": "Mise à jour du mot de passe…",
+    "passwordUpdated": "Mot de passe mis à jour",
+    "passwordUpdateFailed": "Impossible de mettre à jour votre mot de passe. Réessayez.",
     "mfa": {
-      "title": "Confirmez votre identité",
+      "title": "Authentification à deux facteurs",
       "enterCode": "Saisissez le code à 6 chiffres de votre application d’authentification.",
       "codeLabel": "Code à 6 chiffres",
-      "verify": "Vérifier",
+      "paste": "Coller le code",
       "verifying": "Vérification…",
       "invalidCode": "Ce code n’a pas fonctionné. Vérifiez votre application d’authentification et réessayez.",
       "verifyFailed": "Impossible de vérifier le code. Vérifiez votre connexion et réessayez."
@@ -564,7 +571,40 @@
     "darkDescription": "Toujours utiliser le thème sombre",
     "systemDescription": "Suivre les paramètres de l'appareil",
     "lightMode": "Mode Clair",
-    "darkMode": "Mode Sombre"
+    "darkMode": "Mode Sombre",
+    "accentTitle": "Couleur d'accent",
+    "accent": {
+      "default": "Par défaut",
+      "blue": "Bleu",
+      "cyan": "Cyan",
+      "green": "Vert",
+      "yellow": "Jaune",
+      "orange": "Orange",
+      "pink": "Rose",
+      "purple": "Violet"
+    }
+  },
+  "sidebar": {
+    "closeMenu": "Fermer le menu",
+    "files": "Fichiers",
+    "review": "Révision",
+    "reviewPending": "Révision, {{count}} en attente",
+    "goals": "Objectifs",
+    "explore": "Explorer",
+    "triggers": "Déclencheurs",
+    "sessions": "Sessions",
+    "shared": "Partagées",
+    "automated": "Automatisées",
+    "newSession": "Nouvelle session",
+    "search": "Rechercher",
+    "account": "Compte",
+    "accountPlan": "Compte, forfait {{plan}}",
+    "loadErrorTitle": "Impossible de charger les sessions",
+    "loadErrorSubtitle": "Kortix n'a pas répondu. Vos sessions sont en sécurité.",
+    "tryAgain": "Réessayer",
+    "noSessions": "Aucune session pour le moment",
+    "showMore": "Afficher plus",
+    "loading": "Chargement…"
   },
   "language": {
     "title": "Langue",
@@ -1165,6 +1205,7 @@
     "personalPreferences": "Préférences personnelles",
     "sounds": "Sons",
     "richAnswers": "Réponses enrichies",
+    "reduceAnimation": "Réduire les animations",
     "workspace": "Espace de travail",
     "help": "Aide",
     "docs": "Documentation",
@@ -1182,6 +1223,7 @@
     "currentPlan": "Offre actuelle",
     "includes": "{{plan}} comprend",
     "askOwner": "Demandez à un propriétaire ou un admin de l'espace de travail de passer à un plan supérieur",
+    "loadError": "Impossible de charger votre forfait.",
     "contactSales": "Contacter les ventes",
     "upgradeTo": "Passer à {{plan}}",
     "switchTo": "Basculer vers {{plan}}",
@@ -1250,6 +1292,11 @@
     "unavailable": "Ce contenu n'a pas pu être affiché.",
     "website": "Site web"
   },
+  "appUpdate": {
+    "installing": "Installation de la mise à jour…",
+    "ready": "Mise à jour téléchargée",
+    "restart": "Redémarrer"
+  },
   "updateRequired": {
     "title": "Mise à jour requise",
     "body": "Cette version de Kortix n'est plus prise en charge. Mettez à jour l'application pour continuer.",
@@ -1287,7 +1334,6 @@
     "backToWorkspaces": "Retour aux espaces de travail"
   },
   "approvals": {
-    "changeRequestAsk": "Approuver cette modification ?",
     "waitingManagers": "Une personne qui gère cet espace de travail peut approuver ou refuser l'appel.",
     "waitingTitle": "En attente d'approbation",
     "waitingWho": "La personne qui a démarré cette session ou une personne qui gère cet espace de travail peut approuver ou refuser l'appel."
@@ -1315,14 +1361,14 @@
     "details": "Détails de l'image"
   },
   "sessionImage": {
-    "title": "Préparation de l’image du sandbox",
+    "title": "Préparation de votre espace de travail",
     "states": {
-      "resolving": "Choix de l’image pour cette session.",
-      "serving_last_ready": "Démarrage à partir de la dernière image prête. La nouvelle se construit en arrière-plan.",
-      "waiting_for_build": "La première image de cet espace de travail est en cours de construction. La session démarre dès qu’elle est prête.",
-      "building": "Construction de la première image de cet espace de travail. Cela n’arrive qu’une fois et prend quelques minutes.",
-      "copying_to_region": "Copie de l’image vers la région de cette session.",
-      "waiting_for_provider": "L’image est en cours de finalisation. La session démarre dès qu’elle est prête."
+      "resolving": "Mise en place.",
+      "serving_last_ready": "Presque prêt.",
+      "waiting_for_build": "La première fois prend quelques minutes. Ensuite, c'est rapide.",
+      "building": "La première fois prend quelques minutes. Ensuite, c'est rapide.",
+      "copying_to_region": "Presque prêt.",
+      "waiting_for_provider": "Dernières étapes."
     }
   },
   "workspace": {
@@ -1342,6 +1388,7 @@
     "loadFailed": "Impossible de charger les espaces de travail",
     "loadFailedBody": "Vérifiez votre connexion et réessayez.",
     "loadOneFailed": "Impossible de charger cet espace de travail",
+    "notFound": "Espace de travail introuvable.",
     "emptyTitle": "Pas encore d'espace de travail",
     "noMatches": "Aucun résultat pour « {{query}} »",
     "noMatchesBody": "Essayez un autre terme de recherche",
@@ -1387,6 +1434,10 @@
       "serverBody": "Réessayez, ou ouvrez un autre espace de travail.",
       "signInAgain": "Se reconnecter"
     },
+    "deletingOn": "Suppression le {{date}}",
+    "setupRequired": "Payé, pas encore de dépôt",
+    "restore": "Restaurer",
+    "setUp": "Configurer",
     "restoreFailed": "Impossible de restaurer cet espace de travail",
     "setUpFailed": "Impossible de configurer cet espace de travail",
     "heardFrom": {
@@ -1449,7 +1500,9 @@
     "askAgentLoadError": "Impossible de joindre « {{title}} ». Touchez-le pour réessayer, ou retirez-le.",
     "askAgentLoading": "« {{title}} » est encore en cours d’ajout. Renvoyez dans un instant.",
     "download": "Télécharger",
-    "fileNoPreview": "Téléchargez le fichier pour l’ouvrir sur cet appareil."
+    "fileNoPreview": "Téléchargez le fichier pour l’ouvrir sur cet appareil.",
+    "open": "Ouvrir",
+    "close": "Fermer"
   },
   "library": {
     "title": "Bibliothèque",
@@ -1464,15 +1517,44 @@
       "sheet": "Feuilles",
       "page": "Pages",
       "canvas": "Canevas",
-      "app": "Apps"
+      "app": "Apps",
+      "appSingular": "App"
     },
     "empty": "Votre bibliothèque est encore vide",
     "emptyFiltered": "Aucun résultat",
     "loadError": "Impossible de charger la bibliothèque.",
     "openAppError": "Impossible d’ouvrir cette app",
-    "clearFilter": "Tout afficher à nouveau"
+    "clearFilter": "Tout afficher à nouveau",
+    "urlCopied": "URL copiée",
+    "copyUrl": "Copier l’URL",
+    "allTypes": "Tous les types",
+    "view": {
+      "grid": "Grille",
+      "list": "Liste"
+    },
+    "filter": "Filtrer",
+    "sortBy": "Trier par",
+    "sort": {
+      "updated": "Dernière mise à jour",
+      "name": "Nom",
+      "created": "Création"
+    },
+    "viewSection": "Affichage",
+    "sortSection": "Tri",
+    "options": "Options de la bibliothèque"
   },
   "review": {
+    "session": {
+      "title": "Demandes de modification",
+      "button": {
+        "needs_you": "Demandes de modification, {{count}} en attente de votre décision",
+        "checking": "Demandes de modification, vérification en cours",
+        "open": "Demandes de modification, en attente de révision",
+        "changes_requested": "Demandes de modification, modifications demandées",
+        "applied": "Demandes de modification, appliquées",
+        "closed": "Demandes de modification, fermées"
+      }
+    },
     "risk": {
       "level": {
         "none": "Aucun risque",
@@ -1706,5 +1788,98 @@
       "answerInThread": "Répondre",
       "answerFailed": "Impossible d'envoyer la réponse. Réessayez."
     }
+  },
+  "findInChat": {
+    "title": "Rechercher dans le chat",
+    "position": "{{index}} sur {{total}}",
+    "none": "Aucun résultat",
+    "next": "Résultat suivant",
+    "previous": "Résultat précédent",
+    "close": "Fermer la recherche"
+  },
+  "sessionIssue": {
+    "offline": {
+      "title": "Connexion impossible pour le moment",
+      "message": "Vérifiez votre connexion internet, puis réessayez."
+    },
+    "start": {
+      "title": "La session n'a pas pu s'ouvrir",
+      "message": "Un problème est survenu de notre côté."
+    },
+    "slow": {
+      "title": "C'est plus long que d'habitude",
+      "message": "Votre session se prépare encore."
+    },
+    "stopped": {
+      "title": "Cette session est en pause",
+      "message": "Votre conversation est conservée. Reprenez-la pour continuer."
+    },
+    "lost": {
+      "title": "Cette session doit repartir à neuf",
+      "message": "Votre conversation est conservée. Des modifications de fichiers non enregistrées peuvent manquer."
+    },
+    "repository": {
+      "title": "Impossible d'ouvrir vos fichiers",
+      "message": "Kortix n'a pas pu accéder à votre dépôt de code. Vérifiez sa connexion dans les paramètres de l'espace de travail, puis réessayez."
+    },
+    "missing": {
+      "title": "Cette session n'est pas disponible",
+      "message": "Elle a peut-être été supprimée ou n'est plus partagée avec vous."
+    },
+    "signedOut": {
+      "title": "Vous avez été déconnecté",
+      "message": "Reconnectez-vous pour continuer à discuter."
+    },
+    "dropped": {
+      "title": "Connexion perdue",
+      "message": "Le contact avec cette session est perdu. Réessayez pour vous reconnecter."
+    },
+    "actions": {
+      "tryAgain": "Réessayer",
+      "resume": "Reprendre",
+      "continue": "Continuer la session",
+      "reconnect": "Se reconnecter",
+      "restart": "Redémarrer la session",
+      "back": "Retour à l'espace",
+      "wait": "Un instant…"
+    },
+    "askToRestart": "Demandez au propriétaire de la session ou à un gestionnaire de l'espace de la redémarrer.",
+    "messagesFailed": "Impossible de charger vos messages",
+    "messagesSlow": "Vos messages sont en cours de chargement"
+  },
+  "turnProblem": {
+    "busy": {
+      "title": "Le modèle est occupé pour le moment",
+      "message": "Patientez un instant, puis renvoyez votre message."
+    },
+    "account": {
+      "title": "Ce modèle doit être reconnecté",
+      "message": "Vérifiez sa connexion dans les paramètres de l'espace de travail, ou choisissez un autre modèle."
+    },
+    "tooLong": {
+      "title": "Cette session est trop longue pour le modèle",
+      "message": "Démarrez une nouvelle session ou choisissez un autre modèle."
+    },
+    "cutOff": {
+      "title": "La réponse a été coupée",
+      "message": "Elle était trop longue pour une seule réponse. Demandez la suite, ou une partie à la fois."
+    },
+    "blocked": {
+      "title": "Le modèle a refusé de répondre",
+      "message": "Son filtre de sécurité a arrêté la réponse. Reformulez votre message ou choisissez un autre modèle."
+    },
+    "connection": {
+      "title": "La connexion a été interrompue",
+      "message": "Renvoyez votre message pour continuer."
+    },
+    "model": {
+      "title": "Ce modèle n'est pas disponible",
+      "message": "Choisissez un autre modèle, puis renvoyez votre message."
+    },
+    "other": {
+      "title": "Un problème est survenu",
+      "message": "Renvoyez votre message pour continuer."
+    },
+    "details": "Détails"
   }
 }

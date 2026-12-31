@@ -301,6 +301,13 @@ export function autoMergeRecordOf(row: Pick<ChangeRequestRow, 'metadata'>): Auto
   };
 }
 
+/** Whether a merge of the held config change `row` runs at `now`: its claim (`held_merge`) is live. */
+export function heldMergeLive(row: Pick<ChangeRequestRow, 'metadata'>, now = new Date()): boolean {
+  const claim = (row.metadata as Record<string, unknown> | null)?.[HELD_MERGE_KEY] as { expires_at?: unknown } | undefined;
+  const expires = typeof claim?.expires_at === 'string' ? Date.parse(claim.expires_at) : Number.NaN;
+  return Number.isFinite(expires) && expires > now.getTime();
+}
+
 export function serializeChangeRequest(
   row: ChangeRequestRow,
   supersededBy: ChangeRequestRef | null = null,
@@ -342,6 +349,8 @@ export function serializeChangeRequest(
       : autoMerge && (autoMerge.status === 'merged' || row.status === 'open')
         ? { auto_merge: autoMerge }
         : {}),
+    // Optional: only while a merge of a held config change runs.
+    ...(row.status === 'open' && heldMergeLive(row) ? { merging: true as const } : {}),
     // Optional: a request that was never reverted answers what it answered before.
     ...(row.revertCommitSha && row.revertedBy && row.revertedAt
       ? { revert: { commit_sha: row.revertCommitSha, reverted_by: row.revertedBy, reverted_at: row.revertedAt.toISOString() } }

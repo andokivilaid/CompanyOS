@@ -13,12 +13,17 @@ const none = () => null;
 const openSession = mock((_id: string) => {});
 
 mock.module('react-native', () => ({
+  Platform: { OS: 'ios', select: (o: Record<string, unknown>) => o.ios },
   View: host('view'),
   Pressable: ({ children, ...props }: HostProps) =>
     React.createElement('pressable', props, typeof children === 'function' ? (children as (s: { pressed: boolean }) => React.ReactNode)({ pressed: false }) : children),
 }));
 mock.module('react-native-svg', () => ({ default: host('svg'), Circle: host('circle'), Path: host('path'), Rect: host('rect') }));
+mock.module('@/components/kortix/pressable-surface', () => ({
+  PressableSurface: ({ children, style: _style, ...props }: React.PropsWithChildren<Record<string, unknown>>) => React.createElement('pressable', props, children),
+}));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: host('text') }));
 mock.module('@/components/ui/icon', () => ({ Icon: none }));
 mock.module('@/lib/icons', () => ({ ArrowUpRightIcon: none, ChatCircleIcon: none, ListChecksIcon: none, StopCircleIcon: none, UsersThreeIcon: none }));
 mock.module('@/components/ui/button', () => ({ Button: host('button') }));

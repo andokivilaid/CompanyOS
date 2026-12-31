@@ -2,8 +2,8 @@
  * Compaction, as one divider — the pill between two rules IS the whole turn.
  *
  * Mirrors apps/web `features/session/turn/compaction-card.tsx`:
- * 1. running → rule ── [spinner "Compacting context…" shimmer] ── rule;
- * 2. landed → rule ── [stack "Context automatically compacted" caret] ── rule.
+ * 1. running → rule ── [spinner "Summarizing earlier messages…" shimmer] ── rule;
+ * 2. landed → rule ── [stack "Earlier messages summarized" caret] ── rule.
  *    With a summary the pill is a button: the summary expands inline under
  *    the pill (down caret that turns 180°), collapsed until asked for;
  * 3. failed → `CompactionFailedRow`, one slim checkpoint row that replaces the
@@ -30,10 +30,11 @@ import { useColorScheme } from 'nativewind';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
 import { TextShimmer } from '@/components/kortix/text-shimmer';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Separator } from '@/components/ui/separator';
 import { Text } from '@/components/ui/text';
 import { usePressScale } from '@/components/session/use-press-scale';
-import { TURN_SPACE, TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
+import { FONT_MEDIUM, TURN_SPACE, TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
 import { TextPartBlock } from '@/components/session/turn/text-part';
 import { CaretDownIcon, StackIcon } from '@/lib/icons';
 import {
@@ -41,8 +42,10 @@ import {
   COMPACTION_LABEL_LOADING,
   compactionFailedLabel,
 } from '@/lib/session/turn-error';
+import { plainMessage } from '@/lib/session/session-issue';
 import { webSpace } from '@/lib/session/user-message';
 import { MOTION, THEME, withAlpha } from '@/lib/utils/theme';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 
 /** `text-xs tracking-wide` (0.025em). */
 const PILL_LABEL_TYPE = { ...TURN_TYPE.xs, letterSpacing: TURN_TYPE.xs.fontSize * 0.025 } as const;
@@ -143,26 +146,30 @@ function SummaryPill({
   children: React.ReactNode;
 }) {
   const palette = useTurnPalette();
+  const reduceMotion = useReduceMotion();
   const { onPressIn, onPressOut, animatedStyle } = usePressScale(0.96);
   const caretTurn = useSharedValue(open ? 1 : 0);
   useEffect(() => {
+    const target = open ? 1 : 0;
     // `transition-transform`: 150ms cubic-bezier(0.4, 0, 0.2, 1).
-    caretTurn.value = withTiming(open ? 1 : 0, {
-      duration: MOTION.duration.normal,
-      easing: Easing.bezier(...MOTION.easing.inOut),
-    });
-  }, [caretTurn, open]);
+    caretTurn.value = reduceMotion
+      ? target
+      : withTiming(target, {
+          duration: MOTION.duration.normal,
+          easing: Easing.bezier(...MOTION.easing.inOut),
+        });
+  }, [caretTurn, open, reduceMotion]);
   const caretStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${caretTurn.value * 180}deg` }] }));
 
   return (
-    <Animated.View style={animatedStyle}>
+    <Animated.View style={reduceMotion ? undefined : animatedStyle}>
       <PressableSurface
         accessibilityRole="button"
         accessibilityLabel={open ? 'Hide compaction summary' : 'Show compaction summary'}
         accessibilityState={{ expanded: open }}
         onPress={onPress}
-        onPressIn={onPressIn}
-        onPressOut={onPressOut}
+        onPressIn={reduceMotion ? undefined : onPressIn}
+        onPressOut={reduceMotion ? undefined : onPressOut}
         hitSlop={4}
         style={({ pressed }) => [PILL_BOX, { backgroundColor: pressed ? pressedBackground : background }]}
       >
@@ -206,25 +213,32 @@ interface CompactionFailedRowProps {
 function CompactionFailedRowImpl({ error, isAbort }: CompactionFailedRowProps) {
   const palette = useTurnPalette();
   const label = compactionFailedLabel({ error, isAbort });
-  const detail = !isAbort && error ? error : null;
+  const detail = isAbort ? null : plainMessage(error);
   return (
     <View
       accessibilityLabel={detail ? `${label} · ${detail}` : label}
       style={{ flexDirection: 'row', alignItems: 'center', gap: webSpace(0.5), overflow: 'hidden' }}
     >
       <StackIcon size={TURN_SPACE.icon} color={palette.mutedForeground} />
-      <Text
-        variant="small"
+      <MarkdownText
+        selectable
         numberOfLines={1}
-        style={{ flexShrink: 1, paddingHorizontal: webSpace(1), color: palette.mutedForeground }}
+        style={{
+          flexShrink: 1,
+          paddingHorizontal: webSpace(1),
+          fontFamily: FONT_MEDIUM,
+          fontSize: 14,
+          lineHeight: 18,
+          color: palette.mutedForeground,
+        }}
       >
         {label}
         {detail ? (
-          <Text variant="muted" style={{ fontSize: 14, color: palette.muted70 }}>
+          <MarkdownText style={{ fontFamily: 'Roobert-Regular', fontSize: 14, color: palette.muted70 }}>
             {` · ${detail}`}
-          </Text>
+          </MarkdownText>
         ) : null}
-      </Text>
+      </MarkdownText>
       <Separator style={RULE_STYLE} />
     </View>
   );

@@ -2,7 +2,7 @@
  * NativeSheet — `KortixBottomSheetModal` on iOS: the system sheet
  * (UISheetPresentationController, the iOS 26 Liquid Glass sheet) through
  * `FormSheet` from `react-native-screens/experimental`. Native grabber, native
- * detents, native pan-to-dismiss, the native dimming and corner radius.
+ * detents, native pan-to-dismiss, the native dimming; the corner radius is `SHEET_RADIUS`.
  *
  * It keeps gorhom's `BottomSheetModal` ref (`present`, `dismiss`, `close`,
  * `snapToIndex`, …), so every call site is unchanged. `KortixBottomSheetModal`
@@ -57,6 +57,7 @@
  * - gorhom's `stackBehavior` ("switch": hide the lower sheet) has no
  *   counterpart: native sheets stack.
  */
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import * as React from 'react';
 // A namespace import: a component test that mocks `react-native` with only the
 // names its own graph uses still loads this module. `Platform` is imported
@@ -66,13 +67,14 @@ import { Platform } from 'react-native';
 import type { ViewStyle } from 'react-native';
 import type { BottomSheetModal, BottomSheetModalProps } from '@gorhom/bottom-sheet';
 import type { FormSheetProps } from 'react-native-screens/experimental';
-import { useReducedMotion, useSharedValue } from 'react-native-reanimated';
+import * as Reanimated from 'react-native-reanimated';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColorScheme } from 'nativewind';
 
 import { getSheetBg } from '@/lib/theme-colors';
-import { detentsKey } from '@/lib/ui/sheet-detents';
+import { SHEET_RADIUS, detentsKey } from '@/lib/ui/sheet-detents';
 import {
+  BOGUS_PARTIAL_SHEET_Y,
   contentDetent,
   hasNativeComponent,
   nativeSheetBoxBelowScreen,
@@ -117,44 +119,107 @@ export interface NativeSheetProps extends BottomSheetModalProps {
   nativeFullDetent?: boolean;
 }
 
-export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(function NativeSheet(
-  {
-    header,
-    children,
-    snapPoints,
-    enableDynamicSizing = true,
-    index = 0,
-    enablePanDownToClose = true,
-    enableContentPanningGesture = true,
-    maxDynamicContentSize,
-    footerComponent,
-    backgroundStyle,
-    onAnimate,
-    onChange,
-    onDismiss,
-    nativeFullDetent = true,
-  },
-  ref
-) {
+type NativeSheetPresentedHandle = {
+  dismiss: () => void;
+  onReopen: () => void;
+  snapToIndex: (index: number) => void;
+  snapToPosition: (position: string | number) => void;
+  expand: () => void;
+  collapse: () => void;
+};
+
+/**
+ * Closed shell for `NativeSheet`. ~74 sheets stay mounted across the tree
+ * while closed; returning `null` here skips `useWindowDimensions`,
+ * `useSafeAreaInsets`, `useColorScheme`, `useSharedValue`, `resolveNativeDetents`,
+ * and every effect until `present()` actually opens the sheet.
+ */
+export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(function NativeSheet(props, ref) {
   const [phase, setPhase] = React.useState<Phase>('closed');
+  const [data, setData] = React.useState<unknown>(undefined);
   const phaseRef = React.useRef<Phase>('closed');
+  const presentedRef = React.useRef<NativeSheetPresentedHandle | null>(null);
   const setPhaseBoth = React.useCallback((next: Phase) => {
     phaseRef.current = next;
     setPhase(next);
   }, []);
-  const [expanded, setExpanded] = React.useState(false);
-  /** The detent the sheet rests at (index into the call site's detents). */
-  const [detentAt, setDetentAt] = React.useState(0);
-  const [settled, setSettled] = React.useState(false);
-  const [data, setData] = React.useState<unknown>(undefined);
-  /** A content-sized sheet's measured body height: null until it has laid out, and it presents only then. */
-  const [contentHeight, setContentHeight] = React.useState<number | null>(null);
-  /** The body's latest laid-out height, also while the sheet presents: applied once it rests. */
-  const latestHeightRef = React.useRef<number | null>(null);
-  // Set by `onWillAppear`: the sheet reached the screen. A dismiss before it
-  // ends the sheet at once (there is no native dismissal to wait for).
-  const appearedRef = React.useRef(false);
 
+  React.useImperativeHandle(
+    ref,
+    () =>
+      ({
+        present: (next?: unknown) => {
+          // A sheet is a new context: a keyboard left up from the screen
+          // behind would cover it (the gorhom path does the same).
+          RN.Keyboard.dismiss();
+          setData(next);
+          if (phaseRef.current === 'open') return;
+          presentedRef.current?.onReopen();
+          setPhaseBoth('open');
+        },
+        dismiss: () => {
+          if (presentedRef.current) presentedRef.current.dismiss();
+          else if (phaseRef.current === 'open') setPhaseBoth('closed');
+        },
+        close: () => {
+          if (presentedRef.current) presentedRef.current.dismiss();
+          else if (phaseRef.current === 'open') setPhaseBoth('closed');
+        },
+        forceClose: () => {
+          if (presentedRef.current) presentedRef.current.dismiss();
+          else if (phaseRef.current === 'open') setPhaseBoth('closed');
+        },
+        snapToIndex: (to: number) => presentedRef.current?.snapToIndex(to),
+        snapToPosition: (position: string | number) => presentedRef.current?.snapToPosition(position),
+        expand: () => presentedRef.current?.expand(),
+        collapse: () => presentedRef.current?.collapse(),
+      }) as unknown as BottomSheetModal,
+    [setPhaseBoth]
+  );
+
+  if (!FormSheet || phase === 'closed') return null;
+
+  return (
+    <NativeSheetPresented
+      {...props}
+      phase={phase}
+      phaseRef={phaseRef}
+      data={data}
+      setPhaseBoth={setPhaseBoth}
+      presentedRef={presentedRef}
+    />
+  );
+});
+
+interface NativeSheetPresentedProps extends NativeSheetProps {
+  phase: Exclude<Phase, 'closed'>;
+  phaseRef: React.MutableRefObject<Phase>;
+  data: unknown;
+  setPhaseBoth: (next: Phase) => void;
+  presentedRef: React.RefObject<NativeSheetPresentedHandle | null>;
+}
+
+function NativeSheetPresented({
+  header,
+  children,
+  snapPoints,
+  enableDynamicSizing = true,
+  index = 0,
+  enablePanDownToClose = true,
+  enableContentPanningGesture = true,
+  maxDynamicContentSize,
+  footerComponent,
+  backgroundStyle,
+  onAnimate,
+  onChange,
+  onDismiss,
+  nativeFullDetent = true,
+  phase,
+  phaseRef,
+  data,
+  setPhaseBoth,
+  presentedRef,
+}: NativeSheetPresentedProps) {
   const { width: windowWidth, height: windowHeight } = RN.useWindowDimensions();
   // The screen's insets. A sheet opened inside a content-sized sheet reads that
   // sheet's override (bottom 0), so the outermost sheet passes the real ones down.
@@ -175,106 +240,82 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
     [key, enableDynamicSizing, index, maxHeight, nativeFullDetent]
   );
   const fit = baseDetents === 'fitToContents';
-  // A fixed-detent sheet's content end (`SheetBox`'s hidden margin) follows
-  // its detent: ease it there instead of a jump of the bottom bar. Only when
-  // the visible fraction really changes (a configured animation that no commit
-  // uses would wait and animate an unrelated later update), and not under
-  // Reduce Motion. Every other layout change in the same commit (the call
-  // site's `onChange`, the keyboard avoider turning on) eases with it.
-  const reducedMotion = useReducedMotion();
-  const layoutRef = React.useRef({ fit, baseDetents, detentAt, expanded, reducedMotion });
-  const easeDetentChange = React.useCallback((next: { expanded: boolean; detentAt: number }) => {
-    const now = layoutRef.current;
-    if (now.fit || now.reducedMotion) return;
-    const detents = now.baseDetents as number[];
-    const fractionOf = (at: { expanded: boolean; detentAt: number }) => (at.expanded ? 1 : (detents[at.detentAt] ?? 1));
-    if (fractionOf(next) === fractionOf(now)) return;
-    RN.LayoutAnimation?.configureNext(DETENT_LAYOUT);
-  }, []);
+  const [expanded, setExpanded] = React.useState(false);
+  /** The detent the sheet rests at (index into the call site's detents). */
+  const [detentAt, setDetentAt] = React.useState(initialIndex);
+  const [settled, setSettled] = React.useState(false);
+  /** A content-sized sheet's measured body height: null until it has laid out, and it presents only then. */
+  const [contentHeight, setContentHeight] = React.useState<number | null>(null);
+  /** The body's latest laid-out height, also while the sheet presents: applied once it rests. */
+  const latestHeightRef = React.useRef<number | null>(null);
+  // Set by `onWillAppear`: the sheet reached the screen. A dismiss before it
+  // ends the sheet at once (there is no native dismissal to wait for).
+  const appearedRef = React.useRef(false);
   const detents = !fit && expanded ? [1] : baseDetents;
 
+  const detentAtRef = React.useRef(detentAt);
   const onAnimateRef = React.useRef(onAnimate);
   const onChangeRef = React.useRef(onChange);
   const onDismissRef = React.useRef(onDismiss);
   React.useLayoutEffect(() => {
+    detentAtRef.current = detentAt;
     onAnimateRef.current = onAnimate;
     onChangeRef.current = onChange;
-    layoutRef.current = { fit, baseDetents, detentAt, expanded, reducedMotion };
     onDismissRef.current = onDismiss;
-  });
+  }, [detentAt, onAnimate, onChange, onDismiss]);
 
   // `native`: a swipe down, a backdrop tap, or a lower sheet torn down. The
   // native side has set its own `isOpen` to false, so the sheet always ends:
   // an `isOpen` left true here would never present again.
-  const finish = React.useCallback((native: boolean) => {
-    // `present()` during a close from code: the native side presents again on
-    // its own (its `onWillAppear` arrives before this `onDismiss`), so the body
-    // and the appeared flag stay. The close still counts for the call site.
-    if (native || phaseRef.current !== 'open') {
+  const finish = React.useCallback(
+    (native: boolean) => {
+      // Idempotency guard: ignore duplicate dismiss events after already closed.
+      if (phaseRef.current === 'closed') return;
+      // `present()` during a close from code: the native side presents again on
+      // its own, so ignore the stale `onDismiss` from the prior dismissal.
+      if (!native && phaseRef.current === 'open') return;
       appearedRef.current = false;
       setPhaseBoth('closed');
-      setSettled(false);
-      setExpanded(false);
-      setContentHeight(null);
-      latestHeightRef.current = null;
-    }
-    onChangeRef.current?.(-1, 0, 0 as never);
-    onDismissRef.current?.();
-  }, [setPhaseBoth]);
+      onChangeRef.current?.(-1, 0, 0 as never);
+      onDismissRef.current?.();
+    },
+    [phaseRef, setPhaseBoth]
+  );
 
   const dismiss = React.useCallback(() => {
     if (phaseRef.current !== 'open') return;
-    onAnimateRef.current?.(layoutRef.current.detentAt, -1, 0, 0);
+    onAnimateRef.current?.(detentAtRef.current, -1, 0, 0);
     if (!appearedRef.current) {
       phaseRef.current = 'closing';
       finish(false);
       return;
     }
     setPhaseBoth('closing');
-  }, [finish, setPhaseBoth]);
+  }, [finish, phaseRef, setPhaseBoth]);
 
   React.useImperativeHandle(
-    ref,
-    () =>
-      ({
-        present: (next?: unknown) => {
-          // A sheet is a new context: a keyboard left up from the screen
-          // behind would cover it (the gorhom path does the same).
-          RN.Keyboard.dismiss();
-          setData(next);
-          if (phaseRef.current === 'open') return;
+    presentedRef,
+    () => ({
+      dismiss,
+      onReopen: () => {
+        setExpanded(false);
+        setDetentAt(initialIndex);
+      },
+      snapToIndex: (to: number) => {
+        if (to < 0) dismiss();
+        else {
           setExpanded(false);
-          setDetentAt(initialIndex);
-          setPhaseBoth('open');
-        },
-        dismiss,
-        close: dismiss,
-        forceClose: dismiss,
-        snapToIndex: (to: number) => {
-          if (to < 0) dismiss();
-          else {
-            easeDetentChange({ expanded: false, detentAt: to });
-            setExpanded(false);
-            setDetentAt(to);
-          }
-        },
-        snapToPosition: (position: string | number) => {
-          const full = typeof position === 'string' ? position.trim() === '100%' : position >= maxHeight;
-          if (full) {
-            easeDetentChange({ expanded: true, detentAt: layoutRef.current.detentAt });
-            setExpanded(true);
-          }
-        },
-        expand: () => {
-          easeDetentChange({ expanded: true, detentAt: layoutRef.current.detentAt });
-          setExpanded(true);
-        },
-        collapse: () => {
-          easeDetentChange({ expanded: false, detentAt: layoutRef.current.detentAt });
-          setExpanded(false);
-        },
-      }) as unknown as BottomSheetModal,
-    [dismiss, maxHeight, setPhaseBoth, initialIndex, easeDetentChange]
+          setDetentAt(to);
+        }
+      },
+      snapToPosition: (position: string | number) => {
+        const full = typeof position === 'string' ? position.trim() === '100%' : position >= maxHeight;
+        if (full) setExpanded(true);
+      },
+      expand: () => setExpanded(true),
+      collapse: () => setExpanded(false),
+    }),
+    [dismiss, initialIndex, maxHeight]
   );
 
   // A body that never lays out must not leave the sheet unopened: after
@@ -286,7 +327,7 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
     return () => clearTimeout(timer);
   }, [waitingForHeight, maxHeight]);
 
-  const footerPosition = useSharedValue(0);
+  const footerPosition = Reanimated.useSharedValue(0);
   const { colorScheme } = useColorScheme();
 
   const explicitBackground = (RN.StyleSheet.flatten(backgroundStyle) as ViewStyle | undefined)?.backgroundColor as
@@ -314,7 +355,7 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
       }
     : undefined;
 
-  if (!FormSheet || phase === 'closed') return null;
+  if (!FormSheet) return null;
 
   const Footer = footerComponent;
   // A content-sized sheet is as tall as this box: capped at the maximum detent
@@ -347,7 +388,7 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
       initialDetentIndex={fit ? 0 : Math.min(initialIndex, (detents as number[]).length - 1)}
       // No grabber on any sheet (owner, 2026-12-08): the title row's × and a swipe down close it.
       prefersGrabberVisible={false}
-      preferredCornerRadius="systemDefault"
+      preferredCornerRadius={SHEET_RADIUS}
       preventNativeDismiss={enablePanDownToClose === false}
       prefersScrollingExpandsWhenScrolledToEdge={enableContentPanningGesture !== false}
       nativeContainerStyle={background ? { backgroundColor: background } : undefined}
@@ -372,7 +413,6 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
         const at = event.nativeEvent.index;
         // While expanded a fixed-detent sheet lists only the full detent.
         const reported = !fit && expanded ? (baseDetents as number[]).length - 1 : at;
-        easeDetentChange({ expanded, detentAt: reported });
         setDetentAt(reported);
         onChangeRef.current?.(reported, 0, 0 as never);
       }}
@@ -397,7 +437,6 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
                 bottomInset={insets.bottom}
                 windowHeight={windowHeight}
                 settled={settled}
-                reducedMotion={reducedMotion}
                 onContentLayout={onContentLayout}
                 style={boxStyle}>
                 {header}
@@ -413,18 +452,26 @@ export const NativeSheet = React.forwardRef<BottomSheetModal, NativeSheetProps>(
       </NativeSheetContext.Provider>
     </FormSheet>
   );
-});
+}
 
 const styles = { fill: { flex: 1 } } satisfies Record<string, ViewStyle>;
-
-/** 200 ms ease-out: the content's end moving to a new detent (SHEET_MOTION's close length, shortened for a settle). */
-const DETENT_LAYOUT = { duration: 200, update: { type: 'easeOut' as const } };
 
 /** How long a content-sized sheet waits for its body's first layout before it presents anyway. */
 const MEASURE_FALLBACK_MS = 400;
 
-/** Frames the box waits for its window position to hold still (~1 s at 60 Hz). */
-const MEASURE_MAX_FRAMES = 60;
+/**
+ * Minimum wall-clock window before accepting a stabilized partial-detent frame.
+ * Covers 120 Hz ProMotion where a fixed frame count (~12 frames = 100 ms) captured mid-flight Y.
+ */
+const MEASURE_MIN_ELAPSED_MS = 320;
+/** Minimum steady window before concluding window Y stopped moving. */
+const MEASURE_STABLE_WINDOW_MS = 32;
+/** Hard wall-clock ceiling so continuously shifting frames still terminate. */
+const MEASURE_MAX_ELAPSED_MS = 600;
+/** Frame safety cap for synchronous test harnesses where wall time does not advance. */
+const MEASURE_SAFETY_MAX_FRAMES = 120;
+/** Duration of the smooth bottom-inset transition on detent snaps (iOS sheet curve). */
+const DETENT_INSET_DURATION_MS = 220;
 
 /** A host view's `measureInWindow` (optional: a test renderer has none). */
 type MeasurableNode = { measureInWindow?: (callback: (x: number, y: number, width: number, height: number) => void) => void };
@@ -472,7 +519,6 @@ function SheetBox({
   bottomInset,
   windowHeight,
   settled,
-  reducedMotion,
   onContentLayout,
   style,
   children,
@@ -488,7 +534,6 @@ function SheetBox({
   windowHeight: number;
   /** The sheet finished presenting (`onDidAppear`): its frame can be measured. */
   settled: boolean;
-  reducedMotion: boolean;
   style: ViewStyle;
   children: React.ReactNode;
 }) {
@@ -498,35 +543,94 @@ function SheetBox({
   /** The measured part below the screen, for the detent `fraction` it was taken at. */
   const [measured, setMeasured] = React.useState<{ fraction: number; below: number } | null>(null);
   const estimate = nativeSheetHiddenBottom({ boxHeight: boxHeight ?? 0, fraction, maxHeight, bottomInset });
-  const hidden = measured && measured.fraction === fraction ? measured.below : estimate;
-  const hiddenRef = React.useRef(hidden);
-  hiddenRef.current = hidden;
-  const reducedRef = React.useRef(reducedMotion);
-  reducedRef.current = reducedMotion;
+  // Full detent (`fraction >= 1`) never hides content below the screen.
+  const hidden = fraction >= 1 ? 0 : measured && measured.fraction === fraction ? measured.below : estimate;
+  const reducedMotion = useReduceMotion();
+  const animatedHidden = Reanimated.useSharedValue(hidden);
+  const hasLaidOutRef = React.useRef(false);
 
   React.useEffect(() => {
+    if (fit) return;
+    if (!hasLaidOutRef.current) {
+      if (boxHeight === null) {
+        animatedHidden.value = 0;
+        return;
+      }
+      hasLaidOutRef.current = true;
+      // Snap on the first layout so pinned bars start on the visible edge without sliding in.
+      animatedHidden.value = hidden;
+      return;
+    }
+    animatedHidden.value =
+      reducedMotion || typeof Reanimated.withTiming !== 'function'
+        ? hidden
+        : Reanimated.withTiming(hidden, {
+            duration: DETENT_INSET_DURATION_MS,
+            easing: Reanimated.Easing.bezier(0.32, 0.72, 0, 1),
+          });
+  }, [fit, boxHeight, hidden, reducedMotion, animatedHidden]);
+
+  const animatedInsetStyle = Reanimated.useAnimatedStyle(
+    () => ({
+      marginBottom: animatedHidden.value,
+    }),
+    [animatedHidden],
+  );
+
+  React.useEffect(() => {
+    if (fit) return;
+    // Full detent (`fraction >= 1`): `below` is always 0. Do not poll `measureInWindow`
+    // mid-flight during a partial -> full snap (on 120 Hz ProMotion that locked a stale
+    // non-zero marginBottom at full height).
+    if (fraction >= 1) {
+      setMeasured(null);
+      return;
+    }
     const node = contentRef.current as MeasurableNode | null;
     const measureInWindow = node?.measureInWindow?.bind(node);
-    if (fit || !settled || boxHeight === null || !measureInWindow) return;
+    if (!settled || boxHeight === null || !measureInWindow) return;
     const raf = globalThis.requestAnimationFrame;
     const cancel = globalThis.cancelAnimationFrame;
+    const startedAt = Date.now();
     let live = true;
     let handle: number | undefined;
     let frames = 0;
     let still = 0;
     let lastY = Number.NaN;
+    let stableSince = 0;
     const tick = () => {
       measureInWindow((_x, y) => {
         if (!live) return;
-        still = Math.abs(y - lastY) < 0.5 ? still + 1 : 0;
+        const elapsed = Date.now() - startedAt;
+        if (Math.abs(y - lastY) < 0.5) {
+          still += 1;
+        } else {
+          still = 0;
+          stableSince = elapsed;
+        }
         lastY = y;
         frames += 1;
-        if (still < 2 && frames < MEASURE_MAX_FRAMES && raf) {
+        const stabilized =
+          still >= 2 &&
+          elapsed >= MEASURE_MIN_ELAPSED_MS &&
+          elapsed - stableSince >= MEASURE_STABLE_WINDOW_MS;
+        const timedOut = elapsed >= MEASURE_MAX_ELAPSED_MS || frames >= MEASURE_SAFETY_MAX_FRAMES;
+        if (!stabilized && !timedOut && raf) {
           handle = raf(tick);
           return;
         }
-        const below = nativeSheetBoxBelowScreen({ y, height: boxHeight, windowHeight });
-        if (below !== hiddenRef.current && !reducedRef.current) RN.LayoutAnimation?.configureNext(DETENT_LAYOUT);
+        // Ignore bogus Fabric modal-local coordinates (`y <= 16`) at a partial detent:
+        // keep the analytical `nativeSheetHiddenBottom` estimate so pinned controls stay visible.
+        if (y <= BOGUS_PARTIAL_SHEET_Y) {
+          setMeasured(null);
+          return;
+        }
+        const below = nativeSheetBoxBelowScreen({
+          y,
+          height: boxHeight,
+          windowHeight,
+          detentFraction: fraction,
+        });
         setMeasured({ fraction, below });
       });
     };
@@ -548,6 +652,7 @@ function SheetBox({
   keyboardAvoidingView ??= (require('react-native-keyboard-controller') as typeof import('react-native-keyboard-controller'))
     .KeyboardAvoidingView;
   const Avoiding = keyboardAvoidingView;
+  const AnimatedView = Reanimated.default.View;
   return (
     <Avoiding
       behavior="padding"
@@ -555,8 +660,10 @@ function SheetBox({
       keyboardVerticalOffset={boxHeight === null ? 0 : Math.max(0, windowHeight - boxHeight)}
       onLayout={(e) => setBoxHeight(e.nativeEvent.layout.height)}
       style={style}>
-      <RN.View ref={contentRef} style={[styles.fill, { marginBottom: hidden }]}>
-        {children}
+      <RN.View ref={contentRef} style={styles.fill}>
+        <AnimatedView style={[styles.fill, animatedInsetStyle]}>
+          {children}
+        </AnimatedView>
       </RN.View>
     </Avoiding>
   );

@@ -182,7 +182,9 @@ test('a high-risk change: Merge and the accessibility "yes" open the Merge confi
   const confirming: string[] = [];
   mount({ ...CHANGE, risk: 'high' }, (item) => confirming.push(item.id));
   act(() => merge().props.onPress());
-  const card = tree.root.findAll((node: any) => typeof node.props.onAccessibilityAction === 'function')[0];
+  const card = tree.root.findAll((node: any) => node.type === 'View' && typeof node.props.onAccessibilityAction === 'function')[0];
+  expect(card.props.accessible).toBe(true);
+  expect(String(card.props.accessibilityLabel)).toContain('Scout reads the pricing page');
   act(() => card.props.onAccessibilityAction({ nativeEvent: { actionName: 'yes' } }));
   act(() => {
     jest.advanceTimersByTime(6_000);

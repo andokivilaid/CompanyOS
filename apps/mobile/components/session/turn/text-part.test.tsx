@@ -38,6 +38,8 @@ if (process.env[PROBE_ENV] === '1') {
   mock.module('@/components/kortix/selectable-markdown', () => ({
     SelectableMarkdownText: ({ children }: any) => children,
   }));
+  mock.module('@/components/markdown/markdown-table', () => ({ TableBleedContext: React.createContext(false) }));
+  mock.module('@/components/session/find-in-chat', () => ({ FindUnit: ({ children }: any) => children }));
   // SetupLinkCard pulls the RNR primitives (not loadable under bun); prose
   // without a /connect link never renders it.
   mock.module('./setup-link-card', () => ({ SetupLinkCard: () => null }));

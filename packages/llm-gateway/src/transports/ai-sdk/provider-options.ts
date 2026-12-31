@@ -379,17 +379,19 @@ function applyAnthropicPromptCaching(
     }
   }
 
-  if (messages.length) {
-    const lastIndex = messages.length - 1;
-    const lastMessage = messages[lastIndex];
-    messages[lastIndex] = {
-      ...lastMessage,
-      providerOptions: withProviderOption(
-        lastMessage.providerOptions as Record<string, Record<string, JSONValue>> | undefined,
-        family,
-        cacheFields,
-      ),
-    } as ModelMessage;
+  const lastIndex = messages.length - 1;
+  const last = messages[lastIndex];
+  if (last) {
+    const marked = (options: unknown) =>
+      withProviderOption(options as Record<string, Record<string, JSONValue>> | undefined, family, cacheFields);
+    const part = last.role === 'tool' ? last.content.at(-1) : undefined;
+    // The AI SDK merges consecutive tool messages into the first one and drops
+    // the options of the others, so a tool result carries the marker on its part.
+    messages[lastIndex] = (
+      last.role === 'tool' && part?.type === 'tool-result'
+        ? { ...last, content: [...last.content.slice(0, -1), { ...part, providerOptions: marked(part.providerOptions) }] }
+        : { ...last, providerOptions: marked(last.providerOptions) }
+    ) as ModelMessage;
   }
 
   return { system: nextSystem, tools: nextTools };

@@ -256,6 +256,7 @@ function PickerContent({
   onConfirm: (paths: string[]) => void;
 }) {
   const t = useTranslations('fileScope');
+  const tDrives = useTranslations('drives');
   const [picks, setPicks] = useState<string[]>(() => [...initial]);
   /** The folder on screen, relative to the person's own folder; '' is the folder itself. */
   const [here, setHere] = useState('');
@@ -347,11 +348,11 @@ function PickerContent({
                 {crumbs.length ? (
                   <BreadcrumbLink asChild>
                     <button type="button" onClick={() => setHere('')}>
-                      {t('pickerRoot')}
+                      {tDrives('myDrive')}
                     </button>
                   </BreadcrumbLink>
                 ) : (
-                  <BreadcrumbPage>{t('pickerRoot')}</BreadcrumbPage>
+                  <BreadcrumbPage>{tDrives('myDrive')}</BreadcrumbPage>
                 )}
               </BreadcrumbItem>
               {crumbs.map((name, i) => (

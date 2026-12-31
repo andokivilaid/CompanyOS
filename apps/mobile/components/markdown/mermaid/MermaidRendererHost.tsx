@@ -19,7 +19,7 @@
  */
 import { Portal } from '@rn-primitives/portal';
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 import { log } from '@/lib/logger';
@@ -142,7 +142,12 @@ export function MermaidRendererHost() {
         javaScriptEnabled
         scrollEnabled={false}
         cacheEnabled={false}
-        incognito
+        // Labels are measured at the size the display page draws them, not the system's larger text.
+        textZoom={100}
+        // Never enable `incognito` on Android: react-native-webview calls
+        // `CookieManager.removeAllCookies()`, wiping session cookies across
+        // every other WebView in the app.
+        incognito={Platform.OS === 'ios'}
         style={styles.webView}
       />
     </View>

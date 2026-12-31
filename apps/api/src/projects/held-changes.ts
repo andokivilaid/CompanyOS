@@ -116,6 +116,7 @@ import {
   HELD_MERGE_KEY,
   OPENED_BY_SESSION_KEY,
   PERSON_HELD_HEAD_REF,
+  heldMergeLive,
   insertChangeRequest,
   isHeldChangeRequest,
   recordChangeRequestMerge,
@@ -519,13 +520,6 @@ function descriptionAfter(previous: string, message: string): string {
   return boundConfigMessage(`${previous}\n${message}`, CONFIG_CHANGE_MAX_MESSAGE_BYTES, ATTRIBUTION_LIMITS.message);
 }
 
-/** A live merge claim (`held_merge`) on the row at `now`. */
-function mergeClaimLive(row: Pick<ChangeRequestRow, 'metadata'>, now: Date): boolean {
-  const claim = (row.metadata as Record<string, unknown> | null)?.[HELD_MERGE_KEY] as { expires_at?: unknown } | undefined;
-  const expires = typeof claim?.expires_at === 'string' ? Date.parse(claim.expires_at) : Number.NaN;
-  return Number.isFinite(expires) && expires > now.getTime();
-}
-
 /** One row a hold writes: a path's bytes and mode (null for a remove) and the version its write read. */
 interface HeldRow {
   path: string;
@@ -615,7 +609,7 @@ export async function holdConfigChange(input: {
       if (!lock?.locked) return busy(`Another config write of this ${sessionId ? 'session' : 'person'} is being held right now. Nothing was saved. Try again.`);
       const now = new Date();
       const open = await openHeldChange(project.projectId, key, { forUpdate: true });
-      if (open && mergeClaimLive(open, now)) {
+      if (open && heldMergeLive(open, now)) {
         return busy(`A person is merging change request #${open.number} right now. Nothing was saved. Try again after the merge.`);
       }
       // A held copy that is no longer the open held change (merged, closed, or another one): the write reads again.
@@ -886,6 +880,17 @@ export type HeldMergeRefusal = Omit<MergeRefusal, 'status'> & { status: MergeRef
 
 function refuse<S extends HeldMergeRefusal['status']>(status: S, code: string, body: Record<string, unknown>): HeldMergeRefusal & { status: S } {
   return { ok: false, status, code, body: { ...body, code } };
+}
+
+/**
+ * 409 `CR_HELD_MERGE_BUSY`, the answer of a merge that outlasts its request
+ * (the deadline): it runs on under its claim, as a second merge hears. The
+ * request reads `merging` until it ends.
+ */
+export function heldMergeRunsOn(cr: Pick<ChangeRequestRow, 'number'>): HeldMergeRefusal & { status: 409 } {
+  return refuse(409, 'CR_HELD_MERGE_BUSY', {
+    error: `Change request #${cr.number} is still merging. Read it again: it is merged once its status says so, and it can merge again once it is open and no longer merging.`,
+  });
 }
 
 /** 404 `config_file_not_found`: the merging person's agent and skill scope hides a held path. As a file route answers a hidden path, no path is named. */

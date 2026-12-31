@@ -13,13 +13,15 @@
  * `lib/session/attachment-tile.ts`.
  */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Platform, Pressable, TextInput, View, type LayoutChangeEvent } from 'react-native';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard, Pressable, StyleSheet, TextInput, View, type LayoutChangeEvent } from 'react-native';
 import Reanimated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useOpenSessionFile, useSessionFileSource } from '@/components/session/SessionFileScope';
+import { useOpenSessionFile, useOpenSessionMedia, useSessionFileSource } from '@/components/session/SessionFileScope';
+import { mediaKind, uniqueMedia, type MediaItem } from '@/lib/files/media-items';
 import { isSessionAttachmentRef } from '@kortix/sdk';
 import { useColorScheme } from 'nativewind';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -45,6 +47,7 @@ import { MOTION, THEME, withAlpha } from '@/lib/utils/theme';
 import type { Command } from '@/lib/session/runtime-data';
 import type { SessionLogTurn } from '@kortix/sdk';
 import { recordTimeMs } from '@/lib/session/turn-meta';
+import { formatTurnTimestamp } from '@/lib/session/turn-timestamps';
 import { type ChannelPlatform, channelPromptTail, isChannelFileLabel, parseChannelMessage } from '@kortix/shared';
 import { parseApprovalNotice, parsePeerMessagePrompt, parseReminderPrompt, parseTriggerEvent, type ChannelMessageInfo } from '@kortix/shared';
 import { agentNoticeOf } from '@/lib/session/agent-notice';
@@ -59,7 +62,11 @@ import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { detectCommandFromText } from '@/lib/session/detect-command';
 import { formatMegabytes } from '@kortix/sdk/react';
-import { buildMentionSegments } from '@/lib/session/mention-segments';
+import { promptFindKey, promptFindText, useFindScope } from '@/lib/session/find-in-chat';
+import { useReportActiveMatch } from '@/components/markdown/marked-text';
+import { markdownPalette } from '@/components/markdown/markdown-theme';
+import { findRanges, markSpans, type FindRange } from '@/lib/markdown/text-marks';
+import { bubblePreview, BUBBLE_PREVIEW_MAX_CHARS, buildMentionSegments } from '@/lib/session/mention-segments';
 import { participantName, type AvatarPerson } from '@/lib/session/participants';
 import {
   isPreviewableImage,
@@ -80,7 +87,6 @@ import {
   webSpace,
   type QueuedPromptState,
 } from '@/lib/session/user-message';
-import mobileType from '@/lib/ui/type-scale.json';
 import { openPastedText } from '@/stores/pasted-text-store';
 import { MentionChip } from '../mention-chip';
 import { AttachmentOverflowTile, AttachmentRemoveButton, AttachmentTile } from '../attachment-tile';
@@ -99,21 +105,120 @@ import {
 import { useToast } from '@/components/kortix/toast-provider';
 import { NativeContextMenu, type NativeContextMenuAction } from '@/modules/kortix-context-menu';
 
+/** A message sent this recently is the reader's own send, not history scrolling in. */
+const SEND_FRESH_MS = 1500;
+/** How far below its place a sent bubble starts: it leaves the chat input and rises into the thread. */
+const SEND_RISE = 36;
+const SEND_RISE_MS = 380;
+/** The last bubble that rose. Its durable copy can mount under a new id: it must not rise twice. */
+let lastEntrance = { text: '', at: 0 };
+
+/** 0 → 1 once, when the bubble of a message just sent mounts. Everything else starts at 1. */
+function useSentEntrance(sentAt: number | null, text: string, reduceMotion: boolean) {
+  const [fresh] = useState(() => {
+    const now = Date.now();
+    if (sentAt === null || Math.abs(now - sentAt) > SEND_FRESH_MS) return false;
+    return !(lastEntrance.text === text && now - lastEntrance.at < 10_000);
+  });
+  const progress = useSharedValue(fresh ? 0 : 1);
+  useEffect(() => {
+    if (!fresh) return;
+    lastEntrance = { text, at: Date.now() };
+    // From the second frame: the one that mounts the turn is long, and would
+    // use up the fast start of the rise before it is on screen.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        progress.value = withTiming(1, {
+          duration: reduceMotion ? 180 : SEND_RISE_MS,
+          easing: Easing.bezier(0.23, 1, 0.32, 1),
+        });
+      });
+    });
+    // Never left half way: a cancelled entrance is a bubble in its place.
+    return () => {
+      cancelAnimationFrame(frame);
+      progress.value = 1;
+    };
+    // The entrance runs once, for the bubble that mounted.
+  }, []);
+  return progress;
+}
+
+import type { ResolvedAccentTint } from '@/lib/ui/accent-tint';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
+
+const DEFAULT_ACCENT_TINT: ResolvedAccentTint = {
+  id: 'default',
+  isCustom: false,
+  ctaFill: '',
+  ctaOnFill: '',
+  bubbleFill: '',
+  bubbleText: '',
+  selection: '',
+  swatch: '',
+};
+
+// Resolve `useAccentTint` once at module load so minimal tests that omit or
+// stub `@/lib/ui/accent-tint` fall back cleanly to the default monochrome tint.
+const useSafeAccentTint: () => ResolvedAccentTint = (() => {
+  try {
+    const mod = require('@/lib/ui/accent-tint') as {
+      useAccentTint?: () => Partial<ResolvedAccentTint> | undefined;
+    };
+    if (typeof mod?.useAccentTint === 'function') {
+      const hook = mod.useAccentTint;
+      return () => {
+        const result = hook();
+        return result && typeof result === 'object' ? { ...DEFAULT_ACCENT_TINT, ...result } : DEFAULT_ACCENT_TINT;
+      };
+    }
+  } catch {
+    // Minimal test stub without accent-tint module.
+  }
+  return () => DEFAULT_ACCENT_TINT;
+})();
+
+interface BubbleTextContextValue {
+  textColor?: string;
+  selectionColor?: string;
+  /** Find in chat's matches in the bubble's text. */
+  ranges?: readonly FindRange[] | null;
+}
+
+const BubbleTextContext = createContext<BubbleTextContextValue>({});
+
+/** Zero-alpha version of a bubble fill (`hsl(...)` or `#rrggbb`) for clean gradient fades. */
+function transparentFadeOf(color: string): string {
+  const trimmed = color.trim();
+  if (trimmed.startsWith('hsl(')) {
+    try {
+      return withAlpha(trimmed, 0);
+    } catch {
+      return 'transparent';
+    }
+  }
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return `${trimmed}00`;
+  if (/^#[0-9a-fA-F]{8}$/.test(trimmed)) return `${trimmed.slice(0, 7)}00`;
+  return 'transparent';
+}
+
 // ─── Values (web → rendered px) ──────────────────────────────────────────────
 
-/** Shared by the sent/pending bubble, its full-message sheet and the editor. */
-const BUBBLE_TEXT_STYLE = { fontFamily: 'Roobert-Regular', ...mobileType.conversation } as const;
+/**
+ * Shared by the sent/pending prompt card, its full-message sheet and the editor.
+ * Crisp prompt scale (15.5/22 Medium, matching Kortix Web's 0.9rem/22px medium)
+ * clearly separates user dispatches from the airy 17/26 assistant reading prose.
+ */
+const BUBBLE_TEXT_STYLE = { fontFamily: 'Roobert-Medium', fontSize: 15.5, lineHeight: 22 } as const;
 /** The full-message sheet opens full screen. Gorhom needs a stable array. */
 const FULL_SCREEN = ['100%'];
-/** 12pt on every side (Jay, 2026-10-20), not web's `px-3.5 py-2.5`. */
-const BUBBLE_PADDING_X = 12;
-const BUBBLE_PADDING_Y = 12;
 /**
- * 20pt, rounder than web's `rounded-lg` (Jay, 2026-10-20): a one-line bubble
- * (26pt line + 2 × 12pt padding = 50pt) reads as a pill, as in Messages
- * and the Claude app. The edit card shares it.
+ * Architectural Kortix prompt card (matches Kortix Web `px-3.5 py-2.5 rounded-xl`
+ * rather than a 28pt pill bubble).
  */
-const BUBBLE_RADIUS = 20;
+const BUBBLE_PADDING_X = 14;
+const BUBBLE_PADDING_Y = 10;
+const BUBBLE_RADIUS = 16;
 /** Web's 4px top-right corner under the sender's avatar (`--radius` 10 minus 6). */
 const BUBBLE_TAIL_RADIUS = 4;
 /** `max-h-[200px]`. */
@@ -132,12 +237,14 @@ const META_TEXT_STYLE = { fontSize: 13, lineHeight: 16 } as const;
 // Slack's wordmark, in the text color. Email is no brand: its envelope and its
 // label take the text color too.
 const TELEGRAM_BRAND_COLOR = 'hsl(198.7 91.9% 56.3%)'; // hex-allowlist: Telegram blue, web CHANNEL_BRAND_COLOR.Telegram hsl(198.7 91.9% 56.3%)
+const TEAMS_BRAND_COLOR = '#5B5FC7'; // hex-allowlist: Microsoft Teams purple #5B5FC7, web CHANNEL_BRAND_COLOR.Teams
+const DISCORD_BRAND_COLOR = '#5865F2'; // hex-allowlist: Discord blurple #5865F2, web CHANNEL_BRAND_COLOR.Discord
 const CHANNEL_LABEL_COLOR: Record<ChannelPlatform, string | undefined> = {
   Slack: undefined,
-  Teams: '#5B5FC7', // hex-allowlist: Microsoft Teams purple #5B5FC7, web CHANNEL_BRAND_COLOR.Teams
+  Teams: TEAMS_BRAND_COLOR,
   Telegram: TELEGRAM_BRAND_COLOR,
   Email: undefined,
-  Discord: '#5865F2', // hex-allowlist: Discord blurple #5865F2, web CHANNEL_BRAND_COLOR.Discord
+  Discord: DISCORD_BRAND_COLOR,
   Phone: undefined,
 };
 const CHANNEL_LABEL: Record<ChannelPlatform, string> = {
@@ -229,26 +336,61 @@ function ChannelSourcePill({ info }: { info: ChannelMessageInfo }) {
   );
 }
 
+/** A run of the bubble's text, `start` characters into it, with Find in chat's matches lit. */
+function BubbleRun({ text, start = 0, style }: { text: string; start?: number; style: React.ComponentProps<typeof Text>['style'] }) {
+  const { ranges } = useContext(BubbleTextContext);
+  const { colorScheme } = useColorScheme();
+  if (!ranges) return <Text style={style}>{text}</Text>;
+  const palette = markdownPalette(colorScheme === 'dark');
+  return (
+    <Text style={style}>
+      {markSpans(text, start, 0, { ranges }).map((span, index) => (
+        <Text
+          // biome-ignore lint/suspicious/noArrayIndexKey: Spans carry no state; positions are their identity.
+          key={index}
+          style={[
+            style,
+            span.match === 'none'
+              ? null
+              : { backgroundColor: span.match === 'active' ? palette.findActive : palette.findMatch },
+          ]}>
+          {span.text}
+        </Text>
+      ))}
+    </Text>
+  );
+}
+
+/** Plain text inside a user bubble that inherits the active accent bubble ink. */
+function BubblePlainText({ children }: { children: string }) {
+  const { textColor } = useContext(BubbleTextContext);
+  const style = textColor ? [BUBBLE_TEXT_STYLE, { color: textColor }] : BUBBLE_TEXT_STYLE;
+  return <BubbleRun text={children} style={style} />;
+}
+
 /**
  * A channel message's words. Every `@name` (`@Kortix`, `@here`, people) is a
  * static chip, as web draws it; an email stays text (no `@` at a word start).
  */
 function ChannelMessageText({ text }: { text: string }) {
+  const { textColor } = useContext(BubbleTextContext);
+  const textStyle = textColor ? [BUBBLE_TEXT_STYLE, { color: textColor }] : BUBBLE_TEXT_STYLE;
   // No regex lookbehind: split on every `@name`, then keep a part a chip only
   // when it starts the text or follows whitespace.
   const parts = text.split(/(@[\w.-]+)/);
   let offset = 0;
   return (
-    <Text style={BUBBLE_TEXT_STYLE}>
+    <Text style={textStyle}>
       {parts.map((part, i) => {
-        const key = `${offset}`;
+        const start = offset;
+        const key = `${start}`;
         offset += part.length;
         const previous = i > 0 ? parts[i - 1] : '';
         const isMention = part.startsWith('@') && (previous === '' || /\s$/.test(previous));
         return isMention ? (
           <MentionChip key={key} kind="agent" label={part.slice(1)} />
         ) : (
-          <Text key={key} style={BUBBLE_TEXT_STYLE}>{part}</Text>
+          <BubbleRun key={key} text={part} start={start} style={textStyle} />
         );
       })}
     </Text>
@@ -366,6 +508,13 @@ function UserMessageImpl({
   const commandText = commandInfo ? commandMessageText(commandInfo.name, commandInfo.args) : null;
   const bodyText = commandText ? commandText.body : content.text;
 
+  const findScope = useFindScope(promptFindKey(turn.id));
+  const find = useMemo(() => {
+    if (!findScope) return null;
+    const text = promptFindText(message, commands);
+    return { ranges: findRanges(text, findScope.query, findScope.active), length: text.length };
+  }, [findScope, message, commands]);
+
   /** The text the editor starts from and Copy writes. */
   const promptText = commandText ? commandText.prompt : content.text;
 
@@ -415,14 +564,22 @@ function UserMessageImpl({
   }, [agentNotice, message.blocks]);
 
   // Queued dim: `duration-slow transition-opacity` + `opacity-50`.
+  const reduceMotion = useReduceMotion();
   const dim = useSharedValue(queueState ? 0.5 : 1);
   useEffect(() => {
-    dim.value = withTiming(queueState ? 0.5 : 1, {
-      duration: MOTION.duration.slow,
-      easing: Easing.bezier(...MOTION.easing.default),
-    });
-  }, [queueState, dim]);
-  const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value }));
+    const target = queueState ? 0.5 : 1;
+    dim.value = reduceMotion
+      ? target
+      : withTiming(target, {
+          duration: MOTION.duration.slow,
+          easing: Easing.bezier(...MOTION.easing.default),
+        });
+  }, [queueState, dim, reduceMotion]);
+  const entrance = useSentEntrance(timestamp, promptText, reduceMotion);
+  const dimStyle = useAnimatedStyle(() => ({
+    opacity: dim.value * Math.min(1, entrance.value * 1.6),
+    transform: [{ translateY: reduceMotion ? 0 : (1 - entrance.value) * SEND_RISE }],
+  }));
 
   const statusLabel = queueState ? queuedPromptStatusLabel(queueState) : null;
 
@@ -495,17 +652,30 @@ function UserMessageImpl({
   // A prompt a person did not type here (Slack / Teams / Telegram, a reminder,
   // a trigger): the source pill over the files a channel sender sent and the
   // same bubble a typed message uses, web's `ChannelMessage` /
-  // `PlatformPromptMessage`. Long press keeps Copy.
+  // `PlatformPromptMessage`. Long press keeps Copy and Select text.
   const platformMessage = (pill: React.ReactNode, body: React.ReactNode, fullText?: string, files?: MessageAttachment[]) => (
     <Reanimated.View className="px-4" style={dimStyle}>
       <View className="items-end self-end" style={{ maxWidth: '80%', gap: webSpace(1.5) }}>
         {pill}
         {files?.length ? <MessageAttachments attachments={files} onOpenPath={onFileMention} /> : null}
         {body ? (
-          <MessageMenu {...menuProps}>
+          <MessageMenu
+            {...menuProps}
+            selecting={selecting}
+            onSelectText={fullText ? () => setSelecting(true) : undefined}
+          >
             <View className="items-end">
-              <UserMessageBubble isDark={isDark} onLongPress={longPress} fullText={fullText}>
-                {body}
+              <UserMessageBubble
+                isDark={isDark}
+                find={find}
+                onLongPress={selecting ? undefined : longPress}
+                fullText={selecting ? undefined : fullText}
+              >
+                {selecting && fullText ? (
+                  <SelectableMessageText text={fullText} isDark={isDark} />
+                ) : (
+                  body
+                )}
               </UserMessageBubble>
             </View>
           </MessageMenu>
@@ -519,7 +689,7 @@ function UserMessageImpl({
     return platformMessage(
       <ChannelSourcePill info={channelMessageInfo} />,
       channelMessageInfo.messageText && !(channelAttachments.length > 0 && isChannelFileLabel(channelMessageInfo.messageText))
-        ? <ChannelMessageText text={channelMessageInfo.messageText} />
+        ? <ChannelMessageText text={bubblePreview(channelMessageInfo.messageText)} />
         : null,
       channelMessageInfo.messageText,
       channelAttachments,
@@ -538,7 +708,7 @@ function UserMessageImpl({
         subtitle={kind}
         rows={[{ label: 'ID', value: reminderInfo.id }]}
       />,
-      reminderInfo.prompt ? <Text style={BUBBLE_TEXT_STYLE}>{reminderInfo.prompt}</Text> : null,
+      reminderInfo.prompt ? <BubblePlainText>{bubblePreview(reminderInfo.prompt)}</BubblePlainText> : null,
       reminderInfo.prompt,
     );
   }
@@ -556,7 +726,7 @@ function UserMessageImpl({
         subtitle="Trigger"
         rows={[{ label: 'Run', value: manual ? 'Manual' : null }]}
       />,
-      triggerEventInfo.prompt ? <Text style={BUBBLE_TEXT_STYLE}>{triggerEventInfo.prompt}</Text> : null,
+      triggerEventInfo.prompt ? <BubblePlainText>{bubblePreview(triggerEventInfo.prompt)}</BubblePlainText> : null,
       triggerEventInfo.prompt,
     );
   }
@@ -592,6 +762,7 @@ function UserMessageImpl({
               <View className="items-end" style={failed ? FAILED_BUBBLE_STYLE : undefined}>
                 <UserMessageBubble
                   isDark={isDark}
+                  find={find}
                   tail={!!sender}
                   quotes={content.quotes}
                   fullText={selecting ? undefined : promptText}
@@ -601,7 +772,7 @@ function UserMessageImpl({
                     <SelectableMessageText text={promptText} isDark={isDark} />
                   ) : bodyText || commandInfo ? (
                     <MessageBody
-                      text={bodyText}
+                      text={bubblePreview(bodyText)}
                       command={commandInfo?.name}
                       sessions={content.sessions}
                       agentNames={agentNames}
@@ -656,8 +827,13 @@ function MessageMenu({
   children: React.ReactNode;
 }) {
   const toast = useToast();
+  const insets = useSafeAreaInsets();
   // Read when the menu renders its content (on open), so "Today" is current.
-  const sentLabel = userMessageSentLabel({ timestamp, now: Date.now() });
+  const now = Date.now();
+  const sentLabel =
+    timestamp !== null
+      ? formatTurnTimestamp(timestamp, { nowMs: now }).display || userMessageSentLabel({ timestamp, now })
+      : '';
   const copy = useCallback(async () => {
     await Clipboard.setStringAsync(text);
     haptics.success();
@@ -701,9 +877,15 @@ function MessageMenu({
       {/* The trigger only measures the bubble: the bubble's own long press
           calls `menuRef.current.open()`. */}
       <ContextMenuTrigger ref={menuRef} asChild>
-        <View>{children}</View>
+        <View collapsable={false}>{children}</View>
       </ContextMenuTrigger>
-      <ContextMenuContent side="bottom" align="end" sideOffset={6} className="min-w-48">
+      <ContextMenuContent
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        avoidCollisions
+        insets={{ top: insets.top + 8, bottom: insets.bottom + 12, left: 16, right: 16 }}
+        className="min-w-48">
         {sentLabel ? (
           <>
             <ContextMenuLabel className="text-muted-foreground text-xs font-normal">{sentLabel}</ContextMenuLabel>
@@ -733,33 +915,32 @@ function MessageMenu({
 
 /**
  * Select text: the message, selectable in its own bubble, in the bubble's type.
- * Android: a selectable `Text` is a TextView with range selection. iOS: a
- * selectable `Text` offers only "Copy" of the whole text, so a read-only raw
- * `TextInput` (not `Input`: it is not a field, and `Input` draws one) gives
- * range selection.
+ * Uses `MarkdownText` (`RNUITextView` on iOS, selectable `Text` on Android) for
+ * native range selection without a `TextInput` responder clash.
  */
 function SelectableMessageText({
   text,
   isDark,
+  textColor,
+  selectionColor,
 }: {
   text: string;
   isDark: boolean;
+  textColor?: string;
+  selectionColor?: string;
 }) {
-  if (Platform.OS === 'ios') {
-    return (
-      <TextInput
-        value={text}
-        editable={false}
-        multiline
-        scrollEnabled={false}
-        style={[BUBBLE_TEXT_STYLE, { color: paletteFor(isDark).foreground, padding: 0 }]}
-      />
-    );
-  }
+  const bubbleCtx = useContext(BubbleTextContext);
+  const color = textColor ?? bubbleCtx.textColor ?? paletteFor(isDark).foreground;
+  const resolvedSelection = selectionColor ?? bubbleCtx.selectionColor;
   return (
-    <Text selectable style={BUBBLE_TEXT_STYLE}>
+    <MarkdownText
+      selectable
+      iosFallbackTextInput
+      selectionColor={resolvedSelection}
+      style={[BUBBLE_TEXT_STYLE, { color }]}
+    >
       {text}
-    </Text>
+    </MarkdownText>
   );
 }
 
@@ -786,6 +967,8 @@ export function MessageBody({
   onFileMention?: (path: string) => void;
   onSessionMention?: (sessionId: string) => void;
 }) {
+  const { textColor } = useContext(BubbleTextContext);
+  const textStyle = textColor ? [BUBBLE_TEXT_STYLE, { color: textColor }] : BUBBLE_TEXT_STYLE;
   const segments = useMemo(
     () =>
       buildMentionSegments({
@@ -798,7 +981,7 @@ export function MessageBody({
 
   let offset = 0;
   return (
-    <Text style={BUBBLE_TEXT_STYLE}>
+    <Text style={textStyle}>
       {command ? (
         <>
           <MentionChip kind="command" label={command} />
@@ -806,6 +989,7 @@ export function MessageBody({
         </>
       ) : null}
       {segments.map((seg) => {
+        const start = offset;
         const key = `${offset}-${seg.type ?? 'text'}`;
         offset += seg.text.length;
         const label = seg.text.replace(/^@/, '');
@@ -833,7 +1017,7 @@ export function MessageBody({
         if (seg.type === 'agent') {
           return <MentionChip key={key} kind="agent" label={label} />;
         }
-        return <Text key={key} style={BUBBLE_TEXT_STYLE}>{seg.text}</Text>;
+        return <BubbleRun key={key} text={seg.text} start={start} style={textStyle} />;
       })}
     </Text>
   );
@@ -842,13 +1026,14 @@ export function MessageBody({
 // ─── Bubble ──────────────────────────────────────────────────────────────────
 
 /**
- * `bg-sidebar dark:bg-muted`, 12pt padding, 20pt corners, hugging its text. A
- * message over 300 characters that is taller than 200px clamps under a 36.8px
- * fade in the bubble colour, with a
- * "Show more" label (a label, not a control) at the bottom left. A tap on a
- * clamped bubble opens the whole message in a sheet with selectable text
- * (`FullMessageSheet`); it never expands in place. Long press still opens the
- * message menu.
+ * Always neutral: the light secondary / dark card surface with foreground ink.
+ * The person's accent never colours the bubble, its text or its mention chips.
+ * 14 × 10pt padding, 16pt corners, hugging its text. A message over 300
+ * characters that is taller than 200px clamps under a 36.8px fade in the
+ * bubble colour, with a "Show more" label (a label, not a control) at the
+ * bottom left. A tap on a clamped bubble opens the whole message in a sheet
+ * with selectable text (`FullMessageSheet`); it never expands in place. Long
+ * press still opens the message menu.
  */
 export function UserMessageBubble({
   isDark,
@@ -856,9 +1041,12 @@ export function UserMessageBubble({
   children,
   onLongPress,
   fullText,
+  find,
   tail = false,
 }: {
   isDark: boolean;
+  /** Find in chat: the matches in the bubble's text, and that text's length. */
+  find?: { ranges: readonly FindRange[] | null; length: number } | null;
   /** The sender's avatar sits above: the top-right corner, under it, is 4pt, as web. */
   tail?: boolean;
   /** Quoted passages above the text. Omitted by the connecting screen's pending-prompt bubble. */
@@ -870,10 +1058,26 @@ export function UserMessageBubble({
   fullText?: string;
 }) {
   const palette = paletteFor(isDark);
-  const surface = isDark ? palette.muted : palette.sidebar;
+  const accent = useSafeAccentTint();
+  const surface = isDark ? palette.card : palette.secondary;
+  const selectionColor = accent.selection || undefined;
+  const bubbleContext = useMemo<BubbleTextContextValue>(
+    () => ({
+      textColor: palette.foreground,
+      selectionColor,
+      ranges: find?.ranges,
+    }),
+    [palette.foreground, selectionColor, find],
+  );
+  const matchRef = useReportActiveMatch(find?.ranges, find?.length ?? 0);
   const [contentHeight, setContentHeight] = useState(0);
   // Only a long message clamps: a short one with many lines shows whole.
-  const long = (fullText?.length ?? 0) > SHOW_MORE_MIN_CHARS;
+  // It opens whole while the match the reader is on stands in it, unless the
+  // bubble shows only its start (`bubblePreview`): then the sheet shows it all.
+  const fullLength = fullText?.length ?? 0;
+  const long =
+    fullLength > SHOW_MORE_MIN_CHARS &&
+    (fullLength > BUBBLE_PREVIEW_MAX_CHARS || !find?.ranges?.some((range) => range.active));
   const clamped = long && contentHeight > CLAMP_HEIGHT + 2;
   const sheetRef = useRef<BottomSheetModal>(null);
   const opensSheet = clamped && !!fullText;
@@ -902,7 +1106,10 @@ export function UserMessageBubble({
         style={{
           maxWidth: '100%',
           backgroundColor: surface,
+          borderColor: palette.border,
+          borderWidth: StyleSheet.hairlineWidth,
           borderRadius: BUBBLE_RADIUS,
+          borderCurve: 'continuous',
           ...(tail ? { borderTopRightRadius: BUBBLE_TAIL_RADIUS } : null),
           paddingHorizontal: BUBBLE_PADDING_X,
           paddingVertical: BUBBLE_PADDING_Y,
@@ -919,9 +1126,19 @@ export function UserMessageBubble({
                   marginBottom: quoteMarginBottom(i, quotes.length, Boolean(children)),
                 }}
               >
-                <Text variant="muted" numberOfLines={2} style={{ lineHeight: webSpace(5) }}>
+                <MarkdownText
+                  selectable
+                  selectionColor={selectionColor}
+                  numberOfLines={2}
+                  style={{
+                    fontFamily: 'Roobert-Regular',
+                    fontSize: 14,
+                    lineHeight: webSpace(5),
+                    color: palette.mutedForeground,
+                  }}
+                >
                   {quote}
-                </Text>
+                </MarkdownText>
               </View>
             ))
           : null}
@@ -934,14 +1151,19 @@ export function UserMessageBubble({
                 'scroll' measures the full text and still clips it (no
                 ScrollView, nothing scrolls). */}
             <View style={long ? CLAMP_STYLE : undefined}>
-              <View onLayout={onContentLayout}>{children}</View>
+              <View ref={matchRef} onLayout={onContentLayout}>
+                <BubbleTextContext.Provider value={bubbleContext}>
+                  {children}
+                </BubbleTextContext.Provider>
+              </View>
             </View>
 
             {clamped ? (
               <LinearGradient
                 pointerEvents="none"
-                colors={[withAlpha(surface, 0), surface]}
-                style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: FADE_HEIGHT }}
+                colors={[transparentFadeOf(surface), surface]}
+                // 1pt past the clamp: its edge falls between pixels, and a row of bright text showed under the fade.
+                style={{ position: 'absolute', left: 0, right: 0, bottom: -1, height: FADE_HEIGHT + 1 }}
               />
             ) : null}
           </View>
@@ -949,13 +1171,26 @@ export function UserMessageBubble({
 
         {/* A label, not a control: the whole bubble is the target. */}
         {children && clamped ? (
-          <Text variant="muted" style={[META_TEXT_STYLE, { fontFamily: 'Roobert-Medium', marginTop: webSpace(1.5) }]}>
+          <Text
+            variant="muted"
+            style={[
+              META_TEXT_STYLE,
+              { fontFamily: 'Roobert-Medium', marginTop: webSpace(1.5), color: palette.mutedForeground },
+            ]}
+          >
             Show more
           </Text>
         ) : null}
       </Pressable>
 
-      {opensSheet ? <FullMessageSheet sheetRef={sheetRef} text={fullText!} isDark={isDark} /> : null}
+      {opensSheet ? (
+        <FullMessageSheet
+          sheetRef={sheetRef}
+          text={fullText!}
+          isDark={isDark}
+          selectionColor={selectionColor}
+        />
+      ) : null}
     </>
   );
 }
@@ -965,17 +1200,18 @@ export function UserMessageBubble({
  * Copy at the far right (`CopyContentButton`), the text below in a scroll view.
  * Opens at full screen; swipe down to close.
  * The text is selectable: press and hold to select, then the system menu
- * copies the selection (`SelectableMessageText`, a read-only `TextInput` on
- * iOS, where `Text selectable` cannot select part of a text).
+ * copies the selection (`SelectableMessageText` renders `MarkdownText`).
  */
 function FullMessageSheet({
   sheetRef,
   text,
   isDark,
+  selectionColor,
 }: {
   sheetRef: React.RefObject<BottomSheetModal | null>;
   text: string;
   isDark: boolean;
+  selectionColor?: string;
 }) {
   const insets = useSafeAreaInsets();
   return (
@@ -986,11 +1222,12 @@ function FullMessageSheet({
       snapPoints={FULL_SCREEN}
       enableDynamicSizing={false}
       enablePanDownToClose
+      enableContentPanningGesture={false}
     >
       <SheetScrollView
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 16) + 16 }}
       >
-        <SelectableMessageText text={text} isDark={isDark} />
+        <SelectableMessageText text={text} isDark={isDark} selectionColor={selectionColor} />
       </SheetScrollView>
     </KortixBottomSheetModal>
   );
@@ -1024,6 +1261,7 @@ export function UserMessageEditor({
   onSend: (text: string, kept: MessageAttachment[]) => void;
 }) {
   const palette = paletteFor(isDark);
+  const accent = useSafeAccentTint();
   const [draft, setDraft] = useState(initialText);
   const [kept, setKept] = useState(attachments);
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>({
@@ -1040,7 +1278,7 @@ export function UserMessageEditor({
       style={{
         width: '100%',
         gap: webSpace(2),
-        backgroundColor: isDark ? palette.muted : palette.sidebar,
+        backgroundColor: isDark ? palette.card : palette.sidebar,
         borderRadius: BUBBLE_RADIUS,
         paddingHorizontal: BUBBLE_PADDING_X,
         paddingVertical: webSpace(3),
@@ -1067,6 +1305,7 @@ export function UserMessageEditor({
         autoFocus
         editable={!pending}
         selection={selection}
+        selectionColor={accent.selection || undefined}
         onSelectionChange={() => setSelection(undefined)}
         accessibilityLabel="Edit message"
         placeholderTextColor={palette.mutedForeground}
@@ -1119,7 +1358,7 @@ export function MessageAttachments({
       {visible.length > 0 ? (
         <View className="flex-row flex-wrap justify-end" style={{ gap: webSpace(2) }}>
           {visible.map((file) => (
-            <MessageAttachmentTile key={file.key} file={file} onOpenPath={onOpenPath} onLongPressPaste={onLongPressPaste} />
+            <MessageAttachmentTile key={file.key} file={file} siblings={attachments} onOpenPath={onOpenPath} onLongPressPaste={onLongPressPaste} />
           ))}
           {overflowCount > 0 ? (
             <AttachmentOverflowTile count={overflowCount} onPress={() => setExpanded(true)} />
@@ -1158,12 +1397,27 @@ export function MessageAttachments({
  * fails, the tile is the named tile. Tapping opens the file in the file sheet;
  * a paste opens its text in the "Pasted text" sheet.
  */
+/** A sent image or video as a page of the full view; null for any other file. */
+function attachmentMedia(file: MessageAttachment, hasFiles: boolean): MediaItem | null {
+  const kind = file.pasted ? null : mediaKind(file.filename);
+  if (!kind) return null;
+  const ref = isSessionAttachmentRef(file.attachment) ? file.attachment : isSessionAttachmentRef(file.src) ? file.src : undefined;
+  const source = localOrResolvedSource(file.localUri, ref ?? file.src);
+  if (ref && hasFiles) return { key: ref, name: file.filename, path: ref, kind };
+  if (source && 'path' in source) return { key: source.path, name: file.filename, path: source.path, kind };
+  if (source && 'uri' in source) return { key: source.uri, name: file.filename, path: '', uri: source.uri, kind };
+  return null;
+}
+
 function MessageAttachmentTile({
   file,
+  siblings,
   onOpenPath,
   onLongPressPaste,
 }: {
   file: MessageAttachment;
+  /** The message's files: its images and videos open together. */
+  siblings?: readonly MessageAttachment[];
   onOpenPath?: (path: string) => void;
   onLongPressPaste?: () => void;
 }) {
@@ -1176,7 +1430,11 @@ function MessageAttachmentTile({
   const isImage = isPreviewableImage(file.filename, file.mime);
   const imagePath = source && 'attachmentRef' in source && fileSource ? source.attachmentRef : path;
   const image = useSandboxImage(imagePath, isImage && !!imagePath);
-  const open = storedRef && fileSource ? () => openFile(storedRef, undefined, undefined, file.filename)
+  const openMedia = useOpenSessionMedia();
+  const page = siblings ? attachmentMedia(file, !!fileSource) : null;
+  const open = page && (page.uri || onOpenPath || fileSource)
+    ? () => openMedia(page, uniqueMedia(siblings!.map((other) => attachmentMedia(other, !!fileSource))))
+    : storedRef && fileSource ? () => openFile(storedRef, undefined, undefined, file.filename)
     : path && onOpenPath ? () => onOpenPath(path) : undefined;
 
   // After the hook (rules of hooks): a paste has no path, so it loads nothing.

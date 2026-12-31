@@ -12,7 +12,7 @@ const host = ({ children, ...props }: { children?: React.ReactNode }) =>
 mock.module('expo-router', () => ({
   useRouter: () => ({ push: (target: unknown) => pushes.push(target) }),
 }));
-mock.module('@/lib/icons', () => ({ GitBranchIcon: host, ListIcon: host, UsersIcon: host }));
+mock.module('@/lib/icons', () => ({ CreditCardIcon: host, GitBranchIcon: host, ListIcon: host, UsersIcon: host }));
 mock.module('@/components/kortix/settings-list', () => ({
   SettingsGroup: host,
   SettingsRow: host,

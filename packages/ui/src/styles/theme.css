@@ -98,6 +98,14 @@
   animation-iteration-count: infinite !important;
 }
 
+/* While the mouse drags, nothing is skipped: Chromium crashes the page when a text
+   selection reaches content that `content-visibility: auto` skips
+   (`providers/mouse-drag.ts`). The containment stays, so a measured turn keeps its place. */
+[data-mouse-drag] [class*='content-visibility:auto'] {
+  content-visibility: visible;
+  contain: layout style paint;
+}
+
 /* Host-neutral base rules. Every host gets them, so the page itself follows the
    tokens: the body paints --background and --foreground (a white-label
    override of either reaches the page), borders and outlines default to

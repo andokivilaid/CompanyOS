@@ -10,7 +10,7 @@
  * - image → the image (`h-[420px]`, contain) under the `ViewerFrame` file-name
  *   row; tap opens it full screen;
  * - code / markdown (frontmatter card) / text → `px-5 py-5 max-h-96` scroll;
- * - HTML content → a sandboxed `WebView` (`540px` or the aspect ratio);
+ * - HTML content → a still page (`540px` or the aspect ratio); a tap opens it live, full screen;
  * - error → `Warning` · the message; anything else → content, path, or link.
  *
  * Differences from web:
@@ -31,17 +31,21 @@
  * (`@kortix/sdk` `wsFavicon`), as on web.
  */
 
-import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Image } from 'expo-image';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 import { useColorScheme } from 'nativewind';
 import { buildStaticFileLocalUrl, wsFavicon, type ShowLoadStatus } from '@kortix/sdk';
 import { safeHttpUrl } from '@kortix/shared';
 import { MermaidBlock } from '@/components/markdown/mermaid/MermaidBlock';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { KortixBottomSheetModal } from '@/components/kortix/sheet';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
+import { DENSE_ROW } from '@/components/kortix/settings-list';
 import { useSandboxImage } from '@/components/session/turn/use-sandbox-image';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -76,8 +80,8 @@ import { openLink } from '@/lib/utils/open-link';
 export const SHOW_MEDIA_HEIGHT = 420;
 /** Web's HTML preview frame height without an aspect ratio. */
 const SHOW_HTML_HEIGHT = 540;
-/** Web `px-5` / `py-5`. */
-const TEXT_PAD = webSpace(5);
+/** The body's inset: the edge of the card's own title row. */
+const TEXT_PAD = DENSE_ROW.pad;
 /**
  * Extra space under the last line of a text, markdown, or code file (Jay,
  * 2026-09-27): the end of a file must not sit on the frame's bottom edge.
@@ -131,7 +135,7 @@ function ViewerFrame({ label, actions, children }: { label?: string; actions?: R
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: TURN_SPACE.gap2,
-          paddingHorizontal: TURN_SPACE.cardPad,
+          paddingHorizontal: TEXT_PAD,
           paddingVertical: webSpace(2),
           borderBottomWidth: 1,
           borderBottomColor: palette.border,
@@ -252,18 +256,69 @@ function HtmlPreview({ html, title, aspectRatio, fill }: { html: string; title: 
     if (action === 'open-external') openLink(request.url).catch(() => {});
     return action === 'allow';
   }, []);
-  const frame = fill ? { flex: 1 } : aspectRatio ? { width: '100%' as const, aspectRatio } : { height: SHOW_HTML_HEIGHT };
+  const [open, setOpen] = useState(false);
+  const page = (
+    <WebView
+      source={{ html }}
+      originWhitelist={['*']}
+      onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
+      javaScriptEnabled
+      scrollEnabled={fill}
+      nestedScrollEnabled={fill}
+      style={{ flex: 1, backgroundColor: 'transparent' }}
+    />
+  );
+  if (fill) {
+    return (
+      <View style={{ flex: 1, overflow: 'hidden', backgroundColor: THEME.light.background }} accessibilityLabel={title}>
+        {page}
+      </View>
+    );
+  }
+  // In the chat the page is a still picture: a live one took every swipe, and a
+  // page as tall as the screen held the reader there. A tap opens it live.
   return (
-    <View style={[{ overflow: 'hidden', backgroundColor: THEME.light.background }, frame]} accessibilityLabel={title}>
-      <WebView
-        source={{ html }}
-        originWhitelist={['*']}
-        onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
-        javaScriptEnabled
-        nestedScrollEnabled
-        style={{ flex: 1, backgroundColor: 'transparent' }}
-      />
-    </View>
+    <>
+      <Pressable
+        onPress={() => setOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        accessibilityHint="Opens the page full screen"
+        style={[
+          { overflow: 'hidden', backgroundColor: THEME.light.background },
+          aspectRatio ? { width: '100%', aspectRatio } : { height: SHOW_HTML_HEIGHT },
+        ]}
+      >
+        <View pointerEvents="none" style={{ flex: 1 }}>
+          {page}
+        </View>
+      </Pressable>
+      {open ? <HtmlSheet html={html} title={title} onDismiss={() => setOpen(false)} /> : null}
+    </>
+  );
+}
+
+/** Gorhom wants a stable array. */
+const FULL_SCREEN = ['100%'];
+
+/** The page live and full screen, over the chat. */
+function HtmlSheet({ html, title, onDismiss }: { html: string; title: string; onDismiss: () => void }) {
+  const sheetRef = useRef<BottomSheetModal>(null);
+  useEffect(() => {
+    sheetRef.current?.present();
+  }, []);
+  return (
+    <KortixBottomSheetModal
+      ref={sheetRef}
+      title={title}
+      snapPoints={FULL_SCREEN}
+      enableDynamicSizing={false}
+      enablePanDownToClose
+      enableContentPanningGesture={false}
+      onDismiss={onDismiss}
+    >
+      <HtmlPreview html={html} title={title} fill />
+    </KortixBottomSheetModal>
   );
 }
 
@@ -571,9 +626,9 @@ export function ShowContentRenderer({
       if (path && !content) return <FileCard title={title} fileName={fileName} path={path} />;
       return framed(
         <TextScroll fill={fill}>
-          <Text variant="muted" selectable style={[TURN_TYPE.xsRelaxed, { fontFamily: monoFont, color: palette.foreground90 }]}>
+          <MarkdownText selectable style={[TURN_TYPE.xsRelaxed, { fontFamily: monoFont, color: palette.foreground90 }]}>
             {content}
-          </Text>
+          </MarkdownText>
         </TextScroll>,
       );
     case 'sandbox-file': {
@@ -589,8 +644,8 @@ export function ShowContentRenderer({
             maxHeight={fill ? undefined : SHOW_MEDIA_HEIGHT}
             style={fill ? { flex: 1 } : undefined}
             contentContainerStyle={{
-              padding: TURN_SPACE.cardPad,
-              paddingBottom: TURN_SPACE.cardPad + TEXT_END_SPACE,
+              padding: TEXT_PAD,
+              paddingBottom: TEXT_PAD + TEXT_END_SPACE,
             }}
           >
             {resolveShowType(type, path) === 'mermaid' ? (
@@ -637,9 +692,9 @@ export function ShowContentRenderer({
             <View style={{ marginTop: webSpace(0.5) }}>
               <WarningIcon size={TURN_SPACE.icon} color={palette.destructive} />
             </View>
-            <Text variant="muted" selectable style={[TURN_TYPE.sm, { flex: 1, color: palette.foreground }]}>
+            <MarkdownText selectable style={[TURN_TYPE.sm, { flex: 1, fontFamily: 'Roobert-Regular', color: palette.foreground }]}>
               {content}
-            </Text>
+            </MarkdownText>
           </View>
         </View>
       );

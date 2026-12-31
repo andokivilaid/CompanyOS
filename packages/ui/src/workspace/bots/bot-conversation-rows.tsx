@@ -653,7 +653,7 @@ function BackgroundWorkLine({
   );
   const line = cn('text-muted-foreground flex max-w-full min-w-0 items-center text-xs', v2 ? 'min-h-6 gap-1.5' : 'gap-1.5 px-1');
   // A polite status region: the running mark is hidden from assistive tech, the words say it.
-  if (!onOpen) return <p role="status" className={cn(line, v2 && 'pl-4')}>{body}</p>;
+  if (!onOpen) return <p role="status" className={cn(line, v2 && ['pl-4', BUBBLE_WIDTH])}>{body}</p>;
   // The line opens the session in the right panel. It stands under the words of the reply, as the line under it does.
   const button = (
     <button
@@ -666,7 +666,7 @@ function BackgroundWorkLine({
     </button>
   );
   return (
-    <div role="status" className={cn('flex max-w-full min-w-0', v2 && 'items-center gap-0.5 pl-3')}>
+    <div role="status" className={cn('flex max-w-full min-w-0', v2 && ['items-center gap-0.5 pl-3', BUBBLE_WIDTH])}>
       {v2 ? <LineHook next={next} /> : null}
       {button}
     </div>

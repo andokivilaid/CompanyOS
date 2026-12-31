@@ -23,7 +23,8 @@
     "continue": "继续",
     "loadMore": "加载更多",
     "previous": "上一页",
-    "next": "下一页"
+    "next": "下一页",
+    "openLinkFailed": "无法打开链接"
   },
   "auth": {
     "signIn": "登录",
@@ -139,11 +140,17 @@
     "signOutFailed": "无法退出登录，请检查网络连接后重试。",
     "signingOut": "正在退出登录…",
     "ssoRequired": "您的组织要求使用单点登录。请改用 SSO 继续。",
+    "newPassword": "新密码",
+    "newPasswordPlaceholder": "新密码（至少 8 个字符）",
+    "updatePassword": "更新密码",
+    "updatingPassword": "正在更新密码…",
+    "passwordUpdated": "密码已更新",
+    "passwordUpdateFailed": "无法更新密码，请重试。",
     "mfa": {
-      "title": "验证你的身份",
+      "title": "双重身份验证",
       "enterCode": "请输入身份验证器应用中的 6 位验证码。",
       "codeLabel": "6 位验证码",
-      "verify": "验证",
+      "paste": "粘贴验证码",
       "verifying": "正在验证…",
       "invalidCode": "该验证码无效。请检查身份验证器应用后重试。",
       "verifyFailed": "无法验证该验证码。请检查网络连接后重试。"
@@ -558,7 +565,40 @@
     "darkDescription": "始终使用深色主题",
     "systemDescription": "跟随设备设置",
     "lightMode": "浅色模式",
-    "darkMode": "深色模式"
+    "darkMode": "深色模式",
+    "accentTitle": "强调色",
+    "accent": {
+      "default": "默认",
+      "blue": "蓝色",
+      "cyan": "青色",
+      "green": "绿色",
+      "yellow": "黄色",
+      "orange": "橙色",
+      "pink": "粉色",
+      "purple": "紫色"
+    }
+  },
+  "sidebar": {
+    "closeMenu": "关闭菜单",
+    "files": "文件",
+    "review": "审核",
+    "reviewPending": "审核，{{count}} 项待处理",
+    "goals": "目标",
+    "explore": "探索",
+    "triggers": "触发器",
+    "sessions": "会话",
+    "shared": "共享",
+    "automated": "自动",
+    "newSession": "新建会话",
+    "search": "搜索",
+    "account": "账户",
+    "accountPlan": "账户，{{plan}}方案",
+    "loadErrorTitle": "无法加载会话",
+    "loadErrorSubtitle": "Kortix 未响应。您的会话数据很安全。",
+    "tryAgain": "重试",
+    "noSessions": "暂无会话",
+    "showMore": "显示更多",
+    "loading": "加载中…"
   },
   "language": {
     "title": "语言",
@@ -1165,6 +1205,7 @@
     "personalPreferences": "个人偏好设置",
     "sounds": "声音",
     "richAnswers": "丰富回答",
+    "reduceAnimation": "减少动画",
     "workspace": "工作区",
     "help": "帮助",
     "docs": "文档",
@@ -1182,6 +1223,7 @@
     "currentPlan": "当前套餐",
     "includes": "{{plan}} 包含",
     "askOwner": "请工作区所有者或管理员升级",
+    "loadError": "无法加载您的套餐。",
     "contactSales": "联系销售",
     "upgradeTo": "升级到 {{plan}}",
     "switchTo": "切换到 {{plan}}",
@@ -1250,6 +1292,11 @@
     "unavailable": "无法显示此内容。",
     "website": "网站"
   },
+  "appUpdate": {
+    "installing": "正在安装更新…",
+    "ready": "更新已下载",
+    "restart": "重启"
+  },
   "updateRequired": {
     "title": "需要更新",
     "body": "此版本的 Kortix 已不再受支持。请更新应用以继续使用。",
@@ -1287,7 +1334,6 @@
     "backToWorkspaces": "返回工作区"
   },
   "approvals": {
-    "changeRequestAsk": "批准此更改？",
     "waitingManagers": "管理此工作区的人可以批准或拒绝此次调用。",
     "waitingTitle": "等待批准",
     "waitingWho": "启动此会话的人或管理此工作区的人可以批准或拒绝此次调用。"
@@ -1310,14 +1356,14 @@
     "details": "图片详情"
   },
   "sessionImage": {
-    "title": "正在准备沙盒镜像",
+    "title": "正在准备你的工作区",
     "states": {
-      "resolving": "正在为此会话选择镜像。",
-      "serving_last_ready": "从最近一个就绪的镜像启动。新镜像在后台构建。",
-      "waiting_for_build": "正在构建此工作区的第一个镜像。镜像就绪后会话即会开始。",
-      "building": "正在构建此工作区的第一个镜像。此过程只需一次，耗时几分钟。",
-      "copying_to_region": "正在将镜像复制到此会话所在的区域。",
-      "waiting_for_provider": "镜像即将完成。镜像就绪后会话即会开始。"
+      "resolving": "正在设置。",
+      "serving_last_ready": "马上就好。",
+      "waiting_for_build": "首次需要几分钟，之后会很快。",
+      "building": "首次需要几分钟，之后会很快。",
+      "copying_to_region": "马上就好。",
+      "waiting_for_provider": "即将完成。"
     }
   },
   "workspace": {
@@ -1337,6 +1383,7 @@
     "loadFailed": "无法加载工作区",
     "loadFailedBody": "请检查网络连接后重试。",
     "loadOneFailed": "无法加载此工作区",
+    "notFound": "未找到工作区。",
     "emptyTitle": "还没有工作区",
     "noMatches": "没有与“{{query}}”匹配的结果",
     "noMatchesBody": "请尝试其他搜索词",
@@ -1382,6 +1429,10 @@
       "serverBody": "请重试，或打开其他工作区。",
       "signInAgain": "重新登录"
     },
+    "deletingOn": "将于 {{date}} 删除",
+    "setupRequired": "已付费，暂无仓库",
+    "restore": "恢复",
+    "setUp": "设置",
     "restoreFailed": "无法恢复此工作区",
     "setUpFailed": "无法设置此工作区",
     "heardFrom": {
@@ -1444,7 +1495,9 @@
     "askAgentLoadError": "无法附加“{{title}}”。点按重试，或将其移除。",
     "askAgentLoading": "“{{title}}”仍在附加中。请稍后再发送。",
     "download": "下载",
-    "fileNoPreview": "下载文件后即可在此设备上打开。"
+    "fileNoPreview": "下载文件后即可在此设备上打开。",
+    "open": "打开",
+    "close": "关闭"
   },
   "library": {
     "title": "资料库",
@@ -1459,15 +1512,44 @@
       "sheet": "表格",
       "page": "页面",
       "canvas": "画布",
-      "app": "应用"
+      "app": "应用",
+      "appSingular": "应用"
     },
     "empty": "资料库中还没有内容",
     "emptyFiltered": "没有匹配项",
     "loadError": "无法加载资料库。",
     "openAppError": "无法打开此应用",
-    "clearFilter": "重新显示全部"
+    "clearFilter": "重新显示全部",
+    "urlCopied": "已复制链接",
+    "copyUrl": "复制链接",
+    "allTypes": "全部类型",
+    "view": {
+      "grid": "网格",
+      "list": "列表"
+    },
+    "filter": "筛选",
+    "sortBy": "排序方式",
+    "sort": {
+      "updated": "最近更新",
+      "name": "名称",
+      "created": "创建时间"
+    },
+    "viewSection": "视图",
+    "sortSection": "排序",
+    "options": "资料库选项"
   },
   "review": {
+    "session": {
+      "title": "更改请求",
+      "button": {
+        "needs_you": "更改请求，{{count}} 个等待你处理",
+        "checking": "更改请求，正在检查",
+        "open": "更改请求，等待审核",
+        "changes_requested": "更改请求，已要求修改",
+        "applied": "更改请求，已应用",
+        "closed": "更改请求，已关闭"
+      }
+    },
     "risk": {
       "level": {
         "none": "无风险",
@@ -1693,5 +1775,98 @@
       "answerInThread": "回答",
       "answerFailed": "回答发送失败，请重试。"
     }
+  },
+  "findInChat": {
+    "title": "在对话中查找",
+    "position": "第 {{index}} 个，共 {{total}} 个",
+    "none": "无结果",
+    "next": "下一个",
+    "previous": "上一个",
+    "close": "关闭查找"
+  },
+  "sessionIssue": {
+    "offline": {
+      "title": "暂时无法连接",
+      "message": "请检查网络连接，然后重试。"
+    },
+    "start": {
+      "title": "无法打开此会话",
+      "message": "我们这边出了点问题。"
+    },
+    "slow": {
+      "title": "用时比平时长",
+      "message": "会话仍在准备中。"
+    },
+    "stopped": {
+      "title": "此会话已暂停",
+      "message": "你的对话已保存。继续即可接着聊。"
+    },
+    "lost": {
+      "title": "此会话需要重新开始",
+      "message": "你的对话已保存，但未保存的文件更改可能会丢失。"
+    },
+    "repository": {
+      "title": "无法打开工作区文件",
+      "message": "Kortix 无法访问你的代码仓库。请在工作区设置中检查连接，然后重试。"
+    },
+    "missing": {
+      "title": "此会话不可用",
+      "message": "它可能已被删除，或不再与你共享。"
+    },
+    "signedOut": {
+      "title": "你已退出登录",
+      "message": "重新连接即可继续聊天。"
+    },
+    "dropped": {
+      "title": "连接已断开",
+      "message": "与此会话的连接已中断，请重试。"
+    },
+    "actions": {
+      "tryAgain": "重试",
+      "resume": "继续",
+      "continue": "继续会话",
+      "reconnect": "重新连接",
+      "restart": "重启会话",
+      "back": "返回工作区",
+      "wait": "请稍候…"
+    },
+    "askToRestart": "请让会话所有者或工作区管理员重启它。",
+    "messagesFailed": "无法加载你的消息",
+    "messagesSlow": "消息仍在加载"
+  },
+  "turnProblem": {
+    "busy": {
+      "title": "模型当前繁忙",
+      "message": "请稍等片刻，然后重新发送消息。"
+    },
+    "account": {
+      "title": "需要重新连接此模型",
+      "message": "请在工作区设置中检查连接，或选择其他模型。"
+    },
+    "tooLong": {
+      "title": "此会话对该模型来说太长",
+      "message": "请开始新会话，或选择其他模型。"
+    },
+    "cutOff": {
+      "title": "回答被截断了",
+      "message": "内容太长，一次回复放不下。请让它继续，或一次只要一部分。"
+    },
+    "blocked": {
+      "title": "模型拒绝了回答",
+      "message": "它的安全过滤器停止了回复。请换个说法，或选择其他模型。"
+    },
+    "connection": {
+      "title": "连接中断",
+      "message": "重新发送消息即可继续。"
+    },
+    "model": {
+      "title": "此模型不可用",
+      "message": "请选择其他模型，然后重新发送消息。"
+    },
+    "other": {
+      "title": "出了点问题",
+      "message": "重新发送消息即可继续。"
+    },
+    "details": "详情"
   }
 }

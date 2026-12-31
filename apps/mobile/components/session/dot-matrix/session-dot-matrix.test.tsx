@@ -38,6 +38,7 @@ interface DrawnCircle {
 interface RecordedPicture {
   bounds: { x: number; y: number; width: number; height: number };
   circles: DrawnCircle[];
+  rectDisposed: boolean;
   paintDisposed: boolean;
   recorderDisposed: boolean;
 }
@@ -151,7 +152,19 @@ mock.module('@shopify/react-native-skia', () => ({
   Canvas: host('skia-canvas'),
   Picture: host('skia-picture'),
   Skia: {
-    XYWHRect: (x: number, y: number, width: number, height: number) => ({ x, y, width, height }),
+    XYWHRect: (x: number, y: number, width: number, height: number) => {
+      const rect = {
+        x,
+        y,
+        width,
+        height,
+        _disposed: false,
+        dispose: () => {
+          rect._disposed = true;
+        },
+      };
+      return rect;
+    },
     Color: (color: string) => ({ raw: color, alpha: parseMockAlpha(color) }),
     Paint: () => {
       let antiAlias = false;
@@ -179,17 +192,20 @@ mock.module('@shopify/react-native-skia', () => ({
     PictureRecorder: () => {
       let bounds = { x: 0, y: 0, width: 0, height: 0 };
       const circles: DrawnCircle[] = [];
+      let lastRect: { _disposed?: boolean } | null = null;
       let lastPaintSnap: { disposed: boolean } | null = null;
       const record: RecordedPicture = {
         bounds,
         circles,
+        rectDisposed: false,
         paintDisposed: false,
         recorderDisposed: false,
       };
       return {
-        beginRecording: (rect: { x: number; y: number; width: number; height: number }) => {
-          bounds = rect;
-          record.bounds = rect;
+        beginRecording: (rect: { x: number; y: number; width: number; height: number; _disposed?: boolean }) => {
+          bounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+          record.bounds = bounds;
+          lastRect = rect;
           return {
             drawCircle: (
               cx: number,
@@ -209,6 +225,7 @@ mock.module('@shopify/react-native-skia', () => ({
           return record;
         },
         dispose: () => {
+          record.rectDisposed = lastRect?._disposed ?? false;
           record.recorderDisposed = true;
         },
       };
@@ -304,6 +321,7 @@ describe('SessionDotMatrix (Skia single-Canvas draw pass)', () => {
     const expectedFrame = expectedEntry.frame(0, false);
     expect(pic.bounds).toEqual({ x: 0, y: 0, width: 14, height: 14 });
     expect(pic.circles).toHaveLength(25);
+    expect(pic.rectDisposed).toBe(true);
     expect(pic.paintDisposed).toBe(true);
     expect(pic.recorderDisposed).toBe(true);
 

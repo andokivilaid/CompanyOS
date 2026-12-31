@@ -12,7 +12,7 @@ import { join, relative } from 'node:path';
  *
  * And the branded loader rule (KRTX-5412): only the start-route screens right
  * after the native splash draw `KortixBrandLoader`, the animated Kortix mark,
- * and only `kortix-loader.tsx` imports Lottie. Every other loader is the
+ * and no source file imports `lottie-react-native`. Every other loader is the
  * native spinner `KortixLoader`.
  */
 
@@ -41,7 +41,7 @@ export function findLoaderSizeViolations(files: SourceFile[]): string[] {
 }
 
 const BRAND_LOADER_SITES = new Set(['app/index.tsx', 'app/welcome.tsx', 'components/kortix/kortix-loader.tsx']);
-const LOTTIE_SITES = new Set(['components/kortix/kortix-loader.tsx']);
+const LOTTIE_SITES = new Set<string>();
 
 export function findBrandLoaderViolations(files: SourceFile[]): string[] {
   const violations: string[] = [];
@@ -100,7 +100,7 @@ describe('KortixLoader size and brand guard', () => {
       findBrandLoaderViolations([
         { path: 'app/index.tsx', source: "import { KortixBrandLoader } from '@/components/kortix/kortix-loader';\n<KortixBrandLoader />" },
         { path: 'app/welcome.tsx', source: '<KortixBrandLoader />' },
-        { path: 'components/kortix/kortix-loader.tsx', source: "import LottieView from 'lottie-react-native';\nexport function KortixBrandLoader() {}" },
+        { path: 'components/kortix/kortix-loader.tsx', source: 'export function KortixBrandLoader() {}' },
         { path: 'components/kortix/composer.tsx', source: '<KortixLoader size="small" />' },
       ]),
     ).toEqual([]);

@@ -200,6 +200,8 @@ export interface SessionActionRows {
   subAgents: ActionRowState;
   openChangeRequest: ActionRowState;
   viewChanges: ActionRowState;
+  /** Find in chat: searches the thread on screen. */
+  find: ActionRowState;
   files: ActionRowState;
   compact: ActionRowState;
 }
@@ -222,27 +224,28 @@ export function sessionActionRows(input: SessionActionRowsInput): SessionActionR
   const openChangeRequest: ActionRowState =
     live && input.canOpenChangeRequest && !changesPending && !changesError && changesCount > 0 ? { visible: true, enabled: true } : HIDDEN;
 
+  // Shown only when it leads somewhere (Jay, 2026-12-21): a read that found
+  // changes. Loading, a failed read and zero changes show no row at all.
   let viewChanges: ActionRowState = HIDDEN;
   if (live) {
     const { pending, error, count: n } = input.changes;
-    // Unknown (loading) and failed reads stay tappable: the pushed view shows
-    // the loader or the error with Try again. Only a read that says zero disables.
-    if (pending || error) viewChanges = { visible: true, enabled: true };
-    else if (n === 0) viewChanges = { visible: true, enabled: false, value: 'No changes' };
-    else viewChanges = { visible: true, enabled: true, value: changedFilesLabel(n) };
+    if (!pending && !error && n > 0) viewChanges = { visible: true, enabled: true, value: changedFilesLabel(n) };
   }
+
+  // Find in chat searches the loaded transcript; it needs no runtime.
+  const find: ActionRowState = input.isOpenThread ? { visible: true, enabled: true } : HIDDEN;
 
   // Files is pushed over the open thread; the page needs no runtime.
   const files: ActionRowState = input.isOpenThread ? { visible: true, enabled: true } : HIDDEN;
 
-  let compact: ActionRowState = HIDDEN;
-  if (live && input.canManageLifecycle && input.canCompact) {
-    if (input.compacting) compact = { visible: true, enabled: false, value: 'Compacting…' };
-    else if (input.busy) compact = { visible: true, enabled: false, value: 'Working' };
-    else compact = { visible: true, enabled: true };
-  }
+  // Compact shows only while it can run (Jay, 2026-12-21): not while the
+  // agent works or a compaction already runs (the thread's divider shows it).
+  const compact: ActionRowState =
+    live && input.canManageLifecycle && input.canCompact && !input.compacting && !input.busy
+      ? { visible: true, enabled: true }
+      : HIDDEN;
 
-  return { subAgents, openChangeRequest, viewChanges, files, compact };
+  return { subAgents, openChangeRequest, viewChanges, find, files, compact };
 }
 
 // ─── Pin and archive (KRTX-2418) ─────────────────────────────────────────────
@@ -281,6 +284,7 @@ export type SessionMenuActionId =
   | 'share'
   | 'view-changes'
   | 'open-cr'
+  | 'find'
   | 'files'
   | 'compact'
   | 'restart'
@@ -322,6 +326,7 @@ const MENU_TITLES: Record<SessionMenuActionId, string> = {
   subagents: 'Subagents',
   'view-changes': 'View changes',
   'open-cr': 'Open change request',
+  find: 'Find in chat',
   files: 'Open files',
   compact: 'Compact',
   restart: 'Restart sandbox',
@@ -339,6 +344,7 @@ const MENU_SYMBOLS: Record<SessionMenuActionId, string> = {
   subagents: 'point.3.connected.trianglepath.dotted',
   'view-changes': 'plus.forwardslash.minus',
   'open-cr': 'arrow.triangle.pull',
+  find: 'magnifyingglass',
   files: 'folder',
   compact: 'rectangle.compress.vertical',
   restart: 'arrow.counterclockwise',
@@ -351,7 +357,7 @@ const MENU_SYMBOLS: Record<SessionMenuActionId, string> = {
  * and Sessions page rows' context menu), as inline sections — a divider
  * between each:
  *   1. Pin or Unpin · Rename · Share · Archive or Unarchive (the session itself)
- *   2. Subagents · View changes · Open change request · Open files · Compact
+ *   2. Find in chat · Subagents · View changes · Open change request · Open files · Compact
  *      (its work, the open thread only: `sessionActionRows`)
  *   3. Restart sandbox · Stop (lifecycle permission; Stop while running)
  *   4. Delete, red, alone (lifecycle permission)
@@ -374,6 +380,7 @@ export function sessionMenuSections(input: SessionMenuInput): SessionMenuItem[][
   if (input.listActions) session.push(item(input.listActions.archive));
 
   const work = [
+    ...fromRow('find', input.rows.find),
     ...fromRow('subagents', input.rows.subAgents),
     ...fromRow('view-changes', input.rows.viewChanges),
     ...fromRow('open-cr', input.rows.openChangeRequest),

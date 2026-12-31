@@ -61,6 +61,7 @@ let riskCalls: any[] = [];
 let riskOutcome: (callbacks: any) => void = (callbacks) => callbacks?.onSuccess?.();
 let revertCalls: string[] = [];
 let confirmRequests: any[] = [];
+let openLinkResult: () => Promise<void> = async () => {};
 const pickSheet = (name: string, capture: (props: any) => void) =>
   React.forwardRef((props: any, ref: any) => {
     capture(props);
@@ -178,7 +179,7 @@ const fakes: Record<string, Record<string, unknown>> = {
     AlertDialogCancel: ({ children }: any) =>
       React.createElement('alert-cancel', null, React.cloneElement(children, { onPress: () => alertOnOpenChange?.(false) })),
   },
-  '@/lib/utils/open-link': { openLink: async () => {} },
+  '@/lib/utils/open-link': { openLink: () => openLinkResult() },
   '@/components/kortix/confirm-dialog': {
     usesNativeConfirm: () => nativeConfirm,
     showNativeConfirm: (request: (typeof nativeRequests)[number]) => nativeRequests.push(request),
@@ -285,6 +286,7 @@ function renderAs(item: unknown, next: Record<string, Can>, requireLiveApproval 
   riskOutcome = (callbacks) => callbacks?.onSuccess?.();
   revertCalls = [];
   confirmRequests = [];
+  openLinkResult = async () => {};
   sheetRef = React.createRef();
   act(() => {
     tree = create(<ReviewDetailSheet ref={sheetRef} projectId="proj-1" item={item as never} requireLiveApproval={requireLiveApproval} />);
@@ -846,7 +848,9 @@ describe('Review v2 in the sheet', () => {
     renderAs(TALK, MANAGER);
     act(() => sheetRef.current.open());
     expect(choicesProps.choices).toEqual(OPTIONS);
-    act(() => choicesProps.onChoose(1));
+    act(() => {
+      void choicesProps.onChoose(1);
+    });
     await flush();
     expect(replyCalls[0]).toMatchObject({ crId: '42', input: { mode: 'changes', text: 'Add a Gantt sheet' } });
     act(() => choicesProps.onChoose(0));
@@ -890,5 +894,17 @@ describe('Review v2 in the sheet', () => {
   test('a viewer who may not merge gets the risk as a badge, not a menu', () => {
     renderAs(TALK, allow('project.write', 'project.review.act'));
     expect(tree.root.findAll((node: any) => node.props?.testID === 'risk-chip')).toHaveLength(0);
+  });
+
+  test('Open on web failure shows an error toast', async () => {
+    renderAs(TALK, MANAGER);
+    openLinkResult = async () => {
+      throw new Error('browser unavailable');
+    };
+    await act(async () => {
+      rowProps['Open on web']?.onPress?.();
+      await Promise.resolve();
+    });
+    expect(toasts.at(-1)).toEqual({ type: 'error', text: 'Could not open the link' });
   });
 });

@@ -21,20 +21,20 @@
  */
 
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import Animated, {
   Easing,
   cancelAnimation,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withRepeat,
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import { isErrorOutput } from '@kortix/sdk';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
-import { TextShimmer } from '@/components/kortix/text-shimmer';
+import { LoopMotionContext, TextShimmer, ToolMotionContext } from '@/components/kortix/text-shimmer';
 import { Badge } from '@/components/ui/badge';
 import { Text } from '@/components/ui/text';
 import { FileMinusIcon, FilePlusIcon, PencilSimpleIcon } from '@/lib/icons';
@@ -85,13 +85,22 @@ const PULSE_TIMING = { duration: 1000, easing: Easing.bezier(0.4, 0, 0.6, 1) };
 
 /** Web `StatusDot` inside a badge: `size-[0.45em]` round, in the tone colour, optionally pulsing. */
 function BadgeDot({ color, pulse }: { color: string; pulse: boolean }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useReduceMotion();
+  const loopMotion = useContext(LoopMotionContext);
+  const toolMotion = useContext(ToolMotionContext);
+  const active = pulse && loopMotion && toolMotion && !reduceMotion;
   const opacity = useSharedValue(1);
   useEffect(() => {
-    if (!pulse || reduceMotion) return;
+    if (!active) {
+      opacity.value = 1;
+      return;
+    }
     opacity.value = withRepeat(withSequence(withTiming(0.5, PULSE_TIMING), withTiming(1, PULSE_TIMING)), -1, false);
-    return () => cancelAnimation(opacity);
-  }, [opacity, pulse, reduceMotion]);
+    return () => {
+      cancelAnimation(opacity);
+      opacity.value = 1;
+    };
+  }, [active, opacity]);
   const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
   const size = BADGE_TYPE.fontSize * 0.45;
   return <Animated.View style={[{ width: size, height: size, borderRadius: size / 2, backgroundColor: color }, style]} />;
@@ -133,7 +142,7 @@ export function ToneBadge({
       <Text
         style={[
           BADGE_TYPE,
-          { fontFamily: monoFont, fontWeight: '500', color },
+          { fontFamily: monoFont, ...(Platform.OS === 'ios' ? { fontWeight: '500' } : null), color },
           uppercase ? { textTransform: 'uppercase' } : null,
         ]}
       >

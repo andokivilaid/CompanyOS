@@ -33,6 +33,18 @@ export function raisedBySessionOf(sessionColumn: PgColumn, agents: readonly stri
   )`;
 }
 
+/** The titles of these sessions, by id. A session the caller may not open is left out, as the session list hides it. */
+export async function openableSessionTitles(
+  projectId: string,
+  view: () => Promise<Pick<ProjectReadView, 'openableSessionIds'>>,
+  sessionIds: readonly (string | null)[],
+): Promise<Map<string, string | null>> {
+  const ids = [...new Set(sessionIds.flatMap((id) => id ?? []))];
+  if (!ids.length) return new Map();
+  const [sessions, openable] = await Promise.all([readAskSessions(projectId, ids), view().then((v) => v.openableSessionIds(ids))]);
+  return new Map([...sessions.values()].filter((s) => openable.has(s.sessionId)).map((s) => [s.sessionId, s.title]));
+}
+
 type Labelled = { origin_session_id: string | null; agent: string; origin_session_title?: string | null };
 
 /** Set `agent` and `origin_session_title` in place. The title is null for a session the caller may not open, as the session list hides it. */

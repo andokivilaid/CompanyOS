@@ -9,14 +9,14 @@
  * The pill opens ONE AlertDialog with two steps (lib/account-deletion/
  * confirm-flow.ts), for both timings:
  * 1. Type the confirm word (DELETE) → Continue.
- * 2. "Are you sure? Everything will be deleted." → Delete, which arms one
+ * 2. "Delete account?" + consequence line → Delete, which arms one
  *    second after the step appears.
  * Taps alone never delete. The steps swap inside one dialog, so two overlays
  * never stack. A failed request stays in step 2, shown in its description.
  */
 
 import * as React from 'react';
-import { Keyboard, View, useWindowDimensions } from 'react-native';
+import { Keyboard, ScrollView, View, useWindowDimensions } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
   CalendarIcon as Calendar,
@@ -43,7 +43,7 @@ import { Text } from '@/components/ui/text';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSelectRow } from '@/components/kortix/settings-list';
 import { useToast } from '@/components/kortix/toast-provider';
-import { useLanguage } from '@/contexts';
+import { useAuthContext, useLanguage } from '@/contexts';
 import {
   useAccountDeletionStatus,
   useCancelAccountDeletion,
@@ -57,6 +57,7 @@ import {
   type DeleteConfirmStep,
 } from '@/lib/account-deletion/confirm-flow';
 import { haptics } from '@/lib/haptics';
+import { OVERLAY_PORTAL_HOST } from '@/lib/ui/portal-hosts';
 
 type DeletionTiming = 'scheduled' | 'immediate';
 
@@ -67,13 +68,14 @@ const formatDate = (value: string | null | undefined) =>
 
 export default function AccountDeletionScreen() {
   const { t } = useLanguage();
+  const { signOut } = useAuthContext();
   const router = useRouter();
   const toast = useToast();
-  const { width: windowWidth } = useWindowDimensions();
-  const { data: status, isLoading } = useAccountDeletionStatus();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const { data: status, isLoading, isError, refetch } = useAccountDeletionStatus();
   const requestDeletion = useRequestAccountDeletion();
   const cancelDeletion = useCancelAccountDeletion();
-  const deleteImmediately = useDeleteAccountImmediately();
+  const deleteImmediately = useDeleteAccountImmediately({ signOut });
 
   const [timing, setTiming] = React.useState<DeletionTiming>('scheduled');
   const [confirmOpen, setConfirmOpen] = React.useState(false);
@@ -130,11 +132,11 @@ export default function AccountDeletionScreen() {
     setFailure(null);
     try {
       if (immediate) {
-        // The hook signs out and clears every cached query on success.
+        // Awaits full device sign-out cleanup inside the mutation before routing.
         await deleteImmediately.mutateAsync();
         haptics.success();
         setConfirmOpen(false);
-        router.replace('/');
+        router.replace('/auth');
       } else {
         // The status query updates in place: this screen switches to the
         // scheduled state behind the closing dialog.
@@ -177,7 +179,29 @@ export default function AccountDeletionScreen() {
     );
   }
 
-  if (!status?.supported) {
+  if (isError || !status) {
+    return (
+      <SettingsPage>
+        <View className="items-center gap-4 px-6 pt-16">
+          <Text variant="muted" className="text-center">
+            {t('accountDeletion.loadError', 'Could not load account deletion status.')}
+          </Text>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            onPress={() => {
+              haptics.tap();
+              void refetch();
+            }}>
+            <Text>{t('common.retry', 'Try again')}</Text>
+          </Button>
+        </View>
+      </SettingsPage>
+    );
+  }
+
+  if (!status.supported) {
     return (
       <SettingsPage>
         <SettingsGroup>
@@ -261,7 +285,15 @@ export default function AccountDeletionScreen() {
         }}>
         {/* Explicit width: the confirm field is `w-full`, which collapses to
             its content inside the native overlay wrappers (see AppearanceRow). */}
-        <AlertDialogContent className="rounded-3xl" style={{ width: Math.min(windowWidth - 32, 420) }}>
+        <AlertDialogContent
+          portalHost={OVERLAY_PORTAL_HOST}
+          className="rounded-3xl"
+          style={{ width: Math.min(windowWidth - 32, 420), maxHeight: Math.round(windowHeight * 0.8) }}>
+          <ScrollView
+            bounces={false}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ gap: 16 }}>
           {confirmStep === 'type' ? (
             <>
               {/* Step 1: type the confirm word. */}
@@ -324,7 +356,7 @@ export default function AccountDeletionScreen() {
             <>
               {/* Step 2: the second, separate question. */}
               <AlertDialogHeader>
-                <AlertDialogTitle>{t('accountDeletion.finalTitle', 'Are you sure?')}</AlertDialogTitle>
+                <AlertDialogTitle>{t('accountDeletion.deleteTitle', 'Delete account?')}</AlertDialogTitle>
                 <AlertDialogDescription className={failure ? 'text-destructive' : undefined}>
                   {failure ??
                     (immediate
@@ -362,6 +394,7 @@ export default function AccountDeletionScreen() {
               </AlertDialogFooter>
             </>
           )}
+          </ScrollView>
         </AlertDialogContent>
       </AlertDialog>
     </>

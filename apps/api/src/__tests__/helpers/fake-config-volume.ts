@@ -219,9 +219,10 @@ export interface FakePlatinum {
    * Hold every call, or each call `match` matches (`<route> <path>`), until
    * `release()`; `pending()` counts the held ones. `ignoreAbort`: a held call
    * stays held when its signal aborts. `volume`: only the calls about that
-   * volume (another test's background work is never held).
+   * volume (another test's background work is never held). `method`: only
+   * its calls (`POST`: an upload's plan and commit, never a read).
    */
-  gate(match?: RegExp, opts?: { ignoreAbort?: boolean; volume?: string }): { pending: () => number; release: () => void };
+  gate(match?: RegExp, opts?: { ignoreAbort?: boolean; volume?: string; method?: string }): { pending: () => number; release: () => void };
   install(): void;
   uninstall(): void;
 }
@@ -355,7 +356,7 @@ export function fakePlatinum(): FakePlatinum {
   let maxInFlight = 0;
   const state = { slow: false, listPage: null as number | null, diffPage: null as number | null };
   let faults: Array<{ match: RegExp; status: number; code: string; times: number; at?: string; volume?: string }> = [];
-  let held: { match: RegExp | null; queue: Array<() => void>; ignoreAbort: boolean; volume: string | null } | null = null;
+  let held: { match: RegExp | null; queue: Array<() => void>; ignoreAbort: boolean; volume: string | null; method: string | null } | null = null;
   const realFetch = globalThis.fetch;
   const original = { PLATINUM_API_URL: config.PLATINUM_API_URL, PLATINUM_API_KEY: config.PLATINUM_API_KEY };
   const refuse = (status: number, code: string) => Response.json({ error: code, code }, { status });
@@ -637,7 +638,7 @@ export function fakePlatinum(): FakePlatinum {
     calls.push(call);
     const asked = route === 'diff' ? { from: url.searchParams.get('from'), limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : null } : {};
     reads.push({ route, path, at: url.searchParams.get(route === 'diff' ? 'to' : 'at'), ...asked });
-    if (held && (!held.match || held.match.test(call)) && (held.volume === null || held.volume === volumeId)) await hold(held.queue, held.ignoreAbort ? undefined : signal);
+    if (held && (!held.match || held.match.test(call)) && (held.volume === null || held.volume === volumeId) && (held.method === null || held.method === method)) await hold(held.queue, held.ignoreAbort ? undefined : signal);
     const fault = faults.find(
       (f) => f.times > 0 && f.match.test(call) && (f.at === undefined || f.at === url.searchParams.get('at')) && (f.volume === undefined || f.volume === volumeId),
     );
@@ -900,7 +901,7 @@ export function fakePlatinum(): FakePlatinum {
       faults = [];
     },
     gate(match, opts) {
-      const gate = { match: match ?? null, queue: [] as Array<() => void>, ignoreAbort: opts?.ignoreAbort === true, volume: opts?.volume ?? null };
+      const gate = { match: match ?? null, queue: [] as Array<() => void>, ignoreAbort: opts?.ignoreAbort === true, volume: opts?.volume ?? null, method: opts?.method ?? null };
       held = gate;
       return {
         pending: () => gate.queue.length,

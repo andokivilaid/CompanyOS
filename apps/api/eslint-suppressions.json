@@ -657,7 +657,7 @@
   },
   "src/config-releases/builder.ts": {
     "kortix-api/projects-surface": {
-      "count": 4
+      "count": 2
     },
     "kortix-api/replica-local": {
       "count": 3
@@ -952,9 +952,6 @@
     }
   },
   "src/git-proxy/project-snapshot-build.ts": {
-    "kortix-api/projects-surface": {
-      "count": 2
-    },
     "no-restricted-properties": {
       "count": 1
     }
@@ -1026,6 +1023,11 @@
   "src/iam/sso-sync.ts": {
     "no-console": {
       "count": 2
+    }
+  },
+  "src/iam/token-credential.ts": {
+    "no-restricted-properties": {
+      "count": 1
     }
   },
   "src/inbound-dispatch.ts": {
@@ -1419,9 +1421,6 @@
     }
   },
   "src/projects/git/mirror.ts": {
-    "kortix-api/replica-local": {
-      "count": 2
-    },
     "no-console": {
       "count": 1
     },
@@ -2931,11 +2930,6 @@
   "src/worker/jobs/trigger-scheduler.ts": {
     "kortix-api/projects-surface": {
       "count": 2
-    }
-  },
-  "src/iam/token-credential.ts": {
-    "no-restricted-properties": {
-      "count": 1
     }
   }
 }

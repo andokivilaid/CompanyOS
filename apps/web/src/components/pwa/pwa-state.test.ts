@@ -93,6 +93,13 @@ describe('hidesInstallPrompts', () => {
     }
   });
 
+  test('true on the download page, with or without a locale', () => {
+    for (const path of ['/download', '/download/', '/de/download']) {
+      expect(hidesInstallPrompts(path)).toBe(true);
+    }
+    expect(hidesInstallPrompts('/downloads')).toBe(false);
+  });
+
   test('false on other pages, including ones whose name starts with "stories"', () => {
     for (const path of ['/', '/pricing', '/storiesx', '/blog/stories', '/workspaces/abc']) {
       expect(hidesInstallPrompts(path)).toBe(false);

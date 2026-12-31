@@ -13,10 +13,11 @@
  * Nothing in any of them: one line says so. A read that failed says that
  * instead, with Try again.
  *
- * Every row opens a viewer the app already has, over this sheet: the preview
- * sheet, the artifact viewer, the file preview. Closing it returns to this
- * list; closing the list returns to the thread, which stays mounted under
- * both, so the reader keeps their place.
+ * Every row opens a viewer the app already has. The preview sheet and the file
+ * preview open over this sheet: closing one returns to this list. The artifact
+ * viewer draws in the root portal, under every sheet, so this sheet closes when
+ * it opens. The thread stays mounted under all of them, so the reader keeps
+ * their place.
  *
  * Both live rows only watch: a phone never takes the agent's mouse, and the
  * desktop is a screenshot, as on web's card, because the desktop resizes
@@ -46,7 +47,8 @@ import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { SheetSettledContext } from '@/components/kortix/sheet-settled';
 import { useAndroidBack } from '@/components/kortix/use-android-back';
 import { useToast } from '@/components/kortix/toast-provider';
-import { SessionFileGroups } from '@/components/session/SessionFilesSheet';
+import type { MediaItem } from '@/lib/files/media-items';
+import { SessionFileGroups, type PreviewSessionFile } from '@/components/session/SessionFilesSheet';
 import { useRuntimeThread } from '@/components/session/SessionRuntime';
 import { useProxyUrl } from '@/components/session/tool/shared/navigation';
 import { useShowOpenInTab } from '@/components/session/tool/shared/show-helpers';
@@ -93,7 +95,15 @@ export const SessionPanelSheet = React.memo(
     });
     const previewSheetRef = React.useRef<SheetRef>(null);
     const [previewFile, setPreviewFile] = React.useState<SessionFile | null>(null);
+    const [gallery, setGallery] = React.useState<readonly MediaItem[]>([]);
     const addToChat = useToolFilePreviewStore((s) => s.addToChat);
+    // A row or a shown link opened the artifact viewer: it draws under this sheet.
+    React.useEffect(() => {
+      if (!open) return undefined;
+      return useArtifactViewerStore.subscribe((now, before) => {
+        if (now.target && now.target !== before.target) modalRef.current?.dismiss();
+      });
+    }, [open, modalRef]);
     useAndroidBack(open, () => modalRef.current?.dismiss());
     useAndroidBack(!!previewFile, () => previewSheetRef.current?.close());
 
@@ -115,8 +125,9 @@ export const SessionPanelSheet = React.memo(
               key={`${props.projectId}/${props.projectSessionId}/${props.sessionId}`}
               {...props}
               leaving={leaving}
-              onPreviewFile={(file) => {
+              onPreviewFile={(file, around) => {
                 setPreviewFile(file);
+                setGallery(around);
                 previewSheetRef.current?.open();
               }}
             />
@@ -127,6 +138,7 @@ export const SessionPanelSheet = React.memo(
         <FilePreviewSheet
           ref={previewSheetRef}
           file={previewFile}
+          gallery={gallery}
           sandboxUrl={sandboxUrl}
           pushed
           onAdd={
@@ -150,7 +162,7 @@ function SessionPanelBody({
   projectSessionId,
   leaving,
   onPreviewFile,
-}: SessionPanelSheetProps & { leaving: RowStore<boolean>; onPreviewFile: (file: SessionFile) => void }) {
+}: SessionPanelSheetProps & { leaving: RowStore<boolean>; onPreviewFile: PreviewSessionFile }) {
   const insets = useSafeAreaInsets();
   const thread = useRuntimeThread(sessionId);
   // Counts the rows picked: a browser link opens only while its own tap is the newest.
@@ -225,9 +237,9 @@ function SessionPanelBody({
       <SessionFileGroups
         files={files}
         title="Files"
-        onPreview={(file) => {
+        onPreview={(file, around) => {
           pick();
-          onPreviewFile(file);
+          onPreviewFile(file, around);
         }}
       />
 

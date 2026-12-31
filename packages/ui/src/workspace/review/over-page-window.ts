@@ -8,6 +8,8 @@ export const OVER_PAGE_FRAME = 'flex max-h-[90dvh] min-h-0 w-full flex-col gap-0
 /** The work and its chat side by side. Nearly the whole screen: a smaller zoom, or its edges travel too far. */
 export const OVER_PAGE_WIDE =
   'h-[92dvh] max-h-[92dvh] lg:h-[92dvh] lg:max-w-[min(96vw,100rem)] lg:data-[state=closed]:zoom-out-[0.98] lg:data-[state=open]:zoom-in-[0.98]';
+/** The whole app window, edge to edge. */
+export const OVER_PAGE_FULL = 'inset-0 h-dvh max-h-none rounded-none! border-0 lg:h-dvh lg:max-h-none lg:max-w-none';
 export const CHAT_COLUMN = 'w-[26rem] shrink-0 border-s xl:w-[29rem]';
 
 /** A note or a reply is typed in `content` and not sent. */

@@ -247,3 +247,25 @@ test('recoverInPlace() answers unavailable when the restore itself is refused', 
 
   await expect(provider.recoverInPlace('sbx_gone_for_good')).resolves.toBe('unavailable');
 });
+
+test('remove() succeeds when Platinum already removed the sandbox', async () => {
+  fetchStatus = 404;
+  fetchBody = { error: 'sandbox not found', code: 'sandbox_not_found' };
+  const { PlatinumProvider } = await import('./platinum');
+  await expect(new PlatinumProvider().remove('sbx_gone')).resolves.toBeUndefined();
+  expect(fetchCalls).toEqual([{ method: 'DELETE', path: 'https://platinum.example.test/v1/sandboxes/sbx_gone' }]);
+});
+
+test('remove() preserves real provider failures even when the message says not found', async () => {
+  fetchStatus = 500;
+  fetchBody = { error: 'sandbox not found', code: 'internal_error' };
+  const { PlatinumProvider } = await import('./platinum');
+  await expect(new PlatinumProvider().remove('sbx_failed')).rejects.toMatchObject({ status: 500 });
+});
+
+test('remove() accepts a successful provider deletion', async () => {
+  fetchStatus = 200;
+  fetchBody = {};
+  const { PlatinumProvider } = await import('./platinum');
+  await expect(new PlatinumProvider().remove('sbx_removed')).resolves.toBeUndefined();
+});

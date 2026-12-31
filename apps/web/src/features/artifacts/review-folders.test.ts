@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { ApiReviewItem, ApiReviewWork } from '@kortix/sdk';
+import type { ApiReviewItem, ApiReviewWork, Artifact } from '@kortix/sdk';
 
 import { groupReviewOutputs, narrowReviewFolders, NO_SESSION, reviewFileKind } from './review-folders';
 
@@ -17,8 +17,38 @@ const item = (id: string, over: Partial<ApiReviewItem> = {}): ApiReviewItem => (
 });
 
 const names = { fallbackName: (agent: string, at: string) => `${agent} ${at.slice(0, 10)}`, noSessionName: 'No session' };
-const group = (items: ApiReviewItem[]) => groupReviewOutputs(items, names);
+const group = (items: ApiReviewItem[], artifacts: Artifact[] = []) => groupReviewOutputs(items, names, artifacts);
+const made = (id: string, over: Partial<Artifact> = {}) =>
+  ({
+    artifact_id: id, project_id: 'p', title: id, description: null, type: 'html', kind: 'page', path: `/Users/a/Artifacts/${id}`,
+    entry: 'index.html', created_by_session_id: 's1', created_by_session_title: 'Launch plan', agent: 'designer',
+    created_at: '2026-10-02T00:00:00Z', updated_at: '2026-10-03T00:00:00Z', ...over,
+  }) as Artifact;
 const all = { query: '', tab: 'all', sort: 'activity' } as const;
+
+describe('artifacts a session made and never submitted', () => {
+  test('they show in the folder of their session, waiting on nobody', () => {
+    const folders = group([item('a', { status: 'needs_you' })], [made('deck'), made('site', { created_by_session_id: 's2', created_by_session_title: null })]);
+    expect(folders.map((f) => [f.key, f.name, f.needsYou, f.files])).toEqual([['s1', 'Launch plan', 1, 2], ['s2', 'designer 2026-10-02', 0, 1]]);
+    expect(folders[0]!.outputs.map((o) => o.state)).toEqual(['needsYou', 'notSubmitted']);
+    expect(folders[0]!.updated).toBe('2026-10-03T00:00:00Z');
+  });
+
+  test('one that is in a review shows once, as its review', () => {
+    const submitted = item('r1', { metadata: { work: { ...work(1, []), files: [{ path: 'deck/index.html', ref: 'v1', artifact_id: 'deck' }] } } });
+    expect(group([submitted], [made('deck')])[0]!.outputs.map((o) => o.id)).toEqual(['r1']);
+  });
+
+  test('one a person made is not listed', () => {
+    expect(group([], [made('mine', { created_by_session_id: null })])).toEqual([]);
+  });
+
+  test('the kind filter reads the kind of the artifact, not only its file name', () => {
+    const folders = group([], [made('deck', { kind: 'slides' })]);
+    expect(narrowReviewFolders(folders, { ...all, tab: 'slides' })).toHaveLength(1);
+    expect(narrowReviewFolders(folders, { ...all, tab: 'page' })).toEqual([]);
+  });
+});
 
 describe('groupReviewOutputs', () => {
   test('one folder per session, holding every output of it', () => {

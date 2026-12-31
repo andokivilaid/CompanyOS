@@ -5,11 +5,13 @@ import { useColorScheme } from 'nativewind';
 import { useFocusEffect } from 'expo-router/react-navigation';
 import { SettingsHeader } from '@/components/kortix/settings-list';
 import { useLanguage } from '@/contexts';
+import { useStackMotion } from '@/lib/ui/reduce-motion';
 import { THEME } from '@/lib/utils/theme';
 
 export default function SettingsLayout() {
   const { t } = useLanguage();
   const { colorScheme } = useColorScheme();
+  const stackMotion = useStackMotion();
   const router = useRouter();
 
   useFocusEffect(
@@ -36,6 +38,7 @@ export default function SettingsLayout() {
   return (
     <Stack
       screenOptions={{
+        ...stackMotion,
         headerShown: false, // We use custom headers
         presentation: 'card',
         gestureEnabled: true,

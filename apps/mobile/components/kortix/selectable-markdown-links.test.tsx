@@ -58,6 +58,8 @@ mock.module('react-native-reanimated', () => ({
     }
   },
 }));
+mock.module('expo-haptics', () => ({}));
+mock.module('expo-clipboard', () => ({}));
 mock.module('expo-linear-gradient', () => ({ LinearGradient: none }));
 mock.module('nativewind', () => ({ useColorScheme: () => ({ colorScheme: 'light' }) }));
 mock.module('@/lib/utils/theme', () => ({
@@ -66,7 +68,7 @@ mock.module('@/lib/utils/theme', () => ({
   withAlpha: (color: string) => color,
 }));
 mock.module('@/lib/utils/fonts', () => ({ FONT_FAMILY: {} }));
-mock.module('@/lib/icons', () => ({}));
+mock.module('@/lib/icons', () => ({ CaretRightIcon: none, CheckIcon: none, CopyIcon: none }));
 mock.module('@/components/kortix/sheet', () => ({ KortixBottomSheetModal: none }));
 mock.module('@/components/ui/button', () => ({ Button: none }));
 mock.module('@/components/ui/icon', () => ({ Icon: none }));

@@ -1,65 +1,28 @@
 /**
- * TextShimmer — the "still going" label: a highlight band sweeping across text.
+ * TextShimmer: the "AI is working" label. A soft band of light crosses the
+ * words from left to right, rests, and repeats, the same on iOS and Android.
  *
- * Mirrors apps/web `components/ui/text-shimmer.tsx`:
- * - text painted in a base colour, a highlight band on top, clipped to the glyphs;
- * - background 250% of the text width, `background-position` 100% → 0% linear
- *   over `duration` (2s), then a 0.5s hold, looping;
- * - band half-width (`--spread`) = text length × `spread` px (2px);
- * - reduced motion (the live OS toggle), or a `LoopMotionContext` of `false`:
- *   base colour only, no sweep. A turn lets ONE label sweep at a time.
+ * No mask and no gradient view (`MaskedView` is not in the Android build). The
+ * dim label stays still; over it, a clipped window slides right while the
+ * bright copy inside slides left by the same amount, so the copy stays on top
+ * of the label and only the window's part of it shows. Nested narrower windows
+ * give the band its soft edges.
  *
- * The text width is MEASURED (`onLayout` on the real label), never estimated
- * from the character count, so the sweep covers exactly the rendered glyphs,
- * including a truncated line.
+ * Cost per frame: one native-driver value and transforms. No JS, no layout, no
+ * text redraw.
  *
- * Tones:
- * - `default` — web's hard-coded ramp: light `#a1a1aa` → `#000`, dark
- *   `#71717a` → `#fff`. `#000` / `#fff` are the `foreground` tokens; the two
- *   zinc greys have no token and live ONLY in `SHIMMER_BASE` below.
- * - `muted` — the burst summary line: `muted-foreground` at 55% → `muted-foreground`.
+ * Still text, with no animation mounted: Reduce animation (the phone's or the
+ * app's), `ToolMotionContext` of `false`, or `LoopMotionContext` of `false`.
  */
 
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, type ComponentProps } from 'react';
-import {
-  StyleSheet,
-  View,
-  type LayoutChangeEvent,
-  type StyleProp,
-  type TextStyle,
-  type ViewStyle,
-} from 'react-native';
-import MaskedViewNative from '@react-native-masked-view/masked-view';
-// masked-view 0.3.2 types its class on `NativeMethods`, which react-native
-// 0.88's strict types no longer export, so its JSX type does not resolve.
-const MaskedView = MaskedViewNative as unknown as React.ComponentType<
-  React.ComponentProps<typeof View> & { maskElement: React.ReactElement }
->;
-import { LinearGradient } from 'expo-linear-gradient';
+import { createContext, memo, useContext, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { Animated, Easing, StyleSheet, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { useColorScheme } from 'nativewind';
-import Animated, {
-  Easing,
-  cancelAnimation,
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withTiming,
-} from 'react-native-reanimated';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { Text } from '@/components/ui/text';
-import { SHIMMER, shimmerBandCenter, shimmerSpread } from '@/lib/session/activity';
+import { SHIMMER } from '@/lib/session/activity';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import { THEME, withAlpha } from '@/lib/utils/theme';
-
-/**
- * Web's shimmer base greys. No THEME token has these values (muted-foreground
- * is hsl(0 0% 40%) / hsl(0 0% 60%)), so they are named here, once.
- */
-const SHIMMER_BASE = {
-  light: 'hsl(240 5% 64.9%)', // hex-allowlist: web text-shimmer `#a1a1aa` (zinc-400) = hsl(240 5% 64.9%)
-  dark: 'hsl(240 3.8% 46.1%)', // hex-allowlist: web text-shimmer `#71717a` (zinc-500) = hsl(240 3.8% 46.1%)
-} as const;
 
 type TextShimmerTone = 'default' | 'muted';
 
@@ -69,44 +32,132 @@ interface TextShimmerProps {
   children: string;
   /** The closest `Text` variant; `style` overrides size, leading, and weight. */
   variant?: TextVariant;
-  /** Typography of the label. Same style is applied to the mask. */
+  /** Typography of the label. */
   style?: StyleProp<TextStyle>;
   numberOfLines?: number;
   tone?: TextShimmerTone;
-  /** Sweep duration in seconds (web `duration`, default 2). */
+  /** Colour of the still label, when it is not the tone's own. */
+  stillColor?: string;
+  /** One sweep, in seconds (default 1.4), then a short rest. */
   duration?: number;
-  /** Band half-width per character in px (web `spread`, default 2). */
+  /** Kept for caller compatibility. */
   spread?: number;
   /** Layout of the wrapper (flex, min width). */
   containerStyle?: StyleProp<ViewStyle>;
 }
 
 /**
- * Whether the tool row around this label may animate. A tool row in a finished
- * turn (Stop, an interrupt, a crash) provides `false`: its call will never
- * finish, so `TextShimmer` draws still text and `RunningLoader` draws no Lottie.
+ * Whether the tool row around this label is live. A tool row in a finished
+ * turn (Stop, an interrupt, a crash) provides `false` so `RunningLoader` draws
+ * an empty box of the same size instead of a spinner, and `TextShimmer` holds still.
  */
 export const ToolMotionContext = createContext(true);
 
 /**
- * Whether looping decorative motion (text shimmer, dot matrix) may run here.
- * A turn provides `true` to its running bursts' summaries and to its trailing
- * segment only, and `false` to everything while it is off screen; the rest draw
- * still. Unlike `ToolMotionContext`, it does not gate `RunningLoader`.
+ * Whether looping decorative motion may run here. A turn provides `false` to
+ * everything while it is off screen. Unlike `ToolMotionContext`, it does not
+ * gate `RunningLoader`.
  */
 export const LoopMotionContext = createContext(true);
 
-/** The Lottie twin of `TextShimmer`: while motion is off it keeps the box and draws nothing. */
+/** The spinner twin for tool rows: while motion is off it keeps the box and draws nothing. */
 export function RunningLoader({ size }: { size: number }) {
-  return useContext(ToolMotionContext) ? <KortixLoader customSize={size} /> : <View style={{ width: size, height: size }} />;
+  return useContext(ToolMotionContext) ? (
+    <KortixLoader customSize={size} />
+  ) : (
+    <View style={{ width: size, height: size }} />
+  );
 }
 
-function shimmerColors(tone: TextShimmerTone, isDark: boolean) {
+function labelColor(tone: TextShimmerTone, isDark: boolean): string {
   const t = isDark ? THEME.dark : THEME.light;
-  if (tone === 'muted') {
-    return { base: withAlpha(t.mutedForeground, 0.55), highlight: t.mutedForeground };
-  }
-  return { base: isDark ? SHIMMER_BASE.dark : SHIMMER_BASE.light, highlight: t.foreground };
+  return tone === 'muted' ? withAlpha(t.mutedForeground, 0.7) : t.mutedForeground;
+}
+
+/** The band's opacity from its edge to its centre, one nested window per step. */
+const BAND_STEPS = [0.15, 0.4, 0.65, 0.85, 1] as const;
+
+/** Each copy draws over the ones under it: its own opacity that adds up to the step. */
+export const BAND_ALPHAS = BAND_STEPS.map((step, i) => {
+  const under = i === 0 ? 0 : BAND_STEPS[i - 1];
+  return (step - under) / (1 - under);
+});
+
+/** Wide enough to read as light on one word, narrow enough to travel. */
+export function bandWidth(labelWidth: number): number {
+  return Math.round(Math.min(72, Math.max(36, labelWidth * 0.6)));
+}
+
+function sweepColors(isDark: boolean) {
+  const t = isDark ? THEME.dark : THEME.light;
+  // Dimmer than a still label: the light needs something to stand out from.
+  return { base: withAlpha(t.mutedForeground, isDark ? 0.7 : 0.6), highlight: t.foreground };
+}
+
+function Sweep({
+  width,
+  duration,
+  highlight,
+  renderLabel,
+}: {
+  width: number;
+  duration: number;
+  highlight: string;
+  renderLabel: (color: string, style: TextStyle) => ReactNode;
+}) {
+  const [progress] = useState(() => new Animated.Value(0));
+  const sweepMs = duration * 1000;
+  const totalMs = sweepMs + SHIMMER.holdMs;
+  const band = bandWidth(width);
+
+  useEffect(() => {
+    progress.setValue(0);
+    // One timing, rest included, so the native side loops it without JS.
+    const loop = Animated.loop(
+      Animated.timing(progress, {
+        toValue: 1,
+        duration: totalMs,
+        easing: Easing.linear,
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [progress, totalMs, width]);
+
+  const { slide, counter } = useMemo(() => {
+    const inputRange = [0, sweepMs / totalMs, 1];
+    return {
+      slide: { transform: [{ translateX: progress.interpolate({ inputRange, outputRange: [-band, width, width] }) }] },
+      counter: { transform: [{ translateX: progress.interpolate({ inputRange, outputRange: [band, -width, -width] }) }] },
+    };
+  }, [progress, sweepMs, totalMs, band, width]);
+
+  // Inside out: the centre of the band is the deepest window.
+  const inset = band / (2 * BAND_ALPHAS.length);
+  const copies = BAND_ALPHAS.reduceRight<ReactNode>(
+    (inner, alpha, i) => (
+      <>
+        <Animated.View style={[styles.copy, { left: -inset * i, width }, counter]}>
+          {renderLabel(withAlpha(highlight, alpha), { width })}
+        </Animated.View>
+        {inner ? <View style={[styles.window, { left: inset, right: inset }]}>{inner}</View> : null}
+      </>
+    ),
+    null,
+  );
+
+  return (
+    <View
+      style={styles.clip}
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      <Animated.View style={[styles.window, { left: 0, width: band }, slide]}>{copies}</Animated.View>
+    </View>
+  );
 }
 
 export const TextShimmer = memo(function TextShimmer({
@@ -115,88 +166,40 @@ export const TextShimmer = memo(function TextShimmer({
   style,
   numberOfLines,
   tone = 'default',
+  stillColor,
   duration = SHIMMER.sweepMs / 1000,
-  spread = SHIMMER.spreadPerChar,
   containerStyle,
 }: TextShimmerProps) {
   const { colorScheme } = useColorScheme();
-  const { base, highlight } = useMemo(() => shimmerColors(tone, colorScheme === 'dark'), [tone, colorScheme]);
+  const isDark = colorScheme === 'dark';
   const toolMotion = useContext(ToolMotionContext);
   const loopMotion = useContext(LoopMotionContext);
-  const reduceMotion = useReducedMotion();
-  // All hooks run every render: a mounted label's contexts flip when a turn
-  // ends or a segment is appended. With motion off the sweep never starts.
+  const reduceMotion = useReduceMotion();
   const motionOn = toolMotion && loopMotion && !reduceMotion;
-  const band = shimmerSpread(children, spread);
-
-  const [measured, setMeasured] = useState(false);
-  const width = useSharedValue(0);
-  const progress = useSharedValue(0);
-
-  const onLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      width.value = event.nativeEvent.layout.width;
-      if (!measured && event.nativeEvent.layout.width > 0) setMeasured(true);
-    },
-    [measured, width],
-  );
-
-  useEffect(() => {
-    if (!motionOn) return;
-    const sweepMs = duration * 1000;
-    progress.value = withRepeat(
-      withSequence(
-        withTiming(0, { duration: 0 }),
-        withTiming(1, { duration: sweepMs, easing: Easing.linear }),
-        // web `kx-shimmer-sweep-hold`: the hold is 25% of the sweep (0.5s at 2s).
-        withTiming(1, { duration: sweepMs * (SHIMMER.holdMs / SHIMMER.sweepMs) }),
-      ),
-      -1,
-      false,
-    );
-    return () => cancelAnimation(progress);
-  }, [duration, progress, motionOn]);
-
-  const bandStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: shimmerBandCenter(progress.value, width.value) - band }],
-  }));
-
-  const animate = motionOn && measured;
+  const still = useMemo(() => stillColor ?? labelColor(tone, isDark), [stillColor, tone, isDark]);
+  const { base, highlight } = useMemo(() => sweepColors(isDark), [isDark]);
+  const [width, setWidth] = useState(0);
 
   return (
     <View style={[styles.container, containerStyle]}>
-      {/* The measuring label. It paints the base colour until the overlay has a
-          width to draw into, then steps aside so glyph edges are drawn once. */}
-      <Text
-        variant={variant}
-        style={[style, { color: animate ? 'transparent' : base }]}
-        numberOfLines={numberOfLines}
-        onLayout={onLayout}
-      >
-        {children}
-      </Text>
-      {animate && (
-        <MaskedView
-          pointerEvents="none"
-          style={StyleSheet.absoluteFill}
-          maskElement={
-            // Only the mask's alpha is read, so any opaque token works.
-            <Text variant={variant} style={[style, { color: THEME.light.foreground }]} numberOfLines={numberOfLines}>
-              {children}
-            </Text>
-          }
-        >
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: base }]} />
-          <Animated.View style={[styles.band, { width: band * 2 }, bandStyle]}>
-            <LinearGradient
-              colors={[withAlpha(highlight, 0), highlight, withAlpha(highlight, 0)]}
-              start={{ x: 0, y: 0.5 }}
-              end={{ x: 1, y: 0.5 }}
-              style={StyleSheet.absoluteFill}
-            />
-          </Animated.View>
-        </MaskedView>
-      )}
+      {/* Hugs the words, so the light never crosses an empty row. */}
+      <View style={styles.hug} onLayout={(event) => setWidth(Math.ceil(event.nativeEvent.layout.width))}>
+        <Text variant={variant} style={[style, { color: motionOn ? base : still }]} numberOfLines={numberOfLines}>
+          {children}
+        </Text>
+        {motionOn && width > 0 ? (
+          <Sweep
+            width={width}
+            duration={duration}
+            highlight={highlight}
+            renderLabel={(color, box) => (
+              <Text variant={variant} style={[style, box, { color }]} numberOfLines={numberOfLines}>
+                {children}
+              </Text>
+            )}
+          />
+        ) : null}
+      </View>
     </View>
   );
 });
@@ -204,6 +207,8 @@ TextShimmer.displayName = 'TextShimmer';
 
 const styles = StyleSheet.create({
   container: { flexShrink: 1, minWidth: 0 },
-  band: { position: 'absolute', top: 0, bottom: 0, left: 0 },
+  hug: { alignSelf: 'flex-start', maxWidth: '100%' },
+  clip: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, overflow: 'hidden' },
+  window: { position: 'absolute', top: 0, bottom: 0, overflow: 'hidden' },
+  copy: { position: 'absolute', top: 0 },
 });
-

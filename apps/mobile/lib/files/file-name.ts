@@ -11,3 +11,9 @@ export function availableFileName(name: string, taken: (candidate: string) => bo
     if (!taken(candidate)) return candidate;
   }
 }
+
+/**
+ * How one line cuts a name that does not fit: a file's in the middle, so its
+ * version and extension stay in sight; any other text at its end.
+ */
+export const nameEllipsis = (name: string): 'middle' | 'tail' => (/[^.\s]\.[a-z0-9]{1,8}$/i.test(name.trim()) ? 'middle' : 'tail');

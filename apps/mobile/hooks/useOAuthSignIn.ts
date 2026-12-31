@@ -20,10 +20,12 @@ export function useOAuthSignIn() {
   const { signInWithOAuth, oauthRejection, clearOauthRejection } = useAuthContext();
   const isFocused = useIsFocused();
   const [pending, setPending] = React.useState<OAuthProvider | null>(null);
+  const pendingRef = React.useRef(false);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!oauthRejection || !isFocused) return;
+    pendingRef.current = false;
     setPending(null);
     setError(oauthRejection);
     clearOauthRejection();
@@ -31,6 +33,8 @@ export function useOAuthSignIn() {
 
   const signInWith = React.useCallback(
     async (provider: OAuthProvider) => {
+      if (pendingRef.current) return;
+      pendingRef.current = true;
       setPending(provider);
       setError(null);
       try {
@@ -43,6 +47,7 @@ export function useOAuthSignIn() {
       } catch (err: any) {
         setError(err?.message || `${PROVIDER_NAME[provider]} sign-in failed.`);
       } finally {
+        pendingRef.current = false;
         setPending(null);
       }
     },

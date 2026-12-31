@@ -11,7 +11,10 @@ import {
 import Hint from '../../../primitives/hint';
 import Loading from '../../../primitives/loading';
 import { cn } from '../../../lib/utils';
-import { ArrowClockwiseIcon, DotsThreeIcon, type Icon } from '@phosphor-icons/react';
+import { OpenInDrive } from '../../../files/actions/open-in-drive';
+import { useTranslations } from '../../../i18n';
+import { UiLink } from '../../../providers/ui-provider';
+import { ArrowClockwiseIcon, DotsThreeIcon, HardDrivesIcon, type Icon } from '@phosphor-icons/react';
 import type { ReactNode } from 'react';
 
 export function ToolActionBar({
@@ -28,6 +31,7 @@ export function ToolActionBar({
   secondaryIconClassName,
   refreshButtonClassName,
   secondaryButtonClassName,
+  driveLink,
   primary,
 }: {
   compact: boolean;
@@ -46,8 +50,11 @@ export function ToolActionBar({
   secondaryIconClassName?: string;
   refreshButtonClassName?: string;
   secondaryButtonClassName?: string;
+  /** The shown file in the Drive page. Null: it is not in Drive. */
+  driveLink?: string | null;
   primary: ReactNode;
 }) {
+  const t = useTranslations('fileActions');
   return (
     <div className="flex shrink-0 items-center gap-1">
       {compact ? (
@@ -72,6 +79,14 @@ export function ToolActionBar({
               <SecondaryIcon />
               {secondaryLabel}
             </DropdownMenuItem>
+            {driveLink ? (
+              <DropdownMenuItem asChild>
+                <UiLink href={driveLink}>
+                  <HardDrivesIcon />
+                  {t('openInDrive')}
+                </UiLink>
+              </DropdownMenuItem>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
@@ -106,6 +121,7 @@ export function ToolActionBar({
               <SecondaryIcon className={secondaryIconClassName} />
             </Button>
           </Hint>
+          <OpenInDrive href={driveLink} variant="secondary" />
         </ButtonGroup>
       )}
       {primary}

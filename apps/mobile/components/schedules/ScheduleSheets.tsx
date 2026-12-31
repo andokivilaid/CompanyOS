@@ -1,36 +1,45 @@
 import { useMemo, useState } from 'react';
-import { View, Pressable } from 'react-native';
-import { SheetScrollView, SheetRawTextInput } from '@/components/kortix/sheet-parts';
+import { Pressable, View } from 'react-native';
+import Animated from 'react-native-reanimated';
 import { type TriggerControls } from '@kortix/sdk';
 import {
   ClockIcon as Clock,
-  PlayIcon as Play,
   PauseIcon as Pause,
+  PlayIcon as Play,
   TrashIcon as Trash2,
 } from '@/lib/icons';
-import { Text } from '@/components/ui/text';
-import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
-import { SheetSelectField } from '@/components/kortix/sheet-select-field';
-import { useSheetBottomPadding } from '@/hooks/useSheetKeyboard';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { NATIVE_DATE_PICKER_AVAILABLE, NativeDatePicker } from '@/components/schedules/NativeDatePicker';
+import { Text } from '@/components/ui/text';
+import { useConfirmDialog } from '@/components/kortix/confirm-dialog';
+import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { PinnedBar, usePinnedBarInset } from '@/components/kortix/pinned-bar';
-import { useThemeColors } from '@/lib/theme-colors';
-import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
-import { THEME, withAlpha } from '@/lib/utils/theme';
+import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
+import { SheetTitleRow, useSheetBackground } from '@/components/kortix/sheet';
+import { SheetScrollView } from '@/components/kortix/sheet-parts';
+import { SheetTextInput } from '@/components/kortix/SheetInput';
+import { POP_IN, PUSH_IN } from '@/components/kortix/sheet-push';
+import { SheetSelectField } from '@/components/kortix/sheet-select-field';
+import { useToast } from '@/components/kortix/toast-provider';
 import { AgentPickerField, ModelPickerField } from '@/components/pages/TriggerAgentModelFields';
 import { PromptEditView, PromptPreview } from '@/components/pages/TriggerPromptField';
-import { POP_IN, PUSH_IN } from '@/components/kortix/sheet-push';
-import Animated from 'react-native-reanimated';
+import { NATIVE_DATE_PICKER_AVAILABLE, NativeDatePicker } from '@/components/schedules/NativeDatePicker';
+import { useSheetBottomPadding } from '@/hooks/useSheetKeyboard';
+import { haptics } from '@/lib/haptics';
 import {
   useCreateProjectTrigger,
-  useUpdateProjectTrigger,
   useDeleteProjectTrigger,
   useFireProjectTrigger,
+  useUpdateProjectTrigger,
 } from '@/lib/projects/hooks';
 import type { ProjectTrigger } from '@/lib/projects/projects-client';
+import {
+  deviceTimezone,
+  normalizeCron,
+  timezoneOptions,
+  toFiveFieldCron,
+} from '@/lib/projects/schedule-input';
 import {
   CRON_PRESETS,
   DEFAULT_CRON,
@@ -44,21 +53,19 @@ import {
   sameCronDays,
   withCronTimeOfDay,
 } from '@/lib/projects/triggers-format';
-import {
-  deviceTimezone,
-  normalizeCron,
-  timezoneOptions,
-  toFiveFieldCron,
-} from '@/lib/projects/schedule-input';
-import { haptics } from '@/lib/haptics';
-import { SheetTitleRow, useSheetBackground } from '@/components/kortix/sheet';
-import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
-import { useConfirmDialog } from '@/components/kortix/confirm-dialog';
-import { useToast } from '@/components/kortix/toast-provider';
 
-const MONO = MONO_FONT_FAMILY;
 /** The detail sheet's pinned action row: `Button size="lg"`, 44pt. */
 const ACTION_BAR_HEIGHT = 44;
+
+const TRIGGER_TYPE_LABEL: Record<ProjectTrigger['type'], string> = {
+  cron: 'Schedule',
+  webhook: 'Webhook',
+  event: 'Event',
+  app: 'App',
+  change_request: 'Change request',
+  log: 'Log',
+  monitor: 'Monitor',
+};
 
 // ─── Create schedule ──────────────────────────────────────────────────────────
 
@@ -71,7 +78,6 @@ export function ScheduleCreateSheet({
   onClose: () => void;
   isDark: boolean;
 }) {
-  const theme = useThemeColors();
   const footerPadding = useSheetBottomPadding();
   const create = useCreateProjectTrigger(projectId);
 
@@ -94,12 +100,6 @@ export function ScheduleCreateSheet({
   const [agent, setAgent] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-
-  const fg = isDark ? THEME.dark.foreground : THEME.light.foreground;
-  const muted = isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground;
-  const destructiveColor = isDark ? THEME.dark.destructive : THEME.light.destructive;
-  const inputBg = withAlpha(fg, isDark ? 0.08 : 0.05);
-  const input = { height: 44, borderRadius: 11, backgroundColor: inputBg, paddingHorizontal: 12, fontSize: 14, color: fg, fontFamily: 'Roobert' as const };
 
   const canSave =
     name.trim().length > 0 &&
@@ -124,24 +124,39 @@ export function ScheduleCreateSheet({
           : { run_at: runAt!, timezone }),
       },
       {
-        onSuccess: () => { haptics.success(); onClose(); },
+        onSuccess: () => {
+          haptics.success();
+          onClose();
+        },
         onError: (e: any) => setErr(e?.message || 'Could not create schedule.'),
       },
     );
   };
 
   return (
-    <View style={{ flex: 1 }}>
-      <SheetTitleRow title="New schedule" onClose={() => { haptics.tap(); onClose(); }} />
+    <View className="flex-1">
+      <SheetTitleRow
+        title="New schedule"
+        onClose={() => {
+          haptics.tap();
+          onClose();
+        }}
+      />
 
-      <SheetScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      <SheetScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ padding: 16 }}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled">
         <Tabs
           value={mode}
           onValueChange={(next) => {
             haptics.selection();
             setMode(next as 'recurring' | 'once');
             // The native picker shows a time at once: it is the value until changed.
-            if (next === 'once' && !runAt && NATIVE_DATE_PICKER_AVAILABLE) setRunAt(defaultRunAt(Date.now()).toISOString());
+            if (next === 'once' && !runAt && NATIVE_DATE_PICKER_AVAILABLE) {
+              setRunAt(defaultRunAt(Date.now()).toISOString());
+            }
           }}
           className="mb-4">
           <TabsList className="w-full">
@@ -156,8 +171,10 @@ export function ScheduleCreateSheet({
 
         {mode === 'recurring' ? (
           <>
-            <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginBottom: 8 }}>Schedule</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+            <Text variant="muted" className="mb-2 px-1">
+              Schedule
+            </Text>
+            <View className="mb-3 flex-row flex-wrap gap-2">
               {CRON_PRESETS.map((p) => {
                 const on = cronResult.ok && (cronResult.cron === p.cron || sameCronDays(cronResult.cron, p.cron));
                 // A daily or weekly chip keeps the time already picked, and its
@@ -165,33 +182,67 @@ export function ScheduleCreateSheet({
                 const next = !timeOfDay || !cronTimeOfDay(p.cron) ? p.cron : withCronTimeOfDay(p.cron, timeOfDay);
                 const label = next === p.cron ? p.label : describeCron(next);
                 return (
-                  <Pressable key={p.cron} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={() => { haptics.selection(); setCron(toFiveFieldCron(next)); }} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, backgroundColor: on ? theme.primaryLight : inputBg }}>
-                    <Text style={{ fontSize: 12.5, fontFamily: 'Roobert-Medium', color: on ? theme.primary : muted }}>{label}</Text>
+                  <Pressable
+                    key={p.cron}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected: on }}
+                    onPress={() => {
+                      haptics.selection();
+                      setCron(toFiveFieldCron(next));
+                    }}
+                    className={
+                      on
+                        ? 'rounded-full bg-primary px-3 py-2'
+                        : 'rounded-full bg-secondary px-3 py-2 active:bg-accent'
+                    }>
+                    <Text
+                      variant="small"
+                      className={on ? 'leading-5 text-primary-foreground' : 'leading-5 text-foreground'}>
+                      {label}
+                    </Text>
                   </Pressable>
                 );
               })}
             </View>
             {timeOfDay && cronResult.ok && NATIVE_DATE_PICKER_AVAILABLE ? (
-              <View style={{ marginBottom: 12 }}>
+              <View className="mb-3">
                 <NativeDatePicker
                   title="Time"
                   components={['hourAndMinute']}
                   value={new Date(2000, 0, 1, timeOfDay.hour, timeOfDay.minute)}
-                  onChange={(date) => setCron(toFiveFieldCron(withCronTimeOfDay(cronResult.cron, { hour: date.getHours(), minute: date.getMinutes() })))}
+                  onChange={(date) =>
+                    setCron(
+                      toFiveFieldCron(
+                        withCronTimeOfDay(cronResult.cron, { hour: date.getHours(), minute: date.getMinutes() }),
+                      ),
+                    )
+                  }
                 />
               </View>
             ) : null}
-            <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginBottom: 6 }}>Custom cron</Text>
-            <SheetRawTextInput value={cron} onChangeText={setCron} placeholder="0 9 * * *" placeholderTextColor={muted} autoCapitalize="none" autoCorrect={false} style={[input, { fontFamily: MONO }]} />
-            {/* No helper line (inputs carry no descriptions); a line shows only
-                when the cron is invalid: it names the field and the range, or
-                the 5-field format. Create stays disabled until it is valid. */}
+            <Text variant="muted" className="mb-1.5 px-1">
+              Custom cron
+            </Text>
+            <SheetTextInput
+              mono
+              value={cron}
+              onChangeText={setCron}
+              placeholder="0 9 * * *"
+              autoCapitalize="none"
+              autoCorrect={false}
+              accessibilityLabel="Custom cron"
+            />
             {!cronResult.ok ? (
-              <Text style={{ fontSize: 11.5, color: destructiveColor, marginTop: 6 }}>{cronResult.error}</Text>
+              <Text variant="small" className="mt-1.5 leading-5 text-destructive">
+                {cronResult.error}
+              </Text>
             ) : null}
 
-            {/* timezone */}
-            <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginTop: 16, marginBottom: 6 }}>Timezone</Text>
+            <Text variant="muted" className="mb-1.5 mt-4 px-1">
+              Timezone
+            </Text>
             <SheetSelectField
               label="Timezone"
               selected={{ value: timezone, label: timezone }}
@@ -202,11 +253,24 @@ export function ScheduleCreateSheet({
           </>
         ) : (
           <>
-            <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginBottom: 8 }}>Run once</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            <Text variant="muted" className="mb-2 px-1">
+              Run once
+            </Text>
+            <View className="mb-2.5 flex-row flex-wrap gap-2">
               {RUN_AT_PRESETS.map((p) => (
-                <Pressable key={p.label} accessibilityRole="button" onPress={() => { haptics.selection(); setRunAt(new Date(Date.now() + p.offset).toISOString()); }} style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, backgroundColor: inputBg }}>
-                  <Text style={{ fontSize: 12.5, fontFamily: 'Roobert-Medium', color: muted }}>{p.label}</Text>
+                <Pressable
+                  key={p.label}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={p.label}
+                  onPress={() => {
+                    haptics.selection();
+                    setRunAt(new Date(Date.now() + p.offset).toISOString());
+                  }}
+                  className="rounded-full bg-secondary px-3 py-2 active:bg-accent">
+                  <Text variant="small" className="leading-5 text-foreground">
+                    {p.label}
+                  </Text>
                 </Pressable>
               ))}
             </View>
@@ -219,36 +283,63 @@ export function ScheduleCreateSheet({
                 onChange={(date) => setRunAt(date.toISOString())}
               />
             ) : (
-              <Text style={{ fontSize: 12.5, color: runAt ? theme.primary : muted }}>
+              <Text variant={runAt ? 'small' : 'muted'} className={runAt ? 'leading-5 text-primary' : undefined}>
                 {runAt ? describeRunAt(runAt) : 'Pick when it should fire.'}
               </Text>
             )}
-            {/* Create stays disabled until the time is a minute ahead: say why. */}
             {NATIVE_DATE_PICKER_AVAILABLE && runAt && !isFutureRunAt(runAt, Date.now()) ? (
-              <Text style={{ fontSize: 11.5, color: destructiveColor, marginTop: 6 }}>Pick a time at least a minute from now.</Text>
+              <Text variant="small" className="mt-1.5 leading-5 text-destructive">
+                Pick a time at least a minute from now.
+              </Text>
             ) : null}
           </>
         )}
 
-        <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginTop: 18, marginBottom: 6 }}>Name</Text>
-        <SheetRawTextInput value={name} onChangeText={setName} placeholder="Daily digest" placeholderTextColor={muted} maxLength={64} style={input} />
+        <Text variant="muted" className="mb-1.5 mt-4 px-1">
+          Name
+        </Text>
+        <SheetTextInput
+          value={name}
+          onChangeText={setName}
+          placeholder="Daily digest"
+          maxLength={64}
+          accessibilityLabel="Name"
+        />
 
-        <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginTop: 14, marginBottom: 6 }}>Prompt</Text>
-        <SheetRawTextInput value={prompt} onChangeText={setPrompt} placeholder="What should the agent do when this fires?" placeholderTextColor={muted} multiline style={[input, { height: 96, paddingTop: 10, textAlignVertical: 'top' }]} />
+        <Text variant="muted" className="mb-1.5 mt-4 px-1">
+          Prompt
+        </Text>
+        <SheetTextInput
+          value={prompt}
+          onChangeText={setPrompt}
+          placeholder="What should the agent do when this fires?"
+          multiline
+          accessibilityLabel="Prompt"
+          style={{
+            height: undefined,
+            minHeight: 96,
+            borderRadius: 16,
+            paddingTop: 12,
+            paddingBottom: 12,
+            textAlignVertical: 'top',
+          }}
+        />
 
         <AgentPickerField projectId={projectId} value={agent} onChange={setAgent} isDark={isDark} />
         <ModelPickerField projectId={projectId} value={model} onChange={setModel} isDark={isDark} />
 
-        {err && (
-          <View style={{ marginTop: 14, padding: 12, borderRadius: 11, backgroundColor: withAlpha(destructiveColor, 0.08) }}>
-            <Text style={{ fontSize: 13, color: destructiveColor }}>{err}</Text>
+        {err ? (
+          <View className="mt-3.5 rounded-xl bg-destructive/15 p-3">
+            <Text variant="small" className="leading-5 text-destructive">
+              {err}
+            </Text>
           </View>
-        )}
+        ) : null}
       </SheetScrollView>
 
       <View className="px-4 pt-3" style={{ paddingBottom: footerPadding }}>
         <Button size="lg" onPress={handleSave} disabled={!canSave} className="rounded-full">
-          {create.isPending && <KortixLoader size="small" forceTheme={isDark ? 'light' : 'dark'} />}
+          {create.isPending ? <KortixLoader size="small" forceTheme={isDark ? 'light' : 'dark'} /> : null}
           <Text>Create schedule</Text>
         </Button>
       </View>
@@ -263,7 +354,6 @@ export function ScheduleDetailSheet({
   trigger,
   controls,
   onClose,
-  isDark,
 }: {
   projectId: string;
   trigger: ProjectTrigger;
@@ -289,12 +379,13 @@ export function ScheduleDetailSheet({
     setEditingPrompt(false);
   };
 
-  const fg = isDark ? THEME.dark.foreground : THEME.light.foreground;
-  const muted = isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground;
-
+  const isCron = trigger.type === 'cron';
   const oneOff = !!trigger.run_at;
+  const eventSummary = trigger.event
+    ? [trigger.event.connector, trigger.event.type].filter(Boolean).join(' · ') || 'Event'
+    : null;
 
-  // Every schedule toast names the schedule, behind its clock (web's trigger toast).
+  // Every schedule toast names the trigger, behind its clock (web's trigger toast).
   const entity = { icon: Clock, label: trigger.name || trigger.slug };
 
   const handleFire = () => {
@@ -302,36 +393,52 @@ export function ScheduleDetailSheet({
     fire.mutate(trigger.slug, {
       onSuccess: (res) => {
         if (res.status === 'failed') {
-          toast.error('Unable to fire the schedule', { entity, description: res.error || res.reason || 'Try again.' });
+          toast.error('Unable to fire the trigger', { entity, description: res.error || res.reason || 'Try again.' });
         } else {
-          toast.success(res.status === 'queued' ? 'Schedule queued' : 'Schedule fired', { entity });
+          toast.success(res.status === 'queued' ? 'Trigger queued' : 'Trigger fired', { entity });
         }
       },
-      onError: (e: any) => toast.error('Unable to fire the schedule', { entity, description: e?.message || 'Try again.' }),
+      onError: (e: any) => toast.error('Unable to fire the trigger', { entity, description: e?.message || 'Try again.' }),
     });
   };
   const togglePaused = () => {
     haptics.tap();
-    update.mutate({ slug: trigger.slug, input: { enabled: !trigger.enabled } }, {
-      onError: (e: any) => toast.error('Unable to update the schedule', { entity, description: e?.message || 'Try again.' }),
-    });
+    update.mutate(
+      { slug: trigger.slug, input: { enabled: !trigger.enabled } },
+      {
+        onError: (e: any) =>
+          toast.error('Unable to update the trigger', { entity, description: e?.message || 'Try again.' }),
+      },
+    );
   };
   const handleSavePrompt = (next: string) => {
     haptics.tap();
-    update.mutate({ slug: trigger.slug, input: { prompt_template: next } }, {
-      onSuccess: closePromptEditor,
-      onError: (e: any) => toast.error('Unable to save the prompt', { entity, description: e?.message || 'Try again.' }),
-    });
+    update.mutate(
+      { slug: trigger.slug, input: { prompt_template: next } },
+      {
+        onSuccess: closePromptEditor,
+        onError: (e: any) =>
+          toast.error('Unable to save the prompt', { entity, description: e?.message || 'Try again.' }),
+      },
+    );
   };
   const handleAgentChange = (agent: string) => {
-    update.mutate({ slug: trigger.slug, input: { agent } }, {
-      onError: (e: any) => toast.error('Unable to change the agent', { entity, description: e?.message || 'Try again.' }),
-    });
+    update.mutate(
+      { slug: trigger.slug, input: { agent } },
+      {
+        onError: (e: any) =>
+          toast.error('Unable to change the agent', { entity, description: e?.message || 'Try again.' }),
+      },
+    );
   };
   const handleModelChange = (model: string | null) => {
-    update.mutate({ slug: trigger.slug, input: { model } }, {
-      onError: (e: any) => toast.error('Unable to change the model', { entity, description: e?.message || 'Try again.' }),
-    });
+    update.mutate(
+      { slug: trigger.slug, input: { model } },
+      {
+        onError: (e: any) =>
+          toast.error('Unable to change the model', { entity, description: e?.message || 'Try again.' }),
+      },
+    );
   };
   const handleDelete = () => {
     confirm({
@@ -343,7 +450,8 @@ export function ScheduleDetailSheet({
         haptics.medium();
         del.mutate(trigger.slug, {
           onSuccess: onClose,
-          onError: (e: any) => toast.error('Unable to remove the schedule', { entity, description: e?.message || 'Try again.' }),
+          onError: (e: any) =>
+            toast.error('Unable to remove the trigger', { entity, description: e?.message || 'Try again.' }),
         });
       },
     });
@@ -366,85 +474,104 @@ export function ScheduleDetailSheet({
   return (
     <Animated.View key="detail" entering={returning ? POP_IN : undefined} style={{ flex: 1 }}>
       {/* No status badge and no slug here (Jay, 2026-09-22): the title names the
-          schedule, and the pause button below says whether it runs. */}
-      <SheetTitleRow title={trigger.name || trigger.slug} onClose={() => { haptics.tap(); onClose(); }} />
+          trigger, and the pause button below says whether it runs. */}
+      <SheetTitleRow
+        title={trigger.name || trigger.slug}
+        onClose={() => {
+          haptics.tap();
+          onClose();
+        }}
+      />
 
-      <View style={{ flex: 1 }}>
-      <SheetScrollView
-        style={{ flex: 1 }}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: barInset, gap: 16 }}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled">
-        <SettingsGroup>
-          <SettingsRow label="Runs" value={oneOff ? describeRunAt(trigger.run_at) : describeCron(trigger.cron)} />
-          {!oneOff && trigger.cron ? <SettingsRow label="Cron" value={trigger.cron} /> : null}
-          {!oneOff && trigger.timezone ? <SettingsRow label="Time zone" value={trigger.timezone} /> : null}
-        </SettingsGroup>
+      <View className="flex-1">
+        <SheetScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: barInset, gap: 16 }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled">
+          {isCron ? (
+            <SettingsGroup>
+              <SettingsRow label="Runs" value={oneOff ? describeRunAt(trigger.run_at) : describeCron(trigger.cron)} />
+              {!oneOff && trigger.cron ? <SettingsRow label="Cron" value={trigger.cron} /> : null}
+              {!oneOff && trigger.timezone ? <SettingsRow label="Time zone" value={trigger.timezone} /> : null}
+            </SettingsGroup>
+          ) : (
+            <SettingsGroup>
+              <SettingsRow label="Type" value={TRIGGER_TYPE_LABEL[trigger.type] ?? trigger.type} />
+              {trigger.type === 'webhook' && trigger.webhook_url ? (
+                <SettingsRow label="Webhook URL" value={trigger.webhook_url} />
+              ) : null}
+              {trigger.type === 'event' && eventSummary ? (
+                <SettingsRow label="Event" value={eventSummary} />
+              ) : null}
+              {trigger.type === 'app' && trigger.app ? <SettingsRow label="App" value={trigger.app} /> : null}
+            </SettingsGroup>
+          )}
 
-        <PromptPreview
-          value={trigger.prompt_template}
-          onEdit={canUpdate ? () => setEditingPrompt(true) : undefined}
-        />
+          <PromptPreview
+            value={trigger.prompt_template}
+            onEdit={canUpdate ? () => setEditingPrompt(true) : undefined}
+          />
 
-        <AgentPickerField
-          projectId={projectId}
-          value={trigger.agent}
-          onChange={handleAgentChange}
-          disabled={!canUpdate}
-          flush
-        />
-        <ModelPickerField
-          projectId={projectId}
-          value={trigger.model}
-          onChange={handleModelChange}
-          disabled={!canUpdate}
-          flush
-        />
+          <AgentPickerField
+            projectId={projectId}
+            value={trigger.agent}
+            onChange={handleAgentChange}
+            disabled={!canUpdate}
+            flush
+          />
+          <ModelPickerField
+            projectId={projectId}
+            value={trigger.model}
+            onChange={handleModelChange}
+            disabled={!canUpdate}
+            flush
+          />
 
-        <SettingsGroup>
-          <SettingsRow label="Last fired" value={relativeTime(trigger.last_fired_at)} />
-          <SettingsRow label="Source" value={trigger.path} />
-        </SettingsGroup>
-      </SheetScrollView>
+          <SettingsGroup>
+            <SettingsRow label="Last fired" value={relativeTime(trigger.last_fired_at)} />
+            <SettingsRow label="Source" value={trigger.path} />
+          </SettingsGroup>
+        </SheetScrollView>
 
-      {/* Pinned action bar, floating over a fade of the sheet, the content
-          scrolling under it — the agent and skill detail's fade (Jay,
-          2026-09-22). Fire now · pause or resume · delete, each on its own
-          leaf. Without Fire now, Pause/Resume takes its full-width slot; with
-          no control at all there is no bar. */}
-      {hasActions ? (
-        <PinnedBar controlHeight={ACTION_BAR_HEIGHT} background={sheetBackground} className="gap-3 px-4">
-          {canFire ? (
-            <Button size="lg" onPress={handleFire} disabled={fire.isPending} className="min-w-0 flex-1 rounded-full px-3">
-              <Icon as={Play} size={16} className="text-primary-foreground" />
-              <Text>{fire.isPending ? 'Firing…' : 'Fire now'}</Text>
-            </Button>
-          ) : null}
-          {canUpdate ? (
-            <Button
-              variant="secondary"
-              size="lg"
-              className="min-w-0 flex-1 rounded-full px-3"
-              onPress={togglePaused}
-              disabled={update.isPending}
-              accessibilityLabel={trigger.enabled ? 'Pause schedule' : 'Resume schedule'}>
-              <Icon as={trigger.enabled ? Pause : Play} size={16} className="text-foreground" />
-              <Text>{trigger.enabled ? 'Pause' : 'Resume'}</Text>
-            </Button>
-          ) : null}
-          {canDelete ? (
-            <Button
-              variant="secondary"
-              size="icon-lg"
-              className="rounded-full"
-              onPress={handleDelete}
-              disabled={del.isPending}
-              accessibilityLabel="Delete schedule">
-              <Icon as={Trash2} size={18} className="text-destructive" />
-            </Button>
-          ) : null}
-        </PinnedBar>
-      ) : null}
+        {/* Pinned action bar, floating over a fade of the sheet, the content
+            scrolling under it — the agent and skill detail's fade (Jay,
+            2026-09-22). Fire now · pause or resume · delete, each on its own
+            leaf. Without Fire now, Pause/Resume takes its full-width slot; with
+            no control at all there is no bar. */}
+        {hasActions ? (
+          <PinnedBar controlHeight={ACTION_BAR_HEIGHT} background={sheetBackground} className="gap-3 px-4">
+            {canFire ? (
+              <Button size="lg" onPress={handleFire} disabled={fire.isPending} className="min-w-0 flex-1 rounded-full">
+                <Icon as={Play} size={16} className="text-primary-foreground" />
+                <Text>{fire.isPending ? 'Firing…' : 'Fire now'}</Text>
+              </Button>
+            ) : null}
+            {canUpdate ? (
+              <Button
+                variant="secondary"
+                size="lg"
+                className="min-w-0 flex-1 rounded-full"
+                onPress={togglePaused}
+                disabled={update.isPending}
+                accessibilityLabel={trigger.enabled ? 'Pause schedule' : 'Resume schedule'}>
+                <Icon as={trigger.enabled ? Pause : Play} size={16} className="text-foreground" />
+                <Text>{trigger.enabled ? 'Pause' : 'Resume'}</Text>
+              </Button>
+            ) : null}
+            {canDelete ? (
+              <Button
+                variant="secondary"
+                size="icon-lg"
+                className="rounded-full"
+                onPress={handleDelete}
+                disabled={del.isPending}
+                accessibilityLabel="Delete schedule">
+                <Icon as={Trash2} size={18} className="text-destructive" />
+              </Button>
+            ) : null}
+          </PinnedBar>
+        ) : null}
       </View>
       {confirmDialog}
     </Animated.View>

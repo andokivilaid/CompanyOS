@@ -127,13 +127,14 @@ export function Avatar({ size = 48, fallbackText, chalk = false, emoji, glyph, s
       <AvatarFallback className="bg-transparent">
         {fallbackText ? (
           <Text
+            allowFontScaling={false}
             style={{
               color: colors.icon,
               fontSize: size * 0.4,
               fontWeight: '600',
             }}
           >
-            {(fallbackText.trim().charAt(0) || '?').toUpperCase()}
+            {([...fallbackText.trim()][0] ?? '?').toUpperCase()}
           </Text>
         ) : null}
       </AvatarFallback>

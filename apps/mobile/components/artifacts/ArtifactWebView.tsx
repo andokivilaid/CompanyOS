@@ -33,15 +33,30 @@ interface ArtifactWebViewProps {
   viewUrl: string;
   /** Behind the page while it loads, and behind a page with no background of its own. */
   background: string;
+  /** Space the page keeps clear at the top (floating Liquid Glass bar). */
+  topInset?: number;
   /** Space the page keeps clear at the bottom (the home indicator). */
   bottomInset: number;
+  /** Whether the WebView draws its own full-surface loading overlay. Default `true`. */
+  showBuiltInLoader?: boolean;
+  /** Called once the document finishes loading (used to crossfade over the reveal thumbnail). */
+  onLoadEnd?: () => void;
   /** The page answered with an HTTP error (main frame). */
   onHttpError: (status: number) => void;
   /** The page could not load at all (offline, DNS, TLS), or `viewUrl` is not a content URL. */
   onLoadError: () => void;
 }
 
-export function ArtifactWebView({ viewUrl, background, bottomInset, onHttpError, onLoadError }: ArtifactWebViewProps) {
+export function ArtifactWebView({
+  viewUrl,
+  background,
+  topInset = 0,
+  bottomInset,
+  showBuiltInLoader = true,
+  onLoadEnd,
+  onHttpError,
+  onLoadError,
+}: ArtifactWebViewProps) {
   // On a phone, the local stack's `localhost` is the phone itself.
   const uri = React.useMemo(() => resolveLocalUrl(viewUrl), [viewUrl]);
   const prefix = React.useMemo(() => artifactContentPrefix(uri), [uri]);
@@ -106,7 +121,13 @@ export function ArtifactWebView({ viewUrl, background, bottomInset, onHttpError,
 
   return (
     // Android draws edge to edge and has no content inset: pad the container.
-    <View style={{ flex: 1, backgroundColor: background, paddingBottom: Platform.OS === 'android' ? bottomInset : 0 }}>
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: background,
+        paddingTop: Platform.OS === 'android' ? topInset : 0,
+        paddingBottom: Platform.OS === 'android' ? bottomInset : 0,
+      }}>
       <WebView
         ref={webViewRef}
         key={generation}
@@ -141,11 +162,13 @@ export function ArtifactWebView({ viewUrl, background, bottomInset, onHttpError,
         allowsFullscreenVideo
         mediaPlaybackRequiresUserAction
         allowsLinkPreview={false}
-        allowsBackForwardNavigationGestures
-        contentInset={{ bottom: bottomInset }}
+        // Keep left-edge text-selection drags from hijacking into WKWebView swipe-back.
+        allowsBackForwardNavigationGestures={false}
+        contentInset={{ top: topInset, bottom: bottomInset }}
         automaticallyAdjustContentInsets={false}
-        startInLoadingState
-        renderLoading={loading}
+        startInLoadingState={showBuiltInLoader}
+        renderLoading={showBuiltInLoader ? loading : undefined}
+        onLoadEnd={onLoadEnd}
         onHttpError={(event) => onHttpError(event.nativeEvent.statusCode)}
         onError={onLoadError}
         onRenderProcessGone={restart}

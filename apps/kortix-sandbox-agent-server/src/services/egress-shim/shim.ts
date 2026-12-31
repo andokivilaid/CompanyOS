@@ -39,6 +39,7 @@ import zlib from 'node:zlib'
 
 import { BLOCKED_REQUEST_HEADERS } from '@kortix/api-contract/secret-relay'
 import { LeafIssuer, type EphemeralCa } from './ca'
+import { RENEWAL_POLL_MS } from './ca-rollover'
 import {
   canStreamDecode,
   probeRelay,
@@ -49,7 +50,7 @@ import type { ShimBrokerRule } from '@kortix/api-contract/egress-shim-rules'
 import { kortixApiFetch } from '@/lib/kortix-api/workspace-routes'
 
 export interface EgressShimOptions {
-  readonly ca: EphemeralCa
+  readonly ca: () => EphemeralCa | null
   readonly rules: readonly ShimBrokerRule[]
   /** Kortix API base, e.g. `https://dev-api.kortix.com/v1`. */
   readonly apiUrl: string
@@ -132,6 +133,10 @@ function parseTarget(target: string): { host: string; port: number } | null {
   const port = Number(rawPort)
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null
   return { host, port }
+}
+
+function refusalHeaders(retryAfter: string | null): Record<string, string> {
+  return { 'content-type': 'application/json', ...(retryAfter === null ? {} : { 'retry-after': retryAfter }) }
 }
 
 /**
@@ -231,7 +236,7 @@ async function relayBuffered(
     const detail = await response.text().catch(() => '')
     return new Response(detail || JSON.stringify({ error: 'broker refused the request' }), {
       status: response.status,
-      headers: { 'content-type': 'application/json' },
+      headers: refusalHeaders(response.headers.get('retry-after')),
     })
   }
 
@@ -256,7 +261,6 @@ async function relayBuffered(
  * the first CONNECT can be served.
  */
 export async function createEgressShim(options: EgressShimOptions): Promise<http.Server> {
-  const issuer = new LeafIssuer(options.ca)
   const fail = options.onError ?? (() => {})
 
   /**
@@ -360,7 +364,7 @@ export async function createEgressShim(options: EgressShimOptions): Promise<http
           }
           return new Response(err.payload, {
             status: err.status,
-            headers: { 'content-type': 'application/json' },
+            headers: refusalHeaders(err.retryAfter),
           })
         }
         throw err
@@ -379,8 +383,8 @@ export async function createEgressShim(options: EgressShimOptions): Promise<http
    * per connection. Bun never invokes SNICallback — measured: the handshake
    * completes against a default certificate and the callback does not fire,
    * while the same script works under Node — so the certificate has to be fixed
-   * at listen() time. Listeners are bounded by the number of distinct hosts
-   * carrying a rule, which is small, and are created once.
+   * at listen() time. On CA rotation replace these listeners, not the outer
+   * CONNECT port. Keep only the old established requests until the CA expires.
    *
    * ## Why `Bun.serve` and not `https.createServer`
    *
@@ -407,57 +411,84 @@ export async function createEgressShim(options: EgressShimOptions): Promise<http
    * dropped every multi-value header — and `x-kortix-relay-meta` stops a SECOND
    * collapse on the shim → API hop.
    */
-  const listeners = new Map<string, Promise<number>>()
-  const innerServers: Array<{ stop(closeActiveConnections?: boolean): void }> = []
-  function listenerFor(host: string): Promise<number> {
+  const hosts = new Set(options.rules.flatMap((rule) => rule.hosts))
+  const listeners = new Map<string, ReturnType<typeof Bun.serve>>()
+  const draining = new Map<ReturnType<typeof Bun.serve>, number>()
+  let ca: EphemeralCa | null = null
+  let issuer: LeafIssuer | null = null
+
+  function refreshIssuer(): LeafIssuer | null {
+    const next = options.ca()
+    const now = Date.now()
+    for (const [inner, expires] of draining) {
+      if (expires > now) continue
+      draining.delete(inner)
+      void inner.stop(true)
+    }
+    if (ca === next) return issuer
+    const expires = ca?.notAfter.getTime() ?? now
+    for (const inner of listeners.values()) {
+      if (expires <= now) void inner.stop(true)
+      else {
+        draining.set(inner, expires)
+        void inner.stop().then(() => draining.delete(inner))
+      }
+    }
+    listeners.clear()
+    ca = next
+    issuer = next ? new LeafIssuer(next) : null
+    // Warm known hosts once per issuer, rather than at every CONNECT.
+    for (const host of hosts) issuer?.issue(host)
+    return issuer
+  }
+
+  function listenerFor(host: string): number | undefined {
+    const currentIssuer = refreshIssuer()
+    if (!currentIssuer || !ca) return undefined
     const existing = listeners.get(host)
-    if (existing) return existing
-    const started = (async () => {
-      const leaf = issuer.issue(host)
-      const inner = Bun.serve({
-        port: 0,
-        hostname: '127.0.0.1',
-        tls: { cert: leaf.certPem, key: leaf.keyPem },
-        // Bun's default is 10s and its MAX is 255s, and it is an IDLE timer that
-        // server->client writes do not reset. Any fixed ceiling kills a healthy
-        // SSE stream — the exact shape of the gateway idleTimeout incident.
-        idleTimeout: 0,
-        async fetch(request: Request, server): Promise<Response> {
-          const sourcePort = server.requestIP(request)?.port ?? -1
-          const binding = bindings.get(sourcePort)
-          if (!binding) {
-            return new Response('kortix egress shim: no rule bound to connection', { status: 500 })
-          }
-          if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-            // A REAL response, which the node:http upgrade handler could not
-            // write at all. Even the unsupported path now tells the agent why
-            // instead of resetting the socket and letting it time out silently.
-            fail('upgrade', new Error('websocket relay is not enabled'))
-            return new Response(
-              JSON.stringify({
-                error: 'kortix egress shim: websocket relay is not enabled',
-                code: 'websocket_relay_unavailable',
-              }),
-              { status: 501, headers: { 'content-type': 'application/json' } },
-            )
-          }
-          try {
-            return await serveTerminated(request, binding)
-          } catch (err) {
-            fail('broker', err as Error)
-            return new Response('kortix egress shim: broker relay failed', { status: 502 })
-          }
-        },
-      })
-      innerServers.push(inner)
-      // `port` is optional in the type because a Bun server can be bound to a
-      // unix socket; ours is always TCP on 127.0.0.1.
-      const bound = inner.port
-      if (bound === undefined) throw new Error('kortix egress shim: inner listener has no port')
-      return bound
-    })()
-    listeners.set(host, started)
-    return started
+    if (existing) return existing.port
+    const expires = ca.notAfter.getTime()
+    const leaf = currentIssuer.issue(host)
+    const inner = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      tls: { cert: leaf.certPem, key: leaf.keyPem },
+      // Bun's default is 10s and its MAX is 255s, and it is an IDLE timer that
+      // server->client writes do not reset. Any fixed ceiling kills a healthy
+      // SSE stream — the exact shape of the gateway idleTimeout incident.
+      idleTimeout: 0,
+      async fetch(request: Request, server): Promise<Response> {
+        if (Date.now() >= expires) {
+          return new Response('kortix egress shim: TLS issuer expired', { status: 503 })
+        }
+        const sourcePort = server.requestIP(request)?.port ?? -1
+        const binding = bindings.get(sourcePort)
+        if (!binding) {
+          return new Response('kortix egress shim: no rule bound to connection', { status: 500 })
+        }
+        if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+          // A REAL response, which the node:http upgrade handler could not
+          // write at all. Even the unsupported path now tells the agent why
+          // instead of resetting the socket and letting it time out silently.
+          fail('upgrade', new Error('websocket relay is not enabled'))
+          return new Response(
+            JSON.stringify({
+              error: 'kortix egress shim: websocket relay is not enabled',
+              code: 'websocket_relay_unavailable',
+            }),
+            { status: 501, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        try {
+          return await serveTerminated(request, binding)
+        } catch (err) {
+          fail('broker', err as Error)
+          return new Response('kortix egress shim: broker relay failed', { status: 502 })
+        }
+      },
+    })
+    listeners.set(host, inner)
+    return inner.port
   }
 
   const server = http.createServer((_req, res) => {
@@ -495,56 +526,55 @@ export async function createEgressShim(options: EgressShimOptions): Promise<http
 
     // Rule: hand the tunnel to our own TLS listener for this host, which
     // terminates it, parses the request, and relays it to Kortix.
-    void listenerFor(target.host)
-      .then((terminatedPort) => {
-        const inner = net.connect(terminatedPort, '127.0.0.1', () => {
-          // Bind BEFORE any byte flows, so the request handler can never look
-          // up a port that has not been registered yet.
-          bindings.set(inner.localPort ?? -1, {
-            rule,
-            host: target.host,
-            abort: () => {
-              // Both ends: `inner` is the loopback leg into our TLS listener,
-              // `socket` is the guest's own CONNECT tunnel. Destroying them is
-              // what turns a truncated relay into a visible transport error.
-              inner.destroy()
-              socket.destroy()
-            },
-          })
-          socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-          if (head?.length) inner.write(head)
-          inner.pipe(socket)
-          socket.pipe(inner)
+    try {
+      const terminatedPort = listenerFor(target.host)
+      if (terminatedPort === undefined) {
+        socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+        return
+      }
+      const inner = net.connect(terminatedPort, '127.0.0.1', () => {
+        // Bind BEFORE any byte flows, so the request handler can never look
+        // up a port that has not been registered yet.
+        bindings.set(inner.localPort ?? -1, {
+          rule,
+          host: target.host,
+          abort: () => {
+            // Both ends: `inner` is the loopback leg into our TLS listener,
+            // `socket` is the guest's own CONNECT tunnel. Destroying them is
+            // what turns a truncated relay into a visible transport error.
+            inner.destroy()
+            socket.destroy()
+          },
         })
-        const release = () => {
-          if (inner.localPort) bindings.delete(inner.localPort)
-        }
-        inner.on('close', release)
-        inner.on('error', (err) => {
-          fail('terminate', err)
-          release()
-          socket.destroy()
-        })
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head?.length) inner.write(head)
+        inner.pipe(socket)
+        socket.pipe(inner)
       })
-      .catch((err) => {
-        fail('listener', err as Error)
+      const release = () => {
+        if (inner.localPort) bindings.delete(inner.localPort)
+      }
+      inner.on('close', release)
+      inner.on('error', (err) => {
+        fail('terminate', err)
+        release()
         socket.destroy()
       })
+    } catch (err) {
+      fail('listener', err as Error)
+      socket.destroy()
+    }
   })
 
-  // Pre-issue every rule host's leaf, off the request path.
-  //
-  // RSA-2048 in pure JS costs ~90-170ms per certificate (measured under Bun
-  // 1.3.14). Paid lazily inside the first CONNECT, that is a visible stall on
-  // the agent's first call to each host. The hosts are known here and the
-  // issuer caches, so doing it now moves the cost to boot.
-  //
-  // It has to happen HERE, against this issuer. An earlier version warmed a
-  // second LeafIssuer built from the same CA — which issues perfectly good
-  // certificates into a cache nothing reads, and warms nothing at all.
-  for (const host of new Set(options.rules.flatMap((rule) => rule.hosts))) {
-    issuer.issue(host)
-  }
+  refreshIssuer()
+  const renewal = setInterval(() => {
+    try {
+      refreshIssuer()
+    } catch (err) {
+      fail('renewal', err instanceof Error ? err : new Error('issuer refresh failed'))
+    }
+  }, RENEWAL_POLL_MS)
+  renewal.unref()
 
   // Ask ONCE whether Kortix speaks the streaming relay, beside the leaf warm-up
   // so it costs nothing on the request path. Anything but a 204 — a 404 from an
@@ -570,7 +600,9 @@ export async function createEgressShim(options: EgressShimOptions): Promise<http
     // `.stop(true)` the process hangs on open handles after shutdown, and
     // `syncEgressShim`'s stop-then-start re-arm (which rebinds the same port)
     // fails on every live capability push.
-    for (const inner of innerServers) inner.stop(true)
+    clearInterval(renewal)
+    for (const inner of listeners.values()) void inner.stop(true)
+    for (const inner of draining.keys()) void inner.stop(true)
   })
   return server
 }

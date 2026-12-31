@@ -23,17 +23,22 @@ import Reanimated, {
   interpolate,
   type SharedValue,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useColorScheme } from 'nativewind';
 import type { ReviewItem, ReviewVerdict } from '@kortix/sdk';
 import { useTranslation } from 'react-i18next';
 
-import { GlassButtons, LIQUID_GLASS_AVAILABLE } from '@/components/kortix/liquid-glass';
+import {
+  GlassButtons,
+  GlassGroup,
+  LIQUID_GLASS_AVAILABLE,
+  useLiquidGlassAvailable,
+} from '@/components/kortix/liquid-glass';
 import { SurfaceContext } from '@/components/kortix/surface-context';
 import { useToast } from '@/components/kortix/toast-provider';
 import { DetailRows } from '@/components/review/ReviewDetailSheet';
@@ -76,8 +81,13 @@ const STACK_DEPTH = 2;
 /** The floating action row: its height and its gap to the card's bottom edge. */
 const ACTIONS_HEIGHT = 56;
 const ACTIONS_BOTTOM = 16;
+/** Explicit capsule radii for the 56pt primary and 44pt secondary floating actions. */
+const ACTION_RADIUS_LG = 28;
+const ACTION_RADIUS_SM = 22;
 /** The card's corner radius: the phone's own, near enough. */
 const CARD_RADIUS = 28;
+
+const useGlass = () => Boolean(useLiquidGlassAvailable ? useLiquidGlassAvailable() : LIQUID_GLASS_AVAILABLE);
 
 type Direction = 'left' | 'right';
 
@@ -142,6 +152,7 @@ export function ReviewSwipeDeck({
   const toast = useToast();
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
+  const glassy = useGlass();
   const accent = THEME.accent[isDark ? 'dark' : 'light'];
   const [skipped, setSkipped] = React.useState<string[]>([]);
   const [staged, setStaged] = React.useState<ReadonlyMap<string, Staged>>(() => new Map());
@@ -291,7 +302,7 @@ export function ReviewSwipeDeck({
   if (!top) {
     return (
       <View className="flex-1 items-center justify-center gap-1 px-6" style={{ paddingBottom: bottomInset }}>
-        <Text className="font-roobert-medium text-lg text-foreground">You are all caught up</Text>
+        <Text variant="large">You are all caught up</Text>
         <Text variant="muted">Nothing needs you right now</Text>
         {/* Not while a verdict waits for Undo: switching lists would send it. */}
         {onShowDone && staged.size === 0 ? (
@@ -306,7 +317,7 @@ export function ReviewSwipeDeck({
   const below = deck.slice(1, 1 + STACK_DEPTH);
 
   return (
-    <View className="flex-1 px-3 pt-1" style={{ paddingBottom: bottomInset + 4 }}>
+    <View className="flex-1 px-2 pt-1" style={{ paddingBottom: bottomInset + 4 }}>
       <View className="flex-1">
         {below
           .map((item, index) => <UnderCard key={item.id} depth={index + 1} progress={progress} />)
@@ -339,52 +350,99 @@ export function ReviewSwipeDeck({
         />
 
         {/* The actions float over the card's bottom edge, Tinder's row, each
-            on its own iOS 26 Liquid Glass (an opaque circle elsewhere). */}
-        <GlassButtons>
+            on its own iOS 26 Liquid Glass inside a shared GlassGroup (opaque circles elsewhere). */}
         <View
           pointerEvents="box-none"
-          className="absolute inset-x-0 flex-row items-center justify-center gap-5"
+          className="absolute inset-x-0 items-center justify-center"
           style={{ bottom: ACTIONS_BOTTOM, height: ACTIONS_HEIGHT }}>
-          <RoundAction label="Skip" small disabled={deck.length < 2} onPress={skip}>
-            <Icon as={ArrowCounterClockwiseIcon} size={18} className="text-foreground" />
-          </RoundAction>
-          <RoundAction
-            label={no === 'changes' ? 'Send back' : no ? reviewVerdictLabel(top.kind, no) : 'No'}
-            disabled={!no}
-            onPress={() => {
-              // Sending back needs the words: the sheet asks what should change.
-              if (no === 'changes') {
-                haptics.tap();
-                onSendBack(top);
-                return;
-              }
-              if (accept(top, 'left')) cardRef.current?.fling('left', () => swiped(top));
-            }}>
-            {no === 'changes' ? (
-              <Icon as={ArrowBendUpLeftIcon} size={26} color={accent.orange} />
-            ) : (
-              <Icon as={XIcon} size={26} color={accent.red} />
-            )}
-          </RoundAction>
-          <RoundAction
-            label={yes ? reviewVerdictLabel(top.kind, yes) : 'Yes'}
-            disabled={!yes}
-            onPress={() => {
-              if (accept(top, 'right')) cardRef.current?.fling('right', () => swiped(top));
-            }}>
-            <Icon as={CheckIcon} size={26} color={accent.green} />
-          </RoundAction>
-          <RoundAction
-            label="Open details"
-            small
-            onPress={() => {
-              haptics.tap();
-              onOpen(top);
-            }}>
-            <Icon as={ArrowsOutSimpleIcon} size={18} className="text-foreground" />
-          </RoundAction>
+          {glassy ? (
+            <GlassGroup
+              spacing={12}
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 20 }}>
+              <RoundAction label="Skip" small disabled={deck.length < 2} onPress={skip}>
+                <Icon as={ArrowCounterClockwiseIcon} size={18} className="text-foreground" />
+              </RoundAction>
+              <RoundAction
+                label={no === 'changes' ? 'Send back' : no ? reviewVerdictLabel(top.kind, no) : 'No'}
+                disabled={!no}
+                onPress={() => {
+                  // Sending back needs the words: the sheet asks what should change.
+                  if (no === 'changes') {
+                    haptics.tap();
+                    onSendBack(top);
+                    return;
+                  }
+                  if (accept(top, 'left')) cardRef.current?.fling('left', () => swiped(top));
+                }}>
+                {no === 'changes' ? (
+                  <Icon as={ArrowBendUpLeftIcon} size={26} color={accent.orange} />
+                ) : (
+                  <Icon as={XIcon} size={26} color={accent.red} />
+                )}
+              </RoundAction>
+              <RoundAction
+                label={yes ? reviewVerdictLabel(top.kind, yes) : 'Yes'}
+                disabled={!yes}
+                onPress={() => {
+                  if (accept(top, 'right')) cardRef.current?.fling('right', () => swiped(top));
+                }}>
+                <Icon as={CheckIcon} size={26} color={accent.green} />
+              </RoundAction>
+              <RoundAction
+                label="Open details"
+                small
+                onPress={() => {
+                  haptics.tap();
+                  onOpen(top);
+                }}>
+                <Icon as={ArrowsOutSimpleIcon} size={18} className="text-foreground" />
+              </RoundAction>
+            </GlassGroup>
+          ) : (
+            <View
+              pointerEvents="box-none"
+              className="flex-row items-center justify-center gap-5">
+              <RoundAction label="Skip" small disabled={deck.length < 2} onPress={skip}>
+                <Icon as={ArrowCounterClockwiseIcon} size={18} className="text-foreground" />
+              </RoundAction>
+              <RoundAction
+                label={no === 'changes' ? 'Send back' : no ? reviewVerdictLabel(top.kind, no) : 'No'}
+                disabled={!no}
+                onPress={() => {
+                  // Sending back needs the words: the sheet asks what should change.
+                  if (no === 'changes') {
+                    haptics.tap();
+                    onSendBack(top);
+                    return;
+                  }
+                  if (accept(top, 'left')) cardRef.current?.fling('left', () => swiped(top));
+                }}>
+                {no === 'changes' ? (
+                  <Icon as={ArrowBendUpLeftIcon} size={26} color={accent.orange} />
+                ) : (
+                  <Icon as={XIcon} size={26} color={accent.red} />
+                )}
+              </RoundAction>
+              <RoundAction
+                label={yes ? reviewVerdictLabel(top.kind, yes) : 'Yes'}
+                disabled={!yes}
+                onPress={() => {
+                  if (accept(top, 'right')) cardRef.current?.fling('right', () => swiped(top));
+                }}>
+                <Icon as={CheckIcon} size={26} color={accent.green} />
+              </RoundAction>
+              <RoundAction
+                label="Open details"
+                small
+                onPress={() => {
+                  haptics.tap();
+                  onOpen(top);
+                }}>
+                <Icon as={ArrowsOutSimpleIcon} size={18} className="text-foreground" />
+              </RoundAction>
+            </View>
+          )}
         </View>
-        </GlassButtons>
       </View>
     </View>
   );
@@ -404,28 +462,31 @@ function RoundAction({
   onPress: () => void;
   children: React.ReactNode;
 }) {
+  const glassy = useGlass();
   return (
-    <Button
-      // On glass the material is the fill; elsewhere a raised opaque circle.
-      variant={LIQUID_GLASS_AVAILABLE ? 'ghost' : 'secondary'}
-      size={small ? 'icon-lg' : 'icon-xl'}
-      className="rounded-full"
-      disabled={disabled}
-      onPress={onPress}
-      accessibilityLabel={label}
-      style={
-        LIQUID_GLASS_AVAILABLE
-          ? undefined
-          : {
-              shadowColor: '#000',
-              shadowOpacity: 0.12,
-              shadowRadius: 10,
-              shadowOffset: { width: 0, height: 4 },
-              elevation: 4,
-            }
-      }>
-      {children}
-    </Button>
+    <GlassButtons radius={small ? ACTION_RADIUS_SM : ACTION_RADIUS_LG}>
+      <Button
+        // On glass the material is the fill; elsewhere a raised opaque circle.
+        variant={glassy ? 'ghost' : 'secondary'}
+        size={small ? 'icon-lg' : 'icon-xl'}
+        className="rounded-full"
+        disabled={disabled}
+        onPress={onPress}
+        accessibilityLabel={label}
+        style={
+          glassy
+            ? undefined
+            : {
+                shadowColor: THEME.light.foreground,
+                shadowOpacity: 0.12,
+                shadowRadius: 10,
+                shadowOffset: { width: 0, height: 4 },
+                elevation: 4,
+              }
+        }>
+        {children}
+      </Button>
+    </GlassButtons>
   );
 }
 
@@ -441,7 +502,7 @@ function UnderCard({ depth, progress }: { depth: number; progress: SharedValue<n
   return (
     <Reanimated.View
       pointerEvents="none"
-      className="absolute inset-0 bg-card dark:bg-popover"
+      className="absolute inset-0 bg-card"
       style={[{ borderRadius: CARD_RADIUS }, style]}
     />
   );
@@ -475,7 +536,7 @@ const SwipeCard = React.forwardRef<
   const { width } = useWindowDimensions();
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
-  const reduced = useReducedMotion();
+  const reduced = useReduceMotion();
   const tx = useSharedValue(0);
   const gone = useSharedValue(0);
   // Set once a verdict is accepted: the card is leaving, and a second drag
@@ -574,43 +635,48 @@ const SwipeCard = React.forwardRef<
     opacity: canLeft ? interpolate(tx.value, [-threshold, 0], [1, 0], 'clamp') : 0,
   }));
 
-  // The card's fill: grey `card` on the white light page, `popover` (7.8%)
-  // on the 4.3% dark page, so it stands off the page in both themes. Its
+  // The card's fill: `card` stands off `background` in both themes. Its
   // Details group draws on the sheet surface, a shade under the card.
-  const cardColor = isDark ? THEME.dark.popover : THEME.light.card;
+  const cardColor = isDark ? THEME.dark.card : THEME.light.card;
+  const cardActions = React.useMemo(
+    () => [
+      ...(canRight ? [{ name: 'yes', label: yesLabel ?? '' }] : []),
+      ...(canLeft ? [{ name: 'no', label: noLabel ?? '' }] : []),
+    ],
+    [canRight, yesLabel, canLeft, noLabel],
+  );
+  const handleAccessibilityAction = React.useCallback(
+    (event: { nativeEvent: { actionName: string } }) => {
+      if (event.nativeEvent.actionName === 'yes' && confirmsRight) {
+        onConfirmRight();
+      } else if (event.nativeEvent.actionName === 'yes') {
+        onAccepted('right');
+        fling('right', () => onSwiped('right'));
+      } else if (event.nativeEvent.actionName === 'no' && sendsBack) {
+        onSendBack();
+      } else if (event.nativeEvent.actionName === 'no') {
+        onAccepted('left');
+        fling('left', () => onSwiped('left'));
+      }
+    },
+    [confirmsRight, onConfirmRight, onAccepted, fling, onSwiped, sendsBack, onSendBack],
+  );
 
   return (
     <GestureDetector gesture={pan}>
       <Reanimated.View
-        className="absolute inset-0 overflow-hidden bg-card dark:bg-popover"
+        className="absolute inset-0 overflow-hidden bg-card"
         style={[
           {
             borderRadius: CARD_RADIUS,
-            shadowColor: '#000',
+            shadowColor: THEME.light.foreground,
             shadowOpacity: isDark ? 0 : 0.1,
             shadowRadius: 18,
             shadowOffset: { width: 0, height: 6 },
-            elevation: 6,
+            elevation: isDark ? 0 : 6,
           },
           cardStyle,
-        ]}
-        accessibilityActions={[
-          ...(canRight ? [{ name: 'yes', label: yesLabel ?? '' }] : []),
-          ...(canLeft ? [{ name: 'no', label: noLabel ?? '' }] : []),
-        ]}
-        onAccessibilityAction={(event) => {
-          if (event.nativeEvent.actionName === 'yes' && confirmsRight) {
-            onConfirmRight();
-          } else if (event.nativeEvent.actionName === 'yes') {
-            onAccepted('right');
-            fling('right', () => onSwiped('right'));
-          } else if (event.nativeEvent.actionName === 'no' && sendsBack) {
-            onSendBack();
-          } else if (event.nativeEvent.actionName === 'no') {
-            onAccepted('left');
-            fling('left', () => onSwiped('left'));
-          }
-        }}>
+        ]}>
         <SurfaceContext.Provider value="sheet">
           <ScrollView
             showsVerticalScrollIndicator={false}
@@ -622,34 +688,24 @@ const SwipeCard = React.forwardRef<
               canAnswer={canAnswer}
               onAnswer={onAnswer}
               onOpen={onOpen}
+              accessibilityActions={cardActions}
+              onAccessibilityAction={handleAccessibilityAction}
             />
           </ScrollView>
         </SurfaceContext.Provider>
 
-        {/* The content fades out under the floating actions. */}
+        {/* The content fades cleanly above the floating actions so card rows never clash under them. */}
         <LinearGradient
           pointerEvents="none"
-          colors={[withAlpha(cardColor, 0), cardColor]}
-          style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: ACTIONS_HEIGHT + ACTIONS_BOTTOM * 2 + 24 }}
+          colors={[withAlpha(cardColor, 0), withAlpha(cardColor, 0.92), cardColor]}
+          locations={[0, 0.45, 1]}
+          style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: ACTIONS_HEIGHT + ACTIONS_BOTTOM * 2 + 28 }}
         />
 
         {/* The verdict a release gives: the card takes its colour, green
             for yes, red for no, deeper as the drag nears the decision. */}
         {yesLabel ? <Tint tone="green" style={yesStyle} /> : null}
         {noLabel ? <Tint tone={sendsBack ? 'orange' : 'red'} style={noStyle} /> : null}
-
-        <View className="absolute right-3 top-3">
-          <GlassButtons>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="rounded-full"
-              onPress={onOpen}
-              accessibilityLabel="Open details">
-              <Icon as={ArrowsOutSimpleIcon} size={18} className="text-foreground" />
-            </Button>
-          </GlassButtons>
-        </View>
       </Reanimated.View>
     </GestureDetector>
   );
@@ -679,6 +735,8 @@ function CardContent({
   canAnswer,
   onAnswer,
   onOpen,
+  accessibilityActions,
+  onAccessibilityAction,
 }: {
   projectId: string;
   item: ReviewItem;
@@ -686,6 +744,8 @@ function CardContent({
   canAnswer: boolean;
   onAnswer: (text: string | undefined) => void;
   onOpen: () => void;
+  accessibilityActions: Array<{ name: string; label: string }>;
+  onAccessibilityAction: (event: { nativeEvent: { actionName: string } }) => void;
 }) {
   const { t } = useTranslation();
   const accent = THEME.accent[isDark ? 'dark' : 'light'];
@@ -705,9 +765,16 @@ function CardContent({
     reviewKindLabel(item.kind) + (item.kind === 'change' && item.detail.number != null ? ` #${item.detail.number}` : '');
   const meta = [item.agent, formatReviewAge(item.createdAt)].filter(Boolean).join(' · ');
 
+  const cardLabel = [kind, item.title, meta].filter(Boolean).join(', ');
+
   return (
     <View className="gap-6 pt-5">
-      <View className="gap-4 px-5">
+      <View
+        className="gap-4 px-5"
+        accessible
+        accessibilityLabel={cardLabel}
+        accessibilityActions={accessibilityActions}
+        onAccessibilityAction={onAccessibilityAction}>
         <View className="flex-row items-center gap-3 pr-10">
           <View
             className="size-11 items-center justify-center rounded-2xl"
@@ -715,33 +782,31 @@ function CardContent({
             <Icon as={REVIEW_KIND_ICONS[item.kind]} size={22} color={tint} />
           </View>
           <View className="flex-1">
-            <Text className="font-roobert-medium text-[15px] text-foreground" numberOfLines={1}>
+            <Text variant="small" className="leading-5" numberOfLines={1}>
               {kind}
             </Text>
-            <Text variant="muted" className="text-[13px]" numberOfLines={1}>
+            <Text variant="muted" numberOfLines={1}>
               {meta}
             </Text>
           </View>
         </View>
 
         <View className="gap-2">
-          <Text className="font-roobert-medium text-[26px] leading-8 tracking-tight text-foreground">
+          <Text variant="h3" className="font-roobert-medium leading-8">
             {item.title}
           </Text>
           {item.summary ? <Text className="text-base leading-6 text-muted-foreground">{item.summary}</Text> : null}
           {item.kind === 'change' ? (
             <View className="flex-row items-center gap-1.5 pt-1">
               <RiskSignal risk={item.risk} pending={item.status === 'needs_you'} />
-              <Text variant="muted" className="flex-1 text-[13px]">
+              <Text variant="muted" className="flex-1">
                 {t(riskLevelKey(item.risk)) + (riskReason ? ` · ${t(riskReason.key, riskReason.values)}` : '')}
               </Text>
             </View>
           ) : item.risk === 'high' ? (
             <View className="flex-row items-center gap-1.5 pt-1">
               <Icon as={WarningIcon} size={16} color={accent.orange} />
-              <Text variant="muted" className="text-[13px]">
-                High risk
-              </Text>
+              <Text variant="muted">High risk</Text>
             </View>
           ) : null}
         </View>

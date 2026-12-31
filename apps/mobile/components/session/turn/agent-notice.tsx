@@ -10,7 +10,7 @@
  */
 
 import { View } from 'react-native';
-import { Text } from '@/components/ui/text';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { NOTICE_GLYPH, noticeExcerpt, noticeName, noticeReport, type AgentNoticePrompt } from '@/lib/session/agent-notice';
 import { webSpace } from '@/lib/session/user-message';
 import { AgentRow, AgentRowBody, OpenAgentAction } from '@/components/session/tool/shared/message-row';
@@ -65,7 +65,9 @@ function NoticeRow({ notice, onOpenSession }: { notice: SubagentNotice; onOpenSe
       body={
         <AgentRowBody>
           {failed ? (
-            <Text style={[TURN_TYPE.sm, { color: palette.foreground }]}>The agent stopped before it finished.</Text>
+            <MarkdownText selectable style={[TURN_TYPE.sm, { fontFamily: 'Roobert-Regular', color: palette.foreground }]}>
+              The agent stopped before it finished.
+            </MarkdownText>
           ) : report ? (
             <OutputBlock text={report} markdown />
           ) : null}

@@ -2,7 +2,8 @@
  * `read`. Port of apps/web `tool/tools/read-tool.tsx`:
  * - trigger: `ReadCvLogo` · Reading / Read / Couldn't read (SDK `fileVerb`) ·
  *   the filename (tap opens the file); no filename on a stale pending part;
- * - body: file content → `ToolCodeCard` highlighted by extension; directory
+ * - body: file content → `ToolCodeCard` highlighted by extension, a markdown
+ *   file (a skill's `SKILL.md`) → the rendered document; directory
  *   entries → a result card (`space-y-0.5 px-2 py-1.5`, `Folder` / `File`
  *   `size-3 text-muted-foreground/40`, mono `text-xs text-muted-foreground/80`);
  *   stale pending → "Waiting for file content..." as still text; an error output →
@@ -19,7 +20,7 @@ import { Text } from '@/components/ui/text';
 import { FileIcon, FolderIcon, ReadCvLogoIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
 import { toDisplayPath } from '@/lib/session/turn-body';
-import { SEARCH_TEXT, readBodyKind, readLoaded } from '@/lib/session/tools/files-search';
+import { SEARCH_TEXT, readBodyKind, readFileText, readLoaded } from '@/lib/session/tools/files-search';
 import { fileRowTitle, isStalePendingFile } from '@/lib/session/tools/files-write-edit';
 import { webSpace } from '@/lib/session/user-message';
 import {
@@ -30,6 +31,7 @@ import {
   partStatus,
   partStreamingInput,
   ToolCodeCard,
+  ToolMarkdownCard,
   ToolOutputFallback,
   ToolResultCard,
   ToolRunningContext,
@@ -58,7 +60,8 @@ export function ReadTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
   const isReadError = useMemo(() => status === 'completed' && isErrorOutput(output), [status, output]);
   const loaded = useMemo(() => readLoaded(status, metadata), [status, metadata]);
   const parsed = useMemo(() => (status === 'completed' ? parseReadOutput(output) : null), [status, output]);
-  const kind = readBodyKind({ parsed, isStalePending, output });
+  const text = useMemo(() => readFileText(parsed, output, status), [parsed, output, status]);
+  const kind = readBodyKind({ parsed, isStalePending, output, text, ext });
 
   return (
     <>
@@ -75,7 +78,9 @@ export function ReadTool({ call, defaultOpen, forceOpen, locked }: ToolProps) {
         locked={locked}
       >
         {kind === 'code' ? (
-          <ToolCodeCard code={parsed?.content ?? ''} language={ext} />
+          <ToolCodeCard code={text} language={ext} />
+        ) : kind === 'markdown' ? (
+          <ToolMarkdownCard code={text} />
         ) : kind === 'directory' ? (
           <ToolResultCard
             bodyStyle={{ rowGap: webSpace(0.5), paddingHorizontal: webSpace(2), paddingVertical: webSpace(1.5) }}

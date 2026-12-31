@@ -50,6 +50,7 @@ mock.module('expo-linear-gradient', () => ({ LinearGradient: host('linear-gradie
 mock.module('react-native-reanimated', () => ({
   default: { View: host('animated-view') },
   Easing: { bezier: () => 0 },
+  useReducedMotion: () => false,
   Keyframe: class {
     duration() {
       return this;
@@ -70,7 +71,7 @@ mock.module('nativewind', () => ({ useColorScheme: () => ({ colorScheme: 'light'
 mock.module('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
-mock.module('@/lib/icons', () => ({ CopyIcon: none }));
+mock.module('@/lib/icons', () => ({ CopyIcon: none, CaretRightIcon: none, CheckIcon: none }));
 mock.module('@/lib/utils/live-markdown-config', () => ({
   markdownParser: noop,
   lightMarkdownStyle: {},
@@ -191,8 +192,9 @@ function viewHolding(root: ReactTestInstance, text: string) {
   return match;
 }
 
+/** The first span of `text`. Text beside a code fill has its last letter in a span of its own, which holds the space. */
 function spanOf(root: ReactTestInstance, text: string) {
-  return root.find((n) => n.type === NativeTextSpan && n.props.text === text);
+  return root.find((n) => n.type === NativeTextSpan && (n.props.text === text || n.props.text === text.slice(0, -1)));
 }
 
 /** Drive the table's container width, then the native width of each hidden measuring cell. */
@@ -233,10 +235,9 @@ test('a paragraph that opens with inline code holds exactly the code and its tex
   expect(paragraph.attachments).toHaveLength(0);
 });
 
-// Stacked fields lead with their column label; compact cells hold only the value.
-for (const [mode, width, cellWidth, field] of [
-  ['stacked', 240, 400, `Fill in: ${VALUE}`],
-  ['compact', 600, 60, VALUE],
+for (const [mode, width, cellWidth] of [
+  ['scrolling', 240, 400],
+  ['compact', 600, 60],
 ] as const) {
   test(`inline code in a ${mode} table cell is text of the cell, not an attachment`, () => {
     const root = render(
@@ -244,7 +245,7 @@ for (const [mode, width, cellWidth, field] of [
     );
     layoutTable(root, width, cellWidth);
     const cell = viewHolding(root, VALUE);
-    expect(cell.text).toBe(field);
+    expect(cell.text).toBe(VALUE);
     expect(cell.attachments).toHaveLength(0);
     expect(textViews(root).flatMap((v) => v.attachments)).toHaveLength(0);
   });
@@ -261,6 +262,9 @@ test('a URL and a file path in inline code keep their taps', () => {
   act(() => (spanOf(root, 'src/app.ts').props.onPress as () => void)());
   expect(opened).toEqual(['https://example.test/docs']);
   expect(files).toEqual(['src/app.ts']);
+  // The last letter is its own span: it opens the same thing.
+  act(() => (root.findAll((n) => n.type === NativeTextSpan && n.props.text === 's').at(-1)!.props.onPress as () => void)());
+  expect(files).toEqual(['src/app.ts', 'src/app.ts']);
 });
 
 test('inline code inside a link opens the link', () => {

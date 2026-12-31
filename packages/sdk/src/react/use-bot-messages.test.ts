@@ -15,7 +15,7 @@ import { SESSION_LOG_MINOR, SESSION_LOG_SCHEMA, type SessionLogBlock, type Sessi
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { QueryClient, QueryClientProvider, environmentManager, notifyManager } = await import('@tanstack/react-query');
+const { QueryClient, QueryClientProvider, environmentManager, notifyManager, onlineManager } = await import('@tanstack/react-query');
 const { useBotMessages, useSendBotMessage } = await import('./use-bot-messages');
 const { qk } = await import('./query-keys');
 const { configureKortix } = await import('../core/http/config');
@@ -80,6 +80,7 @@ beforeEach(() => {
 
 let renderer: ReactTestRenderer | null = null;
 afterEach(async () => {
+  onlineManager.setOnline(true);
   await act(async () => renderer?.unmount());
   renderer = null;
   jest.useRealTimers();
@@ -174,9 +175,18 @@ describe('useBotMessages', () => {
   test('reads nothing without ids (the host passes null while kortix_v2_ux is off) or when disabled', async () => {
     const off = await mount([null, 'b1']);
     expect(off.last().isLoading).toBe(false);
+    expect(off.last().isPending).toBe(false);
     expect(off.last().messages).toEqual([]);
     await act(async () => renderer?.unmount());
     await mount(['P1', 'b1', { enabled: false }]);
+    expect(calls).toEqual([]);
+  });
+
+  test('isPending stays true while offline with no cached pages so callers do not show an empty chat', async () => {
+    onlineManager.setOnline(false);
+    const { last } = await mount(['P1', 'b1']);
+    expect(last().isLoading).toBe(false);
+    expect(last().isPending).toBe(true);
     expect(calls).toEqual([]);
   });
 

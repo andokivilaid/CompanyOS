@@ -28,6 +28,8 @@ export interface FileTarget {
   source: Pick<FileSource, 'id' | 'download' | 'read'>;
   /** A link to the file, as an app path. Null: nothing to link. */
   link?: string | null;
+  /** The file in the Drive page (`useDriveLink`). Null: it is not in Drive. */
+  driveLink?: string | null;
 }
 
 export const fileKey = (target: Pick<FileTarget, 'path' | 'source'>) => `${target.source.id}\n${target.path}`;

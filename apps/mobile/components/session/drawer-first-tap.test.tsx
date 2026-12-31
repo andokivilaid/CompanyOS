@@ -18,6 +18,8 @@ const host =
   ({ children, ...props }: Props) =>
     React.createElement(name, props, children);
 const Empty = () => null;
+/** English where the row gives it, else the key. */
+const label = (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key);
 
 let hardwareBack: (() => boolean) | null = null;
 const frames: Array<() => void> = [];
@@ -73,6 +75,7 @@ beforeAll(async () => {
       'components/session/DrawerNavRows',
       'components/session/ProjectRoutes',
       'stores/tab-store',
+      'stores/session-filter-store',
       'lib/session/session-list',
       'lib/session/session-tree',
       'lib/session/session-pages',
@@ -89,7 +92,7 @@ beforeAll(async () => {
       'react-native': reactNative,
       'expo-router': router,
       'expo-router/react-navigation': { ...Navigator },
-      'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
+      'react-i18next': { useTranslation: () => ({ t: label }) },
       'react-native-reanimated': {
         default: {
           View: host('View'),
@@ -106,7 +109,7 @@ beforeAll(async () => {
       'components/ui/text': { Text: host('Text') },
       'components/ui/button': { Button: host('Button') },
       'components/kortix/pinned-bar': { PinnedBar: host('View'), usePinnedBarInset: () => 0 },
-      'components/kortix/liquid-glass': { GlassButtons: host('View'), LIQUID_GLASS_AVAILABLE: false },
+      'components/kortix/liquid-glass': { GlassButtons: host('View'), GlassGroup: host('View'), LIQUID_GLASS_AVAILABLE: false, useLiquidGlassAvailable: () => false },
       'components/session/DrawerSessionRows': { DrawerSessionNode: Empty, useSessionStarterOf: () => () => undefined },
       'components/session/SessionSubsessionTree': { SubsessionTreeMemory: host('View') },
       'lib/projects/hooks': {
@@ -114,13 +117,14 @@ beforeAll(async () => {
         useProjectSessionsPaged: () => emptyPage,
       },
       'lib/ui/font-scale': { BUTTON_LABEL_MAX_FONT_SCALE: {} },
+      'lib/ui/accent-tint': { useAccentTint: () => ({ isCustom: false }) },
       'lib/haptics': { haptics: { tap() {}, selection() {} } },
       'lib/utils/theme': {
         THEME: { light: {}, dark: {} },
         withAlpha: (color: string) => color,
       },
       'lib/utils/index': { cn: () => '' },
-      contexts: { useAuthContext: () => ({ user: { id: 'me' } }), useLanguage: () => ({ t: (key: string) => key }) },
+      contexts: { useAuthContext: () => ({ user: { id: 'me' } }), useLanguage: () => ({ t: label }) },
       'hooks/useProfileEditor': { useProfileEditor: () => ({}) },
       '@kortix/sdk/react': {
         useCans: (_scope: unknown, actions: string[]) =>
@@ -148,7 +152,7 @@ function Project({ onCommit }: { onCommit: (names: string[]) => void }) {
     const tabs = useTabStore.getState();
     if (tabs.activeSessionId || tabs.activePageId) tabs.navigateToSession(null);
   }, []);
-  const stack = stackHook.useProjectStack('p-1', goHome, () => false, drawerOpen, setDrawerOpen);
+  const stack = stackHook.useProjectStack('p-1', goHome, () => false, drawerOpen, () => setDrawerOpen(false));
   const { topRouteRef, topNavigationRef, returnHome, navigateProjectRoute, openSubPage } = stack;
   controls = { returnHome, openSubPage, navigateProjectRoute };
   const isHome = !activeSessionId && !activePageId;

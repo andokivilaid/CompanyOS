@@ -17,6 +17,7 @@ import { View } from 'react-native';
 
 import { PressableSurface } from '@/components/kortix/pressable-surface';
 import { Text } from '@/components/ui/text';
+import { HEADER_TITLE_MAX_FONT_SCALE } from '@/lib/ui/font-scale';
 
 interface SessionThreadTitleProps {
   title: string;
@@ -43,17 +44,17 @@ export function SessionThreadTitle({ title, onPress, leading }: SessionThreadTit
       accessibilityHint={onPress ? 'Opens rename' : undefined}
       // Content width, not `flex-1`: `FloatingMenuButton` sizes and centres
       // it, and shrinks it so the title truncates. 40pt tall: the header row.
-      className="min-h-10 items-center justify-center"
+      className="min-h-10 justify-center"
       style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
       {leading ? (
-        <View className="max-w-full flex-row items-center gap-2">
+        <View className="flex-row items-center justify-center gap-2">
           <View pointerEvents="none">{leading}</View>
-          <Text className="shrink font-roobert-medium text-base text-foreground" numberOfLines={1}>
+          <Text className="shrink font-roobert-medium text-base text-foreground" numberOfLines={1} maxFontSizeMultiplier={HEADER_TITLE_MAX_FONT_SCALE}>
             {title}
           </Text>
         </View>
       ) : (
-        <Text className="max-w-full font-roobert-medium text-base text-foreground" numberOfLines={1}>
+        <Text className="text-center font-roobert-medium text-base text-foreground" numberOfLines={1} maxFontSizeMultiplier={HEADER_TITLE_MAX_FONT_SCALE}>
           {title}
         </Text>
       )}

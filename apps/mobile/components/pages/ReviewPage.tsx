@@ -26,9 +26,11 @@
  */
 import { HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
 import * as React from 'react';
-import { RefreshControl, ScrollView, View, useWindowDimensions } from 'react-native';
+import { FlatList, View, type FlatListProps, type ListRenderItem } from 'react-native';
+import { useIsFocused } from 'expo-router/react-navigation';
+import { createAnimatedComponent } from 'react-native-reanimated';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { SheetScrollView } from '@/components/kortix/sheet-parts';
+import { SheetFlatList } from '@/components/kortix/sheet-parts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useCans, useFeatureFlag } from '@kortix/sdk/react';
@@ -45,14 +47,17 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PageContent } from '@/components/kortix/page-content';
 import { PageHeader } from '@/components/kortix/page-header';
+import { AppRefreshControl } from '@/components/kortix/refresh-control';
+import {
+  CollapsibleLargeHeader,
+  CollapsibleLargeTitle,
+  useCollapsibleHeaderScroll,
+} from '@/components/kortix/collapsible-large-header';
 import { FloatingTabCapsule, type FloatingTabItem } from '@/components/navigation/FloatingTabBar';
 import { FLOATING_BAR_HEIGHT } from '@/components/navigation/tab-bar-layout';
 import { PinnedBar, usePinnedBarInset } from '@/components/kortix/pinned-bar';
-import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
-import {
-  type SheetRef,
-  KortixBottomSheetModal,
-} from '@/components/kortix/sheet';
+import { SettingsGroupItem, SettingsRow } from '@/components/kortix/settings-list';
+import { KortixBottomSheetModal } from '@/components/kortix/sheet';
 import { useToast } from '@/components/kortix/toast-provider';
 import { OpenCRSheet } from '@/components/review/OpenCRSheet';
 import { shortRef } from '@/lib/review/review-detail';
@@ -74,6 +79,7 @@ import {
   ListIcon,
 } from '@/lib/icons';
 import { useProjectBranches, useProjectSessions } from '@/lib/projects/hooks';
+import type { ProjectBranch } from '@/lib/projects/projects-client';
 import { relativeTime } from '@/lib/projects/triggers-format';
 import {
   REVIEW_SEGMENTS,
@@ -116,6 +122,51 @@ const EMPTY_TITLE: Record<ReviewSegment, string> = {
   waiting: 'Nothing is waiting',
   done: 'Nothing reviewed yet',
 };
+
+const SEGMENTS_LAYER = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 10, elevation: 10 } as const;
+const VERSIONS_SNAP_POINTS = ['65%'];
+const EMPTY_REVIEW_ITEMS: ReviewItem[] = [];
+const EMPTY_BRANCHES: ProjectBranch[] = [];
+const reviewItemKey = (item: ReviewItem) => item.id;
+const branchKey = (branch: ProjectBranch) => branch.name;
+
+const AnimatedReviewFlatList = (
+  typeof createAnimatedComponent === 'function'
+    ? createAnimatedComponent(FlatList) ?? FlatList
+    : FlatList
+) as unknown as React.ComponentType<FlatListProps<ReviewItem>>;
+
+const VersionBranchRow = React.memo(function VersionBranchRow({
+  branch,
+  index,
+  count,
+}: {
+  branch: ProjectBranch;
+  index: number;
+  count: number;
+}) {
+  const delta = branch.is_default
+    ? ''
+    : [branch.ahead ? `↑${branch.ahead}` : '', branch.behind ? `↓${branch.behind}` : '']
+        .filter(Boolean)
+        .join(' ');
+  return (
+    <View className="px-4">
+      <SettingsGroupItem index={index} count={count}>
+        <SettingsRow
+          label={shortRef(branch.name)}
+          labelClassName="font-semibold"
+          description={
+            (branch.subject || 'No commits') +
+            (branch.committed_at ? ` · ${relativeTime(branch.committed_at)}` : '')
+          }
+          value={delta || undefined}
+          checked={branch.is_default}
+        />
+      </SettingsGroupItem>
+    </View>
+  );
+});
 
 const ReviewListRow = React.memo(function ReviewListRow({
   item,
@@ -169,8 +220,8 @@ export function ReviewPage({
   const toast = useToast();
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
+  const isFocused = useIsFocused();
   const versionsSheetRef = React.useRef<BottomSheetModal>(null);
-  const { height } = useWindowDimensions();
   const pageBackground = THEME[isDark ? 'dark' : 'light'].background;
   const contentInset = usePinnedBarInset(FLOATING_BAR_HEIGHT);
   const [segment, setSegment] = React.useState<ReviewSegment>('needs_you');
@@ -234,17 +285,19 @@ export function ReviewPage({
   }, [sessionsQuery.data]);
 
   // One segment, a page at a time: the server filters it (KRTX-2316).
+  // Pause only the 8 s interval while blurred so cached items stay on screen.
   const reviewQuery = React.useMemo(() => ({ segment }), [segment]);
   const {
     data,
-    isLoading,
+    isPending,
     isError,
     error,
     refetch,
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
-  } = useReviewItems(projectId, { sessionLabels, query: reviewQuery });
+  } = useReviewItems(projectId, { sessionLabels, query: reviewQuery, poll: isFocused });
+  const pending = Boolean(projectId) && isPending;
   // Only a pull shows the refresh spinner. The 8 s poll refetches silently:
   // `isRefetching` would show the spinner and push the list down on every poll.
   const [pulling, setPulling] = React.useState(false);
@@ -311,142 +364,269 @@ export function ReviewPage({
     [segment],
   );
 
-  const scrollContentStyle = React.useMemo(() => ({ paddingBottom: contentInset }), [contentInset]);
+  const headerScroll = useCollapsibleHeaderScroll();
+  const scrollY = headerScroll?.scrollY;
+  const headerOnScroll = headerScroll?.onScroll;
+  const headerInset = headerScroll?.headerInset ?? 0;
+  const useCollapsible = Boolean(onOpenDrawer);
+  const pageTitle = page.label || 'Review';
+
+  React.useEffect(() => {
+    if (scrollY) scrollY.value = 0;
+  }, [cards, segment, scrollY]);
+
+  const scrollContentStyle = React.useMemo(
+    () => ({ paddingTop: useCollapsible ? headerInset : 0, paddingBottom: contentInset }),
+    [useCollapsible, headerInset, contentInset],
+  );
   const refreshControl = React.useMemo(
-    () => <RefreshControl refreshing={pulling} onRefresh={handlePull} />,
-    [pulling, handlePull],
+    () => (
+      <AppRefreshControl
+        refreshing={pulling}
+        onRefresh={handlePull}
+        progressViewOffset={useCollapsible ? headerInset : 0}
+      />
+    ),
+    [pulling, handlePull, useCollapsible, headerInset],
+  );
+
+  const headerRightActions = (
+    <>
+      {deckEnabled && segment === 'needs_you' ? (
+        <Button
+          variant="ghost"
+          size={HEADER_BUTTON_SIZE}
+          className="rounded-full"
+          onPress={() => {
+            haptics.selection();
+            setView(cards ? 'list' : 'cards');
+          }}
+          accessibilityLabel={cards ? 'Show as list' : 'Show as cards'}>
+          <Icon as={cards ? ListIcon : CardsThreeIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
+        </Button>
+      ) : null}
+      <Button
+        variant="ghost"
+        size={HEADER_BUTTON_SIZE}
+        className="rounded-full"
+        onPress={handleOpenVersions}
+        accessibilityLabel="Versions"
+        accessibilityHint="Opens the workspace's versions">
+        <Icon as={ClockCounterClockwiseIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
+      </Button>
+    </>
+  );
+
+  const showListRows = !pending && !(isError && !data) && visible.length > 0;
+  const listData = showListRows ? visible : EMPTY_REVIEW_ITEMS;
+  const renderReviewItem = React.useCallback<ListRenderItem<ReviewItem>>(
+    ({ item, index }) => (
+      <View className="px-4">
+        <SettingsGroupItem index={index} count={visible.length}>
+          <ReviewListRow item={item} toneColor={toneColor} onOpen={openItem} />
+        </SettingsGroupItem>
+      </View>
+    ),
+    [visible.length, toneColor, openItem],
+  );
+
+  const listStateBody = pending ? (
+    <View className="gap-3 px-4 pt-3">
+      <Skeleton className="h-14 w-full rounded-2xl" />
+      <Skeleton className="h-14 w-full rounded-2xl" />
+      <Skeleton className="h-14 w-full rounded-2xl" />
+    </View>
+  ) : isError && !data ? (
+    <View className="items-center gap-4 px-6 pt-16">
+      <Text variant="muted" className="text-center">
+        {(error as Error)?.message ?? 'The review items did not load'}
+      </Text>
+      <Button variant="secondary" size="lg" className="rounded-full" onPress={() => void refetch()}>
+        <Text>Try again</Text>
+      </Button>
+    </View>
+  ) : visible.length === 0 && !hasNextPage ? (
+    <View className="items-center px-6 pt-16">
+      <Text variant="muted">{EMPTY_TITLE[segment]}</Text>
+    </View>
+  ) : undefined;
+
+  const listFooter =
+    !pending && !(isError && !data) && hasNextPage ? (
+      <View className="px-4">
+        <Button
+          variant="secondary"
+          size="sm"
+          className="mt-3 self-center rounded-full"
+          disabled={isFetchingNextPage}
+          onPress={() => void fetchNextPage()}>
+          <Text>{t('common.loadMore')}</Text>
+        </Button>
+      </View>
+    ) : undefined;
+
+  const branches = branchesQuery.data?.branches ?? EMPTY_BRANCHES;
+  const branchesPending = versionsOpened && branchesQuery.isPending;
+  const showBranches = !branchesPending && !(branchesQuery.isError && !branchesQuery.data) && branches.length > 0;
+  const renderBranchItem = React.useCallback<ListRenderItem<ProjectBranch>>(
+    ({ item, index }) => <VersionBranchRow branch={item} index={index} count={branches.length} />,
+    [branches.length],
+  );
+  const versionsEmpty = branchesPending ? (
+    <View className="gap-3 px-4 pt-2">
+      <Skeleton className="h-12 w-full rounded-2xl" />
+      <Skeleton className="h-12 w-full rounded-2xl" />
+    </View>
+  ) : branchesQuery.isError && !branchesQuery.data ? (
+    <View className="items-center gap-3 px-6 py-8">
+      <Text variant="muted" className="text-center">
+        The versions did not load.
+      </Text>
+      <Button
+        variant="secondary"
+        size="sm"
+        className="rounded-full"
+        onPress={() => {
+          haptics.tap();
+          void branchesQuery.refetch();
+        }}>
+        <Text>Try again</Text>
+      </Button>
+    </View>
+  ) : (
+    <Text variant="muted" className="px-6 py-6">
+      No versions yet
+    </Text>
+  );
+
+  const deckView = (
+    <ReviewSwipeDeck
+      projectId={projectId}
+      items={visible}
+      allows={(item, verdict) => reviewVerdictAllowed(item, verdict, cans)}
+      onDecide={sendVerdict}
+      onOpen={(item) => openItem(item.id)}
+      onConfirmMerge={(item) => {
+        haptics.tap();
+        setSelectedId(item.id);
+        sheetRef.current?.confirmMerge(item);
+      }}
+      onSendBack={(item) => {
+        haptics.tap();
+        setSelectedId(item.id);
+        sheetRef.current?.openSendBack();
+      }}
+      // Keeps the swipe deck above the pinned segment bar.
+      bottomInset={contentInset}
+      onShowDone={() => {
+        // Off Needs you the page is the list, with its segment bar.
+        haptics.selection();
+        setSegment('done');
+      }}
+    />
+  );
+
+  const pinnedSegments = (
+    /* Pinned bottom bar: the floating capsule, over a fade of
+       the page — accessible in both list and card modes. */
+    // Its own layer above the deck: a card (shadow, tilt, its action row) never draws over the tabs.
+    <View pointerEvents="box-none" style={SEGMENTS_LAYER}>
+      <PinnedBar controlHeight={FLOATING_BAR_HEIGHT} background={pageBackground} className="justify-center px-4">
+        <FloatingTabCapsule
+          glass
+          items={SEGMENT_TABS}
+          activeIndex={REVIEW_SEGMENTS.findIndex(({ key }) => key === segment)}
+          onSelect={handleSelectSegment}
+        />
+      </PinnedBar>
+    </View>
   );
 
   return (
     <View className="flex-1 bg-background">
-      <PageHeader
-        title={page.label}
-        onOpenDrawer={onOpenDrawer}
-        onAdd={canOpenChange ? handleOpenAdd : undefined}
-        addLabel="Open a change request"
-        rightActions={
-          <>
-          {deckEnabled && segment === 'needs_you' ? (
-            <Button
-              variant="ghost"
-              size={HEADER_BUTTON_SIZE}
-              className="rounded-full"
-              onPress={() => {
-                haptics.selection();
-                setView(cards ? 'list' : 'cards');
-              }}
-              accessibilityLabel={cards ? 'Show as list' : 'Show as cards'}>
-              <Icon as={cards ? ListIcon : CardsThreeIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
-            </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size={HEADER_BUTTON_SIZE}
-            className="rounded-full"
-            onPress={handleOpenVersions}
-            accessibilityLabel="Versions"
-            accessibilityHint="Opens the workspace's versions">
-            <Icon as={ClockCounterClockwiseIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
-          </Button>
-          </>
-        }
-      />
-
-      {/* Above the header (zIndex 1) while cards show: a card dragged up and
-          tilted draws over it instead of being cut by it. */}
-      <PageContent style={cards ? { zIndex: 2 } : undefined}>
-        <View className="flex-1">
-          {cards && !isLoading && !(isError && !data) ? (
-            <ReviewSwipeDeck
-              projectId={projectId}
-              items={visible}
-              allows={(item, verdict) => reviewVerdictAllowed(item, verdict, cans)}
-              onDecide={sendVerdict}
-              onOpen={(item) => openItem(item.id)}
-              onConfirmMerge={(item) => {
-                haptics.tap();
-                setSelectedId(item.id);
-                sheetRef.current?.confirmMerge(item);
-              }}
-              onSendBack={(item) => {
-                haptics.tap();
-                setSelectedId(item.id);
-                sheetRef.current?.openSendBack();
-              }}
-              // No segment bar under the deck: only the home indicator.
-              bottomInset={Math.max(insets.bottom, 12)}
-              onShowDone={() => {
-                // Off Needs you the page is the list, with its segment bar.
-                haptics.selection();
-                setSegment('done');
-              }}
-            />
-          ) : (
-          <ScrollView
-            className="flex-1"
-            contentContainerStyle={scrollContentStyle}
-            showsVerticalScrollIndicator={false}
-            refreshControl={refreshControl}>
-            {/* A failed background refetch keeps the list: the error shows only with no data. */}
-            {isLoading ? (
-              <View className="gap-3 px-4 pt-3">
-                <Skeleton className="h-14 w-full rounded-xl" />
-                <Skeleton className="h-14 w-full rounded-xl" />
-                <Skeleton className="h-14 w-full rounded-xl" />
-              </View>
-            ) : isError && !data ? (
-              <View className="items-center gap-4 px-6 pt-16">
-                <Text variant="muted" className="text-center">
-                  {(error as Error)?.message ?? 'The review items did not load'}
-                </Text>
-                <Button variant="secondary" size="lg" className="rounded-full" onPress={() => void refetch()}>
-                  <Text>Try again</Text>
-                </Button>
-              </View>
-            ) : visible.length === 0 && !hasNextPage ? (
-              <View className="items-center px-6 pt-16">
-                <Text variant="muted">{EMPTY_TITLE[segment]}</Text>
+      {useCollapsible ? (
+        <>
+          <CollapsibleLargeHeader
+            title={pageTitle}
+            scrollY={scrollY}
+            onOpenDrawer={onOpenDrawer}
+            onAdd={canOpenChange ? handleOpenAdd : undefined}
+            addLabel="Open a change request"
+            rightActions={headerRightActions}
+          />
+          <View className="flex-1">
+            {cards && !pending && !(isError && !data) ? (
+              <View className="flex-1" style={{ paddingTop: headerInset }}>
+                <CollapsibleLargeTitle title={pageTitle} scrollY={scrollY} />
+                {deckView}
               </View>
             ) : (
-              // Settings rows in a group (Jay, 2026-09-23): the app's list, as on
-              // Agents, Skills and Schedules — not `ListRow`.
-              <View className="px-4 pt-1">
-                {visible.length > 0 ? (
-                  <SettingsGroup>
-                    {visible.map((item) => (
-                      <ReviewListRow key={item.id} item={item} toneColor={toneColor} onOpen={openItem} />
-                    ))}
-                  </SettingsGroup>
-                ) : null}
-                {hasNextPage ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="mt-3 self-center rounded-full"
-                    disabled={isFetchingNextPage}
-                    onPress={() => void fetchNextPage()}>
-                    <Text>{t('common.loadMore')}</Text>
-                  </Button>
-                ) : null}
-              </View>
+              <AnimatedReviewFlatList
+                style={{ flex: 1 }}
+                data={listData}
+                keyExtractor={reviewItemKey}
+                renderItem={renderReviewItem}
+                ListHeaderComponent={
+                  <>
+                    <CollapsibleLargeTitle title={pageTitle} scrollY={scrollY} />
+                    {showListRows ? <View className="h-1" /> : null}
+                  </>
+                }
+                ListEmptyComponent={listStateBody}
+                ListFooterComponent={listFooter}
+                onScroll={headerOnScroll}
+                scrollEventThrottle={16}
+                contentContainerStyle={scrollContentStyle}
+                showsVerticalScrollIndicator={false}
+                windowSize={5}
+                maxToRenderPerBatch={6}
+                initialNumToRender={10}
+                updateCellsBatchingPeriod={50}
+                refreshControl={refreshControl}
+              />
             )}
-          </ScrollView>
-          )}
+            {pinnedSegments}
+          </View>
+        </>
+      ) : (
+        <>
+          <PageHeader
+            title={page.label}
+            onOpenDrawer={onOpenDrawer}
+            onAdd={canOpenChange ? handleOpenAdd : undefined}
+            addLabel="Open a change request"
+            rightActions={headerRightActions}
+          />
 
-          {/* Pinned bottom bar: the floating capsule, over a fade of
-              the page — the same bar as the switcher sheet's. */}
-          {cards ? null : (
-          <PinnedBar controlHeight={FLOATING_BAR_HEIGHT} background={pageBackground} className="justify-center px-4">
-            <FloatingTabCapsule
-              glass
-              items={SEGMENT_TABS}
-              activeIndex={REVIEW_SEGMENTS.findIndex(({ key }) => key === segment)}
-              onSelect={handleSelectSegment}
-            />
-          </PinnedBar>
-          )}
-        </View>
-      </PageContent>
+          {/* Above the header (zIndex 1) while cards show: a card dragged up and
+              tilted draws over it instead of being cut by it. */}
+          <PageContent style={cards ? { zIndex: 2 } : undefined}>
+            <View className="flex-1">
+              {cards && !pending && !(isError && !data) ? (
+                deckView
+              ) : (
+                <FlatList
+                  style={{ flex: 1 }}
+                  data={listData}
+                  keyExtractor={reviewItemKey}
+                  renderItem={renderReviewItem}
+                  ListHeaderComponent={showListRows ? <View className="h-1" /> : undefined}
+                  ListEmptyComponent={listStateBody}
+                  ListFooterComponent={listFooter}
+                  contentContainerStyle={scrollContentStyle}
+                  showsVerticalScrollIndicator={false}
+                  windowSize={5}
+                  maxToRenderPerBatch={6}
+                  initialNumToRender={10}
+                  updateCellsBatchingPeriod={50}
+                  refreshControl={refreshControl}
+                />
+              )}
+              {pinnedSegments}
+            </View>
+          </PageContent>
+        </>
+      )}
 
       {/* Open a change request. The new request is a review item. */}
       <KortixBottomSheetModal
@@ -475,53 +655,22 @@ export function ReviewPage({
       <KortixBottomSheetModal
         ref={versionsSheetRef}
         title="Versions"
-        enableDynamicSizing
-        maxDynamicContentSize={Math.floor(height * 0.8)}
-        enablePanDownToClose
->
-        <SheetScrollView
+        snapPoints={VERSIONS_SNAP_POINTS}
+        enableDynamicSizing={false}
+        enablePanDownToClose>
+        <SheetFlatList
+          style={{ flex: 1 }}
+          data={showBranches ? branches : EMPTY_BRANCHES}
+          keyExtractor={branchKey}
+          renderItem={renderBranchItem}
+          ListEmptyComponent={versionsEmpty}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8 }}>
-          {branchesQuery.isLoading ? (
-            <View className="gap-3 px-4 pt-2">
-              <Skeleton className="h-12 w-full rounded-xl" />
-              <Skeleton className="h-12 w-full rounded-xl" />
-            </View>
-          ) : branchesQuery.isError ? (
-            <Text variant="muted" className="px-6 py-6">
-              The versions did not load.
-            </Text>
-          ) : (branchesQuery.data?.branches ?? []).length === 0 ? (
-            <Text variant="muted" className="px-6 py-6">
-              No versions yet
-            </Text>
-          ) : (
-            <View className="px-4">
-              <SettingsGroup>
-                {(branchesQuery.data?.branches ?? []).map((branch) => {
-                  const delta = branch.is_default
-                    ? ''
-                    : [branch.ahead ? `↑${branch.ahead}` : '', branch.behind ? `↓${branch.behind}` : '']
-                        .filter(Boolean)
-                        .join(' ');
-                  return (
-                    <SettingsRow
-                      key={branch.name}
-                      label={shortRef(branch.name)}
-                      labelClassName="font-semibold"
-                      description={
-                        (branch.subject || 'No commits') +
-                        (branch.committed_at ? ` · ${relativeTime(branch.committed_at)}` : '')
-                      }
-                      value={delta || undefined}
-                      checked={branch.is_default}
-                    />
-                  );
-                })}
-              </SettingsGroup>
-            </View>
-          )}
-        </SheetScrollView>
+          contentContainerStyle={{ paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8 }}
+          windowSize={5}
+          maxToRenderPerBatch={8}
+          initialNumToRender={12}
+          updateCellsBatchingPeriod={50}
+        />
       </KortixBottomSheetModal>
 
       <ReviewDetailSheet

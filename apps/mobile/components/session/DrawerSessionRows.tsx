@@ -37,11 +37,16 @@ export function useSessionStarterOf(viewerId: string | null): (session: ProjectS
 /**
  * Sub-agent connector geometry, from the row's column edge. The trunk runs
  * down the centre of the coordinator's status mark: `px-4` (16) + half the
- * 20pt mark slot (10). A sub-agent row indents so its own status mark starts
+ * 24pt mark slot (12). A sub-agent row indents so its own status mark starts
  * one elbow (`CONNECTOR_RUN`) plus a 4pt gap past the trunk, as on web.
  */
-const SUB_AGENT_TRUNK_X = 16 + 10;
+const SUB_AGENT_TRUNK_X = 16 + 12;
 export const NESTED_SESSION_INDENT = SUB_AGENT_TRUNK_X + CONNECTOR_RUN + 4 - 16;
+
+const ROW_TITLE_STYLE = { fontSize: 16, lineHeight: 22, letterSpacing: -0.15 } as const;
+const ROW_RADIUS_STYLE = { borderRadius: 14, borderCurve: 'continuous' as const } as const;
+const NEEDS_YOU_REASON_STYLE = { fontSize: 13, lineHeight: 17 } as const;
+const ROW_HIT_SLOP = { top: 1, bottom: 1 } as const;
 
 function ProjectSessionListItem({
   item,
@@ -64,10 +69,10 @@ function ProjectSessionListItem({
   childCount?: number;
   expanded?: boolean;
   onToggleChildren?: () => void;
-  /** What the session waits on (the Needs you group): a `needs-you` mark and a
-   *  one-line reason under the title. */
+  /** What the session waits on: a `needs-you` mark, an amber indicator dot,
+   *  and a one-line reason under the title inside its normal section. */
   needsYou?: SessionNeedsYou;
-  /** The session on screen: `bg-accent` at rest and the `selected` state. */
+  /** The session on screen: `bg-sidebar-accent` at rest and the `selected` state. */
   active: boolean;
   /** A sub-agent session, rendered indented under its coordinator with an
    *  elbow into its status mark. */
@@ -100,6 +105,7 @@ function ProjectSessionListItem({
     <Pressable
       onPress={() => onPress(item)}
       onLongPress={nativeOn ? undefined : () => onLongPress(item)}
+      hitSlop={ROW_HIT_SLOP}
       accessibilityRole="button"
       accessibilityLabel={
         nested ? `${title}, sub-agent session, ${statusLabel}` : `${title}, ${statusLabel}`
@@ -119,11 +125,10 @@ function ProjectSessionListItem({
           : undefined
       }
       accessibilityState={{ selected: active }}
-      style={nested && !nativeOn ? { marginLeft: NESTED_SESSION_INDENT } : undefined}
+      style={nested && !nativeOn ? [ROW_RADIUS_STYLE, { marginLeft: NESTED_SESSION_INDENT }] : ROW_RADIUS_STYLE}
       className={cn(
-        'flex-row items-center gap-3 rounded-xl active:bg-foreground/5',
-        'px-4 py-2',
-        active && 'bg-accent'
+        'min-h-11 flex-row items-center gap-3.5 px-4 py-2.5 active:bg-sidebar-accent',
+        active && 'bg-sidebar-accent'
       )}>
       {nested && (
         // Elbow: down from the row's top, curving right into its status mark.
@@ -140,12 +145,20 @@ function ProjectSessionListItem({
           }}
         />
       )}
-      <SessionStatusMark status={status} waitingOn={needsYou?.waitingOn} />
+      <View className="w-6 shrink-0 items-center">
+        <SessionStatusMark status={status} waitingOn={needsYou?.waitingOn} />
+      </View>
       {needsYou || starter ? (
         <View className="min-w-0 flex-1">
-          <Text numberOfLines={1}>{title}</Text>
+          <Text
+            className="font-roobert-medium text-foreground"
+            style={ROW_TITLE_STYLE}
+            maxFontSizeMultiplier={1.3}
+            numberOfLines={1}>
+            {title}
+          </Text>
           {needsYou ? (
-            <Text variant="muted" style={{ fontSize: 13, lineHeight: 17 }} numberOfLines={1}>
+            <Text variant="muted" style={NEEDS_YOU_REASON_STYLE} maxFontSizeMultiplier={1.25} numberOfLines={1}>
               {needsYou.reason}
             </Text>
           ) : starter ? (
@@ -153,10 +166,22 @@ function ProjectSessionListItem({
           ) : null}
         </View>
       ) : (
-        <Text className="flex-1" numberOfLines={1}>
+        <Text
+          className="flex-1 font-roobert-medium text-foreground"
+          style={ROW_TITLE_STYLE}
+          maxFontSizeMultiplier={1.3}
+          numberOfLines={1}>
           {title}
         </Text>
       )}
+      {needsYou ? (
+        <View
+          pointerEvents="none"
+          accessible={false}
+          testID="session-needs-you-dot"
+          className="h-2 w-2 shrink-0 rounded-full bg-kortix-orange"
+        />
+      ) : null}
       {/* One count per row. The expand control counts what it opens, the
           spawned sessions; sub-sessions always show below the row, and their
           badge shows only when there is no control. */}
@@ -169,11 +194,11 @@ function ProjectSessionListItem({
   );
   if (!nativeOn || !NativeContextMenu) return row;
   // The indent moves onto the wrapper, so the lifted preview is the row
-  // itself (12pt corners, `rounded-xl`), not the empty indent beside it.
+  // itself (14pt continuous corners), not the empty indent beside it.
   return (
     <NativeContextMenu
       actions={nativeMenu.actions}
-      previewCornerRadius={12}
+      previewCornerRadius={14}
       onPressAction={nativeMenu.onPressAction}
       style={nested ? { marginLeft: NESTED_SESSION_INDENT } : undefined}>
       {row}
@@ -183,13 +208,13 @@ function ProjectSessionListItem({
 
 /**
  * Sub-session tree geometry, from the row's column edge. The trunk runs down
- * the centre of the row's status mark: `px-4` (16) + half the 20pt mark slot
- * (10). Each sub-session title starts on the row's title edge: `px-4` + the
- * 20pt slot + `gap-3` (12). A nested row adds its indent to both.
+ * the centre of the row's status mark: `px-4` (16) + half the 24pt mark slot
+ * (12). Each sub-session title starts on the row's title edge: `px-4` + the
+ * 24pt slot + `gap-3.5` (14). A nested row adds its indent to both.
  */
 const NESTED_LEAD = NESTED_SESSION_INDENT;
-const TRUNK_X_TOP_LEVEL = 16 + 10;
-const TEXT_X_TOP_LEVEL = 16 + 20 + 12;
+const TRUNK_X_TOP_LEVEL = 16 + 12;
+const TEXT_X_TOP_LEVEL = 16 + 24 + 14;
 
 /**
  * A session row plus its direct runtime sub-sessions under it, always

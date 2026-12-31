@@ -9,6 +9,7 @@ import {
   type CodeLine,
   type CodeScheme,
 } from './shiki';
+import { colorDiffLines } from './diff-colors';
 
 export interface CodeTokensResult {
   lines: CodeLine[];
@@ -30,6 +31,20 @@ export interface CodeTokensResult {
  *   thread for the whole block.
  */
 export function useCodeTokens(
+  code: string,
+  language: string,
+  scheme: CodeScheme,
+  options: { enabled?: boolean } = {},
+): CodeTokensResult {
+  const result = useThemeTokens(code, language, scheme, options);
+  const lines = useMemo(
+    () => (language === 'diff' ? colorDiffLines(result.lines, scheme) : result.lines),
+    [result.lines, language, scheme],
+  );
+  return { ...result, lines };
+}
+
+function useThemeTokens(
   code: string,
   language: string,
   scheme: CodeScheme,

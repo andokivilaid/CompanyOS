@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import {
   projectSecrets,
   projectSessionSecretHandles,
@@ -9,6 +9,10 @@ import {
 } from '@kortix/db';
 import { Hono } from 'hono';
 import { config } from '../config';
+import { resetRateLimiters } from '../middleware/rate-limit';
+import { SecretBrokerError } from '../secrets/broker/errors';
+import * as realPinnedTransport from '../secrets/broker/pinned-transport';
+import type { PreparedBrokerRequest } from '../secrets/broker/request-gate';
 import * as realAccess from '../projects/lib/access';
 import * as realProjectSecrets from '../projects/secrets';
 import { mintHandle } from '../secrets/strategy';
@@ -65,12 +69,7 @@ let handleRows: Array<Record<string, unknown>> = [];
 let secretRows: Array<Record<string, unknown>> = [];
 const audits: Array<Record<string, unknown>> = [];
 const decrypted: string[] = [];
-const brokerCalls: Array<{
-  policy: unknown;
-  secret: string;
-  input: unknown;
-  substitutions: unknown[];
-}> = [];
+const brokerCalls: PreparedBrokerRequest[] = [];
 let brokerFailure: Error | null = null;
 
 function sharedSecret(overrides: Record<string, unknown> = {}) {
@@ -139,38 +138,21 @@ mock.module('../shared/audit', () => ({
   },
 }));
 
-class MockSecretBrokerError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-
-mock.module('../secrets/http-broker', () => ({
-  SecretBrokerError: MockSecretBrokerError,
-  executeSecretBrokerRequest: async (
-    policy: unknown,
-    secret: string,
-    input: unknown,
-    options?: { substitutions?: unknown[]; applied?: Set<string> },
-  ) => {
-    brokerCalls.push({ policy, secret, input, substitutions: options?.substitutions ?? [] });
-    for (const entry of (options?.substitutions ?? []) as Array<{ identifier: string }>) {
-      options?.applied?.add(entry.identifier);
-    }
+mock.module('../secrets/broker/pinned-transport', () => ({
+  ...realPinnedTransport,
+  pinnedHttpsTransport: async (request: PreparedBrokerRequest) => {
+    brokerCalls.push(request);
     if (brokerFailure) throw brokerFailure;
     return {
       status: 201,
       headers: { 'content-type': 'application/json' },
-      body_base64: Buffer.from('{"ok":true}').toString('base64'),
+      body: Buffer.from('{"ok":true}'),
     };
   },
 }));
 
 const { projectsApp } = await import('../projects/lib/app');
+(await import('../projects/routes/secret-rate-limit')).registerSecretRateLimitRoutes();
 (await import('../projects/routes/secret-broker')).registerSecretBrokerRoutes();
 
 function buildApp() {
@@ -195,8 +177,8 @@ function buildApp() {
   return app;
 }
 
-function brokerRequest(fromIp?: string, relayed: Record<string, unknown> = {}) {
-  return buildApp().request(`/v1/projects/${PROJECT_ID}/secrets/PRIMARY/broker`, {
+function brokerRequest(fromIp?: string, relayed: Record<string, unknown> = {}, projectId = PROJECT_ID) {
+  return buildApp().request(`/v1/projects/${projectId}/secrets/PRIMARY/broker`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -240,6 +222,7 @@ function handleString(lookupId: string) {
 
 describe('POST /v1/projects/:projectId/secrets/:identifier/broker', () => {
   beforeEach(() => {
+    resetRateLimiters();
     authType = 'pat';
     tokenProjectId = PROJECT_ID;
     sessionId = SESSION_ID;
@@ -257,6 +240,38 @@ describe('POST /v1/projects/:projectId/secrets/:identifier/broker', () => {
     brokerCalls.length = 0;
     brokerFailure = null;
     sandboxRow = null;
+  });
+
+  describe('workspace egress admission', () => {
+    const original = config.KORTIX_SECRET_EGRESS_REQS_PER_MIN;
+    afterEach(() => {
+      config.KORTIX_SECRET_EGRESS_REQS_PER_MIN = original;
+    });
+
+    test('wrong token and grant do not spend the broker token; a denied broker call does not forward', async () => {
+      config.KORTIX_SECRET_EGRESS_REQS_PER_MIN = 1;
+      const projectId = crypto.randomUUID();
+      const grant = agentGrant;
+      const request = (url = 'https://api.example.com/v1/search') => brokerRequest(undefined, { url }, projectId);
+      tokenProjectId = ACCOUNT_ID;
+      expect((await request()).status).toBe(403);
+      tokenProjectId = projectId;
+      agentGrant = { ...grant, env: [] };
+      expect((await request()).status).toBe(403);
+      expect(brokerCalls).toHaveLength(0);
+      agentGrant = grant;
+
+      expect((await request('https://other.example.com/v1/search')).status).toBe(403);
+      expect((await request()).status).toBe(200);
+      const denied = await request();
+      expect(denied.status).toBe(429);
+      const body = await denied.json();
+      expect(body.code).toBe('workspace_secret_egress_limit');
+      expect(body.retry_after_seconds).toBeGreaterThan(0);
+      expect(denied.headers.get('retry-after')).toBe(String(body.retry_after_seconds));
+      expect(brokerCalls).toHaveLength(1);
+      expect(audits.at(-1)).toMatchObject({ action: 'secret.broker.failed', outcome: 'denied', httpStatus: 429 });
+    });
   });
 
   /**
@@ -378,9 +393,7 @@ describe('POST /v1/projects/:projectId/secrets/:identifier/broker', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ status: 201 });
     expect(decrypted).toEqual(['personal-encrypted-value']);
-    expect(brokerCalls).toEqual([
-      expect.objectContaining({ policy: FROZEN_POLICY, secret: 'personal-secret-value' }),
-    ]);
+    expect(brokerCalls[0]?.headers['x-api-key']).toBe('personal-secret-value');
     expect(audits.map((event) => event.action)).toEqual([
       'secret.broker.requested',
       'secret.broker.completed',
@@ -432,10 +445,8 @@ describe('POST /v1/projects/:projectId/secrets/:identifier/broker', () => {
     const response = await brokerRequest();
 
     expect(response.status).toBe(200);
-    expect(brokerCalls).toEqual([
-      expect.objectContaining({ policy: FROZEN_POLICY, secret: 'shared-secret-value' }),
-    ]);
-    expect(brokerCalls[0]?.policy).not.toEqual(POLICY);
+    expect(brokerCalls[0]?.headers['x-api-key']).toBe('shared-secret-value');
+    expect(brokerCalls[0]?.headers.authorization).toBeUndefined();
   });
 
   describe('server-side substitution', () => {
@@ -453,24 +464,17 @@ describe('POST /v1/projects/:projectId/secrets/:identifier/broker', () => {
       handleRows = [handleFor(), secondHandle()];
     });
 
-    test('two secrets on one host are both handed to the relay', async () => {
-      const response = await brokerRequest();
+    const requestWithBothHandles = () => brokerRequest(undefined, {
+      headers: { 'x-first': handleString(PRIMARY_LOOKUP_ID), 'x-second': handleString(SECOND_LOOKUP_ID) },
+    });
+
+    test('two secrets on one host both reach the upstream', async () => {
+      const response = await requestWithBothHandles();
 
       expect(response.status).toBe(200);
-      expect(brokerCalls[0]?.substitutions).toEqual([
-        {
-          identifier: 'PRIMARY',
-          handle: handleString(PRIMARY_LOOKUP_ID),
-          value: 'shared-secret-value',
-          policy: FROZEN_POLICY,
-        },
-        {
-          identifier: 'SECOND',
-          handle: handleString(SECOND_LOOKUP_ID),
-          value: 'second-secret-value',
-          policy: { rules: [{ host: 'api.example.com' }] },
-        },
-      ]);
+      expect(brokerCalls[0]?.headers).toMatchObject({
+        'x-first': 'shared-secret-value', 'x-second': 'second-secret-value',
+      });
       const completed = audits.find((event) => event.action === 'secret.broker.completed');
       expect(completed?.after).toMatchObject({ substituted: ['PRIMARY', 'SECOND'] });
     });
@@ -480,24 +484,24 @@ describe('POST /v1/projects/:projectId/secrets/:identifier/broker', () => {
       // for the route's secret, not for this one.
       handleRows = [handleFor(), secondHandle({ policySnapshot: { rules: [{ host: 'elsewhere.example' }] } })];
 
-      const response = await brokerRequest();
+      const response = await requestWithBothHandles();
 
       expect(response.status).toBe(200);
-      expect(
-        (brokerCalls[0]?.substitutions as Array<{ identifier: string }>).map((s) => s.identifier),
-      ).toEqual(['PRIMARY']);
+      expect(brokerCalls[0]?.headers).toMatchObject({
+        'x-first': 'shared-secret-value', 'x-second': handleString(SECOND_LOOKUP_ID),
+      });
       expect(decrypted).not.toContain('second-encrypted-value');
     });
 
     test('a secret outside the agent grant is never decrypted', async () => {
       agentGrant = { agent: 'default', permissions: 'all', connectors: 'all', env: ['PRIMARY'] };
 
-      const response = await brokerRequest();
+      const response = await requestWithBothHandles();
 
       expect(response.status).toBe(200);
-      expect(
-        (brokerCalls[0]?.substitutions as Array<{ identifier: string }>).map((s) => s.identifier),
-      ).toEqual(['PRIMARY']);
+      expect(brokerCalls[0]?.headers).toMatchObject({
+        'x-first': 'shared-secret-value', 'x-second': handleString(SECOND_LOOKUP_ID),
+      });
       expect(decrypted).not.toContain('second-encrypted-value');
     });
 
@@ -549,16 +553,16 @@ describe('POST /v1/projects/:projectId/secrets/:identifier/broker', () => {
         secondHandle({ expiresAt: new Date(Date.now() - 60_000) }),
       ];
 
-      await brokerRequest();
+      await requestWithBothHandles();
 
-      expect(
-        (brokerCalls[0]?.substitutions as Array<{ identifier: string }>).map((s) => s.identifier),
-      ).toEqual(['PRIMARY']);
+      expect(brokerCalls[0]?.headers).toMatchObject({
+        'x-first': 'shared-secret-value', 'x-second': handleString(SECOND_LOOKUP_ID),
+      });
     });
   });
 
   test('records broker failures without recording the secret', async () => {
-    brokerFailure = new MockSecretBrokerError('upstream_timeout', 'upstream request timed out', 504);
+    brokerFailure = new SecretBrokerError('upstream_timeout', 'upstream request timed out', 504);
 
     const response = await brokerRequest();
 

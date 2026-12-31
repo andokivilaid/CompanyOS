@@ -261,6 +261,12 @@ describe('shortRelative', () => {
   test('years', () => {
     expect(shortRelative(NOW - 400 * 24 * 60 * 60_000, NOW)).toBe('1y');
   });
+
+  test('non-finite timestamps return an empty string instead of NaNy (F2)', () => {
+    expect(shortRelative(Number.NaN, NOW)).toBe('');
+    expect(shortRelative(Number.POSITIVE_INFINITY, NOW)).toBe('');
+    expect(shortRelative(NOW, Number.NaN)).toBe('');
+  });
 });
 
 describe('groupSessionsByActivity', () => {
@@ -519,6 +525,12 @@ describe('spokenRelative', () => {
     expect(spokenRelative(NOW - 90 * 24 * 60 * 60_000, NOW)).toBe('3 months ago');
     expect(spokenRelative(NOW - 365 * 24 * 60 * 60_000, NOW)).toBe('1 year ago');
     expect(spokenRelative(NOW - 800 * 24 * 60 * 60_000, NOW)).toBe('2 years ago');
+  });
+
+  test('non-finite timestamps return an empty string instead of NaN years ago (F2)', () => {
+    expect(spokenRelative(Number.NaN, NOW)).toBe('');
+    expect(spokenRelative(Number.NEGATIVE_INFINITY, NOW)).toBe('');
+    expect(spokenRelative(NOW, Number.NaN)).toBe('');
   });
 });
 

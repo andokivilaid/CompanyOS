@@ -213,7 +213,7 @@ describe('Settings → Notifications', () => {
     expect(seen('toastError')).toEqual([]);
   });
 
-  test('a failed save says so', async () => {
+  test('a failed save rolls back the local device switch and says so', async () => {
     record = recordWith({
       update: async () => {
         throw new Error('offline');
@@ -222,6 +222,7 @@ describe('Settings → Notifications', () => {
     await render();
     await act(async () => row('Question').right.props.onCheckedChange(false));
     expect(seen('toastError')).toEqual([['Unable to save the setting. Try again.']]);
+    expect(useNotificationStore.getState().preferences.onQuestion).toBe(true);
   });
 
   test("this phone's switches stay on the phone", async () => {

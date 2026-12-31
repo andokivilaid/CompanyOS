@@ -3,7 +3,7 @@
 import { sessionLogTurns, type SessionLogTurn } from '@kortix/sdk';
 import { useSessionPrompts, useSessionView } from '@kortix/sdk/react';
 import { CaretDownIcon, ChatsCircleIcon } from '@phosphor-icons/react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { useTranslations } from '../../i18n';
 import { ProjectScope } from '../../internal/project-scope';
@@ -14,6 +14,7 @@ import { ErrorState } from '../../primitives/error-state';
 import Loading from '../../primitives/loading';
 import { Skeleton } from '../../primitives/skeleton';
 import { usePlanInChat } from '../thread/plan-surface';
+import { TranscriptFloatContext, TranscriptFloatRow } from '../thread/transcript-float';
 import { SessionTurn } from '../thread/transcript';
 import { SESSION_TRANSCRIPT_CLASS } from '../thread/session-transcript-class';
 import { chatPlanAnchorId } from '../turn/plan-anchor';
@@ -64,6 +65,7 @@ export function SessionPeek({
     () => (view.thread ? sessionLogTurns(view.thread, { foldCompactions: true, busy: working }) : []),
     [view.thread, working],
   );
+  const float = useContext(TranscriptFloatContext);
   const threadId = view.thread?.thread_id ?? sessionId;
   usePublishSessionPlan(threadId, turns);
   const planAnchorId = chatPlanAnchorId(turns, usePlanInChat());
@@ -133,7 +135,7 @@ export function SessionPeek({
             // \`relative\`: an absolute node deep in the transcript (an \`sr-only\` label) scrolls with it, never spills out of it.
             className="relative min-h-0 flex-1 overflow-y-auto"
           >
-            <div className={cn(SESSION_TRANSCRIPT_CLASS, 'pb-6')}>
+            <div className={cn(SESSION_TRANSCRIPT_CLASS, float ? 'pb-14' : 'pb-6')}>
               {view.hasOlder && (
                 <div className="mb-4 flex justify-center">
                   <Button
@@ -183,28 +185,33 @@ export function SessionPeek({
         </ProjectScope>
       )}
       {view.status === 'ready' && (
-        <div className={cn('absolute inset-x-0 bottom-3 z-20 flex justify-center', !away && 'pointer-events-none')}>
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label={t('scrollToBottom')}
-            aria-hidden={!away}
-            tabIndex={away ? undefined : -1}
-            data-testid="session-peek-to-bottom"
-            className={cn(
-              'hit-area-2 bg-background hover:bg-background dark:bg-background dark:hover:bg-background rounded-full',
-              'transition-[opacity,scale] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.96] motion-reduce:scale-100 motion-reduce:transition-opacity',
-              away ? 'duration-normal scale-100 opacity-100' : 'duration-fast scale-[0.97] opacity-0',
-            )}
-            onClick={() => {
-              const node = scrollRef.current;
-              if (!node) return;
-              pinned.current = true;
-              node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
-            }}
-          >
-            <CaretDownIcon className="size-4" />
-          </Button>
+        <div className={cn('pointer-events-none absolute inset-x-0 z-20 flex justify-center', float ? 'bottom-2' : 'bottom-3')}>
+          <TranscriptFloatRow
+            float={float}
+            button={
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label={t('scrollToBottom')}
+                aria-hidden={!away}
+                tabIndex={away ? undefined : -1}
+                data-testid="session-peek-to-bottom"
+                className={cn(
+                  'hit-area-2 bg-background hover:bg-background dark:bg-background dark:hover:bg-background rounded-full',
+                  'transition-[opacity,scale] ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.96] motion-reduce:scale-100 motion-reduce:transition-opacity',
+                  away ? 'duration-normal pointer-events-auto scale-100 opacity-100' : 'duration-fast pointer-events-none scale-[0.97] opacity-0',
+                )}
+                onClick={() => {
+                  const node = scrollRef.current;
+                  if (!node) return;
+                  pinned.current = true;
+                  node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
+                }}
+              >
+                <CaretDownIcon className="size-4" />
+              </Button>
+            }
+          />
         </div>
       )}
     </div>

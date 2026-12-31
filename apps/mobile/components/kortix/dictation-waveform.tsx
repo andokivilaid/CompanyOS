@@ -14,10 +14,10 @@ import type { LayoutChangeEvent } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
-  useReducedMotion,
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 
 import { DICTATION_BAR_COUNT } from '@/lib/session/dictation';
 
@@ -70,7 +70,7 @@ export function DictationWaveform({
   /** False while the recogniser is still starting: dots at 40%. */
   listening: boolean;
 }) {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useReduceMotion();
   // Before the first layout, a phone-width guess; onLayout sets the real fit.
   const [visible, setVisible] = React.useState(40);
   const onLayout = (event: LayoutChangeEvent) => {

@@ -296,6 +296,55 @@ else
   echo "SKIP  one supervisor per box (no flock on this machine)"
 fi
 
+# Telemetry observes the real wait without changing clean/crash/signal relaunches.
+for status in 0 3 137; do
+  setup
+  make_agent "${TMP}/bin/kortix-agent" v1 "${status}"
+  # 137 follows the existing bounded relaunch, then a clean exit ends the case.
+  if [ "${status}" = 137 ]; then
+    cat > "${TMP}/bin/kortix-agent" <<'EOF'
+#!/usr/bin/env bash
+if [ ! -f "${KORTIX_AGENT_STATE_DIR}/once" ]; then
+  touch "${KORTIX_AGENT_STATE_DIR}/once"
+  kill -KILL $$
+fi
+printf '%s\n' "${KORTIX_DAEMON_PREVIOUS_RECORD}" >> "${KORTIX_TEST_LOG}"
+exit 0
+EOF
+    chmod +x "${TMP}/bin/kortix-agent"
+  fi
+  code=$(run_case)
+  record=$(cat "${TMP}/state/daemon-stop")
+  if [ "${status}" = 137 ]; then
+    grep -Eq '\|exited\|137\|[0-9]+\|0$' "${TMP}/log" && [ "${code}" = 0 ] \
+      && ok "SIGKILL wait evidence reaches the relaunched daemon" \
+      || no "SIGKILL telemetry" "code=${code}"
+  else
+    [[ "${record}" =~ \|exited\|${status}\|[0-9]+\|0$ ]] && [ "${code}" = "${status}" ] \
+      && ok "wait ${status} is recorded without changing the exit" \
+      || no "wait telemetry" "code=${code} record=${record}"
+  fi
+  # A new supervisor preserves the prior bounded record for its first daemon.
+  make_agent "${TMP}/bin/kortix-agent" v2 0
+  sed -i '/echo "AGENT:/a printf "%s:%s\\n" "${KORTIX_DAEMON_RESTART_COUNT}" "${KORTIX_DAEMON_PREVIOUS_RECORD}" >> "${KORTIX_TEST_LOG}"' "${TMP}/bin/kortix-agent"
+  run_case >/dev/null
+  grep -Fq ":${record}" "${TMP}/log" \
+    && ok "new supervisor preserves previous wait ${status}" \
+    || no "supervisor telemetry" "previous wait missing"
+  rm -rf "${TMP}"
+done
+
+# An interrupted write or a pre-existing non-regular temp path cannot stop launch.
+setup
+make_agent "${TMP}/bin/kortix-agent" v1 0
+mkfifo "${TMP}/state/daemon-stop.tmp"
+: > "${TMP}/state/daemon-stop.orphan"
+code=$(run_case)
+[ "${code}" = 0 ] && grep -Eq '\|exited\|0\|[0-9]+\|0$' "${TMP}/state/daemon-stop" \
+  && ok "orphan/FIFO temp paths do not block launch or leave stale evidence" \
+  || no "interrupted telemetry write" "code=${code}"
+rm -rf "${TMP}"
+
 echo
 echo "${pass} passed, ${fail} failed"
 [ "${fail}" -eq 0 ]

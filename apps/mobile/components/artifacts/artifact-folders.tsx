@@ -16,14 +16,20 @@ import { Text } from '@/components/ui/text';
 import { FolderIcon } from '@/lib/icons';
 import { workspaceGlyphColor } from '@/lib/ui/workspace-glyph';
 
-const SIZE = 18;
+const DEFAULT_SIZE = 18;
 
-export function ArtifactFolderGlyph({ folder }: { folder: ArtifactFolder }) {
+export function ArtifactFolderGlyph({
+  folder,
+  size = DEFAULT_SIZE,
+}: {
+  folder: ArtifactFolder;
+  size?: number;
+}) {
   const dark = useColorScheme().colorScheme === 'dark';
   const path = folder.icon_glyph ? glyphPath(folder.icon_glyph.name) : undefined;
   if (folder.icon_glyph && path) {
     return (
-      <Svg width={SIZE} height={SIZE} viewBox="0 0 256 256" accessible={false}>
+      <Svg width={size} height={size} viewBox="0 0 256 256" accessible={false}>
         <Path d={path} fill={workspaceGlyphColor(folder.icon_glyph.color, dark)} />
       </Svg>
     );
@@ -31,12 +37,12 @@ export function ArtifactFolderGlyph({ folder }: { folder: ArtifactFolder }) {
   if (folder.icon) {
     // The row's label names the folder: the emoji is decorative.
     return (
-      <Text style={{ fontSize: SIZE - 2, lineHeight: SIZE + 2 }} allowFontScaling={false} importantForAccessibility="no">
+      <Text style={{ fontSize: size - 2, lineHeight: size + 2 }} allowFontScaling={false} importantForAccessibility="no">
         {folder.icon}
       </Text>
     );
   }
-  return <Icon as={FolderIcon} size={SIZE} className="text-foreground/80" />;
+  return <Icon as={FolderIcon} size={size} className="text-muted-foreground" />;
 }
 
 /** The folders directly inside `parentId` (null: the gallery root), in the API's name order. */

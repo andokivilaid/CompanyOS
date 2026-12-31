@@ -8,13 +8,15 @@
  *   for `tone="destructive"`;
  * - `mt-1.5` seam + the shared tool indent (inline surface only);
  * - body capped at `max-h-96` and scrollable; the rows' own inset is the
- *   caller's `bodyStyle` (web `bodyClassName`).
+ *   caller's `bodyStyle` (web `bodyClassName`);
+ * - no frame in the activity sheet's detail: the rows sit on the sheet, pulled
+ *   out by their own inset so their text starts on the sheet's edge.
  */
 
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { TURN_SPACE, useTurnPalette } from './styles';
-import { useToolIndent, ToolScroll } from './surface';
+import { ToolDetailContext, useToolIndent, ToolScroll } from './surface';
 
 export function ToolResultCard({
   children,
@@ -32,6 +34,11 @@ export function ToolResultCard({
 }) {
   const palette = useTurnPalette();
   const indent = useToolIndent();
+  const detail = useContext(ToolDetailContext);
+
+  if (detail && tone === 'default') {
+    return <View style={[{ marginHorizontal: -TURN_SPACE.gap2 }, bodyStyle, style]}>{children}</View>;
+  }
 
   return (
     <View

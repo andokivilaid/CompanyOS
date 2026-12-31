@@ -18,6 +18,7 @@ import { useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { getDirectory, getFilename } from '@kortix/sdk';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { FileTextIcon } from '@/lib/icons';
 import { webSpace } from '@/lib/session/user-message';
@@ -76,6 +77,7 @@ export function ToolListRow({
       </View>
       <Text
         variant="muted"
+        ellipsizeMode="middle"
         numberOfLines={1}
         onPress={onNameClick && !disabled ? onNameClick : undefined}
         style={[TURN_TYPE.sm, { flex: 1, minWidth: 0, fontFamily: monoFont, color: palette.foreground }]}
@@ -197,8 +199,7 @@ export function InlineGrepResults({
                     >
                       {match.line}
                     </Text>
-                    <Text
-                      variant="muted"
+                    <MarkdownText
                       selectable
                       style={[
                         TURN_TYPE.xsRelaxed,
@@ -206,7 +207,7 @@ export function InlineGrepResults({
                       ]}
                     >
                       {match.content}
-                    </Text>
+                    </MarkdownText>
                   </View>
                 ))}
               </View>

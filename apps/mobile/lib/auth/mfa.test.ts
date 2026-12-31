@@ -80,6 +80,27 @@ describe('authRedirect', () => {
   test('a signed-in session leaves every auth screen, the code screen included', () => {
     expect(authRedirect({ ...signedIn, segments: ['auth'] })).toBe('/');
     expect(authRedirect({ ...signedIn, segments: ['auth', 'mfa'] })).toBe('/');
+    expect(authRedirect({ ...signedIn, segments: ['auth', 'reset-password'] })).toBe('/');
     expect(authRedirect({ ...signedIn, segments: ['projects', '[id]'] })).toBeNull();
+  });
+
+  test('a signed-out session cannot stay on reset-password', () => {
+    expect(authRedirect({ ...signedOut, segments: ['auth', 'reset-password'] })).toBe('/auth');
+  });
+
+  test('a password recovery session stays on reset-password and cannot enter the app', () => {
+    const recovering = { isAuthenticated: true, mfaRequired: false, passwordRecoveryRequired: true };
+    expect(authRedirect({ ...recovering, segments: ['auth', 'reset-password'] })).toBeNull();
+    expect(authRedirect({ ...recovering, segments: ['auth'] })).toBe('/auth/reset-password');
+    expect(authRedirect({ ...recovering, segments: ['auth', 'email'] })).toBe('/auth/reset-password');
+    expect(authRedirect({ ...recovering, segments: ['auth', 'mfa'] })).toBe('/auth/reset-password');
+    expect(authRedirect({ ...recovering, segments: ['projects', '[id]'] })).toBe('/auth/reset-password');
+  });
+
+  test('a password recovery session that also owes 2FA completes 2FA before reset-password', () => {
+    const recoveringWithMfa = { isAuthenticated: true, mfaRequired: true, passwordRecoveryRequired: true };
+    expect(authRedirect({ ...recoveringWithMfa, segments: ['auth', 'mfa'] })).toBeNull();
+    expect(authRedirect({ ...recoveringWithMfa, segments: ['auth', 'reset-password'] })).toBe('/auth/mfa');
+    expect(authRedirect({ ...recoveringWithMfa, segments: ['projects', '[id]'] })).toBe('/auth/mfa');
   });
 });

@@ -1,5 +1,5 @@
 diff --git a/node_modules/react-native-uitextview/ios/RNUITextView.mm b/node_modules/react-native-uitextview/ios/RNUITextView.mm
-index 2f76e86..2a7c24b 100644
+index 2f76e86..a6e876b 100644
 --- a/node_modules/react-native-uitextview/ios/RNUITextView.mm
 +++ b/node_modules/react-native-uitextview/ios/RNUITextView.mm
 @@ -8,7 +8,7 @@
@@ -11,6 +11,444 @@ index 2f76e86..2a7c24b 100644
  
  #include <cmath>
  
+@@ -34,6 +34,24 @@ static NSLineBreakMode RCTNSLineBreakModeFromEllipsizeMode(RNUITextViewEllipsize
+   }
+ }
+ 
++static BOOL RNUITextViewIsSystemSelectionOrMenuView(UIView *view)
++{
++  for (UIView *current = view; current != nil; current = current.superview) {
++    NSString *className = NSStringFromClass([current class]);
++    if ([className containsString:@"UITextSelection"] ||
++        [className containsString:@"UIEditMenu"] ||
++        [className containsString:@"_UIEditMenu"] ||
++        [className containsString:@"UICalloutBar"] ||
++        [className containsString:@"UITextMagnifier"] ||
++        [className containsString:@"UITextLoupe"] ||
++        [className containsString:@"UIContextMenu"] ||
++        [className containsString:@"UITextRangeAdjustment"]) {
++      return YES;
++    }
++  }
++  return NO;
++}
++
+ @interface RNUITextViewPressGestureRecognizer : UIGestureRecognizer
+ 
+ @property (nonatomic, assign) BOOL hasLongPressHandler;
+@@ -107,6 +125,74 @@ - (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)preventingGestu
+ 
+ @end
+ 
++// Draws a background colour as a rounded fill around the glyphs. TextKit's own
++// fill is a square as tall as the line, which touches the lines above and below.
++// A chip (inline code, a key, a highlight) ends in a letter with extra letter
++// spacing: its fill gets inner space on both sides and stops short of the next
++// word. A search match has none: its fill stays on its own letters.
++@interface RNUITextViewLayoutManager : NSLayoutManager
++@end
++
++@implementation RNUITextViewLayoutManager
++
++- (void)fillBackgroundRectArray:(const CGRect *)rectArray
++                          count:(NSUInteger)rectCount
++              forCharacterRange:(NSRange)charRange
++                          color:(UIColor *)color
++{
++  NSTextStorage *text = self.textStorage;
++  if (text == nil || charRange.length == 0 || NSMaxRange(charRange) > text.length) {
++    [super fillBackgroundRectArray:rectArray count:rectCount forCharacterRange:charRange color:color];
++    return;
++  }
++  UIFont *font = [text attribute:NSFontAttributeName atIndex:charRange.location effectiveRange:nil];
++  if (font == nil) {
++    [super fillBackgroundRectArray:rectArray count:rectCount forCharacterRange:charRange color:color];
++    return;
++  }
++  // TextKit may ask for one fill in pieces: only the run's true ends are round.
++  NSRange run = NSMakeRange(NSNotFound, 0);
++  [text attribute:NSBackgroundColorAttributeName
++                atIndex:charRange.location
++      longestEffectiveRange:&run
++                inRange:NSMakeRange(0, text.length)];
++  if (run.location == NSNotFound || run.length == 0 || NSMaxRange(run) > text.length) {
++    [super fillBackgroundRectArray:rectArray count:rectCount forCharacterRange:charRange color:color];
++    return;
++  }
++  const CGFloat kern =
++      [[text attribute:NSKernAttributeName atIndex:NSMaxRange(run) - 1 effectiveRange:nil] doubleValue];
++  const BOOL isChip = kern > 0;
++  const CGFloat baselineOffset =
++      [[text attribute:NSBaselineOffsetAttributeName atIndex:charRange.location effectiveRange:nil] doubleValue];
++  const NSRange glyphs = [self glyphRangeForCharacterRange:charRange actualCharacterRange:nil];
++  const NSRange runGlyphs = [self glyphRangeForCharacterRange:run actualCharacterRange:nil];
++  [color setFill];
++  [self enumerateLineFragmentsForGlyphRange:glyphs
++                                 usingBlock:^(CGRect line, CGRect used, NSTextContainer *container, NSRange lineGlyphs, BOOL *stop) {
++    const NSRange part = NSIntersectionRange(glyphs, lineGlyphs);
++    if (part.length == 0) return;
++    const CGRect box = [self boundingRectForGlyphRange:part inTextContainer:container];
++    const CGFloat baseline = CGRectGetMinY(line) + [self locationForGlyphAtIndex:part.location].y - baselineOffset;
++    const BOOL opens = part.location == runGlyphs.location || part.location == lineGlyphs.location;
++    const BOOL ends = NSMaxRange(part) == NSMaxRange(runGlyphs);
++    const BOOL closes = ends || NSMaxRange(part) == NSMaxRange(lineGlyphs);
++    const CGFloat left = MAX(0, CGRectGetMinX(box) - (opens && isChip ? 3 : 0));
++    const CGFloat right =
++        MIN(container.size.width, CGRectGetMaxX(box) + (!closes || !isChip ? 0 : ends ? 3 - kern : 3));
++    if (right <= left) return;
++    const CGFloat top = baseline - font.ascender - 1;
++    const CGRect fill = CGRectMake(left, top, right - left, font.ascender - font.descender + 2);
++    UIRectCorner corners = 0;
++    if (opens) corners |= UIRectCornerTopLeft | UIRectCornerBottomLeft;
++    if (closes) corners |= UIRectCornerTopRight | UIRectCornerBottomRight;
++    const CGFloat radius = isChip ? 5 : 3;
++    [[UIBezierPath bezierPathWithRoundedRect:fill byRoundingCorners:corners cornerRadii:CGSizeMake(radius, radius)] fill];
++  }];
++}
++
++@end
++
+ @interface RNUITextView () <RCTRNUITextViewViewProtocol, UIGestureRecognizerDelegate, UITextViewDelegate>
+ 
+ @end
+@@ -152,14 +238,15 @@ - (instancetype)initWithFrame:(CGRect)frame
+     self.contentView = _view;
+     self.clipsToBounds = true;
+ 
+-    if (@available(iOS 16.0, *)) {
+-      // This component relies on NSLayoutManager for measurement, hit-testing,
+-      // and press-highlight geometry. Opt into TextKit 1 up front instead of
+-      // making UITextView create TextKit 2 and fall back on first access.
+-      _textView = [UITextView textViewUsingTextLayoutManager:NO];
+-    } else {
+-      _textView = [[UITextView alloc] init];
+-    }
++    // This component relies on NSLayoutManager for measurement, hit-testing,
++    // press-highlight geometry and rounded backgrounds: a TextKit 1 stack.
++    NSTextStorage *textStorage = [[NSTextStorage alloc] init];
++    RNUITextViewLayoutManager *layoutManager = [[RNUITextViewLayoutManager alloc] init];
++    NSTextContainer *textContainer = [[NSTextContainer alloc] initWithSize:CGSizeMake(0, CGFLOAT_MAX)];
++    textContainer.widthTracksTextView = YES;
++    [layoutManager addTextContainer:textContainer];
++    [textStorage addLayoutManager:layoutManager];
++    _textView = [[UITextView alloc] initWithFrame:CGRectZero textContainer:textContainer];
+     _textView.scrollEnabled = false;
+     _textView.editable = false;
+     _textView.selectable = false;
+@@ -189,21 +276,69 @@ - (instancetype)initWithFrame:(CGRect)frame
+   return self;
+ }
+ 
++- (void)attachOutsideTapRecognizerIfNeeded
++{
++  if (_textView.selectedRange.length == 0 || self.window == nil) {
++    return;
++  }
++  if (_outsideTapRecognizer.view != self.window) {
++    [_outsideTapRecognizer.view removeGestureRecognizer:_outsideTapRecognizer];
++    [self.window addGestureRecognizer:_outsideTapRecognizer];
++  }
++}
++
++- (void)detachOutsideTapRecognizer
++{
++  if (_outsideTapRecognizer.view != nil) {
++    [_outsideTapRecognizer.view removeGestureRecognizer:_outsideTapRecognizer];
++  }
++}
++
+ - (void)didMoveToWindow
+ {
+   [super didMoveToWindow];
+   if (self.window) {
+-    [self.window addGestureRecognizer:_outsideTapRecognizer];
++    if (_textView.selectedRange.length > 0) {
++      [self attachOutsideTapRecognizerIfNeeded];
++    }
+   } else {
+     [self invalidateActivePress];
+     [self clearPressHighlight];
+-    [_outsideTapRecognizer.view removeGestureRecognizer:_outsideTapRecognizer];
++    [self detachOutsideTapRecognizer];
+   }
+ }
+ 
+ - (void)dealloc
+ {
+-  [_outsideTapRecognizer.view removeGestureRecognizer:_outsideTapRecognizer];
++  UITapGestureRecognizer *recognizer = _outsideTapRecognizer;
++  if (recognizer != nil) {
++    if ([NSThread isMainThread]) {
++      [recognizer.view removeGestureRecognizer:recognizer];
++    } else {
++      dispatch_async(dispatch_get_main_queue(), ^{
++        [recognizer.view removeGestureRecognizer:recognizer];
++      });
++    }
++  }
++}
++
++- (void)mountChildComponentView:(UIView<RCTComponentViewProtocol> *)childComponentView index:(NSInteger)index
++{
++  // RNUITextViewChild nodes only carry text attributes in the ShadowNode tree;
++  // skip attaching them as real UIKit subviews so syntax-highlighted code never
++  // accumulates thousands of unrecyclable UIViews.
++  if ([childComponentView isKindOfClass:[RNUITextViewChild class]]) {
++    return;
++  }
++  [_view addSubview:childComponentView];
++}
++
++- (void)unmountChildComponentView:(UIView<RCTComponentViewProtocol> *)childComponentView index:(NSInteger)index
++{
++  if ([childComponentView isKindOfClass:[RNUITextViewChild class]]) {
++    return;
++  }
++  [childComponentView removeFromSuperview];
+ }
+ 
+ // See RCTParagraphComponentView
+@@ -212,8 +347,18 @@ - (void)prepareForRecycle
+   [super prepareForRecycle];
+   [self invalidateActivePress];
+   [self clearPressHighlight];
++  [self detachOutsideTapRecognizer];
+   _state.reset();
+ 
++  _suppressSelectionChange = YES;
++  _textView.selectedTextRange = nil;
++  [_textView resignFirstResponder];
++  _suppressSelectionChange = NO;
++
++  _textView.selectable = NO;
++  _textView.textContainer.maximumNumberOfLines = 0;
++  _textView.textContainer.lineBreakMode = NSLineBreakByTruncatingTail;
++
+   // Reset the frame to zero so that when it properly lays out on the next use
+   _textView.frame = CGRectZero;
+   _textView.attributedText = nil;
+@@ -263,6 +408,11 @@ - (void)drawRect:(CGRect)rect
+       _textView.selectedRange = savedRange;
+     }
+     _suppressSelectionChange = NO;
++    if (_textView.selectedRange.length > 0) {
++      [self attachOutsideTapRecognizerIfNeeded];
++    } else {
++      [self detachOutsideTapRecognizer];
++    }
+   }
+   if (frameChanged) {
+     _textView.frame = _view.frame;
+@@ -274,20 +424,29 @@ - (void)drawRect:(CGRect)rect
+ 
+   __block std::vector<std::string> lines;
+   const int maxLines = props.numberOfLines;
+-  [_textView.layoutManager enumerateLineFragmentsForGlyphRange:NSMakeRange(0, _textView.layoutManager.numberOfGlyphs) usingBlock:^(CGRect rect,
+-                                                                                              CGRect usedRect,
+-                                                                                              NSTextContainer * _Nonnull textContainer,
+-                                                                                              NSRange glyphRange,
+-                                                                                              BOOL * _Nonnull stop) {
+-    const auto charRange = [self->_textView.layoutManager characterRangeForGlyphRange:glyphRange actualGlyphRange:nil];
+-    const auto line = [self->_textView.text substringWithRange:charRange];
+-    lines.push_back(line.UTF8String);
+-    // enumerateLineFragments overshoots maximumNumberOfLines by one on iOS
+-    // 18, so cap explicitly.
+-    if (maxLines > 0 && lines.size() >= (size_t)maxLines) {
+-      *stop = YES;
+-    }
+-  }];
++  [_textView.layoutManager ensureLayoutForTextContainer:_textView.textContainer];
++  const NSUInteger totalGlyphs = _textView.layoutManager.numberOfGlyphs;
++  if (totalGlyphs > 0) {
++    [_textView.layoutManager enumerateLineFragmentsForGlyphRange:NSMakeRange(0, totalGlyphs) usingBlock:^(CGRect rect,
++                                                                                                CGRect usedRect,
++                                                                                                NSTextContainer * _Nonnull textContainer,
++                                                                                                NSRange glyphRange,
++                                                                                                BOOL * _Nonnull stop) {
++      const auto charRange = [self->_textView.layoutManager characterRangeForGlyphRange:glyphRange actualGlyphRange:nil];
++      if (NSMaxRange(charRange) <= self->_textView.text.length) {
++        const auto line = [self->_textView.text substringWithRange:charRange];
++        const char *utf8 = line.UTF8String;
++        if (utf8 != nullptr) {
++          lines.emplace_back(utf8);
++        }
++      }
++      // enumerateLineFragments overshoots maximumNumberOfLines by one on iOS
++      // 18, so cap explicitly.
++      if (maxLines > 0 && lines.size() >= (size_t)maxLines) {
++        *stop = YES;
++      }
++    }];
++  }
+ 
+   if (_eventEmitter != nullptr) {
+     std::dynamic_pointer_cast<const facebook::react::RNUITextViewEventEmitter>(_eventEmitter)
+@@ -299,26 +458,27 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+ {
+   const auto &oldViewProps = *std::static_pointer_cast<RNUITextViewProps const>(_props);
+   const auto &newViewProps = *std::static_pointer_cast<RNUITextViewProps const>(props);
++  const BOOL forceSync = (oldProps == nullptr);
+ 
+-  if (oldViewProps.numberOfLines != newViewProps.numberOfLines) {
++  if (forceSync || oldViewProps.numberOfLines != newViewProps.numberOfLines) {
+     _textView.textContainer.maximumNumberOfLines = newViewProps.numberOfLines;
+   }
+ 
+-  if (oldViewProps.selectable != newViewProps.selectable) {
++  if (forceSync || oldViewProps.selectable != newViewProps.selectable) {
+     _textView.selectable = newViewProps.selectable;
+   }
+ 
+-  if (oldViewProps.selectionColor != newViewProps.selectionColor) {
++  if (forceSync || oldViewProps.selectionColor != newViewProps.selectionColor) {
+     _textView.tintColor = RCTUIColorFromSharedColor(newViewProps.selectionColor);
+   }
+ 
+-  if (oldViewProps.allowFontScaling != newViewProps.allowFontScaling) {
++  if (forceSync || oldViewProps.allowFontScaling != newViewProps.allowFontScaling) {
+     if (@available(iOS 11.0, *)) {
+       _textView.adjustsFontForContentSizeCategory = newViewProps.allowFontScaling;
+     }
+   }
+ 
+-  if (oldViewProps.ellipsizeMode != newViewProps.ellipsizeMode) {
++  if (forceSync || oldViewProps.ellipsizeMode != newViewProps.ellipsizeMode) {
+     _textView.textContainer.lineBreakMode =
+         RCTNSLineBreakModeFromEllipsizeMode(newViewProps.ellipsizeMode);
+   }
+@@ -328,7 +488,7 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+   // is in will have this background color applied. To apply it just to a particular part of a string, you'd need
+   // to do <Text><Text style={{backgroundColor: 'blue'}}>Hello</Text></Text>.
+   // This is how the base <Text> component works though, so we'll go with it for now. Can change later if we want.
+-  if (oldViewProps.backgroundColor != newViewProps.backgroundColor) {
++  if (forceSync || oldViewProps.backgroundColor != newViewProps.backgroundColor) {
+     _textView.backgroundColor = RCTUIColorFromSharedColor(newViewProps.backgroundColor);
+   }
+ 
+@@ -363,12 +523,21 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecogni
+ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch
+ {
+   if (gestureRecognizer == _outsideTapRecognizer) {
++    if (_textView.selectedRange.length == 0) {
++      return NO;
++    }
+     UIWindow *window = touch.window;
+-    if (!window) {
++    if (!window || window != self.window) {
++      return NO;
++    }
++    UIView *hitView = [window hitTest:[touch locationInView:window] withEvent:nil];
++    if (hitView == nil || [hitView isDescendantOfView:self]) {
+       return NO;
+     }
+-    UIView *hitView = [window hitTest:[touch locationInView:nil] withEvent:nil];
+-    return ![hitView isDescendantOfView:self];
++    if (RNUITextViewIsSystemSelectionOrMenuView(hitView)) {
++      return NO;
++    }
++    return YES;
+   }
+   if (gestureRecognizer == _pressGestureRecognizer) {
+     const auto location = [touch locationInView:_textView];
+@@ -395,12 +564,17 @@ - (void)handleOutsideTap:(UITapGestureRecognizer *)sender
+ {
+   // Defer past the current event loop turn so any in-flight edit-menu action
+   // (Copy / Define / Look Up / …) reads the live selection before we clear it.
+-  UITextView *textView = _textView;
++  __weak RNUITextView *weakSelf = self;
+   dispatch_async(dispatch_get_main_queue(), ^{
+-    UITextRange *range = textView.selectedTextRange;
++    RNUITextView *strongSelf = weakSelf;
++    if (!strongSelf) {
++      return;
++    }
++    UITextRange *range = strongSelf->_textView.selectedTextRange;
+     if (range != nil && !range.isEmpty) {
+-      textView.selectedTextRange = nil;
++      strongSelf->_textView.selectedTextRange = nil;
+     }
++    [strongSelf detachOutsideTapRecognizer];
+   });
+ }
+ 
+@@ -455,6 +629,10 @@ - (CGRect)textRectForHighlightGroup:(NSString *)highlightGroup
+ {
+   __block CGRect textRect = CGRectNull;
+   const auto fullRange = NSMakeRange(0, _textView.attributedText.length);
++  if (fullRange.length == 0) {
++    return textRect;
++  }
++  [_textView.layoutManager ensureLayoutForTextContainer:_textView.textContainer];
+   [_textView.attributedText enumerateAttribute:RCTAttributedStringEventEmitterKey
+                                        inRange:fullRange
+                                        options:0
+@@ -597,6 +775,7 @@ - (void)updatePressHighlight
+ 
+   __block UIBezierPath *highlightPath = nil;
+   const auto fullRange = NSMakeRange(0, _textView.attributedText.length);
++  [_textView.layoutManager ensureLayoutForTextContainer:_textView.textContainer];
+   [_textView.attributedText enumerateAttribute:RCTAttributedStringEventEmitterKey
+                                        inRange:fullRange
+                                        options:0
+@@ -750,13 +929,23 @@ - (CGPoint)getLocationOfPress:(UIGestureRecognizer*)sender
+ 
+ - (std::shared_ptr<const RNUITextViewChildEventEmitter>)getTouchEventEmitter:(CGPoint)location
+ {
++  const auto textLength = _textView.attributedText.length;
++  if (textLength == 0) {
++    return nullptr;
++  }
++
++  [_textView.layoutManager ensureLayoutForTextContainer:_textView.textContainer];
++  const auto numberOfGlyphs = _textView.layoutManager.numberOfGlyphs;
++  if (numberOfGlyphs == 0) {
++    return nullptr;
++  }
++
+   CGFloat fraction;
+   const auto characterIndex = [_textView.layoutManager characterIndexForPoint:location
+                                                                inTextContainer:_textView.textContainer
+                                       fractionOfDistanceBetweenInsertionPoints:&fraction];
+ 
+-  const auto textLength = _textView.attributedText.length;
+-  if (textLength == 0 || characterIndex == NSNotFound || characterIndex >= textLength) {
++  if (characterIndex == NSNotFound || characterIndex >= textLength) {
+     return nullptr;
+   }
+ 
+@@ -768,6 +957,10 @@ - (CGPoint)getLocationOfPress:(UIGestureRecognizer*)sender
+   }
+ 
+   const auto glyphIndex = [_textView.layoutManager glyphIndexForCharacterAtIndex:characterIndex];
++  if (glyphIndex == NSNotFound || glyphIndex >= _textView.layoutManager.numberOfGlyphs) {
++    return nullptr;
++  }
++
+   const auto lineUsedRect = [_textView.layoutManager lineFragmentUsedRectForGlyphAtIndex:glyphIndex
+                                                                            effectiveRange:nullptr];
+   const auto textContainerLocation = CGPointMake(
+@@ -801,6 +994,7 @@ - (void)textViewDidChangeSelection:(UITextView *)textView
+       _suppressSelectionChange = YES;
+       textView.selectedTextRange = nil;
+       _suppressSelectionChange = NO;
++      [self detachOutsideTapRecognizer];
+       return;
+     }
+ 
+@@ -809,6 +1003,13 @@ - (void)textViewDidChangeSelection:(UITextView *)textView
+     [self invalidateActivePress];
+     [self clearPressHighlightAfterMinimumDuration];
+   }
++
++  if (selectedRange.location != NSNotFound && selectedRange.length > 0) {
++    [self attachOutsideTapRecognizerIfNeeded];
++  } else {
++    [self detachOutsideTapRecognizer];
++  }
++
+   if (_eventEmitter == nullptr) {
+     return;
+   }
 diff --git a/node_modules/react-native-uitextview/ios/RNUITextViewChild.mm b/node_modules/react-native-uitextview/ios/RNUITextViewChild.mm
 index 2114aba..fa4c82d 100644
 --- a/node_modules/react-native-uitextview/ios/RNUITextViewChild.mm
@@ -36,3 +474,34 @@ index e2e062d..47ea37e 100644
  
  @interface RNUITextViewManager : RCTViewManager
  @end
+diff --git a/node_modules/react-native-uitextview/ios/RNUITextViewShadowNode.cpp b/node_modules/react-native-uitextview/ios/RNUITextViewShadowNode.cpp
+index 88843d8..9d0cc57 100644
+--- a/node_modules/react-native-uitextview/ios/RNUITextViewShadowNode.cpp
++++ b/node_modules/react-native-uitextview/ios/RNUITextViewShadowNode.cpp
+@@ -262,13 +262,13 @@ void RNUITextViewShadowNode::layout(LayoutContext layoutContext) {
+       textLayoutContext,
+       layoutConstraints);
+ 
+-  react_native_assert(
+-      content.attachments.size() == measurement.attachments.size());
+-
+   auto textViewShadowNode = this;
+   auto textViewOwningShadowNode = std::shared_ptr<ShadowNode>{};
+ 
+   for (size_t i = 0; i < content.attachments.size(); i++) {
++    if (i >= measurement.attachments.size()) {
++      break;
++    }
+     const auto &attachment = content.attachments[i];
+     if (dynamic_cast<const LayoutableShadowNode *>(attachment.shadowNode) ==
+         nullptr) {
+@@ -282,6 +282,9 @@ void RNUITextViewShadowNode::layout(LayoutContext layoutContext) {
+           clonedShadowNode = oldShadowNode.clone({});
+           return clonedShadowNode;
+         });
++    if (clonedShadowNode == nullptr || textViewOwningShadowNode == nullptr) {
++      continue;
++    }
+     textViewShadowNode =
+         static_cast<RNUITextViewShadowNode *>(textViewOwningShadowNode.get());
+ 

@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  ANDROID_DRAWER_EDGE_BEZEL_WIDTH,
+  DRAWER_EDGE_BEZEL_WIDTH,
   DRAWER_MAX_WIDTH,
   DRAWER_MIN_PEEK,
   PEEK_CARD_VEIL,
   SIDEBAR_DIM,
+  androidDrawerWidth,
   drawerSwipeEdgeWidth,
   peekCardFrame,
   projectDrawerWidth,
@@ -30,6 +33,23 @@ describe('projectDrawerWidth', () => {
   test('no window yet: 0, never NaN', () => {
     expect(projectDrawerWidth(0)).toBe(0);
     expect(projectDrawerWidth(Number.NaN)).toBe(0);
+  });
+});
+
+describe('androidDrawerWidth', () => {
+  test('a phone: the whole window, so the drawer covers the page', () => {
+    expect(androidDrawerWidth(360)).toBe(360);
+    expect(androidDrawerWidth(411.4)).toBe(411.4);
+  });
+
+  test('a tablet, an unfolded phone, landscape: the 360dp sidebar', () => {
+    expect(androidDrawerWidth(600)).toBe(DRAWER_MAX_WIDTH);
+    expect(androidDrawerWidth(1280)).toBe(DRAWER_MAX_WIDTH);
+  });
+
+  test('no window yet: 0, never NaN', () => {
+    expect(androidDrawerWidth(0)).toBe(0);
+    expect(androidDrawerWidth(Number.NaN)).toBe(0);
   });
 });
 
@@ -80,8 +100,19 @@ describe('sidebarDim', () => {
 });
 
 describe('drawerSwipeEdgeWidth', () => {
-  test('a thread: the left third, so sideways scrollers keep the rest', () => {
-    expect(drawerSwipeEdgeWidth('view', 393)).toBe(131);
+  test('a thread or artifacts page: crisp 28pt screen-edge bezel so text selection drags never open the sidebar', () => {
+    expect(drawerSwipeEdgeWidth('view', 393)).toBe(DRAWER_EDGE_BEZEL_WIDTH);
+    expect(drawerSwipeEdgeWidth('artifacts', 393)).toBe(DRAWER_EDGE_BEZEL_WIDTH);
+    expect(DRAWER_EDGE_BEZEL_WIDTH).toBe(28);
+    expect(drawerSwipeEdgeWidth('view', 20)).toBe(20);
+  });
+
+  test('android widens view and artifacts edge bezel to 56dp to clear system Gesture Back', () => {
+    expect(ANDROID_DRAWER_EDGE_BEZEL_WIDTH).toBe(56);
+    expect(drawerSwipeEdgeWidth('view', 393, 'android')).toBe(56);
+    expect(drawerSwipeEdgeWidth('artifacts', 393, 'android')).toBe(56);
+    expect(drawerSwipeEdgeWidth('view', 40, 'android')).toBe(40);
+    expect(drawerSwipeEdgeWidth('index', 393, 'android')).toBe(393);
   });
 
   test('every other project route: the whole page', () => {

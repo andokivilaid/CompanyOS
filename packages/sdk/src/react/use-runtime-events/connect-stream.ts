@@ -202,7 +202,7 @@ export function connectRuntimeStream(deps: ConnectRuntimeStreamDeps): (() => voi
     normalizeDiagnosticPaths,
     markSessionAbortedLocally,
     fetchLspDiagnosticsDebounced,
-    projectId,
+    projectId: options.projectId ?? projectId,
     notificationProjectId: options.projectId ?? projectId,
     sessionId: options.projectId && options.sessionId ? options.sessionId : null,
     startCompaction,

@@ -2,7 +2,7 @@ import type { BotRun } from '@kortix/sdk';
 import { describe, expect, test } from 'bun:test';
 
 import { withTasks } from './bot-conversation-items';
-import { foldSteps, shownSteps, stepProgress, workingSubagents, type ShownStep } from './bot-task-steps';
+import { foldSteps, shownSteps, stepProgress, stepWindow, workingSubagents, type ShownStep } from './bot-task-steps';
 
 const run = (session: string, extra: Partial<BotRun> = {}): BotRun => ({
   run_id: `run-${session}`,
@@ -75,5 +75,26 @@ describe('earlier steps fold', () => {
     expect(foldSteps([step('a', 'done'), step('b', 'now')]).earlier).toEqual([]);
     expect(foldSteps([step('a', 'now'), step('b', 'todo')]).earlier).toEqual([]);
     expect(foldSteps([]).rest).toEqual([]);
+  });
+});
+
+describe('stepWindow', () => {
+  const plan = (total: number, done: number): ShownStep[] =>
+    Array.from({ length: total }, (_, i) => ({ title: `${i}`, state: i < done ? 'done' : i === done ? 'now' : 'todo' }));
+
+  test('a plan of five or fewer shows every step', () => {
+    expect(stepWindow(plan(5, 2), 5)).toEqual({ start: 0, end: 5 });
+    expect(stepWindow([], 5)).toEqual({ start: 0, end: 0 });
+  });
+
+  test('a longer plan shows five, with the one in progress and one after it', () => {
+    expect(stepWindow(plan(10, 0), 5)).toEqual({ start: 0, end: 5 });
+    expect(stepWindow(plan(10, 3), 5)).toEqual({ start: 0, end: 5 });
+    expect(stepWindow(plan(10, 6), 5)).toEqual({ start: 3, end: 8 });
+  });
+
+  test('at its end, and when it is done, the last five stay', () => {
+    expect(stepWindow(plan(10, 9), 5)).toEqual({ start: 5, end: 10 });
+    expect(stepWindow(plan(10, 10), 5)).toEqual({ start: 5, end: 10 });
   });
 });

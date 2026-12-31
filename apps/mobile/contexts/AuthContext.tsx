@@ -7,6 +7,9 @@ import type { SignInCredentials, SignUpCredentials, OAuthProvider } from '@/lib/
  * with `getAuthToken` (`api/config.ts`).
  */
 interface AuthContextType extends UserState {
+  passwordRecoveryRequired: boolean;
+  beginPasswordRecovery: () => void;
+  clearPasswordRecovery: () => void;
   signIn: (credentials: SignInCredentials) => Promise<any>;
   signUp: (credentials: SignUpCredentials) => Promise<any>;
   signInWithOAuth: (provider: OAuthProvider) => Promise<any>;

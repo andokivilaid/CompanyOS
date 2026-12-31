@@ -15,6 +15,15 @@
  * flight is re-aimed, never cut short.
  */
 
+/**
+ * Clear space between the last line of the thread and the composer's top edge.
+ * The composer is translucent (Liquid Glass on iOS): without it the last line
+ * rests flush on the card and reads as text under the input. The saved copy
+ * uses the same gap, so the text does not move when the live thread replaces it. 32pt (Jay,
+ * 2026-12-21): the last turn's copy and ⋯ buttons sit clear of the input.
+ */
+export const LIST_END_GAP = 32;
+
 /** Within this distance of the end the reader counts as AT the end. */
 export const AT_END_PX = 4;
 /** Distance from the end past which the button shows. */
@@ -29,10 +38,10 @@ export const GLIDE_MAX_MS = 1200;
 export const SEND_GLIDE_ARM_MS = 1000;
 /**
  * How long after an instant programmatic scroll a scroll event still counts as
- * ours. Web uses 80ms (one frame of slack); React Native delivers scroll events
- * asynchronously from the native side, so mobile keeps its measured 300ms.
+ * ours. Tightened from 300ms to 120ms so streaming auto-scroll does not swallow
+ * an intentional user drag-up while still covering async native scroll delivery.
  */
-export const OWN_SCROLL_MS = 300;
+export const OWN_SCROLL_MS = 120;
 
 /** Web `mt-12` between turns: 12 × 0.23rem = 44.16px. */
 export const TURN_GAP_PX = 44;
@@ -110,7 +119,13 @@ export type FollowEvent =
       distanceFromEnd: number;
     }
   /** A user scroll came to rest (drag end with no momentum, or momentum end). */
-  | { type: 'rest'; distanceFromEnd: number };
+  | {
+      type: 'rest';
+      distanceFromEnd: number;
+      /** True when the user dragged away from the end and never scrolled back
+       *  down (prevents keyboard-dismiss layout shrink from re-latching follow). */
+      draggedAwayFromEnd?: boolean;
+    };
 
 /**
  * THE RULE's transitions.
@@ -120,10 +135,10 @@ export type FollowEvent =
  * - send / jump-to-end → on.
  * - scroll → off only for a scroll that is not ours, is not a clamp, and left
  *   the end (web `shouldReleaseFollow`: the iOS status-bar tap is one).
- *   → on when it ARRIVED at the end moving toward it with no finger down
- *   (momentum of a fling). Direction matters: the first frame of a scroll up
- *   is still inside AT_END_PX.
- * - rest → on at the end. A finger that let go at the end is back.
+ *   → on ONLY when a genuine user momentum scroll (not ours, not a layout
+ *   clamp) ARRIVED at the end strictly moving toward it with no finger down.
+ * - rest → on at the end, unless the user dragged away from the end and a
+ *   layout/keyboard shrink clamped the list back to the new end.
  */
 export function nextFollow(following: boolean, event: FollowEvent): boolean {
   switch (event.type) {
@@ -133,14 +148,59 @@ export function nextFollow(following: boolean, event: FollowEvent): boolean {
     case 'jump-to-end':
       return true;
     case 'rest':
-      return following || isAtEnd(event.distanceFromEnd);
+      if (following) return true;
+      return !event.draggedAwayFromEnd && isAtEnd(event.distanceFromEnd);
     case 'scroll':
       if (following) {
         if (event.ours || event.geometryChanged) return true;
         return isAtEnd(event.distanceFromEnd);
       }
-      return !event.dragging && event.movedTowardEnd && isAtEnd(event.distanceFromEnd);
+      return (
+        !event.dragging &&
+        !event.ours &&
+        !event.geometryChanged &&
+        event.movedTowardEnd &&
+        isAtEnd(event.distanceFromEnd)
+      );
   }
+}
+
+/**
+ * Does a list that is not following follow its end again as the keyboard or a
+ * taller composer covers more of it?
+ *
+ * Follow can be off while the end is on screen: a tap on an idle thread
+ * releases it (so a card it expands opens in place), and a thread reopened at
+ * its saved position starts without it. A list resting at its end keeps its
+ * last message in view.
+ */
+export function followsAgainWhenCovered(input: {
+  dragging: boolean;
+  /** Content and viewport are measured. */
+  laidOut: boolean;
+  /** Height that covers the end of the list, before and after. */
+  previousCover: number;
+  nextCover: number;
+  /** Measured before the end padding grows by the difference. */
+  distanceFromEnd: number;
+}): boolean {
+  return (
+    !input.dragging &&
+    input.laidOut &&
+    input.nextCover > input.previousCover &&
+    isAtEnd(input.distanceFromEnd)
+  );
+}
+
+/** Sub-pixel noise threshold for strict scroll direction detection. */
+const SCROLL_DIRECTION_EPSILON = 0.5;
+
+/**
+ * True only when the offset strictly increased toward the end (ignores
+ * stationary zero-delta events and sub-pixel rounding noise on Android).
+ */
+export function movedTowardEnd(prevOffset: number, offset: number): boolean {
+  return offset > prevOffset + SCROLL_DIRECTION_EPSILON;
 }
 
 export type SettleMotion = 'none' | 'instant' | 'glide' | 'wait';
@@ -194,4 +254,26 @@ export function momentumFollows(input: {
     Math.abs(input.velocityY) > MOMENTUM_VELOCITY_EPSILON &&
     input.targetOffsetY !== input.offset
   );
+}
+
+/**
+ * At finger lift (`onScrollEndDrag`), should rest handling wait for
+ * `onMomentumScrollEnd`?
+ *
+ * On Android (`ReactScrollView.kt`), `onScrollEndDrag` fires BEFORE
+ * `super.onTouchEvent(ACTION_UP)` starts `fling()`, and `velocityHelper` never
+ * sees `onInterceptTouchEvent` samples — so quick upward flicks report
+ * `velocityY === 0` while still at the bottom. Android also calls
+ * `handlePostTouchScrolling` unconditionally on every drag end, guaranteeing
+ * `onMomentumScrollEnd` once the scroll settles. Deferring on Android prevents
+ * premature re-latching before the upward fling even begins.
+ */
+export function waitForMomentumEnd(input: {
+  platform: string;
+  offset: number;
+  velocityY: number | undefined;
+  targetOffsetY: number | undefined;
+}): boolean {
+  if (input.platform === 'android') return true;
+  return momentumFollows(input);
 }

@@ -3,8 +3,7 @@
 /**
  * The sign-in and sign-up form: one email field, Continue, Google under an
  * "or" where the deployment enables it, then the password, link or SSO step
- * the address needs. `/auth` renders it in its frame; `/signup` renders it on
- * its last screen, so the person never leaves the page to make an account.
+ * the address needs. `/auth` and `/signup` render it in their own frames.
  */
 
 

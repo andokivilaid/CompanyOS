@@ -119,6 +119,27 @@ export function autoRetryableSends(failed: Record<string, FailedSend>, nowMs: nu
     .map(([messageId]) => messageId);
 }
 
+/** What one stored row may hold: Android cannot read a row back past 2 MB, and every failed send would be lost with it. */
+const MAX_STORED_CHARS = 400_000;
+
+/** The newest failed sends that fit in `maxChars`. The older ones stay for this run, in memory only. */
+export function storableFailed(state: BySession, maxChars = MAX_STORED_CHARS): BySession {
+  if (JSON.stringify(state).length <= maxChars) return state;
+  const sends = Object.entries(state).flatMap(([sessionId, session]) =>
+    Object.entries(session).map(([messageId, send]) => ({ sessionId, messageId, send })),
+  );
+  sends.sort((a, b) => (b.send.failedAtMs ?? 0) - (a.send.failedAtMs ?? 0));
+  let kept: BySession = {};
+  let room = maxChars;
+  for (const { sessionId, messageId, send } of sends) {
+    const size = JSON.stringify(send).length;
+    if (size > room) continue;
+    room -= size;
+    kept = withFailed(kept, sessionId, messageId, send);
+  }
+  return kept;
+}
+
 export const useFailedSendStore = create<FailedSendState>()(
   persist(
     (set, get) => ({
@@ -136,7 +157,7 @@ export const useFailedSendStore = create<FailedSendState>()(
     {
       name: 'kortix.failedSends',
       storage: createJSONStorage(() => AsyncStorage),
-      partialize: (state) => ({ bySession: state.bySession }),
+      partialize: (state) => ({ bySession: storableFailed(state.bySession) }),
       merge: (persisted, current) => {
         const stored = (persisted as Partial<Pick<FailedSendState, 'bySession'>> | undefined)?.bySession ?? {};
         // A send that failed in this run before the restore finished wins over the stored copy.

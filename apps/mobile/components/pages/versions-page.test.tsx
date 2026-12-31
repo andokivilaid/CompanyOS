@@ -24,14 +24,16 @@ const VERSIONS = [
   { id: 'v3', message: 'Sharpen the writer prompt\n\nLonger body', author: { kind: 'person', label: 'Ada Example' }, created_at: ago(5), parent_id: 'v2' },
   { id: 'v2', message: '', author: { kind: 'agent', label: 'Writer agent' }, created_at: ago(120), parent_id: 'v1' },
   { id: 'v1', message: 'Import from git', author: { kind: 'system', label: 'Import' }, created_at: ago(3000), parent_id: null },
+  { id: 'v0', message: 'Bad date entry', author: { kind: 'system', label: 'Import' }, created_at: '', parent_id: null },
 ];
 const HELD = { cr_id: 'cr-9', number: 9, title: 'Add the notes skill', metadata: { held_change: { reason: 'automerge', author: { label: 'Writer agent' } } } };
 const PLAIN_CR = { cr_id: 'cr-4', number: 4, title: 'A branch change request', metadata: {} };
 
 let cans: Record<string, Can> = {};
 let listError: unknown = null;
+let listPending = false;
 let rows: any[] = [];
-let list: { errorMessage?: string | null; emptyLabel?: string | null } = {};
+let list: { isLoading?: boolean; errorMessage?: string | null; emptyLabel?: string | null } = {};
 const writes: Array<[string, unknown]> = [];
 const confirms: any[] = [];
 const toasts: Array<[string, string]> = [];
@@ -52,10 +54,11 @@ const fakes: Record<string, Record<string, unknown>> = {
   '@kortix/sdk/react': {
     useCans: (_target: unknown, actions: readonly string[]) => Object.fromEntries(actions.map((action) => [action, cans[action] ?? can(false)])),
     useConfigVersions: () => ({
-      data: listError ? undefined : { pages: [{ head: 'v3', versions: VERSIONS }] },
+      data: listError || listPending ? undefined : { pages: [{ head: 'v3', versions: VERSIONS }] },
       isLoading: false,
+      isPending: listPending,
       isError: !!listError,
-      isSuccess: !listError,
+      isSuccess: !listError && !listPending,
       error: listError,
       hasNextPage: false,
       refetch: async () => {},
@@ -65,20 +68,32 @@ const fakes: Record<string, Record<string, unknown>> = {
     }),
     useConfigVersion: (_projectId: string, versionId: string | null) =>
       versionId
-        ? { data: { version: VERSIONS.find((v) => v.id === versionId), diff: [{ path: 'agents/writer.md', status: 'changed' }, { path: 'skills/notes/SKILL.md', status: 'added' }] }, isLoading: false, isError: false }
-        : { data: undefined, isLoading: false, isError: false },
+        ? { data: { version: VERSIONS.find((v) => v.id === versionId), diff: [{ path: 'agents/writer.md', status: 'changed' }, { path: 'skills/notes/SKILL.md', status: 'added' }] }, isLoading: false, isPending: false, isError: false }
+        : { data: undefined, isLoading: false, isPending: false, isError: false },
     useChangeRequests: () => ({ data: { change_requests: [HELD, PLAIN_CR] }, refetch: async () => {} }),
   },
   '@/components/kortix/page-content': { PageContent: host('PageContent') },
   '@/components/kortix/page-header': { PageHeader: host('PageHeader') },
   '@/components/kortix/page-list': {
-    PageList: ({ children, errorMessage, emptyLabel }: any) => {
-      list = { errorMessage, emptyLabel };
+    PageList: ({ children, data, renderItem, keyExtractor, footer, isLoading, errorMessage, emptyLabel }: any) => {
+      list = { isLoading, errorMessage, emptyLabel };
+      if (isLoading || errorMessage || emptyLabel) return null;
+      if (data && renderItem) {
+        return React.createElement(
+          React.Fragment,
+          null,
+          data.map((item: unknown, index: number) =>
+            React.createElement(React.Fragment, { key: keyExtractor ? keyExtractor(item, index) : index }, renderItem(item, index)),
+          ),
+          footer ?? null,
+        );
+      }
       return children ?? null;
     },
   },
   '@/components/kortix/settings-list': {
     SettingsGroup: host('Group'),
+    SettingsGroupItem: host('GroupItem'),
     SettingsRow: (props: any) => {
       rows.push(props);
       return React.createElement('Row', { label: props.label });
@@ -142,6 +157,7 @@ afterEach(() => {
   act(() => tree?.unmount());
   tree = undefined;
   listError = null;
+  listPending = false;
   writes.length = 0;
   confirms.length = 0;
   toasts.length = 0;
@@ -217,5 +233,25 @@ describe('the Versions page', () => {
     render(WRITER);
     expect(list.errorMessage).toBe('Could not load versions');
     expect(list.emptyLabel).toBeNull();
+  });
+
+  test('an invalid created_at omits NaN in the list and does not crash VersionSheet (C2, F2)', () => {
+    render(WRITER);
+    const badRow = row('Bad date entry');
+    expect(badRow.value).toBeUndefined();
+    expect(badRow.accessibilityLabel).toBe('Bad date entry, Import');
+    act(() => badRow.onPress());
+    const sheetTexts = tree.root
+      .findByType('Sheet')
+      .findAllByType('Text')
+      .map((node: any) => String(node.props.children ?? ''));
+    expect(sheetTexts).toContain('Import');
+    expect(sheetTexts.some((text: string) => text.includes('null') || text.includes('NaN'))).toBe(false);
+  });
+
+  test('offline paused first load (isPending true, isLoading false) shows loading state (B9)', () => {
+    listPending = true;
+    render(WRITER);
+    expect(list.isLoading).toBe(true);
   });
 });

@@ -129,3 +129,47 @@ export function languageLabel(language: string): string {
   const trimmed = language.trim();
   return trimmed ? sharedLanguageLabel(trimmed) : '';
 }
+
+const LANGUAGE_TITLES: Record<string, string> = {
+  text: 'Plain text',
+  txt: 'Plain text',
+  plaintext: 'Plain text',
+  bash: 'Bash',
+  shellscript: 'Shell',
+  shell: 'Shell',
+  sh: 'Shell',
+  zsh: 'Shell',
+  console: 'Shell',
+  javascript: 'JavaScript',
+  typescript: 'TypeScript',
+  jsx: 'JSX',
+  tsx: 'TSX',
+  json: 'JSON',
+  jsonc: 'JSON',
+  yaml: 'YAML',
+  toml: 'TOML',
+  ini: 'INI',
+  dotenv: 'Environment',
+  xml: 'XML',
+  html: 'HTML',
+  css: 'CSS',
+  scss: 'SCSS',
+  mdx: 'MDX',
+  csharp: 'C#',
+  cpp: 'C++',
+  php: 'PHP',
+  sql: 'SQL',
+  graphql: 'GraphQL',
+  powershell: 'PowerShell',
+  hcl: 'HCL',
+  proto: 'Protobuf',
+};
+
+/** The caption of a code block as a person writes it: "TypeScript", "C++", "Plain text". */
+export function languageTitle(language: string): string {
+  const raw = language.trim();
+  const title = LANGUAGE_TITLES[raw.toLowerCase()] ?? LANGUAGE_TITLES[normalizeLanguage(raw)];
+  if (title) return title;
+  const name = normalizeLanguage(raw) || 'text';
+  return LANGUAGE_TITLES[name] ?? name.charAt(0).toUpperCase() + name.slice(1);
+}

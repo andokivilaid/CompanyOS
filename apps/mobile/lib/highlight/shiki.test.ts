@@ -16,6 +16,7 @@ import {
 import { HIGHLIGHT_SAMPLES } from './samples';
 import {
   __testing,
+  DEDUPED_GRAMMAR_BASE,
   ensureHighlighter,
   ensureLanguage,
   highlightToTokens,
@@ -82,6 +83,14 @@ async function referenceTokens(lang: string, scheme: 'light' | 'dark'): Promise<
 describe('language table', () => {
   test('every bundled grammar has exactly one loader', () => {
     expect(Object.keys(LANGUAGE_LOADERS).sort()).toEqual([...HIGHLIGHT_LANGS].sort());
+  });
+
+  test('every deduplicated grammar targets a canonical bundled grammar', () => {
+    for (const [alias, base] of Object.entries(DEDUPED_GRAMMAR_BASE)) {
+      expect((HIGHLIGHT_LANGS as readonly string[]).includes(alias)).toBe(true);
+      expect((HIGHLIGHT_LANGS as readonly string[]).includes(base)).toBe(true);
+      expect(base in DEDUPED_GRAMMAR_BASE).toBe(false);
+    }
   });
 
   test('every alias lands on a bundled grammar or plain text', () => {
@@ -166,6 +175,26 @@ describe('highlighter (JavaScript regex engine, strict)', () => {
   };
 
   for (const lang of HIGHLIGHT_LANGS) {
+    const base = DEDUPED_GRAMMAR_BASE[lang];
+    if (base) {
+      test(`${lang} (aliased to ${base}): loads and produces multi-colour tokens in both themes`, async () => {
+        const sample = HIGHLIGHT_SAMPLES[lang];
+        expect(await ensureLanguage(lang)).toBe(true);
+        const reg = (await LANGUAGE_LOADERS[lang]()).default;
+        expect(reg[reg.length - 1]?.name).toBe(lang);
+
+        for (const scheme of ['light', 'dark'] as const) {
+          __testing.tokenCache.clear();
+          const tokens = highlightToTokens(sample, lang, scheme);
+          expect(tokens).not.toBeNull();
+          expect(tokens!.map((l) => l.map((t) => t.content).join(''))).toEqual(sample.split('\n'));
+          const colors = new Set(tokens!.flat().map((t) => t.color.toLowerCase()));
+          expect(colors.size).toBeGreaterThanOrEqual(2);
+        }
+      });
+      continue;
+    }
+
     test(`${lang}: compiles, colours, and matches Oniguruma in both themes`, async () => {
       const sample = HIGHLIGHT_SAMPLES[lang];
       expect(await ensureLanguage(lang)).toBe(true);
@@ -205,6 +234,15 @@ describe('highlighter (JavaScript regex engine, strict)', () => {
       }
     });
   }
+
+  test('loading aliased javascript does not break embedded <script> highlighting in html', async () => {
+    expect(await ensureLanguage('javascript')).toBe(true);
+    expect(await ensureLanguage('html')).toBe(true);
+    __testing.tokenCache.clear();
+    const tokens = highlightToTokens('<script>const x = 1;</script>', 'html', 'light');
+    expect(tokens).not.toBeNull();
+    expect(tokens![0].some((t) => t.content === 'const' && t.color === '#D32F2F')).toBe(true);
+  });
 });
 
 describe('async sliced tokenization', () => {

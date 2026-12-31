@@ -18,6 +18,7 @@ import {
   authorizeSecretRelay,
 } from '../../secrets/relay-authorize';
 import { openUpstream } from '../../secrets/relay-transport';
+import { acquireSecretEgress, SecretEgressLimitError } from '../../secrets/egress-admission';
 import type { OutboundRequestShape } from '../../secrets/strategy';
 import { StreamSubstituter } from '../../secrets/stream-substitute';
 import { type AuditEventInput, recordAuditEvent } from '../../shared/audit';
@@ -435,12 +436,26 @@ async function frameUpstreamBody(
   return { upstreamBody, bufferedBody, bodyWasStreamed };
 }
 
-export async function runRelayHops(input: RelayHopRequest): Promise<Response> {
+export async function runRelayHops(input: RelayHopRequest, projectId: string): Promise<Response> {
   const { c, meta, authz, head, upstreamBody, disposeAll, auditBase } = input;
   // Every value that could be echoed back: the route's own secret plus every
   // handle admitted on this hop.
   let redactable = [authz.secret, ...head.admitted.map((entry) => entry.value)];
 
+  let release: () => void;
+  try {
+    release = acquireSecretEgress(projectId);
+  } catch (error) {
+    if (upstreamBody instanceof Readable) upstreamBody.destroy();
+    disposeAll();
+    if (!(error instanceof SecretEgressLimitError)) throw error;
+    await recordAuditEvent({
+      ...auditBase, action: 'secret.broker.failed', outcome: 'denied', httpStatus: 429,
+      after: { reason: error.code },
+    });
+    return error.response(c, true);
+  }
+  let streaming = false;
   try {
     // ── The hop loop ────────────────────────────────────────────────────
     //
@@ -463,7 +478,18 @@ export async function runRelayHops(input: RelayHopRequest): Promise<Response> {
       const upstream = await openUpstream(request, state.hopBody, { signal: c.req.raw.signal });
 
       if (![301, 302, 303, 307, 308].includes(upstream.status)) {
-        return await buildRelayResponse({ ...input, hop: state.hop, upstream, redactable });
+        // The socket remains active after the route returns response headers.
+        // End releases on completion; close also covers errors and cancellation.
+        upstream.body.once('end', release);
+        upstream.body.once('close', release);
+        try {
+          const response = await buildRelayResponse({ ...input, hop: state.hop, upstream, redactable });
+          streaming = true;
+          return response;
+        } catch (error) {
+          upstream.destroy();
+          throw error;
+        }
       }
 
       // ── It redirected ─────────────────────────────────────────────────
@@ -491,6 +517,8 @@ export async function runRelayHops(input: RelayHopRequest): Promise<Response> {
         : new SecretBrokerError('upstream_failed', 'Secret relay request failed', 502);
     await auditBrokerFailure(auditBase, brokerError);
     return refuse(c, brokerError.code, brokerError.message, brokerError.status);
+  } finally {
+    if (!streaming) release();
   }
 }
 

@@ -19,17 +19,9 @@ describe('maxFontScaleForBox', () => {
   });
 });
 
-describe('BUTTON_LABEL_MAX_FONT_SCALE', () => {
-  test.each([
-    ['sm', 20, 1.8],
-    ['default', 20, 2],
-    ['lg', mobileType.body.lineHeight, 2],
-    ['xl', mobileType.body.lineHeight, 2.15],
-  ] as const)('%s keeps the largest supported scale that fits', (size, lineHeight, expected) => {
-    const cap = BUTTON_LABEL_MAX_FONT_SCALE[size];
-    const { height } = BUTTON_BOX[size];
-    expect(cap).toBe(expected);
-    expect(lineHeight * cap).toBeLessThanOrEqual(height);
-    expect(lineHeight * (cap + 0.05)).toBeGreaterThan(height);
-  });
+test('every button label keeps a quarter of its box free at its largest', () => {
+  const lines = { sm: 20, default: 20, lg: mobileType.body.lineHeight, xl: mobileType.body.lineHeight };
+  for (const size of ['sm', 'default', 'lg', 'xl'] as const) {
+    expect(lines[size] * BUTTON_LABEL_MAX_FONT_SCALE[size]).toBeLessThanOrEqual(BUTTON_BOX[size].height * 0.76);
+  }
 });

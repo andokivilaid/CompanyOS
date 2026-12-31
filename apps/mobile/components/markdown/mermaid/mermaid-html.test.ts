@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   displayHtml,
   MERMAID_CONFIG,
+  mermaidOptions,
   mermaidDisplayHeight,
   mermaidErrorMessage,
   parseMermaidViewBox,
@@ -66,7 +67,7 @@ describe('size', () => {
 describe('pages', () => {
   test('renderer page runs web config and posts id-tagged results', () => {
     const html = rendererHtml();
-    expect(html).toContain(`window.mermaid.initialize(${JSON.stringify(MERMAID_CONFIG)})`);
+    expect(html).toContain(`window.mermaid.initialize(${JSON.stringify(mermaidOptions(false))})`);
     expect(html).toContain('post({ id: request.id, svg: result.svg })');
     expect(html).not.toContain('<script src');
   });

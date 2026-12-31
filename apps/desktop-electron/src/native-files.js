@@ -218,8 +218,8 @@ function createNativeFiles({ platform, app, shell, clipboard, fs, fileIcon, popu
       shell.showItemInFolder(resolve(id).path);
       return null;
     },
-    file_copy_path: ({ id } = {}) => {
-      clipboard.writeText(resolve(id).path);
+    file_copy_path: async ({ id } = {}) => {
+      await clipboard.writeText(resolve(id).path);
       return null;
     },
     /** The file itself on the clipboard: paste it into the file manager or an email (clipboard-file.js). */

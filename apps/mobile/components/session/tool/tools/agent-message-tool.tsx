@@ -8,7 +8,7 @@
 
 import { useCallback, useMemo } from 'react';
 import { getChildSessionId } from '@kortix/sdk';
-import { Text } from '@/components/ui/text';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { ChatCircleIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
 import { agentMessageModel } from '@/lib/session/tools/agents-status';
@@ -50,16 +50,20 @@ export function AgentMessageTool({ call, defaultOpen, forceOpen }: ToolProps) {
       {model.isError ? (
         <ToolOutputFallback output={output} toolName="agent_message" />
       ) : model.rawMessage ? (
-        <Text
-          variant="muted"
+        <MarkdownText
           selectable
           style={[
             TURN_TYPE.xsRelaxed,
-            { paddingHorizontal: TURN_SPACE.cardPad, paddingVertical: webSpace(2), color: palette.mutedForeground },
+            {
+              fontFamily: 'Roobert-Regular',
+              paddingHorizontal: TURN_SPACE.cardPad,
+              paddingVertical: webSpace(2),
+              color: palette.mutedForeground,
+            },
           ]}
         >
           {model.rawMessage}
-        </Text>
+        </MarkdownText>
       ) : null}
     </BasicTool>
   );

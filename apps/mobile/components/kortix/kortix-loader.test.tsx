@@ -15,7 +15,18 @@ const host = (name: string) => ({ children, ...props }: HostProps) => React.crea
 let scheme: 'light' | 'dark' = 'light';
 
 mock.module('react-native', () => ({ View: host('view'), ActivityIndicator: host('spinner') }));
-mock.module('lottie-react-native', () => ({ default: host('lottie') }));
+mock.module('react-native-reanimated', () => ({
+  default: { View: host('animated-view') },
+  cancelAnimation: () => {},
+  Easing: { inOut: () => 0, ease: 0 },
+  useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+  useReducedMotion: () => false,
+  useSharedValue: (v: number) => ({ value: v }),
+  withRepeat: (v: number) => v,
+  withSequence: (...v: number[]) => v[0] ?? 0,
+  withTiming: (v: number) => v,
+}));
+mock.module('@/components/kortix/KortixLogo', () => ({ KortixLogo: host('kortix-logo') }));
 mock.module('nativewind', () => ({ useColorScheme: () => ({ colorScheme: scheme }) }));
 mock.module('@/lib/utils', () => ({ cn: (...c: unknown[]) => c.filter(Boolean).join(' ') }));
 mock.module('expo-router/react-navigation', () => ({ DarkTheme: { colors: {} }, DefaultTheme: { colors: {} } }));
@@ -31,13 +42,13 @@ function render(element: React.ReactElement) {
   if (!renderer) throw new Error('not rendered');
   const root = renderer.root;
   const all = (type: string) => root.findAll((n: ReactTestInstance) => n.type === type);
-  return { spinners: all('spinner'), lotties: all('lottie') };
+  return { spinners: all('spinner'), logos: all('kortix-logo') };
 }
 
 describe('KortixLoader', () => {
   test('draws the native spinner, never the animated logo', () => {
-    const { spinners, lotties } = render(<KortixLoader />);
-    expect(lotties).toHaveLength(0);
+    const { spinners, logos } = render(<KortixLoader />);
+    expect(logos).toHaveLength(0);
     expect(spinners).toHaveLength(1);
     expect(spinners[0].props.size).toBe('small');
   });
@@ -64,9 +75,9 @@ describe('KortixLoader', () => {
 
 describe('KortixBrandLoader', () => {
   test('draws the animated logo at the 80 pt splash size, no spinner', () => {
-    const { spinners, lotties } = render(<KortixBrandLoader />);
+    const { spinners, logos } = render(<KortixBrandLoader />);
     expect(spinners).toHaveLength(0);
-    expect(lotties).toHaveLength(1);
-    expect(lotties[0].props.style).toEqual({ width: 80, height: 80 });
+    expect(logos).toHaveLength(1);
+    expect(logos[0].props.size).toBe(80);
   });
 });

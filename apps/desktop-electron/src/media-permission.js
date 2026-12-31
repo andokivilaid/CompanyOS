@@ -10,7 +10,8 @@ const { isConfiguredAppUrl } = require('./native-sender');
  *   origin, audio only. The signed macOS build carries the audio-input
  *   entitlement (composer dictation), so a grant here is a real microphone.
  * - The app's own page (same window and frame rule): the permissions the web
- *   app uses. Nothing else, not even for the app.
+ *   app uses. Nothing else, not even for the app: a screen capture (`display-capture`)
+ *   would start with no picker, because the shell has none.
  * - Any other page: only permissions that read nothing and reach no device.
  *   `openExternal` stays open to all: an OAuth popup hands off to `kortix://`.
  */
@@ -18,7 +19,6 @@ const APP_PERMISSIONS = new Set([
   'clipboard-sanitized-write', // copy buttons
   'notifications', // web-notifications.ts
   'fullscreen',
-  'display-capture', // voice-call screen share
   'openExternal',
 ]);
 const ANY_PAGE_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen', 'pointerLock', 'openExternal']);

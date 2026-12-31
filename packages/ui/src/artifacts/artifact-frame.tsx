@@ -14,6 +14,7 @@ import {
   restyleFrame,
   useFrameStatus,
 } from '../apps/app-preview-pool';
+import { useOverPage } from '../files/viewer/over-page';
 import { ARTIFACT_FRAME_ALLOW, ARTIFACT_IFRAME_SANDBOX } from './frame-policy';
 
 /**
@@ -72,7 +73,10 @@ export const ArtifactFrame = forwardRef<
     /** The page takes input but leaves the keyboard where it is (a review: its keys and note keep it). */
     keepFocus?: boolean;
   }
->(function ArtifactFrame({ frameKey, src, title, className, preview, stage, referrerPolicy, keepFocus = false }, ref) {
+>(function ArtifactFrame({ frameKey, src, title, className, preview, stage, referrerPolicy, keepFocus: asked = false }, ref) {
+  // In a window over the page the keyboard stays with the window: Escape closes it.
+  const overPage = !!useOverPage();
+  const keepFocus = asked || overPage;
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const interactive = !preview;
   const [inView, setInView] = useState(

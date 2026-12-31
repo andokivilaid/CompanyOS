@@ -13,14 +13,16 @@
  * question. Rules live in `lib/session/question-prompt.ts`.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { Platform, ScrollView, TextInput, View, useWindowDimensions } from 'react-native';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
 import { NEEDS_INPUT_PRIMARY_BUTTON, NEEDS_INPUT_PRIMARY_LABEL } from './needs-input-primary';
 import { Icon } from '@/components/ui/icon';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
 import { INPUT_FONT_FAMILY } from '@/components/kortix/pill-input';
+import { LITERAL_FIELD_VARIANTS } from '@/lib/ui/literal-text';
 import mobileType from '@/lib/ui/type-scale.json';
 import { haptics } from '@/lib/haptics';
 import { ArrowRightIcon, CaretLeftIcon, CaretRightIcon, CheckIcon, XIcon } from '@/lib/icons';
@@ -61,6 +63,7 @@ export function QuestionPrompt({ request, onReply, onReject, autoFocus, onStepCh
   const [drafts, setDrafts] = useState<string[]>(() => questions.map(() => ''));
   const [replying, setReplying] = useState(false);
   const inFlight = useRef(false);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const [error, setError] = useState<string | null>(null);
 
   const submit = useCallback(async (action: () => void | Promise<void>) => {
@@ -139,9 +142,9 @@ export function QuestionPrompt({ request, onReply, onReject, autoFocus, onStepCh
   const pickedSet = new Set(picked);
 
   return (
-    <View className={fill ? 'flex-1 px-3 pb-2' : 'px-3 pb-2 pt-1'}>
+    <View className={fill ? 'flex-1 px-4 pb-2' : 'px-4 pb-2 pt-1'}>
       <View
-        className={`rounded-3xl border border-border bg-background pb-3 pt-2 shadow-sm shadow-black/5${fill ? ' flex-1' : ''}`}
+        className={`rounded-3xl border border-border bg-background pb-3 pt-2${fill ? ' flex-1' : ''}`}
       >
         {/* Pager on the left, dismiss on the right. No hit slop: neighbours'
             slops overlap and steal taps. */}
@@ -189,15 +192,20 @@ export function QuestionPrompt({ request, onReply, onReject, autoFocus, onStepCh
         </View>
 
         <View className="gap-1 px-5 pb-1 pt-2">
-          <Text className="font-roobert-medium text-xl leading-7 text-foreground" accessibilityRole="header">
+          <MarkdownText
+            selectable
+            accessibilityRole="header"
+            style={{ fontFamily: 'Roobert-Medium', fontSize: 20, lineHeight: 28, color: colors.foreground }}
+          >
             {question.question}
-          </Text>
+          </MarkdownText>
           {isMulti ? (
             <Text className="font-roobert text-sm text-muted-foreground">Select all that apply</Text>
           ) : null}
         </View>
 
         <ScrollView
+          ref={scrollRef}
           style={fill ? { flex: 1 } : { maxHeight: Math.round(windowHeight * OPTIONS_MAX_HEIGHT_RATIO) }}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
@@ -226,9 +234,14 @@ export function QuestionPrompt({ request, onReply, onReject, autoFocus, onStepCh
                 <View className="flex-1 gap-0.5">
                   <Text className="font-roobert-medium text-base leading-6 text-foreground">{opt.label}</Text>
                   {opt.description ? (
-                    <Text className="font-roobert text-sm leading-5 text-muted-foreground">
+                    <MarkdownText
+                      selectable
+                      onPress={replying ? undefined : () => pick(opt.label)}
+                      suppressHighlighting
+                      style={{ fontFamily: 'Roobert-Regular', fontSize: 14, lineHeight: 20, color: colors.mutedForeground }}
+                    >
                       {opt.description}
-                    </Text>
+                    </MarkdownText>
                   ) : null}
                 </View>
                 {/* The slot keeps its width, so a pick never shifts the text. */}
@@ -245,6 +258,9 @@ export function QuestionPrompt({ request, onReply, onReject, autoFocus, onStepCh
             <TextInput
               value={draft}
               editable={!replying}
+              onFocus={() => {
+                requestAnimationFrame(() => scrollRef.current?.scrollToEnd?.({ animated: true }));
+              }}
               onChangeText={(t) => {
                 if (!inFlight.current) setDrafts((d) => d.map((v, i) => (i === step ? t : v)));
               }}
@@ -265,13 +281,28 @@ export function QuestionPrompt({ request, onReply, onReject, autoFocus, onStepCh
                 minHeight: mobileType.conversation.lineHeight + 24,
                 paddingTop: 12,
                 paddingBottom: 12,
+                ...(Platform.OS === 'android' ? { includeFontPadding: false, fontVariant: LITERAL_FIELD_VARIANTS } : null),
               }}
             />
           </View>
         ) : null}
         </ScrollView>
 
-        {error ? <Text variant="muted" className="px-5 pb-1">{error}</Text> : null}
+        {error ? (
+          <MarkdownText
+            selectable
+            style={{
+              paddingHorizontal: 20,
+              paddingBottom: 4,
+              fontFamily: 'Roobert-Regular',
+              fontSize: 14,
+              lineHeight: 20,
+              color: colors.mutedForeground,
+            }}
+          >
+            {error}
+          </MarkdownText>
+        ) : null}
 
         {/* Skip leaves the step to the agent; Next (Send on the last step) moves on. */}
         <View className="flex-row items-center gap-2 px-4 pt-2">

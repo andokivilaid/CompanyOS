@@ -23,7 +23,8 @@
     "continue": "Weiter",
     "loadMore": "Mehr laden",
     "previous": "Vorherige",
-    "next": "Nächste"
+    "next": "Nächste",
+    "openLinkFailed": "Link konnte nicht geöffnet werden"
   },
   "auth": {
     "signIn": "Anmelden",
@@ -139,11 +140,17 @@
     "signOutFailed": "Abmelden fehlgeschlagen. Prüfe deine Verbindung und versuche es erneut.",
     "signingOut": "Wird abgemeldet…",
     "ssoRequired": "Deine Organisation verlangt Single Sign-on. Fahre stattdessen mit SSO fort.",
+    "newPassword": "Neues Passwort",
+    "newPasswordPlaceholder": "Neues Passwort (mind. 8 Zeichen)",
+    "updatePassword": "Passwort aktualisieren",
+    "updatingPassword": "Passwort wird aktualisiert…",
+    "passwordUpdated": "Passwort aktualisiert",
+    "passwordUpdateFailed": "Passwort konnte nicht aktualisiert werden. Versuche es erneut.",
     "mfa": {
-      "title": "Bestätige, dass du es bist",
+      "title": "Zwei-Faktor-Authentifizierung",
       "enterCode": "Gib den 6-stelligen Code aus deiner Authenticator-App ein.",
       "codeLabel": "6-stelliger Code",
-      "verify": "Bestätigen",
+      "paste": "Code einfügen",
       "verifying": "Wird bestätigt…",
       "invalidCode": "Dieser Code hat nicht funktioniert. Prüfe deine Authenticator-App und versuche es erneut.",
       "verifyFailed": "Der Code konnte nicht geprüft werden. Prüfe deine Verbindung und versuche es erneut."
@@ -558,7 +565,40 @@
     "darkDescription": "Immer dunkles Theme verwenden",
     "systemDescription": "Geräteeinstellungen folgen",
     "lightMode": "Heller Modus",
-    "darkMode": "Dunkler Modus"
+    "darkMode": "Dunkler Modus",
+    "accentTitle": "Akzentfarbe",
+    "accent": {
+      "default": "Standard",
+      "blue": "Blau",
+      "cyan": "Cyan",
+      "green": "Grün",
+      "yellow": "Gelb",
+      "orange": "Orange",
+      "pink": "Pink",
+      "purple": "Lila"
+    }
+  },
+  "sidebar": {
+    "closeMenu": "Menü schließen",
+    "files": "Dateien",
+    "review": "Prüfung",
+    "reviewPending": "Prüfung, {{count}} ausstehend",
+    "goals": "Ziele",
+    "explore": "Entdecken",
+    "triggers": "Auslöser",
+    "sessions": "Sitzungen",
+    "shared": "Geteilt",
+    "automated": "Automatisiert",
+    "newSession": "Neue Sitzung",
+    "search": "Suchen",
+    "account": "Konto",
+    "accountPlan": "Konto, {{plan}}-Tarif",
+    "loadErrorTitle": "Sitzungen konnten nicht geladen werden",
+    "loadErrorSubtitle": "Kortix hat nicht geantwortet. Deine Sitzungen sind sicher.",
+    "tryAgain": "Erneut versuchen",
+    "noSessions": "Noch keine Sitzungen",
+    "showMore": "Mehr anzeigen",
+    "loading": "Wird geladen…"
   },
   "language": {
     "title": "Sprache",
@@ -1165,6 +1205,7 @@
     "personalPreferences": "Persönliche Einstellungen",
     "sounds": "Töne",
     "richAnswers": "Erweiterte Antworten",
+    "reduceAnimation": "Animationen reduzieren",
     "workspace": "Workspace",
     "help": "Hilfe",
     "docs": "Dokumentation",
@@ -1182,6 +1223,7 @@
     "currentPlan": "Aktueller Tarif",
     "includes": "{{plan}} enthält",
     "askOwner": "Bitte einen Inhaber oder Admin des Workspace um ein Upgrade",
+    "loadError": "Dein Plan konnte nicht geladen werden.",
     "contactSales": "Vertrieb kontaktieren",
     "upgradeTo": "Upgrade auf {{plan}}",
     "switchTo": "Zu {{plan}} wechseln",
@@ -1250,6 +1292,11 @@
     "unavailable": "Dieser Inhalt konnte nicht angezeigt werden.",
     "website": "Website"
   },
+  "appUpdate": {
+    "installing": "Update wird installiert…",
+    "ready": "Update heruntergeladen",
+    "restart": "Neu starten"
+  },
   "updateRequired": {
     "title": "Update erforderlich",
     "body": "Diese Version von Kortix wird nicht mehr unterstützt. Aktualisiere die App, um fortzufahren.",
@@ -1287,7 +1334,6 @@
     "backToWorkspaces": "Zurück zu den Workspaces"
   },
   "approvals": {
-    "changeRequestAsk": "Diese Änderung genehmigen?",
     "waitingManagers": "Eine Person, die diesen Workspace verwaltet, kann den Aufruf genehmigen oder ablehnen.",
     "waitingTitle": "Wartet auf Genehmigung",
     "waitingWho": "Die Person, die diese Sitzung gestartet hat, oder eine Person, die diesen Workspace verwaltet, kann den Aufruf genehmigen oder ablehnen."
@@ -1315,14 +1361,14 @@
     "details": "Bilddetails"
   },
   "sessionImage": {
-    "title": "Sandbox-Image wird vorbereitet",
+    "title": "Dein Workspace wird vorbereitet",
     "states": {
-      "resolving": "Das Image für diese Sitzung wird ausgewählt.",
-      "serving_last_ready": "Start mit dem letzten fertigen Image. Das neue wird im Hintergrund gebaut.",
-      "waiting_for_build": "Das erste Image für diesen Workspace wird gebaut. Die Sitzung startet, sobald es fertig ist.",
-      "building": "Das erste Image für diesen Workspace wird gebaut. Das passiert einmal und dauert einige Minuten.",
-      "copying_to_region": "Das Image wird in die Region dieser Sitzung kopiert.",
-      "waiting_for_provider": "Das Image wird fertiggestellt. Die Sitzung startet, sobald es fertig ist."
+      "resolving": "Alles wird eingerichtet.",
+      "serving_last_ready": "Gleich geschafft.",
+      "waiting_for_build": "Beim ersten Mal dauert es ein paar Minuten. Danach geht es schnell.",
+      "building": "Beim ersten Mal dauert es ein paar Minuten. Danach geht es schnell.",
+      "copying_to_region": "Gleich geschafft.",
+      "waiting_for_provider": "Letzte Schritte."
     }
   },
   "workspace": {
@@ -1342,6 +1388,7 @@
     "loadFailed": "Workspaces konnten nicht geladen werden",
     "loadFailedBody": "Prüfe deine Verbindung und versuche es erneut.",
     "loadOneFailed": "Dieser Workspace konnte nicht geladen werden",
+    "notFound": "Workspace nicht gefunden.",
     "emptyTitle": "Noch keine Workspaces",
     "noMatches": "Keine Treffer für „{{query}}“",
     "noMatchesBody": "Versuche einen anderen Suchbegriff",
@@ -1387,6 +1434,10 @@
       "serverBody": "Versuche es erneut, oder öffne einen anderen Workspace.",
       "signInAgain": "Erneut anmelden"
     },
+    "deletingOn": "Wird am {{date}} gelöscht",
+    "setupRequired": "Bezahlt, noch kein Repository",
+    "restore": "Wiederherstellen",
+    "setUp": "Einrichten",
     "restoreFailed": "Arbeitsbereich konnte nicht wiederhergestellt werden",
     "setUpFailed": "Arbeitsbereich konnte nicht eingerichtet werden",
     "heardFrom": {
@@ -1449,7 +1500,9 @@
     "askAgentLoadError": "„{{title}}“ konnte nicht angehängt werden. Tippe darauf, um es erneut zu versuchen, oder entferne es.",
     "askAgentLoading": "„{{title}}“ wird noch angehängt. Sende gleich noch einmal.",
     "download": "Herunterladen",
-    "fileNoPreview": "Laden Sie die Datei herunter, um sie auf diesem Gerät zu öffnen."
+    "fileNoPreview": "Laden Sie die Datei herunter, um sie auf diesem Gerät zu öffnen.",
+    "open": "Öffnen",
+    "close": "Schließen"
   },
   "library": {
     "title": "Bibliothek",
@@ -1464,15 +1517,44 @@
       "sheet": "Tabellen",
       "page": "Seiten",
       "canvas": "Leinwände",
-      "app": "Apps"
+      "app": "Apps",
+      "appSingular": "App"
     },
     "empty": "Deine Bibliothek ist noch leer",
     "emptyFiltered": "Keine Treffer",
     "loadError": "Bibliothek konnte nicht geladen werden.",
     "openAppError": "App konnte nicht geöffnet werden",
-    "clearFilter": "Zeigt wieder alles"
+    "clearFilter": "Zeigt wieder alles",
+    "urlCopied": "URL kopiert",
+    "copyUrl": "URL kopieren",
+    "allTypes": "Alle Arten",
+    "view": {
+      "grid": "Raster",
+      "list": "Liste"
+    },
+    "filter": "Filtern",
+    "sortBy": "Sortieren nach",
+    "sort": {
+      "updated": "Zuletzt aktualisiert",
+      "name": "Name",
+      "created": "Erstellt"
+    },
+    "viewSection": "Ansicht",
+    "sortSection": "Sortierung",
+    "options": "Bibliotheksoptionen"
   },
   "review": {
+    "session": {
+      "title": "Änderungsanfragen",
+      "button": {
+        "needs_you": "Änderungsanfragen, {{count}} warten auf dich",
+        "checking": "Änderungsanfragen, wird geprüft",
+        "open": "Änderungsanfragen, wartet auf Prüfung",
+        "changes_requested": "Änderungsanfragen, Änderungen angefordert",
+        "applied": "Änderungsanfragen, übernommen",
+        "closed": "Änderungsanfragen, geschlossen"
+      }
+    },
     "risk": {
       "level": {
         "none": "Kein Risiko",
@@ -1706,5 +1788,98 @@
       "answerInThread": "Antworten",
       "answerFailed": "Antwort konnte nicht gesendet werden. Versuche es erneut."
     }
+  },
+  "findInChat": {
+    "title": "Im Chat suchen",
+    "position": "{{index}} von {{total}}",
+    "none": "Keine Treffer",
+    "next": "Nächster Treffer",
+    "previous": "Vorheriger Treffer",
+    "close": "Suche schließen"
+  },
+  "sessionIssue": {
+    "offline": {
+      "title": "Keine Verbindung möglich",
+      "message": "Prüfe deine Internetverbindung und versuche es erneut."
+    },
+    "start": {
+      "title": "Sitzung konnte nicht geöffnet werden",
+      "message": "Bei uns ist etwas schiefgelaufen."
+    },
+    "slow": {
+      "title": "Das dauert länger als sonst",
+      "message": "Deine Sitzung wird noch vorbereitet."
+    },
+    "stopped": {
+      "title": "Diese Sitzung ist pausiert",
+      "message": "Deine Unterhaltung ist sicher. Setze sie fort, um weiterzumachen."
+    },
+    "lost": {
+      "title": "Diese Sitzung braucht einen Neustart",
+      "message": "Deine Unterhaltung ist sicher. Nicht gespeicherte Dateiänderungen fehlen eventuell."
+    },
+    "repository": {
+      "title": "Workspace-Dateien lassen sich nicht öffnen",
+      "message": "Kortix konnte dein Code-Repository nicht erreichen. Prüfe die Verbindung in den Workspace-Einstellungen und versuche es erneut."
+    },
+    "missing": {
+      "title": "Diese Sitzung ist nicht verfügbar",
+      "message": "Sie wurde vielleicht gelöscht oder wird nicht mehr mit dir geteilt."
+    },
+    "signedOut": {
+      "title": "Du wurdest abgemeldet",
+      "message": "Verbinde dich neu, um weiterzuchatten."
+    },
+    "dropped": {
+      "title": "Verbindung verloren",
+      "message": "Der Kontakt zu dieser Sitzung ist abgebrochen. Versuche es erneut."
+    },
+    "actions": {
+      "tryAgain": "Erneut versuchen",
+      "resume": "Fortsetzen",
+      "continue": "Sitzung fortsetzen",
+      "reconnect": "Neu verbinden",
+      "restart": "Sitzung neu starten",
+      "back": "Zurück zum Workspace",
+      "wait": "Einen Moment…"
+    },
+    "askToRestart": "Bitte den Besitzer der Sitzung oder einen Workspace-Manager, sie neu zu starten.",
+    "messagesFailed": "Nachrichten konnten nicht geladen werden",
+    "messagesSlow": "Nachrichten werden noch geladen"
+  },
+  "turnProblem": {
+    "busy": {
+      "title": "Das Modell ist gerade ausgelastet",
+      "message": "Warte einen Moment und sende deine Nachricht erneut."
+    },
+    "account": {
+      "title": "Dieses Modell muss neu verbunden werden",
+      "message": "Prüfe die Verbindung in den Workspace-Einstellungen oder wähle ein anderes Modell."
+    },
+    "tooLong": {
+      "title": "Diese Sitzung ist zu lang für das Modell",
+      "message": "Starte eine neue Sitzung oder wähle ein anderes Modell."
+    },
+    "cutOff": {
+      "title": "Die Antwort wurde abgeschnitten",
+      "message": "Sie war zu lang für eine einzige Antwort. Frage nach dem Rest oder nach einem Teil auf einmal."
+    },
+    "blocked": {
+      "title": "Das Modell hat die Antwort abgelehnt",
+      "message": "Sein Sicherheitsfilter hat die Antwort gestoppt. Formuliere deine Nachricht um oder wähle ein anderes Modell."
+    },
+    "connection": {
+      "title": "Die Verbindung wurde unterbrochen",
+      "message": "Sende deine Nachricht erneut, um fortzufahren."
+    },
+    "model": {
+      "title": "Dieses Modell ist nicht verfügbar",
+      "message": "Wähle ein anderes Modell und sende deine Nachricht erneut."
+    },
+    "other": {
+      "title": "Etwas ist schiefgelaufen",
+      "message": "Sende deine Nachricht erneut, um fortzufahren."
+    },
+    "details": "Details"
   }
 }

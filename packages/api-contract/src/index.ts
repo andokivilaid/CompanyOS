@@ -3018,6 +3018,10 @@ export const ChangeRequestSchema = z.object({
    *  Absent in a list, on every other request, and when the config volume
    *  does not answer. */
   held_merge: z.object({ can_merge: z.boolean(), conflicts: z.array(z.string()) }).optional(),
+  /** `true` while a merge of an open held config change runs, also after its
+   *  merge call answered 409 `CR_HELD_MERGE_BUSY`. Absent once it ended: the
+   *  request is then `merged`, or still open and can merge again. */
+  merging: z.literal(true).optional(),
   /** The commit that undid this request's merge on `base_ref`
    *  (`POST .../change-requests/:crId/revert`). The request keeps
    *  `status: 'merged'`. Absent when it was not reverted. A revert of one

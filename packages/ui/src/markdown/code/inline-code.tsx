@@ -11,6 +11,7 @@ import {
   probeFileAvailability,
   type FileAvailability,
 } from '../../internal/files/file-availability';
+import { sessionDriveMountPath } from '../../internal/files/session-drive-files';
 import { resolveRuntimePath } from '../../internal/files/use-oc-file-open';
 import { useSandboxProxy } from '../../internal/hooks/use-sandbox-proxy';
 import { useOpenPreviewLink } from '../../internal/hooks/use-open-preview-link';
@@ -79,8 +80,9 @@ function FilePathCode({ text, children }: { text: string; children: React.ReactN
   // Only a live session has a runtime to ask. On the dashboard and project
   // pages the target is the preview modal and there is nothing to probe — so
   // stay optimistic there rather than condemning every path on a network
-  // error that says nothing about the file.
-  const canProbe = Boolean(sessionId) && !embedded;
+  // error that says nothing about the file. A Drive mount's file always opens:
+  // the preview says why when it does not read.
+  const canProbe = Boolean(sessionId) && !embedded && !sessionDriveMountPath(text);
   const missing = status === 'missing';
 
   // Pointer/keyboard intent, not render. A message with forty paths in it

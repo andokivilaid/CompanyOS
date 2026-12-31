@@ -45,7 +45,7 @@ beforeAll(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, __DEV__: true });
   // Query updates reach the screen in the same turn, so no test waits on a timer.
   notifyManager.setScheduler(queueMicrotask);
-  const reactNative = { Platform: { OS: 'android' }, View: host('View') };
+  const reactNative = { Platform: { OS: 'android' }, View: host('View'), ScrollView: host('ScrollView') };
   mock.module('react-native', () => reactNative);
   real = await loadRealNavigator();
   await mockGraph(
@@ -58,6 +58,7 @@ beforeAll(async () => {
         useRouter: () => ({}),
       },
       'expo-router/react-navigation': { ...real.Navigator },
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
       'components/ui/text': { Text: host('Text') },
       'components/ui/button': { Button: host('Button') },
       'components/kortix/toast-provider': { useToast: () => ({ error() {} }) },

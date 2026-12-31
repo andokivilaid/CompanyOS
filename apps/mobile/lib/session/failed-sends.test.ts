@@ -11,6 +11,7 @@ import {
   failedSendMessages,
   sendIdsFor,
   serverHeldSendIds,
+  storableFailed,
   threadWithFailedSends,
   unsentFailedSends,
   useFailedSendStore,
@@ -42,6 +43,16 @@ describe('failed sends', () => {
     useFailedSendStore.getState().markFailed('s1', 'msg_2', { text: 'two', options: {} });
     useFailedSendStore.getState().take('s1', 'msg_1');
     expect(Object.keys(useFailedSendStore.getState().bySession.s1!)).toEqual(['msg_2']);
+  });
+
+  test('the stored copy keeps the newest failed sends that fit, so one huge prompt cannot lose them all', () => {
+    const small = { s1: { a: { ...send, failedAtMs: 1 } } };
+    expect(storableFailed(small)).toBe(small);
+    const state = {
+      s1: { old: { ...send, failedAtMs: 1 }, huge: { text: 'x'.repeat(5_000), options: {}, failedAtMs: 2 } },
+      s2: { fresh: { ...send, failedAtMs: 3 } },
+    };
+    expect(storableFailed(state, 1_000)).toEqual({ s2: { fresh: state.s2.fresh }, s1: { old: state.s1.old } });
   });
 
   test('withoutFailed on a missing entry returns the same object', () => {

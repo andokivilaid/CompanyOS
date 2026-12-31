@@ -99,15 +99,19 @@ const refresh = (queryClient: QueryClient, ...keys: (readonly unknown[])[]) => {
 /**
  * The Bots the caller can use (`GET /projects/:id/bots`). `archived: true` adds the archived ones the caller can configure.
  * Re-reads on the needs-you poll while the page is in front, so each row's unread dot, count and status stay current.
+ * A reader that mounts on a list that failed less than one poll ago does not read again: a refetch turns the error back
+ * into loading, so a reader that only the error state mounts would restart the read each time it fails.
  */
-export function useBots(projectId: Id, options?: ReadOptions & { archived?: boolean }) {
+export function useBots(projectId: Id, options?: ReadOptions & { archived?: boolean; poll?: boolean }) {
   const archived = options?.archived === true;
+  const poll = options?.poll !== false;
   return useQuery({
     queryKey: qk.project.botList(projectId ?? '', archived),
     queryFn: async () => withoutDeleted(projectId as string, await listBots(projectId as string, { archived })),
     enabled: on(options, projectId),
     ...inventory,
-    ...feedReads,
+    ...(poll ? feedReads : { refetchInterval: false as const }),
+    retryOnMount: (query) => inventory.retryOnMount(query) && Date.now() - query.state.errorUpdatedAt >= NEEDS_YOU_POLL_MS,
   });
 }
 
@@ -203,8 +207,9 @@ function makePrefetchBot(queryClient: QueryClient, projectId: Id): PrefetchBot {
  * `live`: the host knows the Bot is mid-turn and may start a task, so the list re-reads every 5 s
  * even before one runs.
  */
-export function useBotRuns(projectId: Id, botId: Id, options?: ReadOptions & { live?: boolean }) {
+export function useBotRuns(projectId: Id, botId: Id, options?: ReadOptions & { live?: boolean; poll?: boolean }) {
   const live = options?.live === true;
+  const poll = options?.poll !== false;
   return useQuery({
     queryKey: qk.project.botRuns(projectId ?? '', botId ?? ''),
     queryFn: () => listBotRuns(projectId as string, botId as string),
@@ -213,11 +218,13 @@ export function useBotRuns(projectId: Id, botId: Id, options?: ReadOptions & { l
     // While the Bot's turn is busy (`live`), or a task it started runs (a run
     // other than the chat), the list re-reads every 5 s, so a new task, its
     // steps, status and time move on screen; otherwise the inventory
-    // contract's error self-heal applies.
-    refetchInterval: (query) =>
-      live || (query.state.data ?? []).some((run) => run.trigger !== 'chat' && run.status === 'running')
+    // contract's error self-heal applies. `poll: false` pauses the interval.
+    refetchInterval: (query) => {
+      if (!poll) return false;
+      return live || (query.state.data ?? []).some((run) => run.trigger !== 'chat' && run.status === 'running')
         ? BOT_RUNS_LIVE_MS
-        : (inventory.refetchInterval as (q: typeof query) => number | false)(query),
+        : (inventory.refetchInterval as (q: typeof query) => number | false)(query);
+    },
   });
 }
 
@@ -249,15 +256,16 @@ export function useAllBotRuns(projectId: Id, options?: ReadOptions) {
  * Re-reads every 15 s, and when the page comes back to the front. Each item resolves at its own `href`; this read never
  * resolves anything.
  */
-export function useNeedsYou(projectId: Id, options?: ReadOptions & { bot?: string }) {
+export function useNeedsYou(projectId: Id, options?: ReadOptions & { bot?: string; poll?: boolean }) {
   const bot = options?.bot || undefined;
+  const poll = options?.poll !== false;
   return useQuery({
     queryKey: qk.project.needsYou(projectId ?? '', bot),
     // The caller's IANA zone: "Resolved today" starts at their midnight, not UTC's.
     queryFn: () => getNeedsYou(projectId as string, { ...(bot ? { bot } : {}), ...localTimeZone() }),
     enabled: on(options, projectId),
     ...inventory,
-    ...feedReads,
+    ...(poll ? feedReads : { refetchInterval: false as const }),
   });
 }
 

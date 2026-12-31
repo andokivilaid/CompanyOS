@@ -577,3 +577,30 @@ describe('hostAgentRuns (KRTX-5238, KRTX-5377)', () => {
     expect(hostAgentRuns([ask], layout, span)).toBe(layout);
   });
 });
+
+describe('sessionLogAgentRuns while the last reply streams', () => {
+  const growing = (body: string, over: Partial<TurnSpec> = {}) => turn({ id: 'tail', prompt: 'And the summary?', start: 9, blocks: [text('t', body)], live: true, status: 'streaming', ...over });
+  const history = [launch, ...[1, 2, 3].map((n) => turn({ id: `n${n}`, prompt: subagentNotice(n), start: n }))];
+
+  test('more text in the last reply keeps the same layout', () => {
+    const first = sessionLogAgentRuns([...history, growing('One')]);
+    expect(first.runs.size).toBe(1);
+    expect(sessionLogAgentRuns([...history, growing('One two')])).not.toBe(first);
+    const live = growing('One');
+    const before = sessionLogAgentRuns([...history, live]);
+    const next = { ...live, blocks: [text('t', 'One two')], response: text('t', 'One two') } as SessionLogTurn;
+    expect(sessionLogAgentRuns([...history, next])).toBe(before);
+  });
+
+  test('a launch, a card, a settled reply or an earlier change is read again', () => {
+    const live = growing('One');
+    const read = (last: SessionLogTurn, rest = history) => sessionLogAgentRuns([...rest, last]);
+    const before = read(live);
+    const launched = read({ ...live, blocks: [...live.blocks, call('a9', 'agent', { sessionId: child(9) })] });
+    expect(launched).not.toBe(before);
+    expect(read({ ...live, status: 'aborted' })).not.toBe(launched);
+    const again = read(live);
+    expect(read(live, [{ ...launch }, ...history.slice(1)])).not.toBe(again);
+    expect(sessionLogAgentRuns([...history, live], { ended: new Set([child(1)]) })).not.toBe(again);
+  });
+});

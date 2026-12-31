@@ -9,7 +9,9 @@ import { escapeForInlineScript, HTML_SANITIZER_SCRIPT } from '@/lib/utils/html-e
 
 
 /**
- * Generates HTML with highlight.js for syntax-highlighted code rendering.
+ * The code preview page: the text with line numbers, drawn from the page itself.
+ * highlight.js colors it once it arrives. Its files load after the page is
+ * done, so a slow or missing network never hides a file the app already has.
  */
 export function generateHighlightedCodeHtml(
   code: string,
@@ -17,8 +19,9 @@ export function generateHighlightedCodeHtml(
   isDark: boolean,
   bottomInset = 0,
 ): string {
-  const bgColor = isDark ? THEME.dark.card : THEME.light.card;
+  const bgColor = isDark ? THEME.dark.background : THEME.light.background;
   const theme = isDark ? 'github-dark' : 'github';
+  const textColor = isDark ? THEME.dark.foreground : THEME.light.foreground;
   const lineNumColor = withAlpha(isDark ? THEME.dark.foreground : THEME.light.foreground, 0.2);
   const lineNumBorder = withAlpha(isDark ? THEME.dark.foreground : THEME.light.foreground, 0.06);
 
@@ -27,12 +30,11 @@ export function generateHighlightedCodeHtml(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/${theme}.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
     background: ${bgColor};
+    color: ${textColor};
     font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
     font-size: 13px;
     line-height: 20px;
@@ -87,34 +89,39 @@ export function generateHighlightedCodeHtml(
 <script>
   var codeStr = ${escapeForInlineScript(JSON.stringify(code))};
   var lang = ${escapeForInlineScript(JSON.stringify(language))};
-  var highlighted;
-  try {
-    var result = hljs.highlight(codeStr, { language: lang, ignoreIllegals: true });
-    highlighted = result.value;
-  } catch(e) {
-    highlighted = codeStr
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  }
-
-  var lines = highlighted.split('\\n');
-  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
-
   var gutter = document.getElementById('gutter');
   var codeArea = document.getElementById('code-area');
 
-  for (var i = 0; i < lines.length; i++) {
-    var num = document.createElement('span');
-    num.className = 'gutter-line';
-    num.textContent = String(i + 1);
-    gutter.appendChild(num);
-
-    var line = document.createElement('span');
-    line.className = 'code-line';
-    line.innerHTML = lines[i] || ' ';
-    codeArea.appendChild(line);
+  function draw(markup) {
+    var lines = markup.split('\\n');
+    if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+    var numbers = '';
+    var code = '';
+    for (var i = 0; i < lines.length; i++) {
+      numbers += '<span class="gutter-line">' + (i + 1) + '</span>';
+      code += '<span class="code-line">' + (lines[i] || ' ') + '</span>';
+    }
+    gutter.innerHTML = numbers;
+    codeArea.innerHTML = code;
   }
+
+  draw(codeStr.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+
+  window.addEventListener('load', function () {
+    var base = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/';
+    var style = document.createElement('link');
+    style.rel = 'stylesheet';
+    style.href = base + 'styles/${theme}.min.css';
+    document.head.appendChild(style);
+    var script = document.createElement('script');
+    script.src = base + 'highlight.min.js';
+    script.onload = function () {
+      try {
+        draw(hljs.highlight(codeStr, { language: lang, ignoreIllegals: true }).value);
+      } catch (e) {}
+    };
+    document.head.appendChild(script);
+  });
 </script>
 </body>
 </html>`;

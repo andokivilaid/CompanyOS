@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { qk } from '@kortix/sdk/react';
 import { QueryClient } from '@tanstack/react-query';
 
-import { invalidateReviewItems, reviewKeys, withReviewItemStatus } from './use-review';
+import { invalidateReviewItems, reviewKeys, reviewNeedsYouPollInterval, withReviewItemStatus } from './use-review';
 
 // KRTX-1739: the drawer and the Sessions page fold GET needs-input into the
 // review counts, and it lists a pending connector call. A decision that
@@ -61,5 +61,12 @@ describe('review reads', () => {
       review_items: [{ review_item_id: 'a', status: 'rejected' }],
     });
     expect(withReviewItemStatus(undefined, 'a', 'approved')).toBeUndefined();
+  });
+
+  test('needs-you polling runs at 8s when items wait, eases to 30s when idle, and stops when poll is off', () => {
+    expect(reviewNeedsYouPollInterval(false, 5)).toBe(false);
+    expect(reviewNeedsYouPollInterval(false, 0)).toBe(false);
+    expect(reviewNeedsYouPollInterval(true, 1)).toBe(8_000);
+    expect(reviewNeedsYouPollInterval(true, 0)).toBe(30_000);
   });
 });

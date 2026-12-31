@@ -74,6 +74,7 @@ import {
   PROJECT_VIEW_ROUTE,
   homeAndRoute,
   isSubPageId,
+  openRoutes,
   subPageBackMove,
   subPageLeaveMove,
   subPageShouldLeave,
@@ -94,10 +95,10 @@ export {
 } from '@/lib/session/project-stack';
 
 export interface ProjectRouteValue {
-  /** Project home content. */
-  home: React.ReactNode;
-  /** The open page, thread, or connecting session. Null on project home. */
-  view: React.ReactNode;
+  /** Project home content (legacy fallback; ProjectScreen provides it via ProjectHomeContentProvider). */
+  home?: React.ReactNode;
+  /** The open page, thread, or connecting session (legacy fallback; ProjectScreen provides it via ProjectViewContentProvider). */
+  view?: React.ReactNode;
   /** True when no page, thread, or connecting session is open. */
   isHome: boolean;
   /** The empty-state composer just created the connecting conversation. */
@@ -108,8 +109,9 @@ export interface ProjectRouteValue {
    */
   viewKey: string | null;
   /**
-   * Increments each time the view finishes covering project home. The home
-   * route remounts on it, so a sent prompt does not wait in the composer.
+   * Kept for callers/tests referencing `ProjectRouteValue`. ProjectHome no
+   * longer remounts on `homeKey`; composer resets flow through a lightweight
+   * prop instead.
    */
   homeKey: number;
   /** Return the project to its home state. Stable. */
@@ -174,6 +176,18 @@ const ProjectRouteContext = React.createContext<ProjectRouteValue | null>(null);
 
 export const ProjectRouteProvider = ProjectRouteContext.Provider;
 
+/**
+ * Separate content contexts for `home` and `view` so updates to home chrome
+ * (e.g. inbox unread count) never re-render `view`, and view updates never
+ * re-render `home` or other covering routes.
+ */
+const UNSET_CONTENT = Symbol('unset');
+const ProjectHomeContentContext = React.createContext<React.ReactNode | typeof UNSET_CONTENT>(UNSET_CONTENT);
+const ProjectViewContentContext = React.createContext<React.ReactNode | typeof UNSET_CONTENT>(UNSET_CONTENT);
+
+export const ProjectHomeContentProvider = ProjectHomeContentContext.Provider;
+export const ProjectViewContentProvider = ProjectViewContentContext.Provider;
+
 /** The project stack's shared content and callbacks. Throws outside ProjectScreen. */
 export function useProjectRoute(): ProjectRouteValue {
   const value = React.useContext(ProjectRouteContext);
@@ -201,7 +215,9 @@ type ProjectStackNavigation = NativeStackNavigationProp<ParamListBase>;
 
 /** `/projects/[id]` — project home. */
 export function ProjectHomeRoute() {
-  const { home, isHome, homeKey, isFirstMessage, takeDrawerSwap } = useProjectRoute();
+  const { home: legacyHome, isHome, isFirstMessage, takeDrawerSwap } = useProjectRoute();
+  const splitHome = React.useContext(ProjectHomeContentContext);
+  const home = splitHome === UNSET_CONTENT ? legacyHome : splitHome;
   const navigation = useNavigation<ProjectStackNavigation>();
   const isFocused = useIsFocused();
 
@@ -209,7 +225,7 @@ export function ProjectHomeRoute() {
     // Only a focused home pushes. While another screen covers home (a
     // covering route, or a root screen such as Billing), nothing moves here.
     if (isHome || !isFocused) return;
-    if (navigation.getState().routes.some((route) => route.name === PROJECT_VIEW_ROUTE)) return;
+    if (openRoutes(navigation.getState()).some((route) => route.name === PROJECT_VIEW_ROUTE)) return;
     const fromDrawer = takeDrawerSwap();
     // A first send changes the empty state into its conversation, not a new
     // page. Reuse the in-place transition and keep the project stack mounted.
@@ -217,12 +233,29 @@ export function ProjectHomeRoute() {
     navigation.dispatch(StackActions.push(PROJECT_VIEW_ROUTE, inPlace ? DRAWER_SWAP_PARAMS : undefined));
   }, [isHome, isFocused, navigation, takeDrawerSwap, isFirstMessage]);
 
-  return <React.Fragment key={homeKey}>{home}</React.Fragment>;
+  return <>{home}</>;
+}
+
+/**
+ * Pop the screen `navigation` belongs to, and only that screen. The navigator
+ * queues actions, and `getState()` does not show the ones still in the queue: a
+ * drawer row replaces this screen, and its leave effect runs before the
+ * replacement is visible. A plain `goBack` then pops the replacement. With a
+ * target, the router reads the source `dispatch` stamps and drops the pop when
+ * this screen is already gone.
+ */
+function popOwnScreen(navigation: {
+  getState: () => { key: string };
+  dispatch: (action: ReturnType<typeof StackActions.pop> & { target: string }) => void;
+}) {
+  navigation.dispatch({ ...StackActions.pop(), target: navigation.getState().key });
 }
 
 /** `/projects/[id]/view` — the open page, thread, or connecting session. */
 export function ProjectViewRoute() {
-  const { view, isHome, goHome, onViewCovered } = useProjectRoute();
+  const { view: legacyView, isHome, goHome, onViewCovered } = useProjectRoute();
+  const splitView = React.useContext(ProjectViewContentContext);
+  const view = splitView === UNSET_CONTENT ? legacyView : splitView;
   const navigation = useNavigation<ProjectStackNavigation>();
   const routeKey = useRoute().key;
   const isFocused = useIsFocused();
@@ -243,7 +276,7 @@ export function ProjectViewRoute() {
     // route. React Navigation 8 (Expo SDK 58) no longer emits `beforeRemove`.
     const offState = navigation.addListener('state', (event) => {
       if (removingRef.current) return;
-      if (event.data.state.routes.some((route) => route.key === routeKey)) return;
+      if (openRoutes(event.data.state).some((route) => route.key === routeKey)) return;
       removingRef.current = true;
       callbacksRef.current.goHome();
     });
@@ -338,12 +371,13 @@ export function useCoveringRoute(): (session: ProjectSession, focusRuntimeId?: s
  * call it.
  */
 export function backFromSubPage(navigation: {
-  getState: () => { routes: { name: string }[] };
-  goBack: () => void;
-  dispatch: (action: ReturnType<typeof StackActions.replace>) => void;
+  getState: () => { key: string; index?: number; routes: { name: string }[] };
+  dispatch: (
+    action: ReturnType<typeof StackActions.replace> | (ReturnType<typeof StackActions.pop> & { target: string })
+  ) => void;
 }) {
-  const stack = navigation.getState().routes.map((route) => route.name);
-  if (subPageBackMove(stack) === 'pop') navigation.goBack();
+  const stack = openRoutes(navigation.getState()).map((route) => route.name);
+  if (subPageBackMove(stack) === 'pop') popOwnScreen(navigation);
   else navigation.dispatch(StackActions.replace(PROJECT_HOME_ROUTE));
 }
 
@@ -353,14 +387,15 @@ export function backFromSubPage(navigation: {
  * from the sheet's first page the sheet closes.
  */
 export function backInSettingsSheet(navigation: {
-  getState: () => { routes: { name: string; state?: { key?: string; index?: number } }[] };
+  getState: () => { index?: number; routes: { name: string; state?: { key?: string; index?: number } }[] };
   goBack: () => void;
-  dispatch: (action: ReturnType<typeof StackActions.pop> & { target?: string }) => void;
+  dispatch: (action: ReturnType<typeof StackActions.pop> & { target?: string; source?: string }) => void;
 }) {
-  const routes = navigation.getState().routes;
-  const inner = routes[routes.length - 1]?.state;
+  const inner = openRoutes(navigation.getState()).at(-1)?.state;
   if (inner?.key && (inner.index ?? 0) > 0) {
-    navigation.dispatch({ ...StackActions.pop(), target: inner.key });
+    // `dispatch` stamps this screen as the source; the inner stack has no such
+    // route and would ignore the pop.
+    navigation.dispatch({ ...StackActions.pop(), target: inner.key, source: undefined });
     return;
   }
   navigation.goBack();
@@ -392,13 +427,21 @@ export function ProjectSubPageRoute() {
   const leavingRef = React.useRef(false);
   // The store's open target when this sub-page was pushed.
   const viewKeyAtMount = React.useRef(viewKey).current;
+  const validPageId = isSubPageId(pageId);
+
+  React.useEffect(() => {
+    if (validPageId || !isFocused || leavingRef.current) return;
+    leavingRef.current = true;
+    backFromSubPage(navigation);
+  }, [validPageId, isFocused, navigation]);
 
   React.useEffect(() => {
     if (!subPageShouldLeave({ viewKey, viewKeyAtMount }) || !isFocused || leavingRef.current) return;
     leavingRef.current = true;
     const state = navigation.getState();
-    if (subPageLeaveMove(state.routes.map((route) => route.name)) === 'pop-to-view') {
-      navigation.dispatch(StackActions.popTo(PROJECT_VIEW_ROUTE));
+    if (subPageLeaveMove(openRoutes(state).map((route) => route.name)) === 'pop-to-view') {
+      // Named, like `popOwnScreen`: dropped when a drawer row replaced this route.
+      navigation.dispatch({ ...StackActions.popTo(PROJECT_VIEW_ROUTE), target: state.key });
       return;
     }
     navigation.dispatch(

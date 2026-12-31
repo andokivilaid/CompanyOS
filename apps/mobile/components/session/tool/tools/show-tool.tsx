@@ -22,6 +22,10 @@
  * no toolbar but a safe external URL gets an open-link control
  * (`useShowOpenInTab`), because a phone has no hover target to reach it.
  *
+ * In the transcript, images and videos are tiles (`MediaGallery`) that open the
+ * full view on that one, with the reply's others to swipe to; any other output
+ * is one `ShowResultRow`.
+ *
  * Refresh in the file toolbar re-reads the file queries and remounts the body
  * (`refreshNonce`), so a sandbox image requests its bytes again too.
  */
@@ -38,6 +42,7 @@ import {
   type ShowLoadStatus,
 } from '@kortix/sdk';
 import { prefersPreviewLink, safeHttpUrl } from '@kortix/shared';
+import { MediaGallery } from '@/components/files/media-gallery';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
@@ -54,6 +59,7 @@ import {
   showRowModel,
   showUnavailableLabel,
 } from '@/lib/session/tools/web-show';
+import { mediaItem, uniqueMedia } from '@/lib/files/media-items';
 import { webSpace } from '@/lib/session/user-message';
 import { THEME } from '@/lib/utils/theme';
 import {
@@ -65,6 +71,7 @@ import {
   ToolIconSlot,
   ToolRunningContext,
   ToolDetailContext,
+  ToolDetailFallbackContext,
   ToolEmptyState,
   ImageGenDigestsContext,
   ImageGenPathsContext,
@@ -74,7 +81,7 @@ import {
   type ServicePreviewState,
 } from '../shared/infrastructure';
 import { ToolRegistry } from '../shared/registry';
-import { SettingsGroup } from '@/components/kortix/settings-list';
+import { DENSE_ROW, SettingsGroup } from '@/components/kortix/settings-list';
 import { showFileTypeIcon } from '../shared/tool-icons';
 import { ShowFileActions, ShowResultRow, useShowOpenInTab } from '../shared/show-helpers';
 import { TURN_SPACE, TURN_TYPE, useTurnPalette } from '../shared/styles';
@@ -95,9 +102,11 @@ function CarouselServicePreview({ url, label }: { url: string; label?: string })
 export function ShowTool({ call, sessionId }: ToolProps) {
   const palette = useTurnPalette();
   const { colorScheme } = useColorScheme();
+  const theme = colorScheme === 'dark' ? THEME.dark : THEME.light;
   const input = partInput(call);
   const running = useContext(ToolRunningContext);
   const detailBody = useContext(ToolDetailContext) === 'body';
+  const detailFallback = useContext(ToolDetailFallbackContext);
   const activate = useContext(BoundActivateContext);
   const { enabled: navigationEnabled } = useToolNavigation();
 
@@ -196,6 +205,7 @@ export function ShowTool({ call, sessionId }: ToolProps) {
         entry: { type: entry.type, url: entry.url, path: entry.path, title: entry.title },
         directImageUrl: !entry.path && entry.url && SHOW_IMAGE_EXT_RE.test(entry.url) ? entry.url : '',
         model: showRowModel(entry),
+        media: mediaItem(entry),
         // A running app gets the screen glyph, never the globe (Jay, 2026-09-22).
         icon:
           !entry.path && parseLocalhostUrl(entry.url)
@@ -220,7 +230,7 @@ export function ShowTool({ call, sessionId }: ToolProps) {
     }),
   });
 
-  if (bodyKind === 'hidden') return detailBody ? <ToolEmptyState message="No details" /> : null;
+  if (bodyKind === 'hidden') return detailBody ? detailFallback ?? <ToolEmptyState message="Nothing more to show" /> : null;
 
   let body: ReactNode;
   if (bodyKind === 'loading') {
@@ -275,7 +285,7 @@ export function ShowTool({ call, sessionId }: ToolProps) {
               onStatusChange={setContentStatus}
             />
             {description && !title ? (
-              <View style={{ paddingHorizontal: webSpace(5), paddingVertical: webSpace(3), borderTopWidth: 1, borderTopColor: palette.border10 }}>
+              <View style={{ paddingHorizontal: DENSE_ROW.pad, paddingVertical: webSpace(3), borderTopWidth: 1, borderTopColor: palette.border10 }}>
                 <Text variant="muted" style={[TURN_TYPE.xs, { color: palette.muted70 }]}>
                   {description}
                 </Text>
@@ -293,9 +303,12 @@ export function ShowTool({ call, sessionId }: ToolProps) {
   // never embedded in the bubble. The activity sheet's detail body keeps the
   // full renderer above.
   if (!detailBody && rows.length > 0 && bodyKind === 'content') {
-    return (
+    // Images and videos stand as tiles; every other output keeps its row under them.
+    const media = uniqueMedia(rows.map((row) => row.media));
+    const others = rows.filter((row) => !row.media);
+    const list = others.length ? (
       <SettingsGroup parentClassName='rounded-lg'>
-        {rows.map((row) => (
+        {others.map((row) => (
           <ShowResultRow
             key={row.key}
             entry={row.entry}
@@ -305,6 +318,13 @@ export function ShowTool({ call, sessionId }: ToolProps) {
           />
         ))}
       </SettingsGroup>
+    ) : null;
+    if (!media.length) return list;
+    return (
+      <View style={{ gap: TURN_SPACE.gap2 }}>
+        <MediaGallery items={media} scope={call.id} enabled={navigationEnabled} />
+        {list}
+      </View>
     );
   }
 
@@ -314,9 +334,10 @@ export function ShowTool({ call, sessionId }: ToolProps) {
         width: '100%',
         overflow: 'hidden',
         borderRadius: 10,
-        borderWidth: 0.5,
+        // In the chat it stands among `SettingsGroup` rows: the same fill, no border.
+        borderWidth: detailBody ? 0.5 : 0,
         borderColor: palette.border,
-        backgroundColor: colorScheme === 'dark' ? THEME.dark.secondary : THEME.light.secondary,
+        backgroundColor: detailBody ? theme.secondary : theme.card,
       }}
     >
       {/* The activity sheet's detail header names the payload: keep only its actions. */}
@@ -327,20 +348,24 @@ export function ShowTool({ call, sessionId }: ToolProps) {
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: TURN_SPACE.gap2,
-            paddingHorizontal: webSpace(2),
-            paddingVertical: webSpace(1.5),
+            // Named like a `ShowResultRow`: the same glyph, label and edges.
+            paddingLeft: DENSE_ROW.pad,
+            paddingRight: inlineToolbar ? webSpace(2) : DENSE_ROW.pad,
+            paddingVertical: webSpace(2),
           }}
         >
           {detailBody ? (
             <View />
           ) : (
-            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: TURN_SPACE.gap2, paddingHorizontal: webSpace(1) }}>
-              {running && !type && !items ? (
-                <RunningLoader size={TURN_SPACE.icon} />
-              ) : (
-                <ToolIconSlot icon={headerIcon} size={TURN_SPACE.icon} color={palette.foreground} />
-              )}
-              <Text variant="muted" numberOfLines={1} accessibilityLabel={displayTitle} style={[TURN_TYPE.xs, { flexShrink: 1, color: palette.foreground }]}>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: DENSE_ROW.gap }}>
+              <View style={{ width: DENSE_ROW.slot, alignItems: 'center' }}>
+                {running && !type && !items ? (
+                  <RunningLoader size={DENSE_ROW.icon} />
+                ) : (
+                  <ToolIconSlot icon={headerIcon} size={DENSE_ROW.icon} color={palette.foreground} />
+                )}
+              </View>
+              <Text numberOfLines={1} accessibilityLabel={displayTitle} style={{ flexShrink: 1, color: palette.foreground }}>
                 {displayTitle}
               </Text>
             </View>

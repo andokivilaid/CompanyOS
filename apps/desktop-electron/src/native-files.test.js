@@ -10,7 +10,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function harness(platform = 'darwin') {
+function harness(platform = 'darwin', writeText = async () => {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kx-native-files-'));
   roots.push(root);
   const downloads = path.join(root, 'Downloads');
@@ -31,7 +31,7 @@ function harness(platform = 'darwin') {
       showItemInFolder: (file) => calls.push(['reveal', file]),
     },
     clipboard: {
-      writeText: (text) => calls.push(['text', text]),
+      writeText: (text) => (calls.push(['text', text]), writeText()),
     },
     fs,
     fileIcon: async () => 'icon',
@@ -101,7 +101,7 @@ describe('downloads', () => {
     expect(sent).toEqual([{ id: expect.any(String), key: 'reports/q3.pdf', name: 'q3.pdf', state: 'completed', canOpen: true }]);
     await native.invoke('file_open', { id: sent[0].id });
     native.invoke('file_reveal', { id: sent[0].id });
-    native.invoke('file_copy_path', { id: sent[0].id });
+    await native.invoke('file_copy_path', { id: sent[0].id });
     expect(calls).toContainEqual(['open', saved]);
     expect(calls).toContainEqual(['reveal', saved]);
     expect(calls).toContainEqual(['text', saved]);
@@ -135,6 +135,14 @@ describe('downloads', () => {
 });
 
 describe('copies for the system', () => {
+  test('Copy path says when the clipboard refused it', async () => {
+    const { native } = harness('linux', async () => {
+      throw new Error('no clipboard');
+    });
+    const { id } = await native.invoke('file_stage', { name: 'q3.pdf', bytes: new Uint8Array([1]) });
+    await expect(native.invoke('file_copy_path', { id })).rejects.toThrow('no clipboard');
+  });
+
   test('a staged file can be copied, previewed, shared and dragged out, then is removed', async () => {
     const { native, calls } = harness();
     const { id, name } = await native.invoke('file_stage', { name: 'q3.pdf', bytes: new Uint8Array([1, 2]) });

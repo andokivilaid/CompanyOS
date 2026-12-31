@@ -6,7 +6,7 @@ import { NAV_ROW_ACTION_CLASS, ProjectNavRow } from '../../../internal/layout/pr
 import { useTranslations } from '../../../i18n';
 import { PROJECT_ACTIONS } from '../../../internal/lib/project-actions';
 import { useProjectCan } from '../../../internal/lib/use-project-can';
-import { useCallback } from 'react';
+import { useCallback, type ReactNode } from 'react';
 import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { listApps, listArtifactFolders, listArtifacts } from '@kortix/sdk';
 import { contract, qk, useArtifactMutations, useFeatureFlag, useProjectApps } from '@kortix/sdk/react';
@@ -131,20 +131,20 @@ export function ProjectArtifactsNavItem({ projectId }: { projectId: string }) {
   );
 }
 
-/**
- * Artifacts in the sidebar's bottom icon bar, where the sidebar is the Agents and
- * has no Artifacts row. Its host shows it where `useArtifactsRowVisible` does.
- */
-export function SidebarArtifactsButton({ projectId, href, onNavigate }: {
+interface SidebarPageButtonProps {
   projectId: string;
   href: string;
   /** Called after the click (mobile closes the sheet). */
   onNavigate?: () => void;
+}
+
+/** One page's icon in the sidebar's bottom bar: its name is the tooltip and the accessible name. */
+function SidebarPageButton({ href, label, icon, onIntent, onNavigate }: Omit<SidebarPageButtonProps, 'projectId'> & {
+  label: string;
+  icon: ReactNode;
+  onIntent: () => void;
 }) {
-  const label = useTranslations('artifacts')('title');
   const current = under(useUiPathname(), href);
-  const queryClient = useQueryClient();
-  const prefetchArtifacts = () => prefetchProjectArtifacts(queryClient, projectId);
   return (
     <Hint side="top" label={label}>
       <Button asChild variant="ghost" size="icon" className={cn('text-muted-foreground hover:text-foreground shrink-0', current && 'text-foreground')}>
@@ -153,15 +153,35 @@ export function SidebarArtifactsButton({ projectId, href, onNavigate }: {
           prefetch
           aria-label={label}
           aria-current={current ? 'page' : undefined}
-          onPointerEnter={prefetchArtifacts}
-          onFocus={prefetchArtifacts}
+          onPointerEnter={onIntent}
+          onFocus={onIntent}
           onClick={onNavigate}
         >
-          <CardsThreeIcon />
+          {icon}
         </HoverPrefetchLink>
       </Button>
     </Hint>
   );
+}
+
+/**
+ * Apps in the sidebar's bottom icon bar, where the sidebar is the Agents and has
+ * no Apps row. Its host shows it where `useAppsRowVisible` does.
+ */
+export function SidebarAppsButton({ projectId, ...props }: SidebarPageButtonProps) {
+  const label = useTranslations('hardcodedUi.i18nComplete').raw('text89dd748442c1');
+  const queryClient = useQueryClient();
+  return <SidebarPageButton {...props} label={label} icon={<GlobeSimpleIcon />} onIntent={() => prefetchProjectApps(queryClient, projectId)} />;
+}
+
+/**
+ * Artifacts in the sidebar's bottom icon bar, where the sidebar is the Agents and
+ * has no Artifacts row. Its host shows it where `useArtifactsRowVisible` does.
+ */
+export function SidebarArtifactsButton({ projectId, ...props }: SidebarPageButtonProps) {
+  const label = useTranslations('artifacts')('title');
+  const queryClient = useQueryClient();
+  return <SidebarPageButton {...props} label={label} icon={<CardsThreeIcon />} onIntent={() => prefetchProjectArtifacts(queryClient, projectId)} />;
 }
 
 /**

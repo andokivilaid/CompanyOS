@@ -12,15 +12,21 @@ import { parseSessionAttachmentRef } from '@kortix/shared';
 import { binaryBlobKeys, useImpersonation, useRuntimeStore } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useState } from 'react';
-import { sandboxWakingRefetchInterval } from '../../../internal/files/file-read-retry';
-import { sessionDriveMountPath } from '../../../internal/files/session-drive-files';
+import {
+  sandboxWakingRefetchInterval,
+  UPLOADED_FILE_READ_MAX_RETRIES,
+  UPLOADED_FILE_READ_RETRY_DELAY_MS,
+} from '../../../internal/files/file-read-retry';
+import { type SessionDriveFile, sessionDriveMountPath, useSessionDriveFile } from '../../../internal/files/session-drive-files';
 import { useWorkspaceVolumeSource, workspaceVolumePath } from '../../../internal/files/session-workspace-volume';
 import { useSessionIds } from '../../../providers/session-ids';
-import type { FileOwner } from '../../../internal/stores/file-preview-store';
+import { type FileOwner, sessionBlobKey } from '../../../internal/stores/file-preview-store';
 import type { MediaStreamResult } from '../../viewer/file-source';
 import { useFilesScope } from './use-files-scope';
 import { useServerHealth } from './use-server-health';
+import { driveFileHref } from '../../drives/drive-path-param';
 import { useUiHostConfig } from '../../../providers/ui-provider';
+import { useTranslations } from '../../../i18n';
 
 /** The preview cookie holds the bearer for up to an hour; re-mint well inside it. */
 const COOKIE_REFRESH_MS = 5 * 60_000;
@@ -78,8 +84,109 @@ async function probeVolumeMedia(address: string, signal: AbortSignal) {
   return { legacy: false, version: response.status === 206 ? response.headers.get('etag') ?? '' : null };
 }
 
+/** How long Drive may take to answer one byte before the preview says that it does not. Storage that was idle took 24 s to answer its first read. */
+export const DRIVE_PROBE_TIMEOUT_MS = 60_000;
+
+/**
+ * The version of a Drive file, from a one-byte range. Null: read the Blob instead, which owns a file that is
+ * served whole (a config file), an empty one, a type the route does not play and a cookie to refresh.
+ */
+async function probeDriveMedia(address: string, signal: AbortSignal): Promise<string | null> {
+  const deadline = new AbortController();
+  const abort = () => deadline.abort(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(() => deadline.abort(new Error('Drive did not answer.')), DRIVE_PROBE_TIMEOUT_MS);
+  try {
+    const response = await fetch(address, { headers: { Range: 'bytes=0-0' }, signal: deadline.signal });
+    if (response.ok || [401, 415, 416].includes(response.status)) {
+      await response.body?.cancel();
+      return response.status === 206 ? response.headers.get('etag') ?? '' : null;
+    }
+    const body: { message?: string; code?: string } | null = await response.json().catch(() => null);
+    throw new ApiError(body?.message || 'Could not load file', {
+      status: response.status,
+      code: body?.code,
+      details: body ?? undefined,
+    });
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+/** A Drive stream, with the refusal of its read (`driveListOnlyRefusal`). */
+export interface DriveMediaStream extends MediaStreamResult {
+  refusal: unknown;
+}
+
+/**
+ * A video or audio file in Drive, played from byte ranges the drive API authorizes one by one. A stream that
+ * fails is an error with Try again, never a whole-file read: that read is the wait this avoids. `key`: the
+ * file's cache key, so its Refresh asks again. `awaitsFile`: a file missing now can be on its way (the session's
+ * computer syncs a new one in seconds).
+ */
+export function useDriveMediaStream(file: SessionDriveFile | null, key: readonly unknown[], awaitsFile = false): DriveMediaStream {
+  const { driveMediaPath } = useUiHostConfig();
+  const impersonation = useImpersonation();
+  const t = useTranslations('hardcodedUi');
+  const address = file && driveMediaPath && !impersonation
+    ? `${driveMediaPath}/${encodeURIComponent(file.driveId)}?${new URLSearchParams({ path: file.path })}`
+    : null;
+  const probe = useQuery({
+    queryKey: [...key, 'drive-stream-revision', address],
+    queryFn: ({ signal }) => probeDriveMedia(address ?? '', signal),
+    enabled: address !== null,
+    retry: (failures, error) =>
+      awaitsFile && error instanceof ApiError && error.status === 404 && failures < UPLOADED_FILE_READ_MAX_RETRIES,
+    retryDelay: UPLOADED_FILE_READ_RETRY_DELAY_MS,
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
+  });
+  // The answer the player failed on: a newer one (Try again, Refresh, a turn's end) plays again.
+  const [failedAt, setFailedAt] = useState<number | null>(null);
+  const { data: version, dataUpdatedAt, error, isFetching, refetch } = probe;
+  const onError = useCallback(() => setFailedAt(dataUpdatedAt), [dataUpdatedAt]);
+  const retry = useCallback(() => void refetch(), [refetch]);
+  // A refresh that fails in transport keeps the playing stream; a refused or missing file ends it.
+  const refusal = error && (version === undefined || (error instanceof ApiError && (error.status ?? 500) < 500)) ? error : null;
+  const broken = refusal !== null || (version !== undefined && failedAt === dataUpdatedAt);
+  const active = address !== null && version !== null;
+  return {
+    active,
+    url: active && !broken && version !== undefined ? `${address}&v=${encodeURIComponent(version)}` : null,
+    error: active && broken && !isFetching ? driveErrorText(refusal, t) : null,
+    refusal,
+    retry,
+    onError,
+  };
+}
+
+/** What the API said, else that the file did not load. */
+function driveErrorText(error: unknown, t: ReturnType<typeof useTranslations<'hardcodedUi'>>): string {
+  return error instanceof ApiError
+    ? error.message
+    : t.raw('featuresFilesComponentsFileContentRenderer.line692JsxTextFailedToLoadFile');
+}
+
+/** A path in one of the session's Drive mounts: the drive file it names, then its stream. */
+function useMountedDriveStream(filePath: string | null, owner?: FileOwner): MediaStreamResult {
+  const scope = useFilesScope();
+  const t = useTranslations('hardcodedUi');
+  const { driveMediaPath } = useUiHostConfig();
+  const impersonation = useImpersonation();
+  const { data: file, error, isFetching, refetch, projectId } = useSessionDriveFile(filePath, owner);
+  const key = owner ? sessionBlobKey(owner, filePath) : binaryBlobKeys.file(scope, filePath ?? '');
+  const stream = useDriveMediaStream(file ?? null, key, true);
+  const retry = useCallback(() => void refetch(), [refetch]);
+  if (file !== undefined || !(isFetching || error) || !driveMediaPath || impersonation) {
+    return { ...stream, driveLink: file && projectId ? driveFileHref(projectId, file.path) : null };
+  }
+  return { active: true, url: null, error: isFetching ? null : driveErrorText(error, t), retry, onError: stream.onError };
+}
+
 /** A scoped /workspace file uses the volume in every box state. Only an explicit
- * no-volume response may send it to the daemon; errors go to the volume Blob read. */
+ * no-volume response may send it to the daemon; errors go to the volume Blob read.
+ * A Drive mount's file streams from Drive. */
 export function useMediaStream(filePath: string | null, owner?: FileOwner): MediaStreamResult {
   const ids = useSessionIds();
   const { projectId, sessionId } = owner ?? ids;
@@ -101,10 +208,13 @@ export function useMediaStream(filePath: string | null, owner?: FileOwner): Medi
     refetchOnWindowFocus: false,
     staleTime: 30_000,
   });
+  const drivePath = sessionDriveMountPath(filePath) ? filePath : null;
+  const drive = useMountedDriveStream(drivePath, owner);
   const legacySource = useWorkspaceVolumeSource(false, !owner && !address ? file : null);
   const legacy = !owner && (address ? revision.data?.legacy === true && !revision.isError : legacySource === 'other');
   const daemon = useDaemonMediaStream(legacy ? file : null);
   const onError = useCallback(() => setFailed(address), [address]);
+  if (drivePath) return drive;
   if (legacy) return daemon;
   const version = revision.data?.version;
   const active = wanted && (revision.isPending || (revision.isSuccess && version != null));

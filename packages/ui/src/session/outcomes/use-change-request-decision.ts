@@ -68,6 +68,8 @@ export function useChangeRequestDecision({
     /** False until the permission probe answers: "may not decide" is not known yet. */
     known: REVIEW_CONTROL_ACTIONS.every((action) => !cans[action]?.isLoading),
   };
+  // A merge of this viewer, or one the server still runs (a request that ran out of time, another person's).
+  const merging = merge.isPending || cr?.merging === true;
   const { startRecovery, startingCrId } = useChangeRequestRecovery();
   const mergeFeedback = useMergeFeedback();
 
@@ -135,8 +137,8 @@ export function useChangeRequestDecision({
     controls,
     /** The Review page with this request open; null when the host has none. */
     href: review && cr ? `${review.split('?')[0]}?id=cr:${encodeURIComponent(cr.cr_id)}` : null,
-    merging: merge.isPending,
-    busy: merge.isPending || close.isPending || startingCrId === crId,
+    merging,
+    busy: merging || close.isPending || startingCrId === crId,
     onMerge,
     onClose,
     onResolve,

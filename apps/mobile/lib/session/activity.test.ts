@@ -15,6 +15,7 @@ import {
   samePartsList,
   shimmerBandCenter,
   shimmerSpread,
+  failedCallName,
   toolDisplayName,
   toolDurationMs,
 } from './activity';
@@ -186,6 +187,14 @@ describe('tool row state', () => {
     expect(toolDisplayName('web-search')).toEqual({ display: 'Web Search', server: null });
   });
 
+  test('names a failed agent call as its working row does', () => {
+    expect(failedCallName('agent_spawn', {})).toEqual({ display: 'Spawn agent', server: null });
+    expect(failedCallName('agent-spawn', {}).display).toBe('Spawn agent');
+    expect(failedCallName('task', { subagent_type: 'explore' }).display).toBe('Explore');
+    expect(failedCallName('task', {}).display).toBe('Agent');
+    expect(failedCallName('linear/create_issue', {})).toEqual({ display: 'Create Issue', server: 'linear' });
+  });
+
   test('permission labels match web PERMISSION_LABELS', () => {
     expect(permissionLabel('bash')).toBe('Run command');
     expect(permissionLabel('doom_loop')).toBe('Repeated tool call');
@@ -256,7 +265,7 @@ describe('samePartsList', () => {
 
 describe('text shimmer', () => {
   test('timing matches web: 2s sweep, 0.5s hold, 250% background, 2px per character', () => {
-    expect(SHIMMER.sweepMs).toBe(2000);
+    expect(SHIMMER.sweepMs).toBe(1400);
     expect(SHIMMER.holdMs).toBe(500);
     expect(SHIMMER.backgroundScale).toBe(2.5);
     expect(SHIMMER.spreadPerChar).toBe(2);

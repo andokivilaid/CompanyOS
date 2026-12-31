@@ -22,6 +22,8 @@ import { recentDisplayLabel, type BrowserRecent } from '../internal/stores/brows
 import type { App } from '@kortix/sdk';
 import { useAppAccess, useProjectApps } from '@kortix/sdk/react';
 import { useMemo, type ReactNode } from 'react';
+import { Button } from '../primitives/button';
+import Loading from '../primitives/loading';
 
 export interface LandingRow {
   key: string;
@@ -132,6 +134,9 @@ export function BrowserLanding({
 }) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tProjectSelector = useTranslations('projectSelector');
+  const tOnboardingApps = useTranslations('workspaceOnboarding.apps');
+  const tArtifacts = useTranslations('artifacts');
+  const common = useTranslations('common');
   const apps = useProjectApps(projectId);
   const canAdmin = useProjectCan(projectId ?? '', PROJECT_ACTIONS.PROJECT_APP_ADMIN).allowed === true;
   const now = Date.now();
@@ -142,8 +147,10 @@ export function BrowserLanding({
     [apps.data, canAdmin, recents],
   );
 
-  if (apps.isLoading) return null;
-  if (!groups.today.length && !groups.earlier.length && !groups.notOpened.length) return <>{empty}</>;
+  const hasRows = groups.today.length > 0 || groups.earlier.length > 0 || groups.notOpened.length > 0;
+  const loadingApps = !apps.data && apps.isFetching;
+  const unavailableApps = !apps.data && (apps.isError || apps.isPaused);
+  if (!hasRows && !loadingApps && !unavailableApps) return <>{empty}</>;
 
   const yesterday = tI18nComplete.raw('text566181254b29');
   const sections: Array<{ title: string; rows: LandingRow[] }> = [
@@ -188,6 +195,19 @@ export function BrowserLanding({
             ))}
           </section>
         ))}
+      {loadingApps ? (
+        <div role="status" className="text-muted-foreground flex items-center gap-2 px-2 text-sm">
+          <Loading />
+          {tOnboardingApps('loading')}
+        </div>
+      ) : unavailableApps ? (
+        <div className="text-muted-foreground flex flex-wrap items-center gap-2 px-2 text-sm">
+          <span role="status">{tArtifacts('appsLoadFailed')}</span>
+          <Button type="button" variant="outline" onClick={() => void apps.refetch()}>
+            {common('retry')}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

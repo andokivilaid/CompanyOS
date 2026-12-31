@@ -24,8 +24,8 @@
  */
 
 import * as React from 'react';
-import { View } from 'react-native';
-import Svg, { Circle, Path } from 'react-native-svg';
+import { StyleSheet, View } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 import { useColorScheme } from 'nativewind';
 
 import { Icon } from '@/components/ui/icon';
@@ -37,11 +37,27 @@ import { THEME } from '@/lib/utils/theme';
 
 /** Glyph box, as on web. */
 const SIZE = 16;
-/** The ring of the `done` glyph: 8 dots on radius 6 around the centre. */
-const DOTS = Array.from({ length: 8 }, (_, i) => {
-  const angle = (i * 2 * Math.PI) / 8;
-  return { cx: 8 + 6 * Math.sin(angle), cy: 8 - 6 * Math.cos(angle) };
-});
+/** Optical diameter of the ring glyph (matches SVG r=6.3 + stroke 1.5 -> 14.1pt). */
+const RING_SIZE = 14;
+const RING_CORE_SIZE = 8;
+
+function circleSubpath(cx: number, cy: number, r: number): string {
+  const fmt = (n: number) => Number(n.toFixed(3));
+  return `M${fmt(cx - r)} ${fmt(cy)}a${fmt(r)} ${fmt(r)} 0 1 0 ${fmt(2 * r)} 0a${fmt(r)} ${fmt(r)} 0 1 0 ${fmt(-2 * r)} 0Z`;
+}
+
+/**
+ * The `done` glyph collapsed into 1 single SVG `<Path>`: 8 ring dots on radius 6
+ * plus the filled core (r=3.6), avoiding 9 separate RNSVG `<Circle>` native views
+ * per session row.
+ */
+const READY_PATH = [
+  ...Array.from({ length: 8 }, (_, i) => {
+    const angle = (i * 2 * Math.PI) / 8;
+    return circleSubpath(8 + 6 * Math.sin(angle), 8 - 6 * Math.cos(angle), 1);
+  }),
+  circleSubpath(8, 8, 3.6),
+].join(' ');
 
 /** Behind the arc, clockwise: each dash fainter, so the glyph reads as turning. */
 const WORKING_TRAIL = [
@@ -69,10 +85,7 @@ function useToneColor(tone: StatusMarkTone): string {
 function ReadyGlyph({ color }: { color: string }) {
   return (
     <Svg width={SIZE} height={SIZE} viewBox="0 0 16 16">
-      {DOTS.map((dot, i) => (
-        <Circle key={i} cx={dot.cx} cy={dot.cy} r={1} fill={color} />
-      ))}
-      <Circle cx={8} cy={8} r={3.6} fill={color} />
+      <Path d={READY_PATH} fill={color} />
     </Svg>
   );
 }
@@ -82,32 +95,48 @@ function ReadyGlyph({ color }: { color: string }) {
 function WorkingGlyph({ color }: { color: string }) {
   return (
     <Svg width={SIZE} height={SIZE} viewBox="0 0 16 16" fill="none">
-        {WORKING_TRAIL.map((dash) => (
-          <Path
-            key={dash.d}
-            d={dash.d}
-            stroke={color}
-            strokeWidth={1.5}
-            strokeLinecap="round"
-            strokeOpacity={dash.opacity}
-          />
-        ))}
-        <Path d="M8 1.7 A6.3 6.3 0 0 1 8 14.3" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
+      {WORKING_TRAIL.map((dash) => (
+        <Path
+          key={dash.d}
+          d={dash.d}
+          stroke={color}
+          strokeWidth={1.5}
+          strokeLinecap="round"
+          strokeOpacity={dash.opacity}
+        />
+      ))}
+      <Path d="M8 1.7 A6.3 6.3 0 0 1 8 14.3" stroke={color} strokeWidth={1.5} strokeLinecap="round" />
     </Svg>
   );
 }
 
+/** Pure `<View>` ring (zero SVG nodes): cuts native view overhead in long session lists. */
 function RingGlyph({ color, core }: { color: string; core: boolean }) {
   return (
-    <Svg width={SIZE} height={SIZE} viewBox="0 0 16 16">
-      <Circle cx={8} cy={8} r={6.3} stroke={color} strokeWidth={1.5} fill="none" />
-      {core ? <Circle cx={8} cy={8} r={4} fill={color} /> : null}
-    </Svg>
+    <View style={[styles.ring, { borderColor: color }]}>
+      {core ? <View style={[styles.ringCore, { backgroundColor: color }]} /> : null}
+    </View>
   );
 }
 
+const styles = StyleSheet.create({
+  ring: {
+    width: RING_SIZE,
+    height: RING_SIZE,
+    borderRadius: 8,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ringCore: {
+    width: RING_CORE_SIZE,
+    height: RING_CORE_SIZE,
+    borderRadius: RING_CORE_SIZE / 2,
+  },
+});
+
 /** A 20pt slot (`h-5 min-w-5`) holding the glyph for `status`. */
-export function SessionStatusMark({
+export const SessionStatusMark = React.memo(function SessionStatusMark({
   status,
   waitingOn = 'review',
 }: {
@@ -150,4 +179,4 @@ export function SessionStatusMark({
       {mark}
     </View>
   );
-}
+});

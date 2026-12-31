@@ -1,12 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
+import { REVEAL_FADE_MS } from './reveal-fade';
+
+function isAndroidRuntime(): boolean {
+  try {
+    // Loaded via `require` so tests that mock `react-native` with `AppState`
+    // only (without `Platform`) do not fail ESM named-export resolution.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { Platform } = require('react-native') as { Platform?: { OS?: string } };
+    return Platform?.OS === 'android';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Mobile copy of apps/web/src/features/session/turn/streaming-cadence.ts.
  * Same algorithm and the same tests; keep the two in step. Differences, all
  * for native: renders at ~20 Hz instead of ~30 (each render re-parses the
- * tail block through markdown-it and rebuilds its native views), no wait for
- * a per-word fade at the end (native text spans cannot fade), a
+ * tail block through markdown-it and rebuilds its native views), a
  * backgrounded app counts as a hidden tab, and a part never types the text it
  * mounts with (KRTX-2933, `initialReveal`).
  *
@@ -36,14 +49,14 @@ export const STREAM_MIN_CPS = 30;
 /** After the stream ends the rest drains at this time constant, so the end is not held back. */
 export const STREAM_END_LAG_MS = 120;
 /**
- * Minimum gap between two renders of the streaming message (~20 a second).
- * Each render re-splits the message (incrementally, `split-blocks.ts`) and
- * re-parses the tail block into native views: the JS-thread cost of a stream
- * on a low-end Android phone. Word steps 48 ms apart still read as typing.
+ * Minimum gap between two renders of the streaming message (~20 Hz on iOS,
+ * ~15 Hz on Android). Each render re-splits the message (incrementally,
+ * `split-blocks.ts`) and re-parses the tail block into native views: raising
+ * Android to 64 ms trims JS-thread pressure while keeping word steps smooth.
  */
-export const STREAM_COMMIT_MS = 48;
-/** Mobile has no per-word fade (see the header), so the end settles as soon as the text is complete. */
-export const STREAM_FADE_MS = 0;
+export const STREAM_COMMIT_MS = isAndroidRuntime() ? 64 : 48;
+/** The last words finish their fade (`reveal-fade.ts`) before the message renders as settled. */
+export const STREAM_FADE_MS = REVEAL_FADE_MS;
 /**
  * KRTX-2933: text present when a part mounts shows at once; only text that
  * arrives after the mount is typed. A remount (a session switch, list

@@ -1808,8 +1808,10 @@ await changeRequests.close(change_request.cr_id); // reject
     an accept of a person's suggestion names the revision the caller
     read);
   - `MERGE_CONFLICT` (409, `conflicts`);
-  - `CR_HELD_MERGE_BUSY`, `CR_HELD_FILES_GONE`, `CR_HELD_BASE_UNAVAILABLE`
-    (409).
+  - `CR_HELD_MERGE_BUSY` (409: a merge of it runs, another person's or this
+    one past the API's 25-second limit; read the request until `merging` is
+    gone);
+  - `CR_HELD_FILES_GONE`, `CR_HELD_BASE_UNAVAILABLE` (409).
 - React: `useConfigSuggestions(workspaceId, options)` sits under
   `changeRequestsKey`. Every `useChangeRequests` mutation refreshes it.
   An accept (`merge`) also refreshes every read of the workspace and the

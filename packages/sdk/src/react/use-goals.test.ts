@@ -3,13 +3,17 @@
  * server answered it, a stale write (`409 goal_conflict`) lands the current
  * goal, and a double submit sends one request.
  */
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
-import { QueryClient } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import React from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { configureKortix } from '../core/http/config';
 import { WorkspaceGoalConflictError, type ProjectGoal, type ProjectGoalRecord } from '../core/rest/projects-client';
 import { qk } from './query-keys';
-import { runWorkspaceGoalControl } from './use-goals';
+import { runWorkspaceGoalControl, useWorkspaceGoals } from './use-goals';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 configureKortix({ backendUrl: 'http://test.local', getToken: async () => 'tok' });
 
@@ -86,5 +90,45 @@ describe('runProjectGoalControl', () => {
       runWorkspaceGoalControl(qc, 'p1', { goal, action: 'answer', text: 'yes', answerId: 'a-1' }),
     ]);
     expect(calls).toEqual(['/workspaces/p1/goals/g1/answer']);
+  });
+});
+
+describe('useWorkspaceGoals', () => {
+  let root: ReactTestRenderer | undefined;
+  let qc: QueryClient | undefined;
+
+  afterEach(async () => {
+    if (root) await act(async () => root?.unmount());
+    root = undefined;
+    qc?.clear();
+    qc = undefined;
+  });
+
+  test('poll: false pauses the 60 s interval without clearing cached goals', async () => {
+    respond = () => json(200, { goals: [RECORD] });
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let poll = true;
+    let result!: ReturnType<typeof useWorkspaceGoals>;
+    function Probe() {
+      result = useWorkspaceGoals('p1', { poll });
+      return null;
+    }
+    await act(async () => {
+      root = create(React.createElement(QueryClientProvider, { client: qc! }, React.createElement(Probe)));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    const key = qk.project.goals('p1');
+    expect(result.data).toHaveLength(1);
+    const activeInterval = qc.getQueryCache().find({ queryKey: key })?.observers[0]?.options.refetchInterval;
+    expect(typeof activeInterval).toBe('function');
+
+    poll = false;
+    await act(async () => {
+      root!.update(React.createElement(QueryClientProvider, { client: qc! }, React.createElement(Probe)));
+    });
+    expect(result.data).toHaveLength(1);
+    expect(qc.getQueryCache().find({ queryKey: key })?.observers[0]?.options.refetchInterval).toBe(false);
   });
 });

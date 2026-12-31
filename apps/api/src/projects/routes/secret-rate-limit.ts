@@ -3,8 +3,8 @@
  *
  * registerSecretsRoutes() (secrets.ts) calls registerSecretRateLimitRoutes()
  * FIRST, before the secrets, secret-personal and secret-sync routes, so the
- * middleware registers before any of them: it runs for every secret WRITE (including /broker and
- * /sync) and for nothing else. See the middleware's doc comment for the
+ * middleware registers before any of them: it guards secret management,
+ * including /sync. Broker and streaming relay have their own egress budget. See the middleware's doc comment for the
  * 2026-08-21 storm it exists to stop. The pattern is concatenated because
  * unit-iam-gate-codemod-pin.test.ts strips block comments with a regex, and a
  * literal slash-star inside this string would read as a comment-opener and

@@ -28,6 +28,7 @@ import {
   useProjectDrive,
 } from '@kortix/ui/files';
 import Hint from '@kortix/ui/hint';
+import { infoToast } from '@kortix/ui/toast';
 import { useOptionalSidebar } from '@kortix/ui/sidebar';
 import { SidebarToggle } from '@kortix/ui/workspace';
 
@@ -56,7 +57,7 @@ import { useQuery } from '@tanstack/react-query';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { cn, useDebounce } from '@kortix/ui';
-import { type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ComponentType, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { DriveConflictsBar } from './drive-conflicts-bar';
 import {
@@ -254,6 +255,28 @@ export function DrivePathInUrl({ personal, projectId }: { personal: string | nul
   return null;
 }
 
+/**
+ * A folder that is gone (deleted, moved, or never there) or that the caller
+ * may not see (the API answers 404 for both) is not an error page: step up to
+ * the nearest folder that lists, and say once, there, which one did not open.
+ * Whoever opens another folder meanwhile chose it: nothing to say.
+ */
+export function useStepUp(missing: boolean, listed: boolean, path: string, navigateToPath: (path: string) => void) {
+  const t = useTranslations('drives');
+  const lost = useRef<string | null>(null);
+  useEffect(() => {
+    if (missing) {
+      lost.current ??= path;
+      navigateToPath(parentDrivePath(path).replace(/^\//, '') || '/');
+    } else if (lost.current && path !== '/' && !lost.current.startsWith(`${path}/`)) {
+      lost.current = null;
+    } else if (listed && lost.current) {
+      infoToast(t('folderUnavailable', { name: driveDisplayLabel(lost.current, t) ?? lost.current.split('/').pop() ?? lost.current }));
+      lost.current = null;
+    }
+  }, [missing, listed, path, navigateToPath, t]);
+}
+
 function FilesExplorer({ drive, projectId, jump }: { drive: Drive; projectId: string; jump: ReactNode }) {
   const router = useRouter();
   const t = useTranslations('drives');
@@ -279,13 +302,8 @@ function FilesExplorer({ drive, projectId, jump }: { drive: Drive; projectId: st
   const pathAccess = useFeatureFlag(projectId, 'path_access').enabled;
   const configTree = useConfigTreeInFiles(projectId);
 
-  // A folder that is gone (deleted, moved, or never there) is not an error
-  // page: step up to the nearest folder that lists.
   const missing = isMissing && path !== '/' && (!memoryShortcut || readableEmpty.isError);
-  useEffect(() => {
-    if (!missing) return;
-    navigateToPath(parentDrivePath(path).replace(/^\//, '') || '/');
-  }, [missing, path, navigateToPath]);
+  useStepUp(missing, folder.isSuccess, path, navigateToPath);
 
   // Upload, new folder, rename and delete only where the caller may write;
   // the API refuses the rest anyway. A file over the largest one file
@@ -319,7 +337,7 @@ function FilesExplorer({ drive, projectId, jump }: { drive: Drive; projectId: st
   const holderEntries = holder.data?.entries ?? [];
   const heldNames = new Map((heldDrive?.startsWith('/Users/') ? distinguishPeople(holderEntries) : holderEntries).map((e) => [e.path, e.name]));
   const here = locateInDrive(path, drive, t, heldNames);
-  const labelPath = (p: string) => driveDisplayLabel(p, t) ?? (p === PEOPLE_ROOT ? t('users') : heldNames.get(p) ?? (heldDrive === p ? t('driveLabel') : undefined));
+  const labelPath = (p: string) => driveDisplayLabel(p, t) ?? heldNames.get(p) ?? (heldDrive === p ? t('driveLabel') : undefined);
   const folderLabel = labelPath(path) ?? nameOfPath(path, here);
   const HereGlyph = here.icon;
   const location = {

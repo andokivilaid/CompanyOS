@@ -16,6 +16,7 @@
 
 const pending = new Set<string>();
 const listeners = new Set<(projectId: string) => void>();
+const cancelListeners = new Set<() => void>();
 
 /** The next project home for `projectId` opens with the composer focused. */
 export function markComposerFocus(projectId: string): void {
@@ -33,5 +34,18 @@ export function subscribeComposerFocus(listener: (projectId: string) => void): (
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+  };
+}
+
+/** The drawer opened: home drops a focus it still waits to give, so the keyboard never rises over the drawer. */
+export function cancelComposerFocus(): void {
+  for (const listener of cancelListeners) listener();
+}
+
+/** Calls `listener` on every `cancelComposerFocus`. Returns the unsubscribe. */
+export function subscribeComposerFocusCancel(listener: () => void): () => void {
+  cancelListeners.add(listener);
+  return () => {
+    cancelListeners.delete(listener);
   };
 }

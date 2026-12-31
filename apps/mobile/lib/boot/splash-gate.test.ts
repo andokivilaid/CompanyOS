@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
-import { SPLASH_SAFETY_TIMEOUT_MS, shouldHideSplash, type SplashGateInput } from './splash-gate';
+import {
+  ANDROID_SPLASH_SAFETY_TIMEOUT_MS,
+  SPLASH_SAFETY_TIMEOUT_MS,
+  shouldHideSplash,
+  splashSafetyTimeoutMs,
+  type SplashGateInput,
+} from './splash-gate';
 
 const settledProject: SplashGateInput = {
   splashHidden: false,
@@ -13,8 +19,12 @@ const settledProject: SplashGateInput = {
 };
 
 describe('shouldHideSplash', () => {
-  test('the safety timeout is 10 s', () => {
+  test('the safety timeout is 10 s by default and 4 s on Android', () => {
     expect(SPLASH_SAFETY_TIMEOUT_MS).toBe(10_000);
+    expect(ANDROID_SPLASH_SAFETY_TIMEOUT_MS).toBe(4_000);
+    expect(splashSafetyTimeoutMs('android')).toBe(4_000);
+    expect(splashSafetyTimeoutMs('ios')).toBe(10_000);
+    expect(splashSafetyTimeoutMs(undefined)).toBe(10_000);
   });
 
   test('a start route that resolved (fonts + auth + landed) hides the splash', () => {

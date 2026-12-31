@@ -42,21 +42,25 @@
  */
 
 import * as React from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text } from '@/components/ui/text';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { MenuIcon } from '@/components/icons/menu-icon';
 import { CaretLeftIcon, PlusIcon } from '@/lib/icons';
-import { HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
+import { HEADER_BUTTON_PT, HEADER_BUTTON_SIZE, HEADER_ICON_SIZE, MENU_ICON_SIZE } from '@/components/kortix/header-button';
 import { BackButton } from '@/components/kortix/back-button';
 import { MenuButton } from '@/components/kortix/menu-button';
-import { GlassButtons, LIQUID_GLASS_AVAILABLE } from '@/components/kortix/liquid-glass';
+import { GlassButtons, useLiquidGlassAvailable } from '@/components/kortix/liquid-glass';
+import { HEADER_TITLE_MAX_FONT_SCALE } from '@/lib/ui/font-scale';
+
+/** Minimum horizontal clearance between the centred title and side controls. */
+const TITLE_GAP = 8;
 
 interface PageHeaderProps {
-  /** The page title, centred between the left and right columns. A string
-   *  renders as `Text variant="h3"`, centred, one line; a node replaces it
+  /** The page title, centred between the left and right controls. A string
+   *  renders as `Text variant="h4"`, centred, one line; a node replaces it
    *  (an inline-editable input) and keeps its own layout. */
   title: string | React.ReactNode;
 
@@ -80,8 +84,8 @@ interface PageHeaderProps {
 
   /**
    * The title takes all the width the buttons leave (the Browser's address
-   * field), instead of the centred third. The outer columns shrink to their
-   * buttons.
+   * field), instead of the centred title layer. The outer columns shrink to
+   * their buttons.
    */
   fillTitle?: boolean;
 
@@ -101,63 +105,127 @@ export function PageHeader({
   className,
 }: PageHeaderProps) {
   const insets = useSafeAreaInsets();
+  const glassy = useLiquidGlassAvailable();
+  const hasLeft = !!(onOpenDrawer || onBack);
+  const hasRight = !!(rightActions || onAdd);
+
+  // Seed measured side footprints from known button counts so the centred title
+  // does not jump on first layout, and never starves to 33% width.
+  const [leading, setLeading] = React.useState(
+    onOpenDrawer && onBack ? HEADER_BUTTON_PT * 2 : hasLeft ? HEADER_BUTTON_PT : 0,
+  );
+  const [trailing, setTrailing] = React.useState(hasRight ? HEADER_BUTTON_PT : 0);
+
+  React.useEffect(() => {
+    if (!hasLeft) setLeading(0);
+  }, [hasLeft]);
+  React.useEffect(() => {
+    if (!hasRight) setTrailing(0);
+  }, [hasRight]);
+
+  const onLeadingLayout = React.useCallback((e: LayoutChangeEvent) => {
+    const next = Math.ceil(e.nativeEvent.layout.width);
+    setLeading((prev) => (prev === next ? prev : next));
+  }, []);
+  const onTrailingLayout = React.useCallback((e: LayoutChangeEvent) => {
+    const next = Math.ceil(e.nativeEvent.layout.width);
+    setTrailing((prev) => (prev === next ? prev : next));
+  }, []);
+
+  const leftInset = hasLeft && leading > 0 ? leading + TITLE_GAP : 0;
+  const rightInset = hasRight && trailing > 0 ? trailing + TITLE_GAP : 0;
+  const balance = Math.abs(leftInset - rightInset);
+  const balanceSpacer = (
+    // Shrinks long before the title does (flexShrink is weighted by basis), so
+    // short titles stay dead-centred on screen while longer titles ("Workspace
+    // settings", "Account deletion") use the full free width without clipping.
+    <View style={{ flexBasis: balance, flexShrink: 1000 }} pointerEvents="none" />
+  );
 
   const titleNode =
     typeof title === 'string' ? (
-      <Text variant="h4" accessibilityRole="header" numberOfLines={1} className="text-center">
+      <Text
+        variant="h4"
+        accessibilityRole="header"
+        numberOfLines={1}
+        maxFontSizeMultiplier={HEADER_TITLE_MAX_FONT_SCALE}
+        className="text-center">
         {title}
       </Text>
     ) : (
       title
     );
 
+  const leftControls =
+    onOpenDrawer && onBack ? (
+      <NavButtonGroup onOpenDrawer={onOpenDrawer} onBack={onBack} />
+    ) : (
+      <>
+        {onOpenDrawer ? <MenuButton onPress={onOpenDrawer} /> : null}
+        {onBack ? <BackButton onPress={onBack} /> : null}
+      </>
+    );
+
+  const rightControls =
+    rightActions || onAdd ? (
+      <View className={glassy ? 'flex-row items-center' : '-mr-2.5 flex-row items-center'}>
+        {/* One glass capsule around the group (Review: History + plus). */}
+        <GlassButtons shared radius={HEADER_BUTTON_PT / 2}>
+          {rightActions}
+          {onAdd ? (
+            <Button
+              variant="ghost"
+              size={HEADER_BUTTON_SIZE}
+              className="rounded-full"
+              onPress={onAdd}
+              accessibilityLabel={addLabel}
+              hitSlop={{ top: 10, bottom: 10 }}>
+              <Icon as={PlusIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
+            </Button>
+          ) : null}
+        </GlassButtons>
+      </View>
+    ) : null;
+
   return (
     // zIndex: a pressed glass button grows past the row (the system press
     // response); the page below must not draw over it.
     <View style={{ paddingBottom, zIndex: 1 }} className={`bg-background ${className ?? ''}`}>
-      {/* `SettingsHeader`'s metrics (56pt min height, 12pt below). Three
-          flex-1 columns: the outer two take equal width no matter how many
-          buttons either holds, so the title is centred in the row, not in
-          whichever space happened to be left over. */}
       <View
         className="flex-row items-center px-4 pb-3"
         style={{ paddingTop: Math.max(insets.top, 10) + 6, minHeight: 56 }}>
-        <View className={`${fillTitle ? '' : 'flex-1 '}flex-row items-center gap-2`}>
-          {onOpenDrawer && onBack ? (
-            <NavButtonGroup onOpenDrawer={onOpenDrawer} onBack={onBack} />
-          ) : (
-            <>
-              {onOpenDrawer ? <MenuButton onPress={onOpenDrawer} /> : null}
-              {onBack ? <BackButton onPress={onBack} /> : null}
-            </>
-          )}
-        </View>
+        {fillTitle ? (
+          <>
+            <View className="flex-row items-center gap-2">{leftControls}</View>
+            <View className="flex-1 flex-row items-center px-2">{titleNode}</View>
+            <View className="flex-row items-center justify-end">{rightControls}</View>
+          </>
+        ) : (
+          <View className="relative flex-1 flex-row items-center" style={{ minHeight: HEADER_BUTTON_PT }}>
+            {/* Absolute-centred over the full row, inset only by the actual
+                left and right control footprints instead of 3 equal columns. */}
+            <View
+              pointerEvents="box-none"
+              style={[StyleSheet.absoluteFill, { paddingLeft: leftInset, paddingRight: rightInset }]}
+              className="flex-row items-center">
+              {rightInset > leftInset ? balanceSpacer : null}
+              <View style={{ flexGrow: 1, flexBasis: 0 }} pointerEvents="none" />
+              <View style={{ flexShrink: 1, minWidth: 0 }} pointerEvents="box-none">
+                {titleNode}
+              </View>
+              <View style={{ flexGrow: 1, flexBasis: 0 }} pointerEvents="none" />
+              {leftInset > rightInset ? balanceSpacer : null}
+            </View>
 
-        <View className={fillTitle ? 'flex-1 flex-row items-center px-2' : 'flex-1 items-center px-1'}>{titleNode}</View>
-
-        {/* The last button holds the padding edge: -mr-2.5 mirrors the
-            hamburger's -ml-2.5. */}
-        <View className={`${fillTitle ? '' : 'flex-1 '}flex-row items-center justify-end`}>
-          <View className={LIQUID_GLASS_AVAILABLE ? 'flex-row items-center' : '-mr-2.5 flex-row items-center'}>
-            {/* One glass capsule around the group (Review: History + plus). */}
-            {rightActions || onAdd ? (
-              <GlassButtons shared>
-                {rightActions}
-                {onAdd ? (
-                  <Button
-                    variant="ghost"
-                    size={HEADER_BUTTON_SIZE}
-                    className="rounded-full"
-                    onPress={onAdd}
-                    accessibilityLabel={addLabel}
-                    hitSlop={{ top: 10, bottom: 10 }}>
-                    <Icon as={PlusIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
-                  </Button>
-                ) : null}
-              </GlassButtons>
-            ) : null}
+            <View onLayout={onLeadingLayout} className="flex-row items-center gap-2">
+              {leftControls}
+            </View>
+            <View className="flex-1" pointerEvents="none" />
+            <View onLayout={onTrailingLayout} className="flex-row items-center justify-end">
+              {rightControls}
+            </View>
           </View>
-        </View>
+        )}
       </View>
     </View>
   );
@@ -171,6 +239,7 @@ export function PageHeader({
  * those draw their own glass, which would split the capsule in two.
  */
 function NavButtonGroup({ onOpenDrawer, onBack }: { onOpenDrawer: () => void; onBack: () => void }) {
+  const glassy = useLiquidGlassAvailable();
   const buttons = (
     <>
       <Button
@@ -180,7 +249,7 @@ function NavButtonGroup({ onOpenDrawer, onBack }: { onOpenDrawer: () => void; on
         onPress={onOpenDrawer}
         accessibilityLabel="Open menu"
         hitSlop={{ top: 10, bottom: 10, left: 10 }}>
-        <Icon as={MenuIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
+        <Icon as={MenuIcon} size={MENU_ICON_SIZE} className="text-foreground" />
       </Button>
       <Button
         variant="ghost"
@@ -193,6 +262,6 @@ function NavButtonGroup({ onOpenDrawer, onBack }: { onOpenDrawer: () => void; on
       </Button>
     </>
   );
-  if (LIQUID_GLASS_AVAILABLE) return <GlassButtons shared>{buttons}</GlassButtons>;
+  if (glassy) return <GlassButtons shared radius={HEADER_BUTTON_PT / 2}>{buttons}</GlassButtons>;
   return <View className="bg-secondary flex-row items-center rounded-full">{buttons}</View>;
 }

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { and, eq } from 'drizzle-orm';
 import { accountMembers, accountSecretResources, accounts, claudeSubscriptionLogins, projectMembers, projectSecrets } from '@kortix/db';
+import { config } from '../config';
 import { db } from '../shared/db';
 import { encryptAccountSecret } from '../secrets/account-resource';
 import { invalidateSessionOversight } from '../iam/session-oversight';
@@ -15,6 +16,8 @@ registerSecretResourceRoutes();
 const { projectsApp } = await import('../projects/lib/app');
 const { registerClaudeSubscriptionRoutes } = await import('../projects/routes/claude-subscription');
 registerClaudeSubscriptionRoutes();
+const { registerSecretsRoutes } = await import('../projects/routes/secrets');
+registerSecretsRoutes();
 const MEMBER = crypto.randomUUID();
 const OWNER = crypto.randomUUID();
 const FOREIGN_LOGIN = crypto.randomUUID();
@@ -166,6 +169,27 @@ test('subscription connection usage denies non-granted members and foreign proje
   try {
     expect((await app.request(`${base}/${ids.private}/usage?project_id=${otherAccountProject.project_id}&storage=account_resource`, { method: 'POST' })).status).toBe(403);
   } finally {
+    actorId = MEMBER;
+  }
+});
+
+
+test('a Claude token write is refused after a secret-management write spends the last token', async () => {
+  const limit = config.KORTIX_PROJECT_SECRET_WRITES_PER_HOUR;
+  config.KORTIX_PROJECT_SECRET_WRITES_PER_HOUR = 1;
+  actorId = OWNER;
+  try {
+    const base = `/v1/projects/${otherProject.project_id}`;
+    const write = await app.request(`${base}/secrets/sync`, { method: 'POST' });
+    expect(write.status).toBe(200);
+    const claude = await app.request(`${base}/claude-subscription/token`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'inert-test-value' }),
+    });
+    expect(claude.status).toBe(429);
+    expect(await claude.json()).toMatchObject({ code: 'project_secret_write_limit' });
+  } finally {
+    config.KORTIX_PROJECT_SECRET_WRITES_PER_HOUR = limit;
     actorId = MEMBER;
   }
 });

@@ -167,6 +167,7 @@ export function useMentions({
       moveDown,
       dismiss,
       reset,
+      restore: setMentions,
     }),
     [
       isOpen,

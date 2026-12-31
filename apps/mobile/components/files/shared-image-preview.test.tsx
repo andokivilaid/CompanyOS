@@ -5,6 +5,7 @@
  * with no probe. Native surfaces are host stand-ins.
  */
 import { afterEach, beforeAll, expect, mock, test } from 'bun:test';
+import { mockMediaPager, pagerHosts } from '@/lib/testing/media-pager-mock';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
@@ -13,7 +14,11 @@ const host = (name: string) => ({ children, ...props }: HostProps) => React.crea
 const none = () => null;
 const SANDBOX = 'https://sandbox.example/v1/p/synthetic/8000';
 
+mock.module('@/components/markdown/markdown-parse', () => ({ MARKDOWN_IT: { parse: () => [] } }));
+mockMediaPager();
+mock.module('@/components/kortix/settings-list', () => ({ DENSE_ROW: {}, SettingsGroup: host('group'), ResultRow: host('row') }));
 mock.module('react-native', () => ({
+  ...pagerHosts,
   Platform: { OS: 'ios' },
   View: host('view'),
   Image: host('image'),
@@ -67,7 +72,7 @@ mock.module('@/lib/utils/open-link', () => ({ openLink: async () => {} }));
 mock.module('@/lib/utils/html-embed', () => ({ HTML_SANITIZER_SCRIPT: '', decidePreviewNavigation: () => 'allow', escapeForInlineScript: (s: string) => s }));
 mock.module('@/lib/icons', () =>
   Object.fromEntries(
-    ['ArrowSquareOutIcon', 'FileIcon', 'FileTextIcon', 'FileXIcon', 'GlobeIcon', 'MusicNotesIcon', 'PlayIcon', 'WarningIcon', 'WarningCircleIcon', 'InfoIcon', 'DownloadSimpleIcon', 'PlusIcon', 'CaretRightIcon'].map((name) => [name, none]),
+    ['ArrowSquareOutIcon', 'FileIcon', 'FileTextIcon', 'FileXIcon', 'GlobeIcon', 'MusicNotesIcon', 'PlayIcon', 'WarningIcon', 'WarningCircleIcon', 'InfoIcon', 'DownloadSimpleIcon', 'ExportIcon', 'ShareNetworkIcon', 'PlusIcon', 'CaretRightIcon', 'CheckIcon', 'CopyIcon'].map((name) => [name, none]),
   ),
 );
 mock.module('@/contexts/SandboxContext', () => ({ useSandboxContext: () => ({ sandboxUrl: SANDBOX }) }));
@@ -85,7 +90,7 @@ mock.module('@/components/kortix/pinned-bar', () => ({ PinnedBar: host('bar'), u
 mock.module('@/components/kortix/sheet', () => ({ CopyContentButton: none, KortixBottomSheetModal: host('sheet') }));
 mock.module('@/components/kortix/toast-provider', () => ({ useToast: () => ({ success: none, error: none }) }));
 mock.module('@/components/session/tool/shared/tool-icons', () => ({ showFileTypeIcon: () => none }));
-mock.module('@/lib/files/save-to-device', () => ({ saveFileToDevice: async () => ({ status: 'saved', folder: 'Downloads' }) }));
+mock.module('@/lib/files/photos', () => ({ canShare: () => true, shareFile: async () => {}, saveToPhone: async () => ({ status: 'saved', folder: 'Downloads' }) }));
 mock.module('@/lib/haptics', () => ({ haptics: { tap: none, selection: none, success: none, warning: none } }));
 mock.module('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => ({ 'imageGen.details': 'Image details' })[key] ?? key }) }));
 /** Every path the show card's own sandbox-image load was enabled for. */
@@ -310,4 +315,21 @@ test('local show keeps cached precedence, native failure fallback, navigation an
   await act(async () => { root().update(render()); });
   expect(image()).not.toBe(previous);
   expect(image().props.contentFit).toBe('contain');
+});
+
+test('a page shown in the chat is a still picture that leaves swipes to the chat, and a tap opens it live', async () => {
+  await act(async () => {
+    tree = create(<ShowContentRenderer type="html" title="Landing" content="<h1>Hi</h1>" />);
+  });
+  const pages = () => tree!.root.findAll((node) => (node.type as unknown) === 'webview');
+  expect(pages()).toHaveLength(1);
+  expect(pages()[0].props.scrollEnabled).toBe(false);
+  expect(tree!.root.find((node) => (node.type as unknown) === 'view' && node.props.pointerEvents === 'none').findAll((node) => (node.type as unknown) === 'webview')).toHaveLength(1);
+
+  await act(async () => tree!.root.find((node) => (node.type as unknown) === 'pressable').props.onPress());
+  const sheet = tree!.root.find((node) => (node.type as unknown) === 'sheet');
+  const live = sheet.find((node) => (node.type as unknown) === 'webview');
+  expect(live.props.scrollEnabled).toBe(true);
+  await act(async () => sheet.props.onDismiss());
+  expect(pages()).toHaveLength(1);
 });

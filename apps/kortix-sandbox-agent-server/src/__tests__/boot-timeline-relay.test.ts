@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
+import { observeLoopLag, resetLoopLagSampleForTests } from '@/lib/loop-lag'
 import { __resetBootTimelineRelayForTests, relayBootTimelineToApi } from '@/harness/shared/boot-timeline-relay'
 
 const BASE_ENV = {
@@ -39,6 +40,7 @@ afterEach(() => {
   // Module-level state: clear it on the way OUT too, or the next file in this
   // bun process inherits it (see test-state-reset-tripwire.test.ts).
   __resetBootTimelineRelayForTests()
+  resetLoopLagSampleForTests()
   globalThis.fetch = realFetch
   process.env = { ...realEnv }
 })
@@ -52,6 +54,7 @@ describe('relayBootTimelineToApi', () => {
       return new Response('{}', { status: 200 })
     }) as unknown as typeof fetch
 
+    observeLoopLag(73)
     relayBootTimelineToApi(TIMELINE)
     await flush()
 
@@ -65,6 +68,11 @@ describe('relayBootTimelineToApi', () => {
     expect(body.session_id).toBe('sess-1')
     expect(body.timeline).toEqual(TIMELINE)
     expect(body.project_id).toBeUndefined()
+    expect(body.boot_loop_lag_ms).toBe(73)
+    expect(body.daemon_stop).toEqual({
+      previous_state: 'unknown', wait_status: null, exit_code: null, signal: null,
+      oom_killed: null, run_age_s: null, restart_count: null,
+    })
   })
 
   test('is a silent no-op without a control plane (self-host / local dev)', async () => {

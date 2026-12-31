@@ -19,6 +19,8 @@ import { UiLink } from '../../providers/ui-provider';
 import { CloseAction, SubagentActions, SubagentBody, SubagentMessageBox, useSubagent } from '../../session/agents/subagent-dialog-content';
 import { ChatQueueLines } from '../../session/composer/chat-queue-lines';
 import { projectQueueRows } from '../../session/composer/queue-projection';
+import { useMadeRow } from '../../session/reference/session-made-pills';
+import { TranscriptFloatContext } from '../../session/thread/transcript-float';
 
 /**
  * The conversation the work came from, beside the work: live, and answered from
@@ -45,6 +47,7 @@ export function ReviewChat({ projectId, sessionId, agent: agentSlug, about, onCl
   const tSub = useTranslations('multiAgent.subagent');
   const tArtifacts = useTranslations('artifacts');
   const sub = useSubagent(projectId, sessionId, undefined, true);
+  const made = useMadeRow(projectId, sessionId);
   // A question from an older server names no agent: the session's own row does.
   const slug = agentSlug ?? sub.agent?.agent;
   const agent = slug ? agentDisplayName(slug) : sub.name;
@@ -107,7 +110,9 @@ export function ReviewChat({ projectId, sessionId, agent: agentSlug, about, onCl
           // The session is gone: the work can still be reviewed.
           <ErrorState size="sm" className="m-auto" title={tSub('loadFailed')} />
         ) : (
-          <SubagentBody sub={sub} projectId={projectId} sessionId={sessionId} density="compact" showPending />
+          <TranscriptFloatContext.Provider value={made}>
+            <SubagentBody sub={sub} projectId={projectId} sessionId={sessionId} density="compact" showPending />
+          </TranscriptFloatContext.Provider>
         )}
       </div>
       {sub.kind === 'peek' ? (

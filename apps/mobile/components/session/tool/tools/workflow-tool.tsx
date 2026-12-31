@@ -96,7 +96,7 @@ function WorkflowRunLink({ run }: { run: WorkflowRun }) {
   const palette = useTurnPalette();
   const { enabled, openSession } = useToolNavigation();
   const handoff = useContext(ConnectorHandoffContext);
-  const runner = run.background?.sessionId ?? null;
+  const runner = typeof run.background?.sessionId === 'string' ? run.background.sessionId : null;
   const row = useProjectSession(handoff?.projectId ?? null, runner).data;
   const ended = runnerOutcome(row ? agentSessionDisplay(row) : null);
   const title = run.title || run.name || 'Workflow';
@@ -148,7 +148,7 @@ function WorkflowRunCard({
   const { enabled, openSession } = useToolNavigation();
   const [showResult, setShowResult] = useState(false);
   const model = useMemo(() => workflowCardModel(run, { live, now, settled }), [run, live, now, settled]);
-  const runner = run.background?.sessionId;
+  const runner = typeof run.background?.sessionId === 'string' ? run.background.sessionId : null;
   const open = (sessionId: string | null) => (enabled && sessionId ? () => openSession(sessionId) : undefined);
 
   return (
@@ -157,7 +157,7 @@ function WorkflowRunCard({
         style={[
           // One left edge for the header and the rows (web px-4); the ring sits in the rows' 16pt glyph lane.
           { flexDirection: 'row', alignItems: 'flex-start', gap: webSpace(2.5), paddingHorizontal: webSpace(4), paddingVertical: webSpace(3) },
-          { borderBottomWidth: 1, borderBottomColor: palette.border },
+          model.groups.length > 0 || showResult ? { borderBottomWidth: 1, borderBottomColor: palette.border } : null,
         ]}
       >
         {model.ring.total > 0 ? (
@@ -182,28 +182,35 @@ function WorkflowRunCard({
             accessibilityRole="button"
             accessibilityState={{ expanded: showResult }}
             onPress={() => setShowResult((value) => !value)}
-            hitSlop={webSpace(3)}
+            hitSlop={{ top: 14, bottom: 14, left: 12, right: 12 }}
           >
             <Text style={[TURN_TYPE.xs, { color: palette.foreground }]}>Result</Text>
           </Pressable>
         ) : null}
         {runner && model.headerOnly ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Open the run's session" onPress={open(runner)} hitSlop={webSpace(3)}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open the run's session"
+            onPress={open(runner)}
+            hitSlop={{ top: 14, bottom: 14, left: 12, right: 12 }}
+          >
             <Text style={[TURN_TYPE.xs, { color: palette.foreground }]}>Open run</Text>
           </Pressable>
         ) : null}
       </View>
       {result && showResult ? (
-        <View style={{ paddingHorizontal: webSpace(4), paddingVertical: webSpace(3), borderBottomWidth: 1, borderBottomColor: palette.border }}>
+        <View style={{ paddingHorizontal: webSpace(4), paddingVertical: webSpace(3), borderBottomWidth: model.groups.length > 0 ? 1 : 0, borderBottomColor: palette.border }}>
           <OutputBlock text={result.text} markdown={result.kind === 'markdown'} />
         </View>
       ) : null}
       {/* Never a fold (web `WorkflowRunCard`): running or ended, the rows are the record of who did what. */}
-      <View style={{ padding: webSpace(1.5) }}>
-        {model.groups.map((group) => (
-          <GroupView key={group.kind === 'pending' ? `pending:${group.title}` : `phase:${group.title ?? ''}`} group={group} open={open} />
-        ))}
-      </View>
+      {model.groups.length > 0 ? (
+        <View style={{ padding: webSpace(1.5) }}>
+          {model.groups.map((group) => (
+            <GroupView key={group.kind === 'pending' ? `pending:${group.title}` : `phase:${group.title ?? ''}`} group={group} open={open} />
+          ))}
+        </View>
+      ) : null}
     </AgentCard>
   );
 }

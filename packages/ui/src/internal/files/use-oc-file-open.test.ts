@@ -73,6 +73,13 @@ describe('resolveRuntimePath prefix cache', () => {
     expect(reads).toEqual([]);
   });
 
+  test('a Drive path and a /workspace path name one file: never a same-named one the box finds', async () => {
+    served = async () => 'another clip.mp4';
+    expect(await resolveRuntimePath('/drives/project/cuts/clip.mp4')).toBe('/drives/project/cuts/clip.mp4');
+    expect(await resolveRuntimePath('/workspace/cuts/clip.mp4')).toBe('cuts/clip.mp4');
+    expect(reads).toEqual([]);
+  });
+
   test('every probe fails → the absolute path is returned unchanged', async () => {
     const abs = '/probe-fail-root/a/b/file.ts';
     expect(await resolveRuntimePath(abs)).toBe(abs);

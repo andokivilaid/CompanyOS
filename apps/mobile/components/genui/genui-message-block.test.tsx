@@ -82,6 +82,7 @@ mock.module('./components/connect-apps', () => ({ GenuiConnectApps: host('connec
 mock.module('@/components/kortix/sheet', () => ({ KortixBottomSheetModal: host('sheet') }));
 mock.module('@gorhom/bottom-sheet', () => ({ BottomSheetScrollView: host('sheet-scroll') }));
 mock.module('@/components/markdown/markdown-image', () => ({ MarkdownImage: host('markdown-image') }));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: host('text') }));
 mock.module('@/lib/utils/open-link', () => ({ openExternalLink: (href: unknown) => opened.push(href), openLink: async () => {} }));
 mock.module('@/lib/icons', () => ({
   TrendUpIcon: 'trend-up',
@@ -238,8 +239,11 @@ solo = Stat("Solo", "4")`);
     expect(seps.map((n) => n.props.orientation ?? 'horizontal').sort()).toEqual(['horizontal', 'vertical']);
     // Cells share the card: no per-stat surface. The lone Stat is its own card, with the h4 number.
     const values = all(root, 'text').filter((n) => ['1', '2', '3', '4'].includes(texts(n).join('')));
-    expect(values.map((n) => n.props.variant)).toEqual(['large', 'large', 'large', 'h4']);
-    for (const value of values) expect(className(value)).toContain('font-medium');
+    expect(values.map((n) => flatten(n.props.style).fontSize)).toEqual([17, 17, 17, 20]);
+    for (const value of values) {
+      expect(flatten(value.props.style).fontFamily).toBe('Roobert-Medium');
+      expect(value.props.selectable).toBe(true);
+    }
   });
 
   test('table columns line up: every row gives a column the same width, and numbers align right', () => {
@@ -254,14 +258,14 @@ t = Table(["Name", "Nights", "Note"], [["Option A", 3, "Close to the venue and t
       expect(typeof bases[0]).toBe('number');
       expect(new Set(bases).size).toBe(1);
     }
-    const nights = rows.map((row) => String(all(row, 'text')[1]!.props.className));
-    for (const className of nights) expect(className).toContain('text-right');
-    expect(String(all(rows[1]!, 'text')[0]!.props.className)).not.toContain('text-right');
-    // Every cell reads at 14/20 like a markdown table, through the TYPE.sm token, never a text-sm class.
+    const nights = rows.map((row) => flatten(all(row, 'text')[1]!.props.style).textAlign);
+    for (const align of nights) expect(align).toBe('right');
+    expect(flatten(all(rows[1]!, 'text')[0]!.props.style).textAlign).not.toBe('right');
+    // Every cell reads at 14/20 like a markdown table, through the TYPE.sm token, and is natively selectable.
     for (const row of rows) {
       for (const cell of all(row, 'text')) {
         expect(flatten(cell.props.style)).toMatchObject({ fontSize: 14, lineHeight: 20 });
-        expect(String(cell.props.className)).not.toContain('text-sm');
+        expect(cell.props.selectable).toBe(true);
       }
     }
   });
@@ -327,7 +331,9 @@ b = RankedItem("Option B", "Quietest")`);
   test('a Stat color says good or bad and its arrow says up or down', () => {
     const root = render('root = Stat("Open bugs", "12", "-9", "down", null, "good")');
     const delta = all(root, 'text').find((n) => texts(n).join('') === '-9')!;
-    expect(className(delta)).toContain('text-kortix-green');
+    const { THEME } = require('@/lib/utils/theme') as typeof import('@/lib/utils/theme');
+    expect(flatten(delta.props.style).color).toBe(THEME.accent.light.green);
+    expect(all(root, 'icon').map(className).join(' ')).toContain('text-kortix-green');
   });
 
   test('a table cell that is only an address reads as the site name', () => {
@@ -348,8 +354,9 @@ b = RankedItem("Option B", "Quietest")`);
     expect(className(ranks[1]!)).toContain('text-muted-foreground leading-5');
     const titles = all(root, 'text').filter((n) => texts(n).join('').startsWith('Option '));
     expect(titles).toHaveLength(7);
-    expect(className(titles[0]!)).toContain('text-lg');
-    expect(className(titles[1]!)).not.toContain('text-lg');
+    expect(flatten(titles[0]!.props.style).fontSize).toBe(18);
+    expect(flatten(titles[1]!.props.style).fontSize).toBe(16);
+    expect(titles[0]!.props.selectable).toBe(true);
     // Each rank is its own card, with a gap between: no hairlines.
     expect(all(root, 'separator')).toHaveLength(0);
     expect(all(root, 'view').filter((n) => className(n).includes('rounded-2xl bg-card'))).toHaveLength(7);
@@ -506,8 +513,8 @@ t = Table(["Region"], [["EU"]], "Seats by region")`);
     const shown = texts(root);
     expect(shown.indexOf('Seats by region')).toBeLessThan(shown.indexOf('Region'));
     const title = all(root, 'text').find((n) => texts(n).join('') === 'Seats by region')!;
-    expect(className(title)).toContain('font-medium');
-    expect(flatten(title.props.style)).toMatchObject({ fontSize: 14, lineHeight: 20 });
+    expect(flatten(title.props.style)).toMatchObject({ fontFamily: 'Roobert-Medium', fontSize: 14, lineHeight: 20 });
+    expect(title.props.selectable).toBe(true);
     // As web's aria-label: the caption names the table for a screen reader.
     expect(all(root, 'view').filter((n) => n.props.accessibilityLabel === 'Seats by region')).toHaveLength(1);
   });
@@ -578,9 +585,8 @@ w = Badge("2 rooms left", "warn")`);
     expect(shown.slice(at, at + 4)).toEqual(['4.7', '(33,899)', '·', 'From 24,000 INR']);
     expect(all(root, 'icon').some((n) => n.props.as === 'star')).toBe(true);
     const subtitle = all(root, 'text').find((n) => texts(n).join('') === 'Colaba, South Mumbai')!;
-    expect(className(subtitle)).toEqual(expect.stringContaining('font-mono'));
-    expect(className(subtitle)).toContain('text-xs');
-    expect(className(subtitle)).toContain('text-foreground');
+    expect(flatten(subtitle.props.style)).toMatchObject({ fontFamily: 'RoobertMono-Regular', fontSize: 12 });
+    expect(subtitle.props.selectable).toBe(true);
     expect(subtitle.props.variant).toBeUndefined();
     const image = all(root, 'markdown-image')[0]!;
     expect([image.props.fixedHeight, image.props.look?.resizeMode, image.props.look?.bare]).toEqual([160, 'cover', true]);
@@ -600,8 +606,8 @@ g = Badge("Best for a first project", "good")`);
     expect(className(thumbs[0]!)).not.toContain('p-1.5');
     // The subtitle is web's list subtitle: text-xs, muted.
     const subtitle = all(root, 'text').find((n) => texts(n).join('') === 'Language')!;
-    expect(className(subtitle)).toEqual(expect.stringContaining('text-xs'));
-    expect(className(subtitle)).toContain('text-muted-foreground');
+    expect(flatten(subtitle.props.style)).toMatchObject({ fontSize: 12, lineHeight: 16 });
+    expect(subtitle.props.selectable).toBe(true);
     expect(subtitle.props.variant).toBeUndefined();
     // A narrow logo (under 240 px) sits whole inside a 6pt inset.
     act(() => (image().props.look.onSize as (w: number, h: number) => void)(200, 200));
@@ -902,7 +908,8 @@ s3 = Step("Three", "Third.")`);
     expect(all(root, 'progress')[0]!.props.value).toBeCloseTo(100 / 3);
     expect(boxes().map((n) => n.props.accessibilityState.checked)).toEqual([false, true, false]);
     expect(all(boxes()[1]!, 'icon')[0]!.props).toMatchObject({ as: 'check-circle', weight: 'fill' });
-    expect(className(all(boxes()[1]!, 'text')[0]!)).toContain('line-through');
+    expect(flatten(all(boxes()[1]!, 'text')[0]!.props.style).textDecorationLine).toBe('line-through');
+    expect(all(boxes()[1]!, 'text')[0]!.props.selectable).toBe(true);
     press(boxes()[1]!);
     expect(texts(root)).toContain('0/3 ready');
     expect(all(boxes()[1]!, 'icon')[0]!.props.as).toBe('circle');

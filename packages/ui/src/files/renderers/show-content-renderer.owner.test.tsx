@@ -221,7 +221,7 @@ describe('ShowFileActions — Refresh', () => {
     expect(await refresh('ses_child')).toEqual([['session-file', 'proj_synthetic', 'ses_child']]);
   });
 
-  test('a main-session card refetches the active runtime text and byte caches', async () => {
-    expect(await refresh('ses_parent')).toEqual([['file-content'], ['binary-blob']]);
+  test('a main-session card refetches the active runtime text and byte caches, and where the file is in Drive', async () => {
+    expect(await refresh('ses_parent')).toEqual([['file-content'], ['binary-blob'], ['drive-file-link']]);
   });
 });

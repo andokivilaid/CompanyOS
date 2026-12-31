@@ -293,27 +293,20 @@ function getCodeRanges(text: string): Array<[number, number]> {
 
   // Inline code spans: `...` (but not inside already-found fenced blocks)
   const inlineRegex = /`[^`\n]+`/g;
+  const fenced = ranges.length;
+  let fence = 0;
   while ((m = inlineRegex.exec(text)) !== null) {
     const start = m.index;
     const end = start + m[0].length;
-    // Only add if not already inside a fenced block range
-    const insideFenced = ranges.some(([rs, re]) => start >= rs && end <= re);
-    if (!insideFenced) {
+    // Only add if not already inside a fenced block range. Both lists run in order.
+    while (fence < fenced && ranges[fence]![1] <= start) fence++;
+    const block = fence < fenced ? ranges[fence]! : undefined;
+    if (!block || start < block[0] || end > block[1]) {
       ranges.push([start, end]);
     }
   }
 
-  return ranges;
-}
-
-/**
- * Check if an index falls inside any of the given ranges.
- */
-function isInsideCodeBlock(
-  index: number,
-  ranges: Array<[number, number]>,
-): boolean {
-  return ranges.some(([start, end]) => index >= start && index < end);
+  return ranges.sort((a, b) => a[0] - b[0]);
 }
 
 /**
@@ -326,6 +319,8 @@ export function detectLocalhostUrls(text: string): DetectedLocalhostUrl[] {
   const results: DetectedLocalhostUrl[] = [];
   const seen = new Set<string>();
   const codeRanges = getCodeRanges(text);
+  // Links and ranges both run in order: one pass over each.
+  let range = 0;
 
   // Reset regex state
   LOCALHOST_URL_REGEX.lastIndex = 0;
@@ -343,13 +338,14 @@ export function detectLocalhostUrls(text: string): DetectedLocalhostUrl[] {
     if (seen.has(originalUrl)) continue;
     seen.add(originalUrl);
 
+    while (range < codeRanges.length && codeRanges[range]![1] <= match.index) range++;
     results.push({
       originalUrl,
       port,
       path,
       startIndex: match.index,
       endIndex: match.index + originalUrl.length,
-      inCodeBlock: isInsideCodeBlock(match.index, codeRanges),
+      inCodeBlock: range < codeRanges.length && match.index >= codeRanges[range]![0],
     });
   }
 

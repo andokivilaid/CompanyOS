@@ -68,8 +68,11 @@ export function useAccountDeletionStatus(options?: { enabled?: boolean }) {
             let data: Awaited<ReturnType<typeof getAccountDeletionStatus>>;
             try {
                 data = await getAccountDeletionStatus();
-            } catch {
-                return { ...UNSUPPORTED_STATUS, supported: true };
+            } catch (error) {
+                if ((error as { status?: number } | null)?.status === 404) {
+                    return UNSUPPORTED_STATUS;
+                }
+                throw error;
             }
             // null = 404: endpoint not mounted (self-hosted without billing)
             if (!data) return UNSUPPORTED_STATUS;
@@ -124,13 +127,14 @@ export function useCancelAccountDeletion() {
     });
 }
 
-export function useDeleteAccountImmediately() {
+export function useDeleteAccountImmediately(options?: { signOut?: () => Promise<unknown> }) {
     const queryClient = useQueryClient();
 
     return useMutation({
-        mutationFn: async () => (await mutate(() => deleteAccountImmediately())) as DeleteImmediatelyResponse,
-        onSuccess: () => {
-            // Clear deletion status since account is gone
+        mutationFn: async () => {
+            const res = (await mutate(() => deleteAccountImmediately())) as DeleteImmediatelyResponse;
+            // Disarm before local cleanup so no "Session ended" dialog pops.
+            sessionExpiry.disarm();
             queryClient.setQueryData<AccountDeletionStatus>(ACCOUNT_DELETION_QUERY_KEY, {
                 has_pending_deletion: false,
                 deletion_scheduled_for: null,
@@ -138,15 +142,16 @@ export function useDeleteAccountImmediately() {
                 can_cancel: false,
                 supported: true,
             });
-
-            // Sign out locally — the server has already deleted the account
-            sessionExpiry.disarm();
-            void signOutThisDevice(supabase.auth);
-            // Dictation recordings kept for Retry are this user's voice: they go too.
-            void removeAllClips();
-
-            // Clear all cached data
-            queryClient.clear();
+            if (options?.signOut) {
+                // Run full awaited device sign-out (stores, persisted query cache,
+                // saved copies, dictation clips, push token, AsyncStorage).
+                await options.signOut();
+            } else {
+                await signOutThisDevice(supabase.auth);
+                await removeAllClips();
+                queryClient.clear();
+            }
+            return res;
         },
     });
 }

@@ -13,16 +13,21 @@ interface BootState {
   timedOut: boolean;
   /** The native splash is hidden: screens own their loaders from here on. */
   splashHidden: boolean;
+  /** True while `LaunchUpdateScreen` is installing a launch-time OTA update. */
+  otaInstalling: boolean;
   settleLanding: () => void;
   timeOut: () => void;
   markSplashHidden: () => void;
+  setOtaInstalling: (installing: boolean) => void;
 }
 
 export const useBootStore = create<BootState>()((set) => ({
   landingSettled: false,
   timedOut: false,
   splashHidden: false,
+  otaInstalling: false,
   settleLanding: () => set((s) => (s.landingSettled ? s : { landingSettled: true })),
   timeOut: () => set((s) => (s.timedOut ? s : { timedOut: true })),
   markSplashHidden: () => set((s) => (s.splashHidden ? s : { splashHidden: true })),
+  setOtaInstalling: (otaInstalling) => set((s) => (s.otaInstalling === otaInstalling ? s : { otaInstalling })),
 }));

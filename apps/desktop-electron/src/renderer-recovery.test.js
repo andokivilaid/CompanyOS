@@ -35,6 +35,14 @@ describe('what a crash report says about the page', () => {
     }
   });
 
+  test('a report names the engine code that stopped, the crash first', () => {
+    expect(rendererGoneDetail(crash, 0.05, ['Electron Framework+971f058', 'Electron Framework+b38120c'])).toBe(
+      'crashed (exit 5), JS heap 5% full, at Electron Framework+971f058 < Electron Framework+b38120c',
+    );
+    expect(rendererGoneDetail(crash, null, ['Electron Framework+971f058'])).toBe('crashed (exit 5), at Electron Framework+971f058');
+    expect(rendererGoneDetail(crash, 0.05, null)).toBe('crashed (exit 5), JS heap 5% full');
+  });
+
   test('missing details still report', () => {
     expect(rendererGoneDetail(undefined, null)).toBe('unknown (exit unknown)');
     expect(rendererGoneDetail({ reason: 'killed', exitCode: 0 }, null)).toBe('killed (exit 0)');

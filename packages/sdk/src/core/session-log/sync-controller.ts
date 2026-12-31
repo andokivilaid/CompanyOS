@@ -7,6 +7,7 @@ interface LogSyncStore {
   sessionLogs: Record<string, SessionLogState>;
   applySessionLogPage(sessionId: string, page: SessionLogPage, beforeSeq?: number, options?: { box?: boolean }): void;
   applySessionLogEvent(sessionId: string, event: SessionLogEventInput): void;
+  dropSessionLogBefore(sessionId: string, threadId: string, seq: number): void;
   dropSessionLog(sessionId: string): void;
 }
 
@@ -78,6 +79,9 @@ function dropHotStoredPage(copies: SavedCopyStore | null, scope: string): void {
 }
 
 const DELTA_COALESCE_WINDOW_MS = 16;
+
+/** The most older pages one re-read fetches to close a gap: past it, the pages the reader asks for do. */
+const MAX_BRIDGE_PAGES = 20;
 
 function claimSessionLog(store: () => LogSyncStore, sessionId: string): SessionLogOwnership {
   let owners = readers.get(store);
@@ -184,7 +188,7 @@ export function startSessionLogSync({ projectId, sessionId, loader, store, copie
           : undefined;
         let oldest = answer.messages[0]?.seq;
         let more = answer.has_more;
-        while (!box && !stopped && answer.thread_id && previousLast !== undefined && oldest !== undefined && oldest > previousLast && more) {
+        while (!box && !stopped && answer.thread_id && previousLast !== undefined && oldest !== undefined && oldest > previousLast && more && bridge.length < MAX_BRIDGE_PAGES) {
           const before = oldest;
           const older = await readSessionLog(loader, projectId, sessionId, {
             thread: answer.thread_id, before_seq: before, limit: SESSION_LOG_OLDER_PAGE_LIMIT,
@@ -202,6 +206,11 @@ export function startSessionLogSync({ projectId, sessionId, loader, store, copie
         ownership.appliedPageRevision = revision;
         store().applySessionLogPage(sessionId, answer, undefined, box ? { box } : undefined);
         for (const entry of bridge) store().applySessionLogPage(sessionId, entry.page, entry.before);
+        // The gap is longer than the pages read: what lies below them is unknown. The older messages
+        // leave, and "load older" reads down from the oldest page here, so no hole stays unread.
+        if (bridge.length === MAX_BRIDGE_PAGES && more && answer.thread_id && previousLast !== undefined && oldest !== undefined && oldest > previousLast) {
+          store().dropSessionLogBefore(sessionId, answer.thread_id, oldest);
+        }
         if (!box && answer.thread_id && answer.messages.length) {
           coveredThrough.set(answer.thread_id, answer.messages.at(-1)!.seq);
         }

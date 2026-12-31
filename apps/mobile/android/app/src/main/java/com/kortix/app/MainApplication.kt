@@ -1,6 +1,7 @@
 package com.kortix.app
 
 import android.app.Application
+import android.content.Context
 import android.content.res.Configuration
 
 import com.facebook.react.PackageList
@@ -27,6 +28,10 @@ class MainApplication : Application(), ReactApplication {
     )
   }
 
+  override fun attachBaseContext(base: Context) {
+    super.attachBaseContext(TextScale.wrap(base))
+  }
+
   override fun onCreate() {
     super.onCreate()
     DefaultNewArchitectureEntryPoint.releaseLevel = try {
@@ -39,6 +44,7 @@ class MainApplication : Application(), ReactApplication {
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
+    TextScale.follow(this)
     super.onConfigurationChanged(newConfig)
     ApplicationLifecycleDispatcher.onConfigurationChanged(this, newConfig)
   }

@@ -17,6 +17,8 @@
 import {
   imageDigestsShownByImageGen,
   imagePathsShownByImageGen,
+  kortixPlatformTool,
+  parseKortixToolResult,
   sessionLogActivityText,
   sessionLogAnsweredQuestionCall,
   sessionLogOpenCall,
@@ -34,10 +36,12 @@ import {
   type ToolCallBlock,
 } from '@kortix/sdk';
 
+import { mediaItem, uniqueMedia, type MediaItem } from '../files/media-items';
 import { burstView } from './activity';
 import { connectorHandoffCallIds } from './connector-handoff';
 import { callHeldByPause, pausedTriggersOfCall } from './scheduling-pause';
-import { partRawOutput } from './tool-part-accessors';
+import { partInput, partRawOutput, partStatus } from './tool-part-accessors';
+import { parseShowItems } from './tools/web-show';
 import { messageAborted } from './turn-error';
 
 /** Web `isPlanWriteTool` (turn/plan-anchor.ts): the runtime emits both spellings. */
@@ -252,6 +256,18 @@ export function imagePathsDrawnByImageGen(segments: ReadonlyArray<TurnSegment>):
   return imagePathsShownByImageGen(segments.flatMap((s) => (s.kind === 'burst' ? s.blocks : [s.block])));
 }
 
+/** The images and videos this turn's `show` calls handed over, each once, in order: what the full view swipes through. */
+export function mediaShownInTurn(segments: ReadonlyArray<TurnSegment>): MediaItem[] {
+  const calls = segments.flatMap((s) => (s.kind === 'burst' ? s.blocks : [s.block]));
+  return uniqueMedia(
+    calls.flatMap((block) => {
+      if (block.type !== 'tool_call' || (block.name !== 'show' && block.name !== 'show-user')) return [];
+      const input = partInput(block) as { items?: unknown; path?: string; url?: string };
+      return (parseShowItems(input.items) ?? [input]).map(mediaItem);
+    }),
+  );
+}
+
 /** The sha256 of the images this turn's `image_gen` calls drew: a `show` of the same bytes at another path draws nothing either (R38). */
 export function imageDigestsDrawnByImageGen(segments: ReadonlyArray<TurnSegment>): Set<string> {
   return imageDigestsShownByImageGen(segments.flatMap((s) => (s.kind === 'burst' ? s.blocks : [s.block])));
@@ -268,7 +284,10 @@ export function imageDigestsDrawnByImageGen(segments: ReadonlyArray<TurnSegment>
  * - a call that armed a schedule while triggers are paused
  *   (`callHeldByPause`; `schedulingPaused` is the project's live state). Its
  *   Resume / "Run just this one" notice reads the same context and must stay
- *   in view, as on web.
+ *   in view, as on web;
+ * - a My Kortix platform call whose card carries a sign-in or save link
+ *   (`platformCallHasLink`): the button is the person's next step, so it stays
+ *   in the transcript and not behind the "Worked" line.
  */
 export function standaloneCallIdsFor(
   permissions: ReadonlyArray<{ sessionID?: string; tool?: { callID?: string } }>,
@@ -283,8 +302,15 @@ export function standaloneCallIdsFor(
   for (const callId of connectorHandoffCallIds(blocks)) ids.add(callId);
   for (const block of blocks) {
     if (block.type === 'tool_call' && callHeldByPause(block, schedulingPaused)) ids.add(block.call_id);
+    if (block.type === 'tool_call' && platformCallHasLink(block)) ids.add(block.call_id);
   }
   return ids;
+}
+
+/** A finished My Kortix platform call whose card holds a link that opens in the browser. */
+function platformCallHasLink(call: ToolCallBlock): boolean {
+  if (!kortixPlatformTool(call.name) || partStatus(call) !== 'completed') return false;
+  return !!parseKortixToolResult(partRawOutput(call), call.name)?.card.links.some((link) => link.external);
 }
 
 /** The id of the last text segment — the one that can still be streaming. */
@@ -365,8 +391,10 @@ export function turnWorkSplit(
   } | null;
   if (!split) return null;
   // A standalone call that armed a schedule keeps its paused notice in view, as on web:
-  // it is standalone only while the notice can show (`standaloneCallIdsFor`).
-  const open = split.work.filter((segment) => segment.kind === 'standalone' && pausedTriggersOfCall(segment.block).length > 0);
+  // it is standalone only while the notice can show (`standaloneCallIdsFor`). So does a card with a sign-in button.
+  const open = split.work.filter(
+    (segment) => segment.kind === 'standalone' && (pausedTriggersOfCall(segment.block).length > 0 || platformCallHasLink(segment.block)),
+  );
   if (open.length === 0) return split;
   const openSet = new Set(open);
   const work = split.work.filter((segment) => !openSet.has(segment));
@@ -491,11 +519,22 @@ export function turnErrorIsAbort(turn: Pick<SessionLogTurn, 'user' | 'assistant'
 
 // ─── Visibility ──────────────────────────────────────────────────────────────
 
-/** Web `turn-busy-visibility.ts`: an error hides the busy row unless a retry runs. */
-export function showTurnBusyIndicator(input: { working: boolean; hasError: boolean; isRetrying: boolean }): boolean {
+/**
+ * Show the turn's fallback busy row only before a visible step burst or
+ * streaming reply text exists (and hide on error unless retrying).
+ */
+export function showTurnBusyIndicator(input: {
+  working: boolean;
+  hasError: boolean;
+  isRetrying: boolean;
+  hasVisibleBurst?: boolean;
+  hasStreamingText?: boolean;
+}): boolean {
   if (!input.working) return false;
   if (input.isRetrying) return true;
-  return !input.hasError;
+  if (input.hasError) return false;
+  if (input.hasVisibleBurst || input.hasStreamingText) return false;
+  return true;
 }
 
 /**

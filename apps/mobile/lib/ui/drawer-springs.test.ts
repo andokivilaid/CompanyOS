@@ -1,10 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  ANDROID_DRAWER_CLOSE,
+  ANDROID_DRAWER_OPEN,
   DRAWER_CLOSE,
   DRAWER_OPEN,
   EASE_OUT_QUAD,
+  IOS_DRAWER_CLOSE,
+  IOS_DRAWER_OPEN,
   IOS_SHEET_EASING,
+  MATERIAL_STANDARD_EASING,
   cubicBezierProgress,
   springProgressTimes,
   timingProgressTimes,
@@ -27,37 +32,38 @@ describe('drawer motion', () => {
     expect(springProgressTimes(LIBRARY_SPRING).p90).toBeGreaterThan(1000);
   });
 
-  test('open: the iOS sheet curve — 90% by ~155ms, then a soft glide in', () => {
-    const t = timingProgressTimes(DRAWER_OPEN.timing);
-    expect(t.p90).toBeGreaterThan(140);
-    expect(t.p90).toBeLessThan(170);
-    expect(t.p99).toBeLessThan(320);
-    // A fast start without a jump: ~10% in the first 16ms frame.
-    expect(t.firstFrame).toBeGreaterThan(0.07);
-    expect(t.firstFrame).toBeLessThan(0.15);
+  test('iOS uses snappy critically damped springs for both taps and swipe releases (no timing override)', () => {
+    expect(DRAWER_OPEN).toEqual(IOS_DRAWER_OPEN);
+    expect(DRAWER_CLOSE).toEqual(IOS_DRAWER_CLOSE);
+    expect(IOS_DRAWER_OPEN.timing).toBeUndefined();
+    expect(IOS_DRAWER_CLOSE.timing).toBeUndefined();
+
+    const open = springProgressTimes(IOS_DRAWER_OPEN);
+    expect(open.p90).toBeGreaterThan(170);
+    expect(open.p90).toBeLessThan(210);
+    expect(open.p99).toBeLessThan(340);
+    expect(open.overshoot).toBeLessThan(0.001);
+
+    const close = springProgressTimes(IOS_DRAWER_CLOSE);
+    expect(close.p90).toBeLessThan(open.p90);
+    expect(close.p90).toBeGreaterThan(160);
+    expect(close.p99).toBeLessThan(315);
+    expect(close.overshoot).toBeLessThan(0.001);
   });
 
-  test('close is shorter than open: an exit at ~76% of the enter', () => {
-    const ratio = DRAWER_CLOSE.timing.duration / DRAWER_OPEN.timing.duration;
-    expect(ratio).toBeGreaterThan(0.7);
-    expect(ratio).toBeLessThan(0.85);
+  test('Android keeps snappy Material timing for taps (250ms open / 200ms close)', () => {
+    expect(ANDROID_DRAWER_OPEN.timing).toEqual({ duration: 250, easing: MATERIAL_STANDARD_EASING });
+    expect(ANDROID_DRAWER_CLOSE.timing).toEqual({ duration: 200, easing: EASE_OUT_QUAD });
+
+    const open = timingProgressTimes(ANDROID_DRAWER_OPEN.timing);
+    const close = timingProgressTimes(ANDROID_DRAWER_CLOSE.timing);
+    expect(open.p90).toBeLessThan(150);
+    expect(close.p99).toBeLessThan(200);
+    expect(ANDROID_DRAWER_CLOSE.timing.duration).toBeLessThan(ANDROID_DRAWER_OPEN.timing.duration);
   });
 
-  test('close glides out instead of vanishing: 80% takes ~170ms, not ~90ms', () => {
-    // The iOS sheet curve on the close covered 80% of the width in ~88ms —
-    // five frames, read as "it just disappears" (Jay, 2026-09-27).
-    const before = timingProgressTimes({ duration: 340, easing: IOS_SHEET_EASING });
-    const now = timingProgressTimes(DRAWER_CLOSE.timing);
-    expect(DRAWER_CLOSE.timing.easing).toEqual(EASE_OUT_QUAD);
-    expect(before.p80).toBeLessThan(100);
-    expect(now.p80).toBeGreaterThan(150);
-    // Still quick: done (99%) before ~300ms, and no slow ease-in start.
-    expect(now.p99).toBeLessThan(310);
-    expect(now.firstFrame).toBeGreaterThan(0.05);
-  });
-
-  test('a swipe release keeps a critically damped spring: no overshoot', () => {
-    for (const motion of [DRAWER_OPEN, DRAWER_CLOSE]) {
+  test('every drawer spring is critically damped with zero overshoot', () => {
+    for (const motion of [IOS_DRAWER_OPEN, IOS_DRAWER_CLOSE, ANDROID_DRAWER_OPEN, ANDROID_DRAWER_CLOSE]) {
       const { stiffness, damping, mass } = motion;
       expect(damping).toBeCloseTo(2 * Math.sqrt(stiffness * mass), 0);
       expect(springProgressTimes(motion).overshoot).toBeLessThan(0.001);

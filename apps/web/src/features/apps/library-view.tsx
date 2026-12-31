@@ -203,7 +203,7 @@ const failed = (query: { isError: boolean; error: unknown }) =>
  * (`/workspaces/<id>/artifacts`) lists the docs, decks, sheets, PDFs and pages agents publish, with
  * their folders and a tab per kind.
  *
- * Artifacts has a Review tab too: what agents handed in for review, a folder per session
+ * Artifacts has a Review tab too: what agents made or handed in for review, a folder per session
  * (`review-library.tsx`).
  *
  * At the root, All shows the folders and what is filed in none of them. A kind tab, a search or a
@@ -266,9 +266,9 @@ export function LibraryView({
   const artifactWrite = useProjectCan(projectId, PROJECT_ACTIONS.PROJECT_ARTIFACT_WRITE);
   const canWriteArtifacts = artifactWrite.allowed === true;
 
-  // Review lists what agents handed in for review, one folder per session (`?scope=review`, and
-  // `&session=<id>` for an open one). It reads the review list, not the artifact list: an output
-  // may be a file, and the server leaves an artifact made for a review out of the other tabs.
+  // Review lists what agents made, one folder per session (`?scope=review`, and `&session=<id>`
+  // for an open one). It reads the review list too, not only the artifact list: an output may be a
+  // file, and the server leaves an artifact made for a review out of the other tabs.
   // Without review access there is no such tab, and a link to it opens the artifacts.
   const reviewRead = useProjectCan(projectId, PROJECT_ACTIONS.PROJECT_REVIEW_READ);
   const canReview = reviewRead.allowed === true;
@@ -277,9 +277,11 @@ export function LibraryView({
   const review = useReviewFolders(projectId, {
     enabled: canReview && (inReview || (showsArtifacts && !reviewFlag.isLoading && reviewFlag.enabled !== true)),
     all: inReview,
+    artifacts: artifactsDenied ? EMPTY_ARTIFACTS : (artifacts.data ?? EMPTY_ARTIFACTS),
   });
-  const reviewLoading = reviewRead.isLoading || review.loading;
-  const showsReview = inReview || (showsArtifacts && canReview && (reviewFlag.enabled === true || review.any));
+  const reviewLoading = reviewRead.isLoading || review.loading || artifacts.isLoading;
+  const madeFailed = artifacts.isError && !artifacts.data && !artifactsDenied;
+  const showsReview = inReview || (showsArtifacts && canReview && (reviewFlag.enabled === true || review.submitted));
   const reviewKey = inReview ? searchParams.get('session') : null;
   const reviewFolder = reviewKey ? review.folders.find((f) => f.key === reviewKey) : undefined;
   const openReview = (session: string | null) => {
@@ -1043,19 +1045,25 @@ export function LibraryView({
               </div>
             ) : (
               <div className={cn('flex flex-col gap-10', reveal)}>
-                {review.error ? (
+                {review.error || madeFailed ? (
                   <ErrorState
                     size="sm"
                     title={t('reviewLoadFailed')}
                     action={
-                      <Button variant="outline" onClick={review.retry}>
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          if (review.error) review.retry();
+                          if (madeFailed) void artifacts.refetch();
+                        }}
+                      >
                         {t('retry')}
                       </Button>
                     }
                   />
                 ) : null}
                 {reviewKey && !reviewFolder ? (
-                  review.error ? null : (
+                  review.error || madeFailed ? null : (
                     <ErrorState
                       title={t('folderUnavailable')}
                       action={
@@ -1098,7 +1106,7 @@ export function LibraryView({
                       </Button>
                     }
                   />
-                ) : review.error ? null : (
+                ) : review.error || madeFailed ? null : (
                   <EmptyState size="sm" title={t('reviewEmpty')} />
                 )}
               </div>

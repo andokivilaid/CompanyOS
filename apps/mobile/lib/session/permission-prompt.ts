@@ -1,13 +1,90 @@
 /**
  * Pure decision logic behind the pinned permission card (COR-137 Task 7):
- * which pending permission to pin above the composer, its title line, and
- * the command/pattern text shown in the mono detail block.
+ * merging live + parked runtime permissions, mapping parked ask ids, filtering
+ * colleague/standing access asks, capability labels, and command/pattern detail.
  *
- * No React, no React Native. `components/session/PermissionPromptCard.tsx`
- * owns how the card looks.
+ * No React, no React Native. `components/session/PermissionPromptCard.tsx` and
+ * `components/session/SessionAccessPrompt.tsx` own how the cards look.
  */
 
+import type { PermissionRequest, SessionAsk } from '@kortix/sdk';
+
 import { permissionLabel } from './activity';
+
+// ─── Reconciling live + parked runtime asks ──────────────────────────────────
+
+/**
+ * Merges live runtime permissions with parked `permission` asks for the session,
+ * deduplicating by `request_id` (live wins over parked). Returns `livePermissions`
+ * by reference when no parked permissions are added so memoized callers stay stable.
+ */
+export function mergePendingPermissions(
+  livePermissions: readonly PermissionRequest[],
+  parkedAsks: readonly SessionAsk[],
+  sessionId: string,
+): PermissionRequest[] {
+  const seen = new Set<string>();
+  for (const p of livePermissions) seen.add(p.id);
+
+  let parked: PermissionRequest[] | null = null;
+  for (const ask of parkedAsks) {
+    if (ask.kind !== 'permission' || !ask.permission || seen.has(ask.request_id)) continue;
+    seen.add(ask.request_id);
+    if (!parked) parked = [];
+    parked.push({
+      id: ask.request_id,
+      sessionID: sessionId,
+      permission: ask.permission.permission,
+      patterns: ask.permission.patterns ?? [],
+      metadata:
+        ask.permission.args && typeof ask.permission.args === 'object'
+          ? (ask.permission.args as Record<string, unknown>)
+          : {},
+      always: ['*'],
+    });
+  }
+
+  if (!parked) return livePermissions as PermissionRequest[];
+  return [...livePermissions, ...parked];
+}
+
+/**
+ * Maps runtime `request_id` → parked `ask.id` for parked `question` and
+ * `permission` asks so reply handlers can fall back to the asks API.
+ */
+export function parkedAskIdMap(parkedAsks: readonly SessionAsk[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const ask of parkedAsks) {
+    if (ask.kind === 'question' || ask.kind === 'permission') {
+      map.set(ask.request_id, ask.id);
+    }
+  }
+  return map;
+}
+
+/** Returns parked colleague `access` and standing `grant` asks that carry payloads. */
+export function accessAsksFrom(parkedAsks: readonly SessionAsk[]): SessionAsk[] {
+  return parkedAsks.filter(
+    (ask) =>
+      (ask.kind === 'access' && Boolean(ask.access)) ||
+      (ask.kind === 'grant' && Boolean(ask.grant)),
+  );
+}
+
+/**
+ * Keeps the currently-deciding access/grant ask on screen until its mutation
+ * settles so buttons stay disabled in place rather than disappearing mid-flight.
+ */
+export function accessAsksOnScreen(
+  asks: readonly SessionAsk[],
+  deciding: SessionAsk | null,
+): SessionAsk[] {
+  const open = accessAsksFrom(asks);
+  if (!deciding || open.some((ask) => ask.id === deciding.id)) return open;
+  return [...open, deciding].sort((a, b) =>
+    a.asked_at < b.asked_at ? -1 : a.asked_at > b.asked_at ? 1 : 0,
+  );
+}
 
 // ─── Which permission to pin ─────────────────────────────────────────────────
 
@@ -20,11 +97,37 @@ export function pinnedPermission<T extends { id: string }>(permissions: readonly
   return permissions[0];
 }
 
-// ─── Title ────────────────────────────────────────────────────────────────
+// ─── Capability label & title ────────────────────────────────────────────────
+
+/** Action-noun labels matching web `PERMISSION_LABELS`. */
+const PERMISSION_CAPABILITY_LABELS: Record<string, string> = {
+  edit: 'Edit file',
+  write: 'Write file',
+  read: 'Read file',
+  bash: 'Run command',
+  webfetch: 'Fetch URL',
+  mcp: 'Use MCP tool',
+  doom_loop: 'Repeat tool call',
+};
+
+/**
+ * Clean action-noun label for a permission capability (e.g. "Run command" for
+ * `bash`). Falls back to a metadata title when provided, then `permissionLabel`.
+ */
+export function permissionCapabilityLabel(
+  permission: string,
+  metadata?: Record<string, unknown>,
+): string {
+  const known = PERMISSION_CAPABILITY_LABELS[permission];
+  if (known) return known;
+  const metaTitle = metadata?.title;
+  if (typeof metaTitle === 'string' && metaTitle.trim()) return metaTitle.trim();
+  return permissionLabel(permission);
+}
 
 /** Web `ui/types.ts` `PERMISSION_LABELS` keys, phrased as the card's question. */
 const PERMISSION_PROMPT_TITLES: Record<string, string> = {
-  bash: 'Run a command in the sandbox?',
+  bash: 'Run this command?',
   edit: 'Edit a file?',
   write: 'Write a file?',
   read: 'Read a file?',

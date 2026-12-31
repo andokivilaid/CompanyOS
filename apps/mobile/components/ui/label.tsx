@@ -27,8 +27,8 @@ function Label({
       disabled={disabled}>
       <LabelPrimitive.Text
         className={cn(
-          'text-foreground text-sm font-medium',
-          Platform.select({ web: 'leading-none' }),
+          'text-foreground font-roobert-medium text-sm',
+          Platform.select({ web: 'font-medium leading-none' }),
           className
         )}
         {...props}

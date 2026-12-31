@@ -5,6 +5,8 @@
  * which opens the project drawer. The project comes from
  * ProjectRouteProvider: a drawer push carries no route params.
  */
+import { PageBody } from '@/components/kortix/page-body';
+import { PageFrame } from '@/components/kortix/page-frame';
 import { FilesNavPage } from '@/components/pages/FilesNavPage';
 import { useCoveringRoute, useProjectRoute } from '@/components/session/ProjectRoutes';
 import { PAGE_TABS } from '@/stores/tab-store';
@@ -14,11 +16,10 @@ export default function ProjectFilesScreen() {
   // A session opened from the drawer replaces this page with the view.
   useCoveringRoute();
 
+  const page = PAGE_TABS['page:files-nav'];
   return (
-    <FilesNavPage
-      page={PAGE_TABS['page:files-nav']}
-      projectId={projectId}
-      onOpenDrawer={openDrawer}
-    />
+    <PageBody frame={<PageFrame large title={page.label} onOpenDrawer={openDrawer} />}>
+      <FilesNavPage page={page} projectId={projectId} onOpenDrawer={openDrawer} />
+    </PageBody>
   );
 }

@@ -16,19 +16,23 @@ import { useTone } from '@/lib/utils/tone';
  *   `<div className={'text-sm'}><UnifiedMarkdown/>`).
  */
 
-import { memo, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useColorScheme } from 'nativewind';
+import { MARKDOWN_IT } from '@/components/markdown/markdown-parse';
 import { SelectableMarkdownText } from '@/components/kortix/selectable-markdown';
-import { CodeText } from '@/components/markdown/markdown-text';
+import { CodeText } from '@/components/markdown/code-text';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Badge } from '@/components/ui/badge';
 import { Text } from '@/components/ui/text';
 import { useCodeTokens } from '@/lib/highlight/use-code-tokens';
 import { normalizeLanguage } from '@/lib/code-theme';
+import { joinWrappedLines } from '@/lib/markdown/join-wrapped-lines';
+import { markdownCuts } from '@/lib/markdown/progressive';
 import { webSpace } from '@/lib/session/user-message';
 import { parseFrontmatter, type FrontmatterValue } from '@/lib/session/tool-part-accessors';
 import { TURN_SPACE, TURN_TYPE, monoFont, useTurnPalette } from './styles';
-import { ToolCopyButton, useToolCardFrame, useToolCardPad, useToolIndent, ToolScroll } from './surface';
+import { ToolCopyButton, ToolDetailContext, useToolCardFrame, useToolCardPad, useToolIndent, ToolScroll } from './surface';
 
 /** Shiki-highlighted source as one selectable text, as a markdown code block renders it (`CodeText`). */
 export const HighlightedCode = memo(function HighlightedCode({
@@ -63,7 +67,9 @@ function PayloadCard({
   const indent = useToolIndent();
   const frame = useToolCardFrame();
   const pad = useToolCardPad();
-  const body = { padding: pad, paddingRight: copyText ? TURN_SPACE.copyReserve : pad };
+  // The sheet's title row holds the one Copy button (`activity-sheet.tsx`), so the text keeps the full width.
+  const copies = useContext(ToolDetailContext) === null ? copyText : undefined;
+  const body = { padding: pad, paddingRight: copies ? TURN_SPACE.copyReserve : pad };
 
   return (
     <View style={indent ? { marginTop: TURN_SPACE.gap1_5, marginLeft: indent } : undefined}>
@@ -77,7 +83,7 @@ function PayloadCard({
             <View style={body}>{children}</View>
           )}
         </ToolScroll>
-        {copyText ? <ToolCopyButton text={copyText} /> : null}
+        {copies ? <ToolCopyButton text={copies} /> : null}
       </View>
     </View>
   );
@@ -122,11 +128,12 @@ export function ToolMarkdown({ content, isStreaming = false, surface }: { conten
 
 function FrontmatterScalar({ value }: { value: string }) {
   const palette = useTurnPalette();
+  const type = useContext(ToolDetailContext) === null ? TURN_TYPE.xs : TURN_TYPE.rowSm;
   const v = value.replace(/^['"](.*)['"]$/, '$1');
   return (
-    <Text variant="muted" style={[TURN_TYPE.xs, { color: palette.foreground90 }]}>
+    <MarkdownText selectable style={[type, { fontFamily: 'Roobert-Regular', color: palette.foreground90 }]}>
       {v || '—'}
-    </Text>
+    </MarkdownText>
   );
 }
 
@@ -136,27 +143,33 @@ function FrontmatterScalar({ value }: { value: string }) {
  */
 export function MarkdownFrontmatterCard({ data }: { data: Record<string, FrontmatterValue> }) {
   const palette = useTurnPalette();
+  const detail = useContext(ToolDetailContext) !== null;
   const entries = Object.entries(data);
   if (entries.length === 0) return null;
 
   return (
     <View
-      style={{
-        marginBottom: webSpace(4),
-        borderWidth: 1,
-        borderColor: palette.border,
-        borderRadius: TURN_SPACE.radiusMd,
-        paddingHorizontal: TURN_SPACE.cardPad,
-        paddingVertical: webSpace(2),
-        rowGap: webSpace(1.5),
-      }}
+      style={
+        detail
+          ? { marginBottom: webSpace(6), rowGap: webSpace(3) }
+          : {
+              marginBottom: webSpace(4),
+              borderWidth: 1,
+              borderColor: palette.border,
+              borderRadius: TURN_SPACE.radiusMd,
+              paddingHorizontal: TURN_SPACE.cardPad,
+              paddingVertical: webSpace(2),
+              rowGap: webSpace(1.5),
+            }
+      }
     >
       {entries.map(([key, value]) => (
-        <View key={key} style={{ flexDirection: 'row', gap: webSpace(3), alignItems: 'flex-start' }}>
-          <Text variant="muted" style={[TURN_TYPE.xs, { width: webSpace(24), color: palette.muted70, fontFamily: monoFont }]}>
+        // On the sheet each key sits above its value: a phone has no room for a key column, and `description` broke in it.
+        <View key={key} style={detail ? { gap: webSpace(0.5) } : { flexDirection: 'row', gap: webSpace(3), alignItems: 'flex-start' }}>
+          <MarkdownText selectable style={[TURN_TYPE.xs, { width: detail ? undefined : webSpace(24), color: palette.muted70, fontFamily: monoFont }]}>
             {key}
-          </Text>
-          <View style={{ flex: 1, minWidth: 0 }}>
+          </MarkdownText>
+          <View style={detail ? undefined : { flex: 1, minWidth: 0 }}>
             {typeof value === 'string' ? (
               <FrontmatterScalar value={value} />
             ) : Object.keys(value).length === 0 ? (
@@ -167,9 +180,9 @@ export function MarkdownFrontmatterCard({ data }: { data: Record<string, Frontma
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: webSpace(1) }}>
                 {Object.entries(value).map(([k, v]) => (
                   <Badge key={k} variant="secondary">
-                    <Text>
-                      {k}: {v.replace(/^['"](.*)['"]$/, '$1') || '—'}
-                    </Text>
+                    <MarkdownText selectable style={{ fontSize: 12, lineHeight: 16, fontFamily: 'Roobert-Medium', color: palette.foreground }}>
+                      {`${k}: ${v.replace(/^['"](.*)['"]$/, '$1') || '—'}`}
+                    </MarkdownText>
                   </Badge>
                 ))}
               </View>
@@ -183,14 +196,28 @@ export function MarkdownFrontmatterCard({ data }: { data: Record<string, Frontma
 
 export function ToolMarkdownCard({ code }: { code: string }) {
   const frame = useToolCardFrame();
+  const { frontmatter, body } = useMemo(() => parseFrontmatter(code), [code]);
+  // A file is often wrapped by hand: its line ends are spaces, unlike a chat message's.
+  const text = useMemo(() => joinWrappedLines(body, MARKDOWN_IT as unknown as Parameters<typeof joinWrappedLines>[1]), [body]);
   if (!code) return null;
-  const { frontmatter, body } = parseFrontmatter(code);
   return (
     <PayloadCard copyText={code}>
       {frontmatter ? <MarkdownFrontmatterCard data={frontmatter} /> : null}
-      <ToolMarkdown content={body} surface={frame.backgroundColor} />
+      <ProgressiveMarkdown content={text} surface={frame.backgroundColor} />
     </PayloadCard>
   );
+}
+
+/** A long file: the first screen at once, the rest a part per frame, so the tap that opened it answers right away. */
+function ProgressiveMarkdown({ content, surface }: { content: string; surface?: string }) {
+  const cuts = useMemo(() => markdownCuts(content), [content]);
+  const [shown, setShown] = useState(1);
+  useEffect(() => {
+    if (shown >= cuts.length) return;
+    const timer = setTimeout(() => setShown((n) => n + 1), 32);
+    return () => clearTimeout(timer);
+  }, [shown, cuts.length]);
+  return <ToolMarkdown content={content.slice(0, cuts[Math.min(shown, cuts.length) - 1])} surface={surface} />;
 }
 
 export { PayloadCard as ToolOutputCard };

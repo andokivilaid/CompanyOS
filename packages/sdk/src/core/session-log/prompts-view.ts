@@ -83,6 +83,8 @@ export function sessionLogThreadWithPrompts(
   sent: readonly SessionSentPrompt[],
   revs?: Readonly<Record<string, number>>,
 ): SessionLogThread | null {
+  // Every streamed update comes through here: an empty inbox must not index a long thread.
+  if (!prompts.length && !sent.length) return thread;
   const held = new Set(thread?.messages.map((m) => m.message_id) ?? []);
   const isHeld = (id: string | undefined) => !!id && (held.has(id) || revs?.[id] !== undefined);
   const entries: Provisional[] = [];

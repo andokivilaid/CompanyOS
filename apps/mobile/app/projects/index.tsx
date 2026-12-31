@@ -19,25 +19,25 @@
  */
 
 import * as React from 'react';
-import { Animated, FlatList, Pressable, RefreshControl, ScrollView, View } from 'react-native';
+import { FlatList, RefreshControl, ScrollView, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useColorScheme } from 'nativewind';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { PressableSurface } from '@/components/kortix/pressable-surface';
 import {
-  WarningCircleIcon as AlertCircle,
   DotsThreeVerticalIcon as MoreVertical,
   PlusIcon as Plus,
   MagnifyingGlassIcon as Search,
 } from '@/lib/icons';
 
-import { Text } from '@/components/ui/text';
+import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Text } from '@/components/ui/text';
 import { Avatar } from '@/components/kortix/avatar';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { SettingsGroupItem, SettingsRow } from '@/components/kortix/settings-list';
 import { useToast } from '@/components/kortix/toast-provider';
 import { KortixLogo } from '@/components/kortix/KortixLogo';
-import { EmptyState } from '@/components/shared/EmptyState';
 import { useWebCreateHandoff } from '@/components/projects/useWebCreateHandoff';
 import { WebHandoffSheet } from '@/components/session/WebHandoffSheet';
 import type { SheetRef } from '@/components/kortix/sheet';
@@ -64,21 +64,6 @@ import { WorkspaceInvitations } from '@/components/projects/WorkspaceInvitations
 import { haptics } from '@/lib/haptics';
 import { projectToRow } from '@/lib/ui/format';
 import { THEME } from '@/lib/utils/theme';
-
-function SkeletonRow() {
-  const [opacity] = React.useState(() => new Animated.Value(0.5));
-  React.useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, { toValue: 1, duration: 700, useNativeDriver: true }),
-        Animated.timing(opacity, { toValue: 0.5, duration: 700, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [opacity]);
-  return <Animated.View style={{ opacity }} className="mb-2 h-14 rounded-md bg-primary/10" />;
-}
 
 /** Scroll content never adjusts for the safe area itself: the header pads the top, `bottomPadding` the bottom. */
 const SCROLL_INSET_ADJUSTMENT = 'never';
@@ -185,106 +170,116 @@ export default function ProjectsPage() {
     }
   }, [workspaces, invitesQuery]);
 
+  const themeColors = isDark ? THEME.dark : THEME.light;
   const refreshControl = (
     <RefreshControl
       refreshing={refreshing}
       onRefresh={onRefresh}
-      tintColor={isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground}
+      tintColor={themeColors.mutedForeground}
+      colors={[themeColors.foreground]}
+      progressBackgroundColor={themeColors.card}
     />
   );
 
   const toast = useToast();
   const stateAction = useWorkspaceStateAction();
+  const filteredCount = filtered.length;
   const renderItem = React.useCallback(
-    ({ item }: { item: WorkspaceRow }) => {
+    ({ item, index }: { item: WorkspaceRow; index: number }) => {
       const row = projectToRow(item.project);
+      const avatar = (
+        <Avatar
+          chalk
+          fallbackText={item.project.name}
+          size={36}
+          emoji={item.project.icon}
+          glyph={item.project.icon_glyph}
+        />
+      );
       // Set up (it pays, no repository yet) or Restore (deleted, inside its
       // restore window): the row opens nothing until the action ran.
       if (!isOpenableWorkspaceRow(item)) {
         const deleting = item.state === 'deleting';
         const busy = stateAction.isPending && stateAction.variables?.workspaceId === item.project.project_id;
         return (
-          <PressableSurface
-            disabled={stateAction.isPending}
-            onPress={() =>
-              stateAction.mutate(
-                { workspaceId: item.project.project_id, state: deleting ? 'deleting' : 'setup_required' },
-                {
-                  onSuccess: () => openWorkspace(item.project),
-                  onError: () => {
-                    haptics.warning();
-                    toast.error(
-                      deleting
-                        ? t('workspace.restoreFailed', "Couldn't restore this workspace")
-                        : t('workspace.setUpFailed', "Couldn't set up this workspace"),
-                    );
-                  },
-                },
-              )
-            }
-            accessibilityRole="button"
-            style={({ pressed }) => (pressed ? { transform: [{ scale: 0.99 }] } : undefined)}
-            className="mx-4 mb-2.5 flex-row items-center gap-3 rounded-xl bg-secondary/70 px-4 py-3.5 active:bg-secondary">
-            <Avatar chalk fallbackText={item.project.name} size={42} emoji={item.project.icon} glyph={item.project.icon_glyph} />
-            <View className="min-w-0 flex-1">
-              <Text variant="small" className="leading-5 text-muted-foreground" numberOfLines={1}>
-                {row.title}
-              </Text>
-              <Text variant="muted" className="mt-0.5 text-xs" numberOfLines={1}>
-                {deleting
-                  ? t('workspace.deletingOn', {
-                      defaultValue: 'Deleting on {{date}}',
-                      date: item.deletionScheduledFor ? new Date(item.deletionScheduledFor).toLocaleDateString() : '',
-                    })
-                  : t('workspace.setupRequired', 'Paid, no repository yet')}
-              </Text>
-            </View>
-            {busy ? (
-              <KortixLoader size="small" />
-            ) : (
-              <Text variant="small" className="text-foreground">
-                {deleting ? t('workspace.restore', 'Restore') : t('workspace.setUp', 'Set up')}
-              </Text>
-            )}
-          </PressableSurface>
+          <View className="px-4">
+            <SettingsGroupItem index={index} count={filteredCount}>
+              <SettingsRow
+                leading={avatar}
+                label={row.title}
+                labelClassName="text-muted-foreground"
+                description={
+                  deleting
+                    ? t('workspace.deletingOn', {
+                        defaultValue: 'Deleting on {{date}}',
+                        date: item.deletionScheduledFor
+                          ? new Date(item.deletionScheduledFor).toLocaleDateString()
+                          : '',
+                      })
+                    : t('workspace.setupRequired', 'Paid, no repository yet')
+                }
+                disabled={stateAction.isPending}
+                onPress={() =>
+                  stateAction.mutate(
+                    { workspaceId: item.project.project_id, state: deleting ? 'deleting' : 'setup_required' },
+                    {
+                      onSuccess: () => openWorkspace(item.project),
+                      onError: () => {
+                        haptics.warning();
+                        toast.error(
+                          deleting
+                            ? t('workspace.restoreFailed', "Couldn't restore this workspace")
+                            : t('workspace.setUpFailed', "Couldn't set up this workspace"),
+                        );
+                      },
+                    },
+                  )
+                }
+                right={
+                  busy ? (
+                    <KortixLoader size="small" />
+                  ) : (
+                    <Text variant="small" className="text-foreground">
+                      {deleting ? t('workspace.restore', 'Restore') : t('workspace.setUp', 'Set up')}
+                    </Text>
+                  )
+                }
+              />
+            </SettingsGroupItem>
+          </View>
         );
       }
       return (
-        <PressableSurface
-          onPress={() => openWorkspace(item.project)}
-          // The row is one accessibility element, which hides the ⋯ button
-          // inside it from VoiceOver/TalkBack; expose the menu as an action.
-          accessibilityRole="button"
-          accessibilityActions={[{ name: 'menu', label: t('workspace.actions', 'Workspace actions') }]}
-          onAccessibilityAction={(e) => {
-            if (e.nativeEvent.actionName === 'menu') onRowMenu(item.project);
-          }}
-          style={({ pressed }) => (pressed ? { transform: [{ scale: 0.99 }] } : undefined)}
-          className="mx-4 mb-2.5 flex-row items-center gap-3 rounded-xl bg-secondary/70 px-4 py-3.5 active:bg-secondary">
-          <Avatar chalk fallbackText={item.project.name} size={42} emoji={item.project.icon} glyph={item.project.icon_glyph} />
-          <View className="min-w-0 flex-1">
-            <Text variant="small" className="leading-5 text-foreground" numberOfLines={1}>
-              {row.title}
-            </Text>
-            <Text variant="muted" className="mt-0.5 text-xs" numberOfLines={1}>
-              {row.subtitle}
-            </Text>
-          </View>
-          <Pressable
-            onPress={() => onRowMenu(item.project)}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            accessibilityRole="button"
-            accessibilityLabel={t('workspace.actionsNamed', {
-              defaultValue: 'Workspace actions, {{workspace}}',
-              workspace: item.project.name,
-            })}
-            className="p-1">
-            <Icon as={MoreVertical} size={18} className="text-muted-foreground" />
-          </Pressable>
-        </PressableSurface>
+        <View className="px-4">
+          <SettingsGroupItem index={index} count={filteredCount}>
+            <SettingsRow
+              leading={avatar}
+              label={row.title}
+              description={row.subtitle}
+              onPress={() => openWorkspace(item.project)}
+              namedActions={[{ name: 'menu', label: t('workspace.actions', 'Workspace actions') }]}
+              onNamedAction={(name) => {
+                if (name === 'menu') onRowMenu(item.project);
+              }}
+              right={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="rounded-full"
+                  onPress={() => onRowMenu(item.project)}
+                  accessibilityLabel={t('workspace.actionsNamed', {
+                    defaultValue: 'Workspace actions, {{workspace}}',
+                    workspace: item.project.name,
+                  })}>
+                  <Icon as={MoreVertical} size={18} className="text-muted-foreground" />
+                </Button>
+              }
+            />
+          </SettingsGroupItem>
+        </View>
       );
     },
-    [onRowMenu, openWorkspace, t, stateAction, toast],
+    [filteredCount, onRowMenu, openWorkspace, t, stateAction, toast],
   );
 
   const invitationsHeader =
@@ -352,9 +347,9 @@ export default function ProjectsPage() {
           contentInsetAdjustmentBehavior={SCROLL_INSET_ADJUSTMENT}
           contentContainerStyle={{ flexGrow: 1, paddingBottom: bottomPadding }}
           refreshControl={refreshControl}>
-          <View className="flex-1 px-4 pt-4">
-            {[0, 1, 2, 3, 4, 5].map((i) => (
-              <SkeletonRow key={i} />
+          <View className="flex-1 gap-3 px-4 pt-4">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <Skeleton key={i} className="h-14 w-full rounded-2xl" />
             ))}
           </View>
         </ScrollView>
@@ -363,28 +358,37 @@ export default function ProjectsPage() {
           contentInsetAdjustmentBehavior={SCROLL_INSET_ADJUSTMENT}
           contentContainerStyle={{ flexGrow: 1, paddingBottom: bottomPadding }}
           refreshControl={refreshControl}>
-          <View className="flex-1 px-4 pt-4">
-            <EmptyState
-              icon={AlertCircle}
-              title={t('workspace.loadFailed', "Couldn't load workspaces")}
-              description={t('workspace.loadFailedBody', 'Check your connection and try again.')}
-              actionLabel={t('common.retry', 'Try again')}
-              onActionPress={() => onRefresh()}
-            />
+          <View className="flex-1 items-center gap-4 px-6 pt-16">
+            <View className="items-center gap-1">
+              <Text variant="muted" className="text-center text-foreground">
+                {t('workspace.loadFailed', "Couldn't load workspaces")}
+              </Text>
+              <Text variant="muted" className="text-center">
+                {t('workspace.loadFailedBody', 'Check your connection and try again.')}
+              </Text>
+            </View>
+            <Button
+              variant="secondary"
+              size="lg"
+              className="rounded-full"
+              onPress={() => {
+                haptics.tap();
+                void onRefresh();
+              }}>
+              <Text>{t('common.retry', 'Try again')}</Text>
+            </Button>
           </View>
         </ScrollView>
       ) : showNoResults ? (
         <ScrollView
           contentInsetAdjustmentBehavior={SCROLL_INSET_ADJUSTMENT}
-          keyboardDismissMode={bottomSearch ? 'on-drag' : undefined}
+          keyboardDismissMode="on-drag"
           contentContainerStyle={{ flexGrow: 1, paddingBottom: bottomPadding }}
           refreshControl={refreshControl}>
-          <View className="flex-1 px-4 pt-4">
-            <EmptyState
-              icon={Search}
-              title={t('workspace.noMatches', { defaultValue: 'No matches for "{{query}}"', query: query.trim() })}
-              description={t('workspace.noMatchesBody', 'Try a different search term')}
-            />
+          <View className="flex-1 items-center px-6 pt-16">
+            <Text variant="muted" className="text-center">
+              {t('workspace.noMatches', { defaultValue: 'No matches for "{{query}}"', query: query.trim() })}
+            </Text>
           </View>
         </ScrollView>
       ) : (
@@ -393,11 +397,16 @@ export default function ProjectsPage() {
           keyExtractor={(item) => item.project.project_id}
           renderItem={renderItem}
           ListHeaderComponent={invitationsHeader}
+          windowSize={5}
+          maxToRenderPerBatch={6}
+          initialNumToRender={10}
+          updateCellsBatchingPeriod={50}
+          overScrollMode="never"
           contentInsetAdjustmentBehavior={SCROLL_INSET_ADJUSTMENT}
           contentContainerStyle={{ paddingTop: 12, paddingBottom: bottomPadding }}
           refreshControl={refreshControl}
           keyboardShouldPersistTaps="handled"
-          keyboardDismissMode={bottomSearch ? 'on-drag' : undefined}
+          keyboardDismissMode="on-drag"
         />
       )}
 

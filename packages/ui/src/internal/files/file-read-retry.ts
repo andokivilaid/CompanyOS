@@ -270,7 +270,9 @@ export function shouldRetryFileRead(
   // The page shows another session now: a retry reads nothing else.
   if (error instanceof FilesScopeChangedError) return false;
 
-  if (waitsForFile(filePath)) {
+  // In a drive mount only a missing or empty file is on its way: a Drive that does not answer is an error to show.
+  const onItsWay = isMissingFileReadFailure(error) || errorMessage(error).includes('file is empty');
+  if (isUploadedWorkspacePath(filePath) || (isDriveMountPath(filePath) && onItsWay)) {
     if (isPermanentFileReadFailure(error) && !isMissingFileReadFailure(error)) return false;
     return failureCount < UPLOADED_FILE_READ_MAX_RETRIES;
   }

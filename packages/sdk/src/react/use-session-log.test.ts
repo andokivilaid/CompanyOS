@@ -812,6 +812,32 @@ describe('useSessionLogSync: negotiation, the first page and the stream', () => 
     expect(heldMessages().map((message) => message.message_id)).toEqual(records.map((message) => message.message_id));
   });
 
+  test('a gap of thousands of messages reads a bounded number of pages and leaves no hole', async () => {
+    const template = page().messages.find((message) => message.role === 'assistant')!;
+    const records = Array.from({ length: 9_000 }, (_, index) => ({ ...template, message_id: `msg_far${String(index).padStart(17, '0')}`, seq: index + 1 }));
+    let reconnected = false;
+    let reads = 0;
+    const loader: LoadSessionLogPage = async (_project, _session, query) => {
+      reads++;
+      const end = query.before_seq === undefined ? (reconnected ? records.length : 40) : query.before_seq - 1;
+      const messages = records.slice(Math.max(0, end - (query.limit ?? 40)), end);
+      return { ...page(), messages, has_more: end > messages.length };
+    };
+    mount({ loader });
+    await flush();
+    act(() => useSyncStore.getState().applySessionLogEvent(SESSION, { type: 'log.message', properties: { rev: 999, message: records.at(-1)! } }));
+    reconnected = true;
+    reads = 0;
+    act(() => { latestStream().onConnectionChange?.(false); latestStream().onConnectionChange?.(true); });
+    for (let i = 0; i < 12; i++) await flush();
+    expect(reads).toBeLessThanOrEqual(25);
+    const seqs = heldMessages().map((message) => message.seq);
+    expect(seqs.at(-1)).toBe(9_000);
+    expect(seqs[0]).toBeGreaterThan(40);
+    expect(seqs.every((seq, index) => index === 0 || seq === seqs[index - 1]! + 1)).toBe(true);
+    expect(Object.values(useSyncStore.getState().sessionLogs[SESSION]!.older)).toContain(true);
+  });
+
   test('KRTX-5046: disposal cancels pending retries', async () => {
     let reads = 0;
     mount({ loader: async () => { reads++; throw new Error('offline'); } });
@@ -2025,6 +2051,32 @@ describe('useSessionLogOlder: older pages of a thread from GET …/log?before_se
     await act(async () => { await state.value.loadOlder(); });
     expect(state.value.hasOlder).toBe(false);
     expect(ids()).toEqual(all().slice(4).map((m) => m.message_id));
+  });
+
+  test('a failed read says so, so a host can offer the same page again', async () => {
+    act(() => useSyncStore.getState().applySessionLogPage(SESSION, newest()));
+    let available = false;
+    const state = mountOlder(async () => {
+      if (!available) throw new Error('offline');
+      return { ...page(), messages: all().slice(0, 4), has_more: false };
+    });
+    expect(state.value.olderFailed).toBe(false);
+    await act(async () => { await state.value.loadOlder(); });
+    expect(state.value.olderFailed).toBe(true);
+    available = true;
+    await act(async () => { await state.value.loadOlder(); });
+    expect(state.value.olderFailed).toBe(false);
+    expect(ids()).toEqual(all().map((m) => m.message_id));
+  });
+
+  test('trim keeps the newest messages and offers the others again', () => {
+    act(() => useSyncStore.getState().applySessionLogPage(SESSION, page()));
+    const state = mountOlder(async () => null);
+    expect(state.value.hasOlder).toBe(false);
+    act(() => state.value.trim(1));
+    expect(ids().length).toBeLessThan(all().length);
+    expect(ids().at(-1)).toBe(all().at(-1)!.message_id);
+    expect(state.value.hasOlder).toBe(true);
   });
 
   test('foreground reopens older history after a transient pagination failure', async () => {

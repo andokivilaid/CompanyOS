@@ -4,7 +4,15 @@ import { useArtifactViewerStore as store } from './artifact-viewer-store';
 
 beforeEach(() => {
   storage.clear();
-  store.setState({ projectId: null, target: null, userId: null, byUser: {} });
+  store.setState({
+    projectId: null,
+    target: null,
+    userId: null,
+    byUser: {},
+    sourceRect: null,
+    sourceRadius: 0,
+    snapshotUri: null,
+  });
 });
 
 test('recreating the project restores only its signed-in user’s open artifact', async () => {
@@ -57,4 +65,50 @@ test('untrusted storage is rejected and no signed URL is persisted', async () =>
   await store.persist.rehydrate();
   store.getState().bind('user-a', 'project-a');
   expect(store.getState().target).toBeNull();
+});
+
+test('FLIP transition fields stay ephemeral in memory and are never persisted', async () => {
+  store.getState().bind('user-a', 'project-a');
+  const rect = { x: 16, y: 180, width: 360, height: 240 };
+  const snapshot = { uri: 'data:image/png;base64,UE5H' };
+  store.getState().open(
+    { projectId: 'project-a', artifactId: 'artifact-a', title: 'Quarterly deck' },
+    { sourceRect: rect, sourceRadius: 24, snapshotUri: snapshot }
+  );
+
+  expect(store.getState().target).toEqual({
+    projectId: 'project-a',
+    artifactId: 'artifact-a',
+    title: 'Quarterly deck',
+  });
+  expect(store.getState().sourceRect).toEqual(rect);
+  expect(store.getState().sourceRadius).toBe(24);
+  expect(store.getState().snapshotUri).toBe(snapshot);
+
+  const saved = storage.get('kortix.artifactViewer') ?? '';
+  expect(saved).not.toContain('sourceRect');
+  expect(saved).not.toContain('sourceRadius');
+  expect(saved).not.toContain('snapshotUri');
+
+  store.getState().close();
+  expect(store.getState().sourceRect).toBeNull();
+  expect(store.getState().sourceRadius).toBe(0);
+  expect(store.getState().snapshotUri).toBeNull();
+});
+
+test('positional open(projectId, artifactId, title, transition) keeps full compatibility', () => {
+  store.getState().bind('user-a', 'project-a');
+  const rect = { x: 16, y: 200, width: 320, height: 200 };
+  store.getState().open('project-a', 'artifact-b', 'Design spec', {
+    sourceRect: rect,
+    sourceRadius: 14,
+  });
+
+  expect(store.getState().target).toEqual({
+    projectId: 'project-a',
+    artifactId: 'artifact-b',
+    title: 'Design spec',
+  });
+  expect(store.getState().sourceRect).toEqual(rect);
+  expect(store.getState().sourceRadius).toBe(14);
 });

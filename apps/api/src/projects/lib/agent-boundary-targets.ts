@@ -628,6 +628,7 @@ const RESOLVERS: Record<string, Resolver> = {
   // `agentBoundaryTargets` answers this one itself: it also needs the caller's shares.
   'config.changes.create': async () => ['*'],
   'config.restore': async () => ['*'],
+  // `agentBoundaryTargets` answers this one itself too: the version names the paths.
   'config.versions.revert': async () => ['*'],
   // A new repository replaces every agent's config at once.
   'git.repository.replace': async () => ['*'],
@@ -824,6 +825,17 @@ export async function configWriteAgents(projectId: string | null, changes: reado
   return (await configWritesByPath(project)) ? configPathReach(changes, project, shares) : { targets: ['*'] };
 }
 
+/** {@link configWriteAgents} of the revert of version `versionId`: every agent when what it writes cannot be told. */
+async function revertReach(projectId: string, versionId: unknown, shares?: WriteShares): Promise<BoundaryReach> {
+  const project = projectLoader(projectId);
+  const row = typeof versionId === 'string' && (await configWritesByPath(project)) ? await project() : null;
+  if (!row) return { targets: ['*'] };
+  const [{ servedConfigVolume }, { revertedPathChanges }] = await Promise.all([import('./config-volume-files'), import('../config-versions/service')]);
+  const cv = await servedConfigVolume(row).catch(() => null);
+  const changes = cv && (await revertedPathChanges(cv, versionId as string));
+  return changes?.length ? configPathReach(changes, project, shares) : { targets: ['*'] };
+}
+
 /** The agents `operationId` configures or calls with these arguments, or null when it crosses no boundary. */
 export async function agentBoundaryTargets(
   operationId: string,
@@ -836,6 +848,8 @@ export async function agentBoundaryTargets(
   if (!kind || !projectId) return null;
   // `kortix config push`: decided as a save in Files is, by its paths and the caller's shares.
   if (operationId === 'config.changes.create') return { kind, ...(await configWriteAgents(projectId, changeOfBody(args), shares)) };
+  // An undo: decided as a save of the paths it puts back.
+  if (operationId === 'config.versions.revert') return { kind, ...(await revertReach(projectId, args.versionId, shares)) };
   const resolve = (kind === 'configure' ? RESOLVERS : CALL_RESOLVERS)[operationId]!;
   return { kind, targets: await resolve(args, projectLoader(projectId), userId) };
 }

@@ -94,52 +94,75 @@ export function SessionPendingApprovals({
   return (
     <>
       {review.isError ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={review.isFetching}
-          onPress={() => void refetch()}
-        >
-          <Text>
-            {t('common.error')} · {t('approvals.waitingTitle')} · {t('common.retry')}
-          </Text>
-        </Button>
-      ) : pending.length ? (
-        <View className="gap-1 px-4 pb-2">
-          <Text variant="muted">{t('approvals.waitingTitle')}</Text>
-          <View className="flex-row items-center gap-1">
-            {pending.length > 1 ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={index === 0 || busy}
-                onPress={() => setSelectedId(pending[index - 1].id)}
-              >
-                <Text>{t('common.previous')}</Text>
-              </Button>
-            ) : null}
+        <View className="px-4 pb-2">
+          <View className="flex-row items-center gap-2 rounded-3xl border border-border bg-background p-2">
+            <View className="flex-1 px-2">
+              <Text variant="muted" numberOfLines={1}>
+                {t('approvals.waitingTitle')}
+              </Text>
+            </View>
             <Button
               variant="secondary"
               size="sm"
-              className="flex-1 rounded-full"
-              disabled={busy}
-              onPress={() => {
-                setSelectedId(current.id);
-                sheet.current?.open();
-              }}
+              className="rounded-full"
+              disabled={review.isFetching}
+              onPress={() => void refetch()}
             >
-              <Text numberOfLines={1}>{current.title}</Text>
+              <Text>{t('common.retry')}</Text>
             </Button>
-            {pending.length > 1 ? (
+          </View>
+        </View>
+      ) : pending.length ? (
+        <View className="px-4 pb-2">
+          <View className="gap-1.5 rounded-3xl border border-border bg-background p-2">
+            <View className="flex-row items-center justify-between px-2 pt-0.5">
+              <Text variant="muted" numberOfLines={1}>
+                {t('approvals.waitingTitle')}
+              </Text>
+              {pending.length > 1 ? (
+                <Text variant="muted" style={{ fontVariant: ['tabular-nums'] }}>
+                  {index + 1} / {pending.length}
+                </Text>
+              ) : null}
+            </View>
+            <View className="flex-row items-center gap-1">
+              {pending.length > 1 ? (
+                <Button
+                  variant="ghost"
+                  size="icon-md"
+                  className="rounded-full"
+                  disabled={index === 0 || busy}
+                  accessibilityLabel={t('common.previous')}
+                  onPress={() => setSelectedId(pending[index - 1].id)}
+                >
+                  <Text>‹</Text>
+                </Button>
+              ) : null}
               <Button
-                variant="ghost"
+                variant="secondary"
                 size="sm"
-                disabled={index === pending.length - 1 || busy}
-                onPress={() => setSelectedId(pending[index + 1].id)}
+                className="flex-1 rounded-full"
+                disabled={busy}
+                onPress={() => {
+                  setSelectedId(current.id);
+                  sheet.current?.open();
+                }}
               >
-                <Text>{t('common.next')}</Text>
+                <Text numberOfLines={1}>{current.title}</Text>
               </Button>
-            ) : null}
+              {pending.length > 1 ? (
+                <Button
+                  variant="ghost"
+                  size="icon-md"
+                  className="rounded-full"
+                  disabled={index === pending.length - 1 || busy}
+                  accessibilityLabel={t('common.next')}
+                  onPress={() => setSelectedId(pending[index + 1].id)}
+                >
+                  <Text>›</Text>
+                </Button>
+              ) : null}
+            </View>
           </View>
         </View>
       ) : null}

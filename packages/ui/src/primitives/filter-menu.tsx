@@ -84,7 +84,7 @@ function ParentRow({ icon, label, value, testId }: { icon: ReactNode; label: str
     <DropdownMenuSubTrigger textValue={label} data-testid={testId}>
       {icon}
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {value ? <span className="text-muted-foreground max-w-28 truncate ps-3 tabular-nums">{value}</span> : null}
+      {value ? <span className="text-muted-foreground max-w-36 truncate ps-3 tabular-nums">{value}</span> : null}
     </DropdownMenuSubTrigger>
   );
 }

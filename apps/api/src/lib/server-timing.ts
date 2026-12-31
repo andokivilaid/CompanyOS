@@ -25,12 +25,12 @@ import { getRequestContext } from './request-context';
 
 // Tree jobs: admitted-to-start queue wall, then start-to-settlement wall
 // (including downloads, unlike the job's execution timeout budget).
-export type TimingStage = 'auth' | 'token_lookup' | 'journal_commit' | 'gotrue' | 'iam' | 'db' | 'git' | 'git_wait' | 'git_refresh' | 'git_objects' | 'git_diff' | 'http' | 'tree_queue' | 'tree_work' | 'artifact_load' | 'artifact_detail' | 'artifact_participants';
+export type TimingStage = 'auth' | 'token_lookup' | 'journal_commit' | 'manifest_scope' | 'manifest_generation' | 'manifest_messages' | 'gotrue' | 'iam' | 'db' | 'git' | 'git_wait' | 'git_refresh' | 'git_objects' | 'git_diff' | 'http' | 'tree_queue' | 'tree_work' | 'artifact_load' | 'artifact_detail' | 'artifact_participants';
 
 /** Header emission order. Stages with zero operations are omitted. */
 // Git sub-stages overlap `git` and each other; they are attribution, not an additive split.
 // Fixed labels only: never put a ref, object id, path or upstream URL in a timing entry.
-export const TIMING_STAGES: readonly TimingStage[] = ['auth', 'token_lookup', 'journal_commit', 'gotrue', 'iam', 'db', 'git', 'git_wait', 'git_refresh', 'git_objects', 'git_diff', 'http', 'tree_queue', 'tree_work', 'artifact_load', 'artifact_detail', 'artifact_participants'];
+export const TIMING_STAGES: readonly TimingStage[] = ['auth', 'token_lookup', 'journal_commit', 'manifest_scope', 'manifest_generation', 'manifest_messages', 'gotrue', 'iam', 'db', 'git', 'git_wait', 'git_refresh', 'git_objects', 'git_diff', 'http', 'tree_queue', 'tree_work', 'artifact_load', 'artifact_detail', 'artifact_participants'];
 
 interface StageStat {
   count: number;

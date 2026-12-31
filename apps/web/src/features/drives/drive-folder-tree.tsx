@@ -1,7 +1,7 @@
 'use client';
 
 import type { Drive, DriveEntry } from '@kortix/sdk';
-import { driveDisplayLabel, getFileIcon, ListedItemDialog, useDriveFolder, useFolderAccess } from '@kortix/ui/files';
+import { driveDisplayLabel, driveMountHint, getFileIcon, ListedItemDialog, useDriveFolder, useFolderAccess } from '@kortix/ui/files';
 import type { FileNode } from '@kortix/ui/internal/files/types';
 import { useFilesStore } from '@kortix/ui/internal/stores/files-store';
 import { ErrorState } from '@kortix/ui/error-state';
@@ -272,7 +272,7 @@ function TreeChildren({ parent, depth, ...tree }: TreeProps & { parent: string; 
         const channel = e.name.startsWith('#');
         const icon = folderGlyph(e.path, { mine, channel, drive: tree.isDrive(e.path) });
         return (
-          <TreeRow key={e.path} {...tree} depth={depth} path={e.path} name={driveDisplayLabel(e.path, t) ?? (e.path === USERS ? t('users') : mine ? t('treeYou', { name: e.name }) : channel ? e.name.slice(1) : e.name)} icon={icon}>
+          <TreeRow key={e.path} {...tree} depth={depth} path={e.path} name={driveDisplayLabel(e.path, t) ?? (mine ? t('treeYou', { name: e.name }) : channel ? e.name.slice(1) : e.name)} icon={icon}>
             <TreeChildren {...tree} parent={e.path} depth={depth + 1} />
           </TreeRow>
         );
@@ -323,6 +323,7 @@ function TreeRow({
   children,
 }: TreeProps & { path: string; depth: number; name: string; icon: Glyph; children: ReactNode }) {
   const t = useTranslations('drives');
+  const hint = driveMountHint(path);
   const leaf = leaves.has(path);
   const open = expanded.has(path) && !leaf;
   // Your own folder is marked on My files, not a second time under Users.
@@ -351,7 +352,8 @@ function TreeRow({
             if (!expanded.has(path)) onToggle(path);
           }}
           className={ROW_TARGET}
-          title={name}
+          // Where sessions see it: a path from a result finds its row here.
+          title={hint ? `${name} (${hint})` : name}
           aria-current={active ? 'page' : undefined}
           {...PICK}
         >

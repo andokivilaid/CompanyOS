@@ -4,10 +4,18 @@
  * the project through ProjectRouteProvider. See ProjectSessionsPage.
  */
 import { useLocalSearchParams } from 'expo-router';
+import { PageBody } from '@/components/kortix/page-body';
+import { PageFrame } from '@/components/kortix/page-frame';
+import { useProjectRoute } from '@/components/session/ProjectRoutes';
 import { ProjectSessionsPage } from '@/components/session/ProjectSessionsPage';
 
 export default function ProjectSessionsScreen() {
   // The drawer's Search row navigates here with `autoFocusSearch=1`.
   const { autoFocusSearch } = useLocalSearchParams<{ autoFocusSearch?: string }>();
-  return <ProjectSessionsPage autoFocusSearch={autoFocusSearch === '1'} />;
+  const { openDrawer } = useProjectRoute();
+  return (
+    <PageBody frame={<PageFrame large title="Sessions" onOpenDrawer={openDrawer} />}>
+      <ProjectSessionsPage autoFocusSearch={autoFocusSearch === '1'} />
+    </PageBody>
+  );
 }

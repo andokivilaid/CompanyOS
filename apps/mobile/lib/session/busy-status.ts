@@ -7,7 +7,7 @@
  * - `features/session/turn/status-elapsed.ts` — `statusElapsedFrame`;
  * - `features/session/session-busy-indicator.tsx` — the default label;
  * - `features/session/session-error-banner.tsx` — `GatewayMetaLine`,
- *   `GatewayAttemptFailureList`, `SessionRetryDisplay` copy.
+ *   `SessionRetryDisplay` copy.
  *
  * No React / React Native import.
  */
@@ -134,9 +134,4 @@ export function failureTarget(failure: GatewayAttemptFailure): string {
 export function failureLine(failure: GatewayAttemptFailure): string {
   const status = failure.status !== undefined ? `HTTP ${failure.status} ·` : '';
   return ` · ${status}${String(failure.code)} · ${failure.message}`;
-}
-
-/** The collapsed failure list's summary (web `textce4c96225f63` = "1 attempt"). */
-export function attemptFailuresSummary(count: number): string {
-  return count === 1 ? '1 attempt' : `${count} attempts`;
 }

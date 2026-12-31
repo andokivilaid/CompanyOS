@@ -14,11 +14,11 @@ module.exports = {
       },
       fontFamily: {
         roobert: ['Roobert-Regular'],
-        'roobert-light': ['Roobert-Light'],
+        'roobert-light': ['Roobert-Regular'],
         'roobert-medium': ['Roobert-Medium'],
         'roobert-semibold': ['Roobert-SemiBold'],
-        'roobert-bold': ['Roobert-Bold'],
-        'roobert-heavy': ['Roobert-Heavy'],
+        'roobert-bold': ['Roobert-SemiBold'],
+        'roobert-heavy': ['Roobert-SemiBold'],
         // `font-mono` = MONO_FONT_FAMILY (lib/utils/mono-font.ts).
         mono: ['RoobertMono-Regular'],
       },

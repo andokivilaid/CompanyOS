@@ -1084,8 +1084,9 @@ export const UserMessage = memo(function UserMessage({
   // moves between turns as the agent re-plans, so React would see the hook
   // count change on a live component. Read first, combine second.
   const hasPlan = useHasPlan(sessionId);
-  const showPlan = ownsPlan && hasPlan;
-  const Plan = useContext(TranscriptPlanContext) ?? PlanCard;
+  // A host that draws the plan itself puts it at the end of the response (`SessionTurnImpl`).
+  const hosted = useContext(TranscriptPlanContext) !== null;
+  const showPlan = ownsPlan && hasPlan && !hosted;
 
   // Resolve effective command info: use runtime-tracked info or fall back to template matching
   const effectiveCommandInfo = useMemo(
@@ -1565,7 +1566,7 @@ export const UserMessage = memo(function UserMessage({
       {actions}
 
       {/* The plan, last — closest to the assistant work it governs.
-          MOBILE, or a host with no Easy panel (`TranscriptPlanContext`): `session-chat` nulls the anchor on every desktop width
+          MOBILE only (a host with `TranscriptPlanContext` draws it after the response): `session-chat` nulls the anchor on every desktop width
           (`usePlanInChat` -> `chatPlanAnchorId`), where the Easy panel's Plan
           card draws it instead. Under 768px there is no panel column, so this
           is the only surface session todos have — `session-chat` drops every
@@ -1575,7 +1576,7 @@ export const UserMessage = memo(function UserMessage({
           across the column, not something trailing off a sentence. */}
       {showPlan && (
         <div className="w-full">
-          <Plan sessionId={sessionId} />
+          <PlanCard sessionId={sessionId} />
         </div>
       )}
     </div>

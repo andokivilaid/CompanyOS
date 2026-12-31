@@ -62,7 +62,7 @@ function VideoPosterCard({ path, url }: { path: string | null; url: string | nul
         <VideoIcon size={TURN_SPACE.icon} color={palette.muted60} />
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text variant="muted" numberOfLines={1} style={[TURN_TYPE.sm, { fontFamily: FONT_MEDIUM, color: palette.foreground }]}>
+        <Text variant="muted" ellipsizeMode="middle" numberOfLines={1} style={[TURN_TYPE.sm, { fontFamily: FONT_MEDIUM, color: palette.foreground }]}>
           {name}
         </Text>
         <Text variant="muted" numberOfLines={1} style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.muted50 }]}>

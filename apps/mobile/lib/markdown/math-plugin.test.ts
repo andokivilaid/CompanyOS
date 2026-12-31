@@ -11,7 +11,7 @@ const appRequire = createRequire(import.meta.url);
 const rendererRequire = createRequire(
   realpathSync(appRequire.resolve('react-native-markdown-display/package.json'))
 );
-type Token = { type: string; content: string; children: Token[] | null };
+type Token = { type: string; content: string; children: Token[] | null; meta?: { closed?: boolean } | null };
 const MarkdownIt = rendererRequire('markdown-it') as (options: {
   typographer: boolean;
 }) => MathPluginHost & {
@@ -140,9 +140,13 @@ describe('mathPlugin tokens', () => {
 });
 
 describe('streaming', () => {
-  test('an unclosed display block renders what has arrived', () => {
+  test('an unclosed display block renders what has arrived and marks closed=false until closed', () => {
     expect(mathNodes('Result:\n\n$$\n\\int_0^1 x')).toEqual(['B:\\int_0^1 x']);
     expect(mathNodes('$$')).toEqual(['B:']);
+    const unclosed = md.parse('$$\nE = mc^2', {}).find((t) => t.type === 'math_block');
+    expect(unclosed?.meta).toEqual({ closed: false });
+    const closed = md.parse('$$\nE = mc^2\n$$', {}).find((t) => t.type === 'math_block');
+    expect(closed?.meta).toEqual({ closed: true });
   });
 
   test('an unclosed inline formula stays text', () => {
@@ -187,5 +191,19 @@ describe('react-native-markdown-display AST', () => {
     const nodes = ast('Before\n\n$$\n\\frac{a}{b}\n$$');
     expect(nodes.map((node) => node.type)).toEqual(['paragraph', 'math_block']);
     expect(nodes[1].content).toBe('\\frac{a}{b}');
+  });
+});
+
+describe('a 1 MB paragraph', () => {
+  test('dollar runs of every length up to ~1,400 parse in well under a second', () => {
+    let text = 'x ';
+    for (let n = 1; text.length < 1_000_000; n++) text += `${'$'.repeat(n)} `;
+    const started = performance.now();
+    md.parse(text, {});
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+  test('an unclosed run does not stop a later run of the same length from pairing', () => {
+    expect(mathNodes('$$$ a $ b $ c')).toEqual(['I:b']);
+    expect(mathNodes('$ a $$ b $$$ c $$ d')).toEqual(['I:b $$$ c']);
   });
 });

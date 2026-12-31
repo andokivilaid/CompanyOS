@@ -129,6 +129,19 @@ const click = (scope: ParentNode, label: string) => {
 };
 
 describe('the Review Center detail pane', () => {
+  test('a request whose merge still runs on the server says "Merging…" on a disabled button, and offers no second Merge', () => {
+    mount({ status: 'open', merging: true }, 'needs_you', true);
+    expect(labels(host!)).toContain('Merging…');
+    expect(labels(host!)).not.toContain('Merge');
+    expect(buttons(host!).find((b) => b.textContent?.trim() === 'Merging…')!.disabled).toBe(true);
+  });
+
+  test('once that merge ended without landing, Merge is back', () => {
+    mount({ status: 'open' }, 'needs_you', true);
+    expect(labels(host!)).toContain('Merge');
+    expect(labels(host!)).not.toContain('Merging…');
+  });
+
   test('a request auto-merge merged says "Merged automatically"', () => {
     mount(MERGED_AUTO, 'approved', false);
     expect(text()).toContain('Merged automatically');

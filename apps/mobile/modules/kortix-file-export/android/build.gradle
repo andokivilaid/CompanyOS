@@ -1,0 +1,15 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.kortix'
+version = '1.0.0'
+
+android {
+  namespace "com.kortix.fileexport"
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}

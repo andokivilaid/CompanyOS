@@ -30,7 +30,7 @@
  * Controlled by an imperative ref (`present(artifact)`): mount one instance.
  */
 import * as React from 'react';
-import { BackHandler, Keyboard, Platform, Share, View } from 'react-native';
+import { Keyboard, Platform, Share, View } from 'react-native';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import Animated from 'react-native-reanimated';
@@ -70,7 +70,7 @@ import { resolveLocalUrl } from '@/lib/utils/resolve-local-url';
 const MAX_TITLE_LENGTH = 200;
 
 export interface ArtifactActionsSheetRef {
-  present: (artifact: Artifact | ArtifactDetail) => void;
+  present: (artifact: Artifact | ArtifactDetail, initialView?: SheetView) => void;
 }
 
 interface ArtifactActionsSheetProps {
@@ -99,6 +99,7 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
 
     const [artifact, setArtifact] = React.useState<Artifact | ArtifactDetail | null>(null);
     const [view, setView] = React.useState<SheetView>('options');
+    const [openedDirect, setOpenedDirect] = React.useState(false);
     const [returning, setReturning] = React.useState(false);
     const [name, setName] = React.useState('');
     const [open, setOpen] = React.useState(false);
@@ -112,11 +113,16 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
     React.useImperativeHandle(
       ref,
       () => ({
-        present: (next) => {
+        present: (next, initialView: SheetView = 'options') => {
+          const targetView: SheetView =
+            initialView === 'rename' || initialView === 'move' ? initialView : 'options';
           haptics.medium();
           clearAfterClose();
           setArtifact(next);
-          setView('options');
+          setView(targetView);
+          setOpenedDirect(targetView !== 'options');
+          if (targetView === 'rename') setName(next.title);
+          if (targetView === 'move') setMoveLevel(null);
           setReturning(false);
           setOpen(true);
           sheetRef.current?.present();
@@ -148,30 +154,33 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
       setView('move');
     }, []);
     const moveLevelFolder = moveLevel ? allFolders.find((folder) => folder.folder_id === moveLevel) : undefined;
-    // Back in the picker: up one level, then to the options.
+    // Back in the picker: up one level, then to the options (or close if opened directly).
     const moveBack = React.useCallback(() => {
       if (moveLevel === null) {
-        backToOptions();
+        if (openedDirect) closeSheet();
+        else backToOptions();
         return;
       }
       haptics.tap();
       setReturning(true);
       setMoveLevel(moveLevelFolder?.parent_folder_id ?? null);
-    }, [backToOptions, moveLevel, moveLevelFolder]);
+    }, [backToOptions, closeSheet, moveLevel, moveLevelFolder, openedDirect]);
 
-    // Android back: Rename goes back to the options, the options close the
-    // sheet. Registered while open, so it runs before the viewer's and the
-    // project stack's handlers (the newest handler runs first).
-    React.useEffect(() => {
-      if (Platform.OS !== 'android' || !open) return undefined;
-      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-        if (view === 'rename') backToOptions();
-        else if (view === 'move') moveBack();
-        else closeSheet();
+    // Android back: pushed sub-views pop in place before `KortixBottomSheetModal`
+    // dismisses the sheet, keeping one unified `BackHandler` subscription.
+    const handleBackPress = React.useCallback(() => {
+      if (view === 'rename') {
+        if (openedDirect) return false;
+        backToOptions();
         return true;
-      });
-      return () => subscription.remove();
-    }, [backToOptions, closeSheet, moveBack, open, view]);
+      }
+      if (view === 'move') {
+        if (openedDirect && moveLevel === null) return false;
+        moveBack();
+        return true;
+      }
+      return false;
+    }, [backToOptions, moveBack, moveLevel, openedDirect, view]);
     const closeThen = React.useCallback(
       (next: () => void) => {
         deferAfterClose(next);
@@ -325,12 +334,13 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
                 : (artifact?.title ?? t('artifacts.title'))
           }
           titleLeading={
-            view === 'rename' ? (
+            view === 'rename' && !openedDirect ? (
               <SheetBackButton onPress={backToOptions} />
-            ) : view === 'move' ? (
+            ) : view === 'move' && (!openedDirect || moveLevel !== null) ? (
               <SheetBackButton onPress={moveBack} />
             ) : undefined
           }
+          onBackPress={handleBackPress}
           {...(pushed ? { stackBehavior: 'push' as const } : null)}
           enableDynamicSizing
           enablePanDownToClose
@@ -339,6 +349,7 @@ export const ArtifactActionsSheet = React.forwardRef<ArtifactActionsSheetRef, Ar
           onDismiss={() => {
             setOpen(false);
             setView('options');
+            setOpenedDirect(false);
             takeAfterClose()?.();
           }}>
           <SheetScrollView

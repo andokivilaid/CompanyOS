@@ -253,7 +253,7 @@ test('lists the live views, the pages and the files of the session, and nothing 
   expect(all('row')).toHaveLength(0);
 });
 
-test('every row opens its viewer over the thread, and the thread stays the open one', async () => {
+test('every row opens its viewer over the thread, the panel leaves for an artifact, and the thread stays the open one', async () => {
   thread = threadWith(
     tool('show', { url: 'http://localhost:3000/app', title: 'Landing page' }),
     tool('write', { filePath: '/workspace/report.pdf' })
@@ -282,8 +282,11 @@ test('every row opens its viewer over the thread, and the thread stays the open 
   await tap('report.pdf');
   // Pushed: closing the file returns to this list.
   expect(filePreview).toMatchObject({ file: { path: '/workspace/report.pdf' }, pushed: true });
+  expect(dismissed).toBe(0);
   await tap('Launch plan');
   expect(useArtifactViewerStore.getState().target).toMatchObject({ projectId: 'p1', artifactId: 'a1' });
+  // The artifact viewer draws under every sheet: the panel leaves, or it would cover the artifact.
+  expect(dismissed).toBe(1);
 
   expect(taps).toBe(5);
   expect(useTabStore.getState().activeSessionId).toBe('ses_test');

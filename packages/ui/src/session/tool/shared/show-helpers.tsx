@@ -11,6 +11,7 @@ import {
   ShowContentRenderer,
   showDomain,
 } from '../../../files/renderers/show-content-renderer';
+import { useDriveLink } from '../../../files/actions/use-drive-link';
 import { getFileCategory } from '../../../files/viewer/preview-policy';
 import { binaryBlobKeys } from '../../../files/runtime/hooks/use-binary-blob';
 import { fileContentKeys } from '../../../files/runtime/hooks/use-file-content';
@@ -291,6 +292,7 @@ export function ShowFileActions({
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
   const { openPreview, openInPanel: openPanel, embedded, owner } = useFilePreview();
+  const driveLink = useDriveLink(path, owner);
 
   /**
    * A `show` reads its bytes through one of two caches depending on the file:
@@ -301,7 +303,7 @@ export function ShowFileActions({
    */
   const handleRefresh = useCallback(() => {
     setRefreshing(true);
-    const keys = owner ? [sessionFilesKey(owner)] : [fileContentKeys.all, binaryBlobKeys.all];
+    const keys = owner ? [sessionFilesKey(owner)] : [fileContentKeys.all, binaryBlobKeys.all, ['drive-file-link']];
     void Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey }))).finally(() =>
       setRefreshing(false),
     );
@@ -346,6 +348,7 @@ export function ShowFileActions({
       refreshButtonClassName="active:scale-[0.96]"
       secondaryButtonClassName="active:scale-[0.96]"
       secondaryIconClassName="size-4"
+      driveLink={driveLink}
       primary={previewButton}
     />
   );

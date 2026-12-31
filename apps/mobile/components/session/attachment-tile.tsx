@@ -60,6 +60,9 @@ const PASTE_CORNER_RADIUS = 14;
 /** A tile shows four lines of a paste; the text node need not hold 100 kB. Web: `PASTE_PREVIEW_CHARS`. */
 const PASTE_PREVIEW_CHARS = 400;
 
+/** Lets a name wrap after a hyphen or underscore: Android split `rollout-plan.md` inside its extension. */
+const breakableName = (name: string) => name.replace(/([-_])(?=.)/g, '$1\u200B');
+
 export interface AttachmentTileProps {
   filename: string;
   mime?: string;
@@ -132,8 +135,8 @@ export function AttachmentTile({
           </Text>
         </View>
       ) : (
-        <Text numberOfLines={2} style={NAME_TEXT_STYLE}>
-          {filename}
+        <Text numberOfLines={2} style={NAME_TEXT_STYLE} accessibilityLabel={filename}>
+          {breakableName(filename)}
         </Text>
       )}
       <View className="flex-row items-end justify-between" style={{ gap: webSpace(1) }}>

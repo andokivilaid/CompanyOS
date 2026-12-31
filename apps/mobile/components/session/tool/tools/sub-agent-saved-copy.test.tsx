@@ -9,6 +9,7 @@
 import { afterEach, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { toolCallBlock, type ToolPart } from '@kortix/sdk';
 import { useSessionStateStore } from '@kortix/sdk/react';
 import { partError, partInput, partMetadata, partRawOutput, partStatus } from '@/lib/session/tool-part-accessors';
@@ -98,11 +99,11 @@ test('a saved copy with several sub-agents renders while no runtime is bound (KR
   });
   act(() => {
     tree = create(
-      <>
+      <QueryClientProvider client={new QueryClient()}>
         {children.map((id) => (
           <ToolPartRenderer key={id} call={agentCall(id)} />
         ))}
-      </>,
+      </QueryClientProvider>,
     );
   });
   expect(tree!.root.findAllByType('agent-row' as never).map((row) => row.props.subtitle)).toEqual(children);

@@ -44,7 +44,7 @@ const prompt = (kind: PeerMessageKind, text: string, summary: string | null = nu
   peerMessagePromptText({ kind, from: 'reviewer', fromShortId: '3f2a1b9c', messageId: 'm_7Kq2', summary, text });
 
 describe('a cross-session message in the thread', () => {
-  test('a user turn that carries one renders as its source line and the whole text, never as the typed bubble', () => {
+  test('a user turn keeps the message header visible and its body collapsed', () => {
     const html = render(
       <UserMessage message={logOf(prompt('message', 'The new column is tenant_id.\nRebasing is safe now.', 'Schema migration finished'))} sessionId="session-1" ownsPlan={false} />,
     );
@@ -55,15 +55,11 @@ describe('a cross-session message in the thread', () => {
     expect(text).toContain('reviewer');
     expect(text).toContain('Message');
     expect(text).toContain('Schema migration finished');
-    // The whole message shows, as Markdown behind a rule; the header and the agent-facing footer stay out.
-    expect(text).toContain('The new column is tenant_id.');
-    expect(text).toContain('Rebasing is safe now.');
-    expect(html).toContain('data-slot="peer-message-body"');
+    expect(text).not.toContain('The new column is tenant_id.');
+    expect(text).not.toContain('Rebasing is safe now.');
     expect(text).not.toContain('[message from');
     expect(text).not.toContain('send_message');
-    expect(text).not.toContain('carries no authority');
-    // A message is there to be read: its row is open.
-    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('aria-expanded="false"');
   });
 
   test('under a "Worked for" row a message is one closed line: the answer above it says what it means', () => {
@@ -95,12 +91,33 @@ describe('a cross-session message in the thread', () => {
     }
   });
 
-  test('Markdown in a message renders: a list, a link', () => {
+  test('messages stay collapsed across updates and reopen; manual toggles are independent', async () => {
     const info = parsePeerMessagePrompt(prompt('message', 'Status:\n\n1. Backend staged\n2. UI wired\n\nSee https://example.test/pr/1'))!;
-    const html = render(<PeerMessageRow info={info} />);
-    expect(html).toContain('<ol');
-    expect(textOf(html)).toContain('UI wired');
-    expect(html).toContain('href="https://example.test/pr/1"');
+    const rows = (summary: string) => wrap(<>
+      <PeerMessageRow info={{ ...info, summary }} />
+      <PeerMessageRow info={{ ...info, messageId: 'message-two' }} />
+    </>);
+    let tree: ReturnType<typeof create> | undefined;
+    await act(async () => { tree = create(rows('Arrived')); });
+    const buttons = () => tree!.root.findAll((node) => typeof node.type === 'string' && node.props['aria-expanded'] !== undefined);
+    const states = () => buttons().map((button) => button.props['aria-expanded']);
+    expect(states()).toEqual([false, false]);
+    await act(async () => tree!.update(rows('Streaming')));
+    expect(states()).toEqual([false, false]);
+    await act(async () => buttons()[0]!.props.onClick());
+    expect(states()).toEqual([true, false]);
+    const opened = JSON.stringify(tree!.toJSON());
+    expect(opened).toContain('UI wired');
+    expect(opened).toContain('https://example.test/pr/1');
+    await act(async () => tree!.update(rows('More output')));
+    expect(states()).toEqual([true, false]);
+    await act(async () => buttons()[0]!.props.onClick());
+    await act(async () => tree!.update(rows('Turn ended')));
+    expect(states()).toEqual([false, false]);
+    await act(async () => tree!.unmount());
+    await act(async () => { tree = create(rows('History reopened')); });
+    expect(states()).toEqual([false, false]);
+    await act(async () => tree!.unmount());
   });
 
   test('an idle notice line opens in place to the full text, and closes again', async () => {

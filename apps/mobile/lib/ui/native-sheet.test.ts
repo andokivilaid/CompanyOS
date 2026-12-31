@@ -4,6 +4,7 @@ import {
   contentDetent,
   detentFraction,
   hasNativeComponent,
+  nativeSheetBoxBelowScreen,
   nativeSheetContentWidth,
   nativeSheetHiddenBottom,
   nativeSheetMaxHeight,
@@ -227,5 +228,35 @@ describe('nativeSheetHiddenBottom', () => {
 
   test('before the first layout nothing is hidden', () => {
     expect(nativeSheetHiddenBottom({ boxHeight: 0, fraction: 0.5, maxHeight, bottomInset })).toBe(0);
+  });
+});
+
+describe('nativeSheetBoxBelowScreen', () => {
+  test('returns the overflow past the window bottom and raises the clamp to 65% for 50%-56% detents', () => {
+    expect(nativeSheetBoxBelowScreen({ y: 200, height: 874, windowHeight: 874, detentFraction: 0.85 })).toBe(200);
+    expect(nativeSheetBoxBelowScreen({ y: 200, height: 600, windowHeight: 874, detentFraction: 0.85 })).toBe(0);
+    // 54% detent: ~48% of an 800pt box sits below screen (384pt), never under-trimmed.
+    expect(nativeSheetBoxBelowScreen({ y: 458, height: 800, windowHeight: 874, detentFraction: 0.54 })).toBe(384);
+    // Extreme off-screen Y still clamps at 65% of box height (Math.round(800 * 0.65) = 520).
+    expect(nativeSheetBoxBelowScreen({ y: 870, height: 800, windowHeight: 874, detentFraction: 0.54 })).toBe(520);
+  });
+
+  test('ignores bogus Fabric modal-local y <= 16 on partial detents and falls back to the analytical estimate', () => {
+    expect(
+      nativeSheetBoxBelowScreen({ y: 0, height: 800, windowHeight: 874, detentFraction: 0.54, fallback: 351 }),
+    ).toBe(351);
+    expect(
+      nativeSheetBoxBelowScreen({ y: 16, height: 800, windowHeight: 874, detentFraction: 0.54, fallback: 351 }),
+    ).toBe(351);
+    // Real window coordinate above 16 is trusted.
+    expect(
+      nativeSheetBoxBelowScreen({ y: 420, height: 800, windowHeight: 874, detentFraction: 0.54, fallback: 351 }),
+    ).toBe(346);
+  });
+
+  test('always returns 0 at the full detent (detentFraction >= 1)', () => {
+    expect(
+      nativeSheetBoxBelowScreen({ y: 120, height: 800, windowHeight: 874, detentFraction: 1, fallback: 100 }),
+    ).toBe(0);
   });
 });

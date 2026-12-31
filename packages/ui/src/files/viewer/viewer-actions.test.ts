@@ -22,4 +22,9 @@ describe('pathCrumbs — the folders the address pill shows', () => {
     expect(pathCrumbs(undefined)).toEqual([]);
     expect(pathCrumbs('')).toEqual([]);
   });
+
+  test('names a folder as the host does, by its whole path', () => {
+    const label = (path: string) => (path === '/Project' ? 'Project files' : undefined);
+    expect(pathCrumbs('Project/studio/Project/clip.mp4', label)).toEqual(['Project files', 'studio', 'Project']);
+  });
 });

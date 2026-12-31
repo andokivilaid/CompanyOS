@@ -46,6 +46,39 @@ import {
 
 type ShareMode = 'project' | 'private' | 'members';
 
+/** Page size for the member picker (rendered inside SessionActionsSheet's SheetScrollView). */
+const MEMBERS_PAGE_SIZE = 50;
+
+const MemberRow = React.memo(function MemberRow({
+  userId,
+  email,
+  isViewer,
+  checked,
+  onToggle,
+}: {
+  userId: string;
+  email: string | null | undefined;
+  isViewer: boolean;
+  checked: boolean;
+  onToggle: (userId: string) => void;
+}) {
+  const name = email ?? userId;
+  const leading = React.useMemo(
+    () => <ParticipantAvatar person={{ name: null, email: email ?? null }} size={28} />,
+    [email]
+  );
+  const handlePress = React.useCallback(() => onToggle(userId), [onToggle, userId]);
+  return (
+    <SettingsRow
+      leading={leading}
+      label={isViewer ? `${name} (you)` : name}
+      checked={checked}
+      right={null}
+      onPress={handlePress}
+    />
+  );
+});
+
 // Labels match web's SESSION_SHARING_COPY.
 const MODE_OPTIONS: Array<{ mode: ShareMode; icon: AppIcon; label: string }> = [
   { mode: 'private', icon: LockIcon, label: 'Only you' },
@@ -79,6 +112,7 @@ export function SessionShareForm({ projectId, session, onDone }: SessionShareFor
     };
   });
   const [mode, setMode] = React.useState<ShareMode>(seed.mode);
+  const [visibleMembers, setVisibleMembers] = React.useState(MEMBERS_PAGE_SIZE);
   const view = sessionAccessView(session);
   const triggerReaders = triggerReadersPhrase(session.trigger_readers);
   const [memberIds, setMemberIds] = React.useState<string[]>(seed.memberIds);
@@ -120,14 +154,19 @@ export function SessionShareForm({ projectId, session, onDone }: SessionShareFor
   // for a delegate) cannot be saved either.
   const incomplete = (mode === 'members' && memberIds.length === 0) || view.disabledModes.includes(mode);
 
-  const toggleMember = (userId: string) => {
+  const toggleMember = React.useCallback((userId: string) => {
     haptics.selection();
     setMemberIds((ids) =>
       ids.includes(userId) ? ids.filter((id) => id !== userId) : [...ids, userId]
     );
-  };
+  }, []);
 
-  const memberIdSet = new Set(memberIds);
+  const memberIdSet = React.useMemo(() => new Set(memberIds), [memberIds]);
+  const shownMembers = React.useMemo(
+    () => sortedMembers.slice(0, visibleMembers),
+    [sortedMembers, visibleMembers]
+  );
+  const hasMoreMembers = visibleMembers < sortedMembers.length;
 
   return (
     <View className="gap-4 px-4">
@@ -163,30 +202,57 @@ export function SessionShareForm({ projectId, session, onDone }: SessionShareFor
           <Text variant="muted" className="mb-2 px-4">
             People
           </Text>
-          {access.isLoading ? (
+          {access.isPending ? (
             <View className="items-center py-6">
               <KortixLoader size="small" />
+            </View>
+          ) : access.isError && !access.data ? (
+            <View className="items-center gap-3 py-6">
+              <Text variant="muted" className="text-center">
+                Could not load members.
+              </Text>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="rounded-full"
+                onPress={() => {
+                  haptics.tap();
+                  void access.refetch();
+                }}>
+                <Text>Try again</Text>
+              </Button>
             </View>
           ) : sortedMembers.length === 0 ? (
             <View className="items-center py-6">
               <Text variant="muted">No other members yet</Text>
             </View>
           ) : (
-            <SettingsGroup>
-              {sortedMembers.map((member) => {
-                const name = member.email ?? member.user_id;
-                return (
-                  <SettingsRow
+            <View className="gap-3">
+              <SettingsGroup>
+                {shownMembers.map((member) => (
+                  <MemberRow
                     key={member.user_id}
-                    leading={<ParticipantAvatar person={{ name: null, email: member.email ?? null }} size={28} />}
-                    label={member.user_id === viewerUserId ? `${name} (you)` : name}
+                    userId={member.user_id}
+                    email={member.email}
+                    isViewer={member.user_id === viewerUserId}
                     checked={memberIdSet.has(member.user_id)}
-                    right={null}
-                    onPress={() => toggleMember(member.user_id)}
+                    onToggle={toggleMember}
                   />
-                );
-              })}
-            </SettingsGroup>
+                ))}
+              </SettingsGroup>
+              {hasMoreMembers ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="self-center rounded-full"
+                  onPress={() => {
+                    haptics.tap();
+                    setVisibleMembers((n) => n + MEMBERS_PAGE_SIZE);
+                  }}>
+                  <Text>Show more</Text>
+                </Button>
+              ) : null}
+            </View>
           )}
         </View>
       ) : null}

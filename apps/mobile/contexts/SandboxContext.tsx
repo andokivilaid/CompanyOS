@@ -14,6 +14,7 @@
  */
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import type { ProjectSessionSandbox } from '@kortix/sdk';
 import { getSandboxUrl, type SandboxInfo } from '@/lib/platform/client';
 import { resetIdentityState } from '@kortix/sdk/react';
 import { useAuthContext } from '@/contexts/AuthContext';
@@ -78,6 +79,44 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   // Setting null on an already-null override is a no-op render bail-out.
   const clearSandbox = useCallback(() => setOverride(null), []);
 
+  // Keep sandboxUrl / sandboxId / sandboxUuid synced whenever the bound
+  // session's live runtime replaces its box (e.g. after a mid-session Restart
+  // or recovery) so file/preview/health calls never stay pinned to a dead box.
+  const handleRuntimeUrlChange = useCallback(
+    (runtimeUrl: string | null, sandbox: ProjectSessionSandbox | null) => {
+      if (!runtimeUrl) return;
+      setOverride((current) => {
+        if (!current) return current;
+        const nextExternalId =
+          sandbox?.external_id ||
+          runtimeUrl.match(/\/p\/([^/]+)\//)?.[1] ||
+          current.sandboxId;
+        const nextSandboxUuid = sandbox?.sandbox_id || current.sandboxUuid;
+        if (
+          current.sandboxUrl === runtimeUrl &&
+          current.sandboxId === nextExternalId &&
+          current.sandboxUuid === nextSandboxUuid
+        ) {
+          return current;
+        }
+        log.log(
+          '🔄 [SandboxContext] Syncing runtime sandbox URL:',
+          current.sandboxId,
+          '→',
+          nextExternalId,
+          runtimeUrl,
+        );
+        return {
+          ...current,
+          sandboxUrl: runtimeUrl,
+          sandboxId: nextExternalId,
+          sandboxUuid: nextSandboxUuid,
+        };
+      });
+    },
+    [],
+  );
+
   // Cues, whether the computer answers and the foreground/online signals
   // of the live stream the SDK runs for the bound session (below).
   useRuntimeStream();
@@ -111,7 +150,9 @@ export function SandboxProvider({ children }: { children: React.ReactNode }) {
   // The live stream follows the switched-in sandbox of an open session only.
   return (
     <SandboxContext.Provider value={value}>
-      <SessionRuntimeProvider session={override?.session ?? null}>{children}</SessionRuntimeProvider>
+      <SessionRuntimeProvider session={override?.session ?? null} onRuntimeUrlChange={handleRuntimeUrlChange}>
+        {children}
+      </SessionRuntimeProvider>
     </SandboxContext.Provider>
   );
 }

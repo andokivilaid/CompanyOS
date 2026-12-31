@@ -52,7 +52,7 @@ mock.module('@/components/kortix/toast-provider', () => ({ useToast: () => ({ su
 mock.module('@/components/session/ParticipantAvatar', () => ({ ParticipantAvatar: () => null, PARTICIPANT_ROW_AVATAR_SIZE: 32 }));
 mock.module('@/components/ui/text', () => ({ Text: host('Text') }));
 mock.module('@/lib/haptics', () => ({ haptics: { tap() {}, success() {}, warning() {} } }));
-mock.module('@/lib/icons', () => ({ ExportIcon: 'Export', LinkSimpleIcon: 'Link', UserPlusIcon: 'UserPlus' }));
+mock.module('@/lib/icons', () => ({ ShareNetworkIcon: 'Export', LinkSimpleIcon: 'Link', UserPlusIcon: 'UserPlus' }));
 mock.module('@/lib/session/participants', () => ({
   participantSheetRows: () => ({ rows: [{ key: 'a', name: 'Ada', email: null, person: {} }], more: 0 }),
 }));

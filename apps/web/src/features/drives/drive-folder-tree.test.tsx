@@ -112,11 +112,11 @@ test('mixed directories show folders before alphabetically ordered visible files
   );
   expect(names).toEqual(['Folder', 'a.txt', 'z.txt']);
 });
-test('Workspace and a user-made Workspace folder keep distinct labels', async () => {
-  await render([entry('Project', 'dir'), entry('Workspace', 'dir')]);
-  expect(document.querySelector('button[title="Workspace"]')).not.toBeNull();
-  expect(document.querySelector('button[title="Workspace (folder)"]')).not.toBeNull();
-  expect(document.querySelector('button[title="Project"]')).toBeNull();
+test('the project folder shows its one name with its session path; a user-made Workspace folder stays distinct', async () => {
+  await render([entry('Project', 'dir'), entry('Workspace', 'dir'), entry('Company', 'dir'), entry('Users', 'dir')]);
+  const rows = Array.from(document.querySelectorAll('nav button[title]'), (button) => button.textContent);
+  expect(rows).toEqual(['Company', 'Project files', 'Workspace (folder)', 'Users']);
+  expect(document.querySelector('button[title="Project files (/drives/project)"]')).not.toBeNull();
 });
 
 test('Files Memory opens /Memory once the workspace has one tree', async () => {

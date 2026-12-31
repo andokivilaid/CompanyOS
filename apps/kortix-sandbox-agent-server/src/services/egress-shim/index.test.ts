@@ -12,8 +12,13 @@
  * port is actually released before the rebind, and that the exported proxy env
  * is really gone once the rules are withdrawn.
  */
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
+import { spawn } from 'node:child_process'
+import { X509Certificate } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, rmdirSync } from 'node:fs'
 import net from 'node:net'
+import { createInterface } from 'node:readline'
+import { EGRESS_CA_TTL_MS } from './ca'
 
 import {
   egressShimEnv,
@@ -80,6 +85,148 @@ afterEach(async () => {
     const server = squatter
     squatter = null
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test('a running client can verify a fresh protected connection after the first issuer expires', async () => {
+  const api = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: (req) => req.headers.has('x-kortix-relay-probe')
+      ? new Response(null, { status: 404 })
+      : Response.json({ status: 200, body_base64: 'b2s=' }),
+  })
+  const now = Date.now()
+  const port = await ephemeralPort()
+  const env = sessionEnv(port, [{ identifier: 'DEMO', hosts: ['api.example.test'] }])
+  env.KORTIX_API_URL = `http://127.0.0.1:${api.port}/v1`
+  env.KORTIX_SESSION_ID = 'synthetic-rollover-session'
+  // Advance the server's clock without waiting out a real certificate. Keep
+  // both synthetic issuance times within the verifier's real clock tolerance.
+  setSystemTime(new Date(now - EGRESS_CA_TTL_MS + 3 * 60_000))
+  let client: ReturnType<typeof spawn> | undefined
+  try {
+    expect((await syncEgressShim(env)).outcome).toBe('started')
+    const clientEnv = egressShimEnv()
+    const caPath = clientEnv.NODE_EXTRA_CA_CERTS
+    if (!caPath) throw new Error('test CA path missing')
+    const firstCA = new X509Certificate(readFileSync(caPath))
+    client = spawn('python3', ['-u', '-c', `
+import http.client, os, ssl, sys, urllib.parse
+for _ in sys.stdin:
+    proxy = urllib.parse.urlsplit(os.environ['HTTPS_PROXY'])
+    tls = ssl.create_default_context(cafile=os.environ['REQUESTS_CA_BUNDLE'])
+    with_connection = http.client.HTTPSConnection(proxy.hostname, proxy.port, context=tls, timeout=5)
+    try:
+        with_connection.set_tunnel('api.example.test', 443)
+        with_connection.connect()
+        serial = with_connection.sock.getpeercert()['serialNumber']
+        with_connection.request('GET', '/', headers={'Host': 'api.example.test'})
+        response = with_connection.getresponse()
+        print(os.getpid(), response.status, response.read().decode(), serial)
+    finally:
+        with_connection.close()
+`], { env: { ...process.env, ...clientEnv }, stdio: ['pipe', 'pipe', 'inherit'] })
+    if (!client.stdin || !client.stdout) throw new Error('test client pipes missing')
+    const commands = client.stdin
+    const lines = createInterface({ input: client.stdout })[Symbol.asyncIterator]()
+    const read = async () => {
+      commands.write('\n')
+      const line = await lines.next()
+      if (line.done) throw new Error('verified HTTPS client exited')
+      return line.value.split(' ')
+    }
+    const [pid, status, body, firstSerial] = await read()
+    expect([status, body]).toEqual(['200', 'ok'])
+    expect(firstSerial).toBeTruthy()
+
+    const firstExpiry = Date.parse(firstCA.validTo)
+    setSystemTime(new Date(firstExpiry - 2 * 60_000))
+    const [warmPid, warmStatus, warmBody, warmSerial] = await read()
+    expect([warmPid, warmStatus, warmBody, warmSerial]).toEqual([pid, '200', 'ok', firstSerial])
+    expect(readFileSync(caPath, 'utf8').match(/BEGIN CERTIFICATE/g)).toHaveLength(2)
+
+    setSystemTime(new Date(firstExpiry + 1_000))
+    // The overlap is installed, but the next CONNECT must select the new issuer
+    // without an env push, even if the daemon slept through the cutoff.
+    const [samePid, nextStatus, nextBody, nextSerial] = await read()
+    expect([samePid, nextStatus, nextBody]).toEqual([pid, '200', 'ok'])
+    expect(nextSerial).not.toBe(firstSerial)
+    expect((await syncEgressShim(env)).outcome).toBe('unchanged')
+    expect(egressShimEnv()).toBe(clientEnv)
+    const installed = readFileSync(caPath, 'utf8')
+    expect(installed).not.toContain(firstCA.toString().trim())
+    expect(new X509Certificate(installed).fingerprint256).not.toBe(firstCA.fingerprint256)
+
+    const fresh = Bun.spawn(['bash', '-c', 'node -e "fetch(\'https://api.example.test\').then(async r => { if (!r.ok) process.exitCode = 1; console.log(await r.text()) })"'], {
+      env: { ...process.env, ...clientEnv }, stdout: 'pipe', stderr: 'inherit',
+    })
+    expect(await new Response(fresh.stdout).text()).toBe('ok\n')
+    expect(await fresh.exited).toBe(0)
+  } finally {
+    client?.kill()
+    stopEgressShim()
+    api.stop(true)
+    setSystemTime()
+  }
+})
+
+test('failed trust publication keeps the protected proxy closed after expiry and retries', async () => {
+  const api = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: (req) => {
+      if (req.headers.has('x-kortix-relay-probe')) return new Response(null, { status: 404 })
+      protectedReads++
+      return Response.json({ status: 200, body_base64: 'b2s=' })
+    },
+  })
+  let protectedReads = 0
+  const port = await ephemeralPort()
+  const env = sessionEnv(port, [{ identifier: 'DEMO', hosts: ['api.example.test'] }])
+  env.KORTIX_API_URL = `http://127.0.0.1:${api.port}/v1`
+  env.KORTIX_SESSION_ID = 'synthetic-publication-failure'
+  const now = Date.now()
+  setSystemTime(new Date(now - EGRESS_CA_TTL_MS + 60_000))
+  try {
+    expect((await syncEgressShim(env)).outcome).toBe('started')
+    const clientEnv = egressShimEnv()
+    const caPath = clientEnv.NODE_EXTRA_CA_CERTS
+    if (!caPath) throw new Error('test CA path missing')
+    const backup = `${caPath}.test-${process.pid}`
+    renameSync(caPath, backup)
+    mkdirSync(caPath)
+    try {
+      setSystemTime(new Date(now + 90_000))
+      const answer = await new Promise<string>((resolve, reject) => {
+        const socket = net.connect(port, '127.0.0.1', () => {
+          socket.write('CONNECT api.example.test:443 HTTP/1.1\r\nHost: api.example.test:443\r\n\r\n')
+        })
+        socket.once('data', (data) => {
+          resolve(data.toString())
+          socket.destroy()
+        })
+        socket.once('error', reject)
+      })
+      expect(answer).toStartWith('HTTP/1.1 503 Service Unavailable')
+      expect(protectedReads).toBe(0)
+      expect(egressShimEnv()).toBe(clientEnv)
+    } finally {
+      rmdirSync(caPath)
+      renameSync(backup, caPath)
+    }
+    setSystemTime(new Date(now + 125_000))
+    expect((await syncEgressShim(env)).outcome).toBe('unchanged')
+    const fresh = Bun.spawn(['node', '-e', 'fetch("https://api.example.test").then(async r => console.log(r.status, await r.text()))'], {
+      env: { ...process.env, ...clientEnv }, stdout: 'pipe', stderr: 'inherit',
+    })
+    expect(await new Response(fresh.stdout).text()).toBe('200 ok\n')
+    expect(await fresh.exited).toBe(0)
+    expect(protectedReads).toBe(1)
+  } finally {
+    stopEgressShim()
+    api.stop(true)
+    setSystemTime()
   }
 })
 

@@ -24,38 +24,41 @@
  * reaches it (6pt slop) and stays with the item's Pressable.
  */
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Reanimated, {
   Easing,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useColorScheme } from 'nativewind';
 
 import { Text } from '@/components/ui/text';
 import { haptics } from '@/lib/haptics';
 import { THEME, withAlpha } from '@/lib/utils/theme';
-import { FLOATING_BAR_HEIGHT } from '@/components/navigation/tab-bar-layout';
+import { cn } from '@/lib/utils/utils';
 import {
-  LIQUID_GLASS_AVAILABLE,
+  FLOATING_BAR_HEIGHT,
+  FLOATING_TAB_MAX_FONT_SCALE,
+  floatingTabWidth,
+} from '@/components/navigation/tab-bar-layout';
+import {
   LiquidGlass,
+  useLiquidGlassAvailable,
 } from '@/components/kortix/liquid-glass';
 
-// House motion tokens: the house ease-out-quint family, shortened for a
-// small on-screen move; press curves match the house press-scale values.
-const SLIDE = { duration: 220, easing: Easing.bezier(0.23, 1, 0.32, 1) };
-const PRESS_IN = { duration: 90, easing: Easing.out(Easing.quad) };
-const PRESS_OUT = { duration: 140, easing: Easing.out(Easing.quad) };
-// Drag: the thumb settles with no overshoot (same spring as the thinking
-// slider in ModelPickerSheet); the lift has a little give, like a lens.
-const SNAP_SPRING = { duration: 300, dampingRatio: 1 };
-const LIFT_SPRING = { duration: 260, dampingRatio: 0.8 };
+// House motion tokens: physics-driven spring on tab switch and drag release
+// (interruptible, carries finger velocity cleanly); press curves match press-scale.
+const TAB_SPRING = { duration: 280, dampingRatio: 0.88 }; // audit:allow Reanimated duration in ms (0.28s)
+const PRESS_IN = { duration: 90, easing: Easing.out(Easing.quad) }; // audit:allow Reanimated duration in ms (0.09s)
+const PRESS_OUT = { duration: 140, easing: Easing.out(Easing.quad) }; // audit:allow Reanimated duration in ms (0.14s)
+const LIFT_SPRING = { duration: 260, dampingRatio: 0.8 }; // audit:allow Reanimated duration in ms (0.26s)
 const LIFT_SCALE = 1.12;
+const INACTIVE_ICON_STYLE = { opacity: 0.68 } as const;
 
 /** Soft shadow for a light floating surface, from the foreground token. The
  * composer does not use it (design.md §5). */
@@ -66,6 +69,7 @@ function TabItem({
   icon,
   focused,
   reduced,
+  width,
   onPress,
   onLongPress,
 }: {
@@ -73,6 +77,7 @@ function TabItem({
   icon: React.ReactNode;
   focused: boolean;
   reduced: boolean;
+  width: number;
   onPress: () => void;
   onLongPress: () => void;
 }) {
@@ -99,14 +104,19 @@ function TabItem({
       accessibilityState={{ selected: focused }}
       accessibilityLabel={label}
       hitSlop={{ top: 8, bottom: 8 }}
-      className="h-full w-24 items-center justify-center rounded-full">
+      style={{ width }}
+      className="h-full items-center justify-center rounded-full px-2">
       <Reanimated.View style={contentStyle} className="items-center justify-center gap-0.5">
-        {icon}
-        {/* 12px label, like the iOS tab bar. leading-4 (16px) stays above
-            Roobert's natural 1.264em line box (15.2px at 12px); below it iOS
-            keeps the descender and pushes the glyphs up, so the label drifts
-            off the icon's centre line. */}
-        <Text variant="small" className="text-xs leading-4 text-foreground">
+        <View style={focused ? undefined : INACTIVE_ICON_STYLE}>{icon}</View>
+        {/* 13.5pt Medium label with 18pt leading and 1.2x Dynamic Type cap so
+            descenders and enlarged text never clip inside the 60pt capsule. */}
+        <Text
+          className={cn(
+            'font-roobert-medium text-[13.5px] leading-[18px]', // audit:allow mobile floating tab capsule label (13.5/18)
+            focused ? 'text-foreground' : 'text-muted-foreground',
+          )}
+          maxFontSizeMultiplier={FLOATING_TAB_MAX_FONT_SCALE}
+          numberOfLines={1}>
           {label}
         </Text>
       </Reanimated.View>
@@ -147,9 +157,10 @@ export function FloatingTabCapsule({
   /** Liquid Glass capsule where the platform supports it. */
   glass?: boolean;
 }) {
-  const reduced = useReducedMotion();
+  const reduced = useReduceMotion();
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
+  const glassAvailable = useLiquidGlassAvailable();
 
   const [segmentWidth, setSegmentWidth] = React.useState(0);
   const thumbX = useSharedValue(0);
@@ -181,7 +192,7 @@ export function FloatingTabCapsule({
       thumbX.value = target;
       settled.current = true;
     } else {
-      thumbX.value = withTiming(target, SLIDE);
+      thumbX.value = withSpring(target, TAB_SPRING);
     }
   }, [activeIndex, segmentWidth, reduced, thumbX]);
 
@@ -217,7 +228,7 @@ export function FloatingTabCapsule({
         const target = index * segmentWidth;
         thumbX.value = reduced
           ? target
-          : withSpring(target, { ...SNAP_SPRING, velocity: e.velocityX });
+          : withSpring(target, { ...TAB_SPRING, velocity: e.velocityX });
         lift.value = reduced ? 0 : withSpring(0, LIFT_SPRING);
         if (success && index !== activeIndex) scheduleOnRN(commit, index);
       });
@@ -227,14 +238,43 @@ export function FloatingTabCapsule({
     transform: [{ translateX: thumbX.value }, { scale: 1 + (LIFT_SCALE - 1) * lift.value }],
   }));
 
-  const glassy = glass && LIQUID_GLASS_AVAILABLE;
+  const glassy = glass && glassAvailable;
+  const tabWidth = floatingTabWidth(items.length);
   const surface = glassy ? '' : isDark ? 'border border-border bg-card' : 'bg-background';
+  const glassThumbStyle = React.useMemo(
+    () =>
+      glassy
+        ? {
+            backgroundColor: withAlpha(
+              isDark ? THEME.dark.foreground : THEME.light.foreground,
+              isDark ? 0.18 : 0.1,
+            ),
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: withAlpha(
+              isDark ? THEME.dark.foreground : THEME.light.background,
+              isDark ? 0.18 : 0.72,
+            ),
+          }
+        : undefined,
+    [glassy, isDark],
+  );
   const capsule = (
     <View
       className={`rounded-full p-1 ${surface}`}
       style={{
         height: FLOATING_BAR_HEIGHT,
-        boxShadow: glassy || isDark ? undefined : LIGHT_SHADOW,
+        ...(glassy
+          ? null
+          : Platform.OS === 'android'
+            ? {
+                elevation: 6,
+                ...(isDark
+                  ? null
+                  : { borderWidth: StyleSheet.hairlineWidth || 0.5, borderColor: THEME.light.border }),
+              }
+            : isDark
+              ? null
+              : { boxShadow: LIGHT_SHADOW }),
       }}>
       <GestureDetector gesture={pan}>
         <View
@@ -242,8 +282,12 @@ export function FloatingTabCapsule({
           onLayout={(e) => setSegmentWidth(e.nativeEvent.layout.width / Math.max(items.length, 1))}>
           {segmentWidth > 0 ? (
             <Reanimated.View
-              style={[thumbStyle, { width: segmentWidth }]}
-              className="absolute bottom-0 left-0 top-0 rounded-full bg-secondary"
+              style={[thumbStyle, { width: segmentWidth }, glassThumbStyle]}
+              className={
+                glassy
+                  ? 'absolute bottom-0 left-0 top-0 rounded-full'
+                  : 'absolute bottom-0 left-0 top-0 rounded-full bg-secondary'
+              }
             />
           ) : null}
           {items.map((item, index) => (
@@ -253,6 +297,7 @@ export function FloatingTabCapsule({
               icon={item.icon}
               focused={index === activeIndex}
               reduced={reduced}
+              width={tabWidth}
               onPress={() => onSelect(index)}
               onLongPress={() => onLongPress?.(index)}
             />
@@ -261,5 +306,11 @@ export function FloatingTabCapsule({
       </GestureDetector>
     </View>
   );
-  return glassy ? <LiquidGlass>{capsule}</LiquidGlass> : capsule;
+  return glassy ? (
+    <LiquidGlass radius={FLOATING_BAR_HEIGHT / 2} interactive={false}>
+      {capsule}
+    </LiquidGlass>
+  ) : (
+    capsule
+  );
 }

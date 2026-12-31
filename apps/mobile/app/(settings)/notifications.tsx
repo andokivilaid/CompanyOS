@@ -93,16 +93,23 @@ export default function NotificationsScreen() {
     [setPreference]
   );
 
-  // Optimistic: the record moves at once and moves back if the save fails.
-  // This phone's switch keeps the new value: the row then shows what this
-  // phone gets.
+  // Optimistic: the record and this phone's switch move together and both roll
+  // back if saving the record fails.
   const update = record.update;
   const handleTogglePush = React.useCallback(
     (kind: InboxNotificationKind, push: boolean) => {
       haptics.selection();
       const deviceKey = DEVICE_KIND_SWITCH[kind];
+      const previousDeviceValue = deviceKey
+        ? useNotificationStore.getState().preferences[deviceKey]
+        : undefined;
       if (deviceKey) setPreference(deviceKey, push);
-      update({ kinds: { [kind]: { push } } }).catch(() => toast.error('Unable to save the setting. Try again.'));
+      update({ kinds: { [kind]: { push } } }).catch(() => {
+        if (deviceKey && previousDeviceValue !== undefined) {
+          setPreference(deviceKey, previousDeviceValue);
+        }
+        toast.error('Unable to save the setting. Try again.');
+      });
     },
     [setPreference, update, toast]
   );

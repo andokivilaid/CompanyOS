@@ -4,12 +4,12 @@ import Animated, {
   Easing,
   cancelAnimation,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withDelay,
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import Svg, { Path } from 'react-native-svg';
 
 /**
@@ -88,7 +88,7 @@ interface PixelDeadFlowerProps {
 
 export function PixelDeadFlower({ color, size = 72, animate = true }: PixelDeadFlowerProps) {
   const cell = size / COLS;
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useReduceMotion();
   const playing = animate && !reduceMotion;
   const progress = useSharedValue(STILL_PROGRESS);
 

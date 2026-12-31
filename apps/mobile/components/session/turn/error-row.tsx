@@ -4,25 +4,26 @@
  * Mirrors apps/web `features/session/session-error-banner.tsx`'s shared
  * anatomy — one `Item variant="muted" size="sm"` with `border border-border
  * py-2.5`:
- * - row `flex-wrap items-center rounded-md border bg-muted/50 gap-2.5 px-4 py-2.5`;
+ * - row `flex-wrap items-center bg-muted/50`, 20pt corners, no border;
  * - `StatusTile`: `size-8 rounded-sm`, `bg-kortix-red/15 text-kortix-red`
  *   (error) or `bg-kortix-orange/15 text-kortix-orange` (warning), a filled
  *   `size-4` glyph. `ItemMedia` top-aligns and drops 0.5 when the content has a
  *   description (`hasDescription`); leaving it `false` is web's `TILE_CENTERED`;
  * - title `text-sm leading-snug font-medium`, description and meta `text-xs
  *   text-muted-foreground`;
- * - the attempt-failure chain collapsed under "N attempts".
+ * - the technical record collapsed under "Details" (`ErrorDetails`).
  */
 
 import { useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { GatewayAttemptFailure } from '@kortix/sdk';
 
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { FONT_MEDIUM, TURN_SPACE, TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
 import { CaretRightIcon, type AppIcon } from '@/lib/icons';
 import {
-  attemptFailuresSummary,
   failureLine,
   failureTarget,
   gatewayMetaLine,
@@ -32,8 +33,7 @@ import { webSpace } from '@/lib/session/user-message';
 import { THEME, withAlpha } from '@/lib/utils/theme';
 import { useTone } from '@/lib/utils/tone';
 
-/** `text-sm leading-snug` (1.375). */
-const ITEM_TITLE_TYPE = { fontSize: 14, lineHeight: 14 * 1.375, fontFamily: FONT_MEDIUM } as const;
+export const ITEM_TITLE_TYPE = { ...TURN_TYPE.sm, fontFamily: FONT_MEDIUM } as const;
 
 type ErrorTone = 'error' | 'warning';
 
@@ -63,10 +63,9 @@ export function ErrorRow({
           alignItems: 'center',
           gap: webSpace(2.5),
           paddingHorizontal: webSpace(4),
-          paddingVertical: webSpace(2.5),
-          borderRadius: TURN_SPACE.radiusMd,
-          borderWidth: 1,
-          borderColor: palette.border,
+          paddingVertical: webSpace(3.5),
+          borderRadius: 20,
+          borderCurve: 'continuous',
           backgroundColor: palette.mutedHalf,
         },
         style,
@@ -122,50 +121,57 @@ export function ItemContent({ children, gap }: { children: ReactNode; gap: numbe
 export function ItemTitle({ children, tabular = false }: { children: ReactNode; tabular?: boolean }) {
   const palette = useTurnPalette();
   return (
-    <Text
-      variant="small"
-      style={[ITEM_TITLE_TYPE, { color: palette.foreground }, tabular && { fontVariant: ['tabular-nums'] }]}
+    <MarkdownText
+      selectable
+      style={[ITEM_TITLE_TYPE, { color: palette.foreground, fontVariant: tabular ? ['tabular-nums'] : [] }]}
     >
       {children}
-    </Text>
+    </MarkdownText>
   );
 }
 
-/** `ItemDescription` with web's `text-xs line-clamp-none` override. */
+/** The plain sentence under the title: what to do next. */
 export function ItemDescription({ children, tabular = false }: { children: ReactNode; tabular?: boolean }) {
+  const palette = useTurnPalette();
   return (
-    <Text variant="muted" style={[TURN_TYPE.xs, tabular && { fontVariant: ['tabular-nums'] }]}>
+    <MarkdownText
+      selectable
+      style={[
+        TURN_TYPE.sm,
+        {
+          fontFamily: 'Roobert-Regular',
+          color: palette.mutedForeground,
+          fontVariant: tabular ? ['tabular-nums'] : [],
+        },
+      ]}
+    >
       {children}
-    </Text>
-  );
-}
-
-/** `provider · code · requestId`, with an optional leading fact. Nothing to say → nothing rendered. */
-export function GatewayMetaLine({
-  leading,
-  details,
-}: {
-  leading?: string;
-  details?: Partial<GatewayMetaDetails> | null;
-}) {
-  const metadata = gatewayMetaLine(leading, details ?? undefined);
-  if (!metadata) return null;
-  return (
-    <Text variant="muted" style={TURN_TYPE.xs}>
-      {metadata}
-    </Text>
+    </MarkdownText>
   );
 }
 
 /**
- * The per-candidate failure chain, closed by default (web `<details>`):
- * a `size-3` caret that turns 90° and "N attempts", then a numbered list.
+ * The technical record of a failure, for support: closed by default, under
+ * "Details". The raw text, `provider · code · requestId`, and each attempt.
+ * The card above it says the same thing in plain words.
  */
-export function GatewayAttemptFailureList({ details }: { details?: Partial<GatewayMetaDetails> | null }) {
+export function ErrorDetails({
+  text,
+  leading,
+  details,
+}: {
+  /** The raw error text. Omit when the card already shows it. */
+  text?: string;
+  leading?: string;
+  details?: Partial<GatewayMetaDetails> | null;
+}) {
+  const { t } = useTranslation();
   const palette = useTurnPalette();
   const [open, setOpen] = useState(false);
-  const failures: readonly GatewayAttemptFailure[] | undefined = details?.attemptFailures;
-  if (!failures?.length) return null;
+  const metadata = gatewayMetaLine(leading, details ?? undefined);
+  const failures: readonly GatewayAttemptFailure[] = details?.attemptFailures ?? [];
+  if (!text && !metadata && !failures.length) return null;
+  const small = [TURN_TYPE.xs, { fontFamily: 'Roobert-Regular', color: palette.mutedForeground }];
 
   return (
     <View>
@@ -173,26 +179,36 @@ export function GatewayAttemptFailureList({ details }: { details?: Partial<Gatew
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         onPress={() => setOpen((value) => !value)}
-        hitSlop={8}
+        hitSlop={14}
         style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: webSpace(1) }}
       >
+        <Text variant="muted" style={TURN_TYPE.xs}>
+          {t('turnProblem.details')}
+        </Text>
         <View style={{ transform: [{ rotate: open ? '90deg' : '0deg' }] }}>
           <CaretRightIcon size={webSpace(3)} color={palette.mutedForeground} />
         </View>
-        <Text variant="muted" style={TURN_TYPE.xs}>
-          {attemptFailuresSummary(failures.length)}
-        </Text>
       </Pressable>
       {open ? (
-        <View style={{ marginTop: webSpace(1), gap: webSpace(1), paddingLeft: webSpace(4) }}>
+        <View style={{ marginTop: webSpace(1.5), gap: webSpace(1) }}>
+          {text ? (
+            <MarkdownText selectable style={small}>
+              {text}
+            </MarkdownText>
+          ) : null}
+          {metadata ? (
+            <MarkdownText selectable style={small}>
+              {metadata}
+            </MarkdownText>
+          ) : null}
           {failures.map((failure, index) => (
-            <Text key={failure.attempt} variant="muted" style={TURN_TYPE.xs}>
+            <MarkdownText key={failure.attempt} selectable style={small}>
               {`${index + 1}. `}
-              <Text variant="muted" style={[TURN_TYPE.xs, { fontFamily: FONT_MEDIUM, color: palette.foreground }]}>
+              <MarkdownText style={[TURN_TYPE.xs, { fontFamily: FONT_MEDIUM, color: palette.foreground }]}>
                 {failureTarget(failure)}
-              </Text>
+              </MarkdownText>
               {failureLine(failure)}
-            </Text>
+            </MarkdownText>
           ))}
         </View>
       ) : null}

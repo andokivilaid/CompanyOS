@@ -395,7 +395,10 @@ export function useSessionMessageAuthors(
     staleTime: 30_000,
   });
   const { data, refetch } = query;
-  const missing = data ? wantedMessageIds.filter((id) => id && !data.authors[id]).sort().join(',') : '';
+  const missing = useMemo(
+    () => (data ? wantedMessageIds.filter((id) => id && !data.authors[id]).sort().join(',') : ''),
+    [data, wantedMessageIds],
+  );
   const attempts = useRef<{ key: string; count: number }>({ key: '', count: 0 });
   useEffect(() => {
     if (!missing) return;

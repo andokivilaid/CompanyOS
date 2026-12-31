@@ -681,6 +681,29 @@ if [ -e /usr/local/bin/kortix-desktop ]; then
   ( KORTIX_DESKTOP_SESSION_DELAY_S=2 /usr/local/bin/kortix-desktop start || true ) 9>&- >&2 &
 fi
 
+# Telemetry only. The boot ID stays in the guest; the relay emits fixed classes.
+# Atomic, bounded records distinguish a completed wait from an interrupted
+# supervisor. No record read or write may decide whether the daemon runs.
+stop_record="${AGENT_STATE_DIR}/daemon-stop"
+boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+restart_count=0
+previous_record=""
+if [ -f "${stop_record}" ]; then
+  { IFS= read -r -n 256 previous_record < "${stop_record}"; } 2>/dev/null || true
+fi
+IFS='|' read -r previous_boot previous_phase previous_status previous_age previous_count <<< "${previous_record}"
+if [[ "${boot_id}" =~ ^[0-9a-f-]{36}$ && "${previous_boot}" = "${boot_id}" && "${previous_count}" =~ ^[0-9]{1,9}$ ]]; then
+  restart_count=$((10#${previous_count} + 1))
+fi
+write_stop_record() {
+  ( umask 077
+    temp=$(mktemp "${stop_record}.XXXXXX") || exit 0
+    printf '%s|%s|%s|%s|%s\n' "${boot_id}" "$1" "$2" "$3" "${restart_count}" > "${temp}" \
+      && mv -f "${temp}" "${stop_record}"
+    rm -f "${temp}"
+  ) 2>/dev/null || true
+}
+
 echo "[entrypoint] daemon takeover (cwd=/, workspace=${WORKSPACE})" >&2
 while :; do
   # A staged binary from the previous run is installed before launch, never
@@ -688,12 +711,17 @@ while :; do
   promote_staged_agent || true
 
   agent_bin="$(select_agent)"
+  export KORTIX_DAEMON_PREVIOUS_RECORD="${previous_record}" KORTIX_DAEMON_RESTART_COUNT="${restart_count}"
+  write_stop_record running null null
   started=$(date +%s)
   set +e
   "${agent_bin}" "$@" 9>&-
   status=$?
   set -e
   ran=$(( $(date +%s) - started ))
+  write_stop_record exited "${status}" "${ran}"
+  previous_record="${boot_id}|exited|${status}|${ran}|${restart_count}"
+  restart_count=$((restart_count + 1))
   # A run that lasted HEALTHY_AFTER_S proves the binary starts: the early-exit
   # budget counts only early exits in a row. Before, two early crashes hours
   # apart, with healthy service between them, rolled back and pinned for good.

@@ -247,8 +247,65 @@ export interface SessionLogAgentRunsOptions {
   ended?: ReadonlySet<string>;
 }
 
-/** The runs of a transcript. See the module comment for the rules. */
+interface AgentRunsView {
+  turns: readonly SessionLogTurn[];
+  ended: SessionLogAgentRunsOptions['ended'];
+  layout: SessionLogAgentRuns;
+}
+/** The last answer for a transcript, by its first turn: that turn keeps its object while a reply streams. */
+const views = new WeakMap<SessionLogTurn, AgentRunsView>();
+
+const callsOf = (turn: SessionLogTurn) => turn.blocks.filter((b) => b.type === 'tool_call');
+
+/** Only the words of `next` differ from `prior`: nothing the layout reads. */
+function sameButText(prior: SessionLogTurn, next: SessionLogTurn): boolean {
+  if (prior === next) return true;
+  if (
+    prior.id !== next.id || prior.user !== next.user || prior.status !== next.status || prior.live !== next.live ||
+    prior.queued !== next.queued || !prior.compaction !== !next.compaction || ended(prior) !== ended(next)
+  ) return false;
+  const calls = callsOf(prior);
+  const nextCalls = callsOf(next);
+  return (
+    calls.length === nextCalls.length && calls.every((b, i) => b === nextCalls[i]) &&
+    needsPerson(prior) === needsPerson(next) && endsRun(prior) === endsRun(next)
+  );
+}
+
+/**
+ * The runs of a transcript. See the module comment for the rules. While the last reply streams
+ * text the layout cannot change, so the same object comes back and a long transcript is not read again.
+ */
 export function sessionLogAgentRuns(turns: readonly SessionLogTurn[], options: SessionLogAgentRunsOptions = {}): SessionLogAgentRuns {
+  const first = turns[0];
+  if (!first) return readAgentRuns(turns, options);
+  const view = views.get(first);
+  const tail = turns.length - 1;
+  if (view && view.ended === options.ended && view.turns.length === turns.length) {
+    let at = 0;
+    while (at < tail && view.turns[at] === turns[at]) at++;
+    if (at === tail && sameButText(view.turns[tail]!, turns[tail]!)) {
+      view.turns = turns;
+      return view.layout;
+    }
+  }
+  const layout = readAgentRuns(turns, options);
+  views.set(first, { turns, ended: options.ended, layout });
+  return layout;
+}
+
+/** A turn no agent touched: a person's prompt, answered with no tool call. Kept per turn object. */
+const plain = new WeakMap<SessionLogTurn, boolean>();
+function isPlain(turn: SessionLogTurn): boolean {
+  let answer = plain.get(turn);
+  if (answer === undefined) {
+    answer = !turn.queued && !turn.blocks.some((b) => b.type === 'tool_call') && (!!turn.compaction || reportersOf(turn.user) === null);
+    plain.set(turn, answer);
+  }
+  return answer;
+}
+
+function readAgentRuns(turns: readonly SessionLogTurn[], options: SessionLogAgentRunsOptions): SessionLogAgentRuns {
   const runs = new Map<string, SessionLogAgentRun>();
   const absorbed = new Set<string>();
   const anchorOf = new Map<string, string>();
@@ -303,6 +360,14 @@ export function sessionLogAgentRuns(turns: readonly SessionLogTurn[], options: S
   turns.forEach((turn, index) => {
     // An inbox prompt the thread has not placed yet joins no run and ends none.
     if (turn.queued) return;
+    // Most turns of a long transcript: no agent started, none in sight.
+    if (launched.length === 0 && isPlain(turn)) {
+      close(false);
+      if (stretchStarted.size) stretchStarted = new Set();
+      if (stretchReported.size) stretchReported = new Set();
+      previousEnd = ended(turn);
+      return;
+    }
     // A notice arrives as synthetic text, so its turn is `internal`: read the prompt, not the flag.
     const reporters = turn.compaction ? null : reportersOf(turn.user);
     const woken = wokenBy(turn, launched);

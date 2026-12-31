@@ -79,7 +79,7 @@ test('a successful first send posts once and opens the created session with the 
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({ method: 'POST', body: { initial_prompt: prompt.text, session_id: '11111111-1111-4111-8111-111111111111' } });
   expect(requests[0]?.url).toMatch(/\/(projects|workspaces)\/project-synthetic\/sessions$/);
-  expect(moves).toEqual([null, '11111111-1111-4111-8111-111111111111']);
+  expect(moves).toEqual(['11111111-1111-4111-8111-111111111111', null]);
   expect(connect.firstPromptRef.current).toEqual({ '11111111-1111-4111-8111-111111111111': { text: prompt.text, files: [] } });
   expect(errors).toEqual([]);
 });
@@ -94,7 +94,7 @@ test('a refused first send leaves the draft with the caller; retry opens one con
   refuse = false;
   expect(await submit()).toBe(true);
   expect(requests).toHaveLength(2);
-  expect(moves).toEqual([null, '11111111-1111-4111-8111-111111111111']);
+  expect(moves).toEqual(['11111111-1111-4111-8111-111111111111', null]);
 });
 
 test('two first sends before React renders create only one conversation', async () => {
@@ -104,7 +104,7 @@ test('two first sends before React renders create only one conversation', async 
   });
   expect(accepted).toEqual([true, false]);
   expect(requests).toHaveLength(1);
-  expect(moves).toEqual([null, '11111111-1111-4111-8111-111111111111']);
+  expect(moves).toEqual(['11111111-1111-4111-8111-111111111111', null]);
 });
 
 test('whitespace with no attachments creates no conversation or navigation', async () => {
@@ -151,7 +151,7 @@ test('a create whose answer is lost, then sent again, leaves one session and ope
   expect(moves).toEqual([]);
   expect(await submit(lost)).toBe(true);
   expect([...sessions]).toEqual([[FIRST_ID, { prompt: 'Lost answer', deleted: false }]]);
-  expect(moves).toEqual([null, FIRST_ID]);
+  expect(moves).toEqual([FIRST_ID, null]);
 });
 
 test('an edited prompt after a lost answer gets its own session', async () => {
@@ -160,7 +160,7 @@ test('an edited prompt after a lost answer gets its own session', async () => {
   expect(await submit({ ...prompt, text: 'Before the edit' })).toBe(false);
   expect(await submit({ ...prompt, text: 'After the edit' })).toBe(true);
   expect([...sessions.values()].map((row) => row.prompt)).toEqual(['Before the edit', 'After the edit']);
-  expect(moves).toEqual([null, SECOND_ID]);
+  expect(moves).toEqual([SECOND_ID, null]);
 });
 
 test('a lost session the person deleted is not reopened: the prompt gets a new session', async () => {
@@ -170,5 +170,5 @@ test('a lost session the person deleted is not reopened: the prompt gets a new s
   expect(await submit(lost)).toBe(false);
   sessions.set(FIRST_ID, { prompt: lost.text, deleted: true });
   expect(await submit(lost)).toBe(true);
-  expect(moves).toEqual([null, SECOND_ID]);
+  expect(moves).toEqual([SECOND_ID, null]);
 });

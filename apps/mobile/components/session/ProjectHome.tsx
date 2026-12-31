@@ -2,8 +2,9 @@
  * ProjectHome — the project screen when no chat is open (COR-34).
  *
  * The Kortix symbol sits dead centre, alone (Jay, 2026-09-21: no sentence, no
- * project name), and the chat input is pinned to the bottom. Nothing else: no
- * starter chips, cards, or lists. The floating header (hamburger · agent pill ·
+ * project name), and the chat input is pinned to the bottom. A workspace with
+ * connected connectors shows their suggestion rows (`HomeSuggestions`) in the
+ * symbol's place while the composer is empty; never default prompts. The floating header (hamburger · agent pill ·
  * `···`, which opens the project sheet) is the project screen's chrome, shared
  * with the thread, not part of this content.
  *
@@ -57,13 +58,10 @@ import {
 } from '@kortix/shared';
 import { useArtifact } from '@kortix/sdk/react';
 import { useTranslation } from 'react-i18next';
-import { Keyboard, Pressable, View, type TextInputInstance } from 'react-native';
+import { Keyboard, Linking, Pressable, View, type TextInputInstance } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
-import {
-  KeyboardAvoidingView,
-  useReanimatedKeyboardAnimation,
-} from 'react-native-keyboard-controller';
-import Reanimated, { useAnimatedStyle } from 'react-native-reanimated';
+import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
+import Reanimated, { useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/ui/button';
@@ -71,6 +69,7 @@ import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 
 import { Composer } from '@/components/kortix/composer';
+import { useConfirmDialog } from '@/components/kortix/confirm-dialog';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import type { SheetRef } from '@/components/kortix/sheet';
 import { useToast } from '@/components/kortix/toast-provider';
@@ -80,7 +79,8 @@ import { NeedsYouButton } from '@/components/bots/NeedsYouButton';
 import { ConnectProviderSheet } from '@/components/session/ConnectProviderSheet';
 import { ModelPickerSheet } from '@/components/session/ModelPickerSheet';
 import { ProjectHero } from '@/components/session/ProjectHero';
-import { AttachSheet, type AttachSheetRef } from '@/components/session/AttachSheet';
+import { ComposerAttachMenu } from '@/components/session/ComposerAttachMenu';
+import { useAttachmentPicker } from '@/components/session/useAttachmentPicker';
 import { useComposerAttachments } from '@/components/session/useComposerAttachments';
 import { useRecoverPendingPick } from '@/components/session/useRecoverPendingPick';
 import { usePastedTiles } from '@/components/session/use-pasted-tiles';
@@ -88,7 +88,7 @@ import { openPastedText } from '@/stores/pasted-text-store';
 import { useComposerModels, useProjectDetail } from '@/lib/projects/hooks';
 import type { AttachedFile } from '@/lib/session/attachments';
 import { uploadErrorMessage } from '@/lib/session/composer-uploads';
-import { subscribeComposerFocus, takeComposerFocus } from '@/lib/onboarding/composer-handoff';
+import { subscribeComposerFocus, subscribeComposerFocusCancel, takeComposerFocus } from '@/lib/onboarding/composer-handoff';
 import { draftKey } from '@/lib/session/composer-draft';
 import { useComposerDraft } from '@/lib/session/use-composer-draft';
 import { appendSharedText } from '@/lib/share-intent';
@@ -105,13 +105,16 @@ import {
   pickerModelName,
 } from '@/lib/session/model-picker';
 import type { Agent, Command } from '@/lib/session/runtime-data';
-import { SlashCommandSuggestions } from '@/components/session/SessionChatInput';
+import { SlashCommandSuggestions } from '@/components/session/SlashCommandSuggestions';
+import { HomeSuggestions, useHomeSuggestions } from '@/components/session/HomeSuggestions';
 import { attachedArtifactState, type ArtifactChatContext, type AttachedArtifactState } from '@/lib/artifacts/artifact-chat';
 import { BrowserIcon, FileTextIcon, WarningCircleIcon, XIcon } from '@/lib/icons';
 import { useArtifactChatStore } from '@/stores/artifact-chat-store';
 
 /** One identity while the project detail loads, so the sheet's agent memo does not churn. */
 const EMPTY_AGENTS: Agent[] = [];
+/** Shared empty draft when none was handed back from a cancelled connect. */
+const EMPTY_DRAFT: { text: string; files: AttachedFile[] } = { text: '', files: [] };
 
 /** The thread composer's own bottom padding (SessionChatInput's `pb-3`), so
  *  this composer rests at the same distance from the safe-area bottom. `pb-3`
@@ -164,6 +167,12 @@ export interface ProjectHomeProps {
   /** A cancelled connection's immutable draft, acknowledged after the composer commits. */
   initialDraft?: { text: string; files: AttachedFile[] };
   consumeInitialDraft?: (draft: { text: string; files: AttachedFile[] }) => void;
+  /**
+   * Increments when the view finishes covering home (or a cancelled start
+   * restores a draft): resets ONLY `HomeComposer` and staged attachments
+   * without tearing down `ProjectHome`, its Skia hero, sheets, or queries.
+   */
+  composerResetKey?: number;
 }
 
 export function ProjectHome({
@@ -175,20 +184,23 @@ export function ProjectHome({
   onOpenNeedsYou,
   initialDraft: initialDraftProp,
   consumeInitialDraft,
+  composerResetKey = 0,
 }: ProjectHomeProps) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const toast = useToast();
   const { t } = useTranslation();
-  // Snapshot at mount; an abandoned render must not consume the parent's draft.
-  const [initialDraft] = React.useState(initialDraftProp ?? { text: '', files: [] });
+  // Read on render without mutating the parent; acknowledged in useEffect
+  // after commit so an abandoned Suspense render never drops a restored draft.
+  const activeDraft = initialDraftProp ?? EMPTY_DRAFT;
   React.useEffect(() => {
-    consumeInitialDraft?.(initialDraft);
-  }, [initialDraft, consumeInitialDraft]);
+    if (initialDraftProp) consumeInitialDraft?.(initialDraftProp);
+  }, [initialDraftProp, consumeInitialDraft]);
   // The first project, just created on `/new` (COR-161), or the drawer's New
   // session before home mounted: open with the keyboard up. One-shot, read
   // once at mount.
-  const [focusComposer] = React.useState(() => takeComposerFocus(projectId));
+  // Home always opens focused now; the one-shot request is still consumed at mount.
+  React.useState(() => takeComposerFocus(projectId));
   // The drawer's New session while home is mounted (under the drawer or a
   // covering route): focus once home is the screen on top, so the keyboard
   // never opens behind a route that is still popping. Home is "on top" from
@@ -205,6 +217,13 @@ export function ProjectHome({
       }),
     [projectId],
   );
+  // Home always opens with the keyboard up (Jay, 2026-12-21):
+  // coming back to home from a covering route focuses the field again.
+  const wasScreenFocused = React.useRef(isScreenFocused);
+  React.useEffect(() => {
+    if (isScreenFocused && !wasScreenFocused.current) setFocusRequest((n) => n + 1);
+    wasScreenFocused.current = isScreenFocused;
+  }, [isScreenFocused]);
   React.useEffect(() => {
     if (!isScreenFocused || focusRequest === handledFocusRequest.current) return;
     handledFocusRequest.current = focusRequest;
@@ -214,9 +233,14 @@ export function ProjectHome({
     };
     const frame = requestAnimationFrame(focusUnlessFocused);
     const retries = COMPOSER_FOCUS_RETRY_MS.map((ms) => setTimeout(focusUnlessFocused, ms));
-    return () => {
+    const cancel = () => {
       cancelAnimationFrame(frame);
       retries.forEach(clearTimeout);
+    };
+    const unsubscribe = subscribeComposerFocusCancel(cancel);
+    return () => {
+      unsubscribe();
+      cancel();
     };
   }, [focusRequest, isScreenFocused]);
   // Ask AI: the artifact this chat starts with, read again so the send names
@@ -253,14 +277,29 @@ export function ProjectHome({
       />
     ) : null;
 
-  const attachments = useComposerAttachments(projectId, { initialFiles: initialDraft.files });
+  const attachments = useComposerAttachments(projectId, { initialFiles: activeDraft.files });
   useRecoverPendingPick(attachments.add);
   const files = attachments.files;
+  // Reset (or restore cancelled-send) attachments when `composerResetKey` bumps,
+  // without unmounting `ProjectHome`, its Skia hero, or its sheets.
+  const attachmentsRef = React.useRef(attachments);
+  attachmentsRef.current = attachments;
+  const activeDraftFilesRef = React.useRef(activeDraft.files);
+  activeDraftFilesRef.current = activeDraft.files;
+  const prevComposerResetKeyRef = React.useRef(composerResetKey);
+  React.useEffect(() => {
+    if (composerResetKey === prevComposerResetKeyRef.current) return;
+    prevComposerResetKeyRef.current = composerResetKey;
+    attachmentsRef.current.clearAfterSend();
+    const restoredFiles = activeDraftFilesRef.current;
+    if (restoredFiles.length > 0) {
+      attachmentsRef.current.add(restoredFiles.map((f) => ({ ...f, uploadId: undefined })));
+    }
+  }, [composerResetKey]);
   // Waiting for the uploads before the create: the send slot shows the loader.
   const [preparing, setPreparing] = React.useState(false);
   const modelSheetRef = React.useRef<SheetRef>(null);
   const connectSheetRef = React.useRef<SheetRef>(null);
-  const attachSheetRef = React.useRef<AttachSheetRef>(null);
 
   // Agent: web's order (`resolveComposerAgent`): the pick made here, else the
   // project default, else — only when the project declares none — the last
@@ -393,7 +432,6 @@ export function ProjectHome({
   const openConnectSheet = React.useCallback(() => {
     connectSheetRef.current?.open();
   }, []);
-  const openAttachSheet = React.useCallback(() => attachSheetRef.current?.open(), []);
   const openModelSheet = React.useCallback(() => modelSheetRef.current?.open(), []);
   const handleModelSelect = React.useCallback(
     (key: string) => {
@@ -406,20 +444,58 @@ export function ProjectHome({
 
   // The card rests on the safe-area line, as in the thread (KRTX-2930): the
   // inset already holds the home indicator's clearance, so the 12pt is not stacked on it.
+  // GPU-composited translateY tracks the keyboard frame-by-frame with zero Yoga relayout.
   const restingGap = Math.max(insets.bottom, COMPOSER_BOTTOM_GAP);
-  const { progress } = useReanimatedKeyboardAnimation();
+  const { height: keyboardHeight, progress } = useReanimatedKeyboardAnimation();
+  // The hero gives way to the suggestion rows while they show. A shared value
+  // drives opacity, and `heroChannelRef` unmounts `<ProjectHero />` while hidden
+  // (e.g. on empty-draft boot) without re-rendering `ProjectHome` on keystrokes.
+  const initialHeroHidden = !activeDraft.text && activeDraft.files.length === 0 && !artifactChip && !sending;
+  const heroOpacity = useSharedValue(initialHeroHidden ? 0 : 1);
+  const heroChannelRef = React.useRef<HeroVisibilityChannel>({
+    hidden: initialHeroHidden,
+    setHidden: null,
+  });
+  const heroShiftStyle = useAnimatedStyle(() => ({
+    opacity: heroOpacity.value,
+    transform: [{ translateY: (keyboardHeight?.value ?? 0) / 2 }],
+  }));
   const composerStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: progress.value * (restingGap - KEYBOARD_GAP) }],
+    transform: [
+      { translateY: Math.min(0, (keyboardHeight?.value ?? 0) + progress.value * (restingGap - KEYBOARD_GAP)) },
+    ],
   }));
 
   // Nothing is cleared on send. A successful send pushes the connecting state
-  // over this screen, and the project stack remounts this screen once it is
-  // covered (ProjectRoutes `homeKey`). A failed or gated send (upload,
+  // over this screen, and `composerResetKey` resets `HomeComposer` once it is
+  // covered without unmounting `ProjectHome`. A failed or gated send (upload,
   // credits, network) leaves the prompt and files in place, and hands the
   // uploads back to the composer. Web does the same (`clearOnSend={false}` on
   // the home composer).
   const [picking, setPicking] = React.useState(false);
   const isSending = sending || preparing || picking;
+  const { confirm: confirmCamera, dialog: cameraDeniedDialog } = useConfirmDialog();
+  const showCameraDenied = React.useCallback(
+    () =>
+      confirmCamera({
+        title: 'Turn on camera access?',
+        description: 'Allow Camera for Kortix in Settings to take a photo.',
+        confirmLabel: 'Open Settings',
+        onConfirm: () => void Linking.openSettings(),
+      }),
+    [confirmCamera],
+  );
+  const openAttachSource = useAttachmentPicker(attachments.add, showCameraDenied, setPicking);
+  const attachControl = React.useMemo(
+    () => (
+      <ComposerAttachMenu
+        onPickSource={openAttachSource}
+        disabled={isSending}
+        accessibilityLabel="Add photos or files"
+      />
+    ),
+    [openAttachSource, isSending],
+  );
   const submitNow = React.useCallback(async (draft: string, pastes: PastedContent[]) => {
     // Every paste tile inline, then the text: what the session's first prompt carries.
     const text = serializePromptWithPastes(draft.trim(), pastes);
@@ -522,43 +598,47 @@ export function ProjectHome({
         ) : null}
       </FloatingMenuButton>
 
-      <KeyboardAvoidingView className="flex-1" behavior="padding">
-        <View className="flex-1">
-          {/* Tap outside the field to close the keyboard. Not a control. */}
-          <Pressable className="flex-1" onPress={Keyboard.dismiss} accessible={false} />
+      <View className="flex-1">
+        {/* Tap or swipe down outside the field to close the keyboard.
+            The responder takes any touch here, so a drag closes it too. */}
+        <View
+          className="flex-1"
+          accessible={false}
+          onStartShouldSetResponder={() => true}
+          onResponderRelease={() => Keyboard.dismiss()}
+        />
 
-          {/* `box-none`: only the symbol takes touches (its hidden 5-second
-              press); the space around it still reaches the Pressable above. */}
-          <View
-            pointerEvents="box-none"
-            className="absolute inset-0 items-center justify-center">
-            <ProjectHero />
-          </View>
+        {/* `box-none`: only the symbol takes touches (its hidden 5-second
+            press); the space around it still reaches the view above.
+            Unmounted while hidden so Skia + IMU never boot under suggestions. */}
+        <HomeHeroSlot heroChannelRef={heroChannelRef} heroShiftStyle={heroShiftStyle} />
 
-          <Reanimated.View className="px-4" style={[{ paddingBottom: restingGap }, composerStyle]}>
-            <HomeComposer
-              projectId={projectId}
-              initialText={initialDraft.text}
-              commands={homeCommands}
-              onSubmit={submitNow}
-              autoFocus={focusComposer}
-              inputRef={composerInputRef}
-              disabled={isSending}
-              sending={isSending}
-              attachments={files}
-              attachmentUploads={attachments.uploads}
-              onAttach={openAttachSheet}
-              onRemoveAttachment={attachments.remove}
-              onPasteFile={attachments.add}
-              chip={chip}
-              onChipPress={openModelSheet}
-              header={artifactChip}
-            />
-          </Reanimated.View>
-        </View>
-      </KeyboardAvoidingView>
+        <Reanimated.View className="px-4" style={[{ paddingBottom: restingGap }, composerStyle]}>
+          <HomeComposer
+            key={composerResetKey}
+            projectId={projectId}
+            initialText={activeDraft.text}
+            commands={homeCommands}
+            onSubmit={submitNow}
+            autoFocus
+            inputRef={composerInputRef}
+            heroOpacity={heroOpacity}
+            heroChannelRef={heroChannelRef}
+            disabled={isSending}
+            sending={isSending}
+            attachments={files}
+            attachmentUploads={attachments.uploads}
+            attachControl={attachControl}
+            onRemoveAttachment={attachments.remove}
+            onPasteFile={attachments.add}
+            chip={chip}
+            onChipPress={openModelSheet}
+            header={artifactChip}
+          />
+        </Reanimated.View>
+      </View>
 
-      <AttachSheet ref={attachSheetRef} onPick={attachments.add} onPreparingChange={setPicking} />
+      {cameraDeniedDialog}
 
       <ModelPickerSheet
         ref={modelSheetRef}
@@ -579,6 +659,43 @@ export function ProjectHome({
   );
 }
 
+interface HeroVisibilityChannel {
+  hidden: boolean;
+  setHidden: ((hidden: boolean) => void) | null;
+}
+
+/**
+ * Isolates `<ProjectHero />` mounting from `ProjectHome` so hiding/showing the
+ * hero never re-renders the sheets, attach menu, or header, and booting on an
+ * empty draft never mounts Skia or the 25 Hz IMU sensor.
+ */
+const HomeHeroSlot = React.memo(function HomeHeroSlot({
+  heroChannelRef,
+  heroShiftStyle,
+}: {
+  heroChannelRef: React.MutableRefObject<HeroVisibilityChannel>;
+  heroShiftStyle: ReturnType<typeof useAnimatedStyle>;
+}) {
+  const [hidden, setHidden] = React.useState(() => heroChannelRef.current.hidden);
+  React.useLayoutEffect(() => {
+    heroChannelRef.current.setHidden = setHidden;
+    if (heroChannelRef.current.hidden !== hidden) setHidden(heroChannelRef.current.hidden);
+    return () => {
+      heroChannelRef.current.setHidden = null;
+    };
+  }, [heroChannelRef, hidden]);
+
+  if (hidden) return null;
+  return (
+    <Reanimated.View
+      pointerEvents="box-none"
+      className="absolute inset-0 items-center justify-center"
+      style={heroShiftStyle}>
+      <ProjectHero />
+    </Reanimated.View>
+  );
+});
+
 /**
  * The home composer, its draft and its paste tiles. Both are state here, so a
  * keystroke re-renders this card only. `onSubmit` gets the draft as rendered.
@@ -591,6 +708,8 @@ function HomeComposer({
   commands,
   onSubmit,
   onPasteFile,
+  heroOpacity,
+  heroChannelRef,
   ...composer
 }: {
   projectId: string;
@@ -598,13 +717,15 @@ function HomeComposer({
   commands: Command[];
   onSubmit: (draft: string, pastes: PastedContent[]) => Promise<void>;
   onPasteFile: (files: AttachedFile[]) => void;
+  heroOpacity: SharedValue<number>;
+  heroChannelRef: React.MutableRefObject<HeroVisibilityChannel>;
   autoFocus: boolean;
   inputRef: React.Ref<TextInputInstance>;
   disabled: boolean;
   sending: boolean;
   attachments: AttachedFile[];
   attachmentUploads: React.ComponentProps<typeof Composer>['attachmentUploads'];
-  onAttach: () => void;
+  attachControl: React.ReactNode;
   onRemoveAttachment: (index: number) => void;
   chip: React.ComponentProps<typeof Composer>['chip'];
   onChipPress: () => void;
@@ -663,13 +784,67 @@ function HomeComposer({
     [commands, slashFilter],
   );
 
+  // A suggestion writes its whole prompt, selected in the accent tint, so one
+  // keystroke replaces it and Send sends it as is. It skips `takePaste`: the
+  // prompt is ours, not a paste to fold into a tile.
+  const { inputRef } = composer;
+  const pickPrompt = React.useCallback(
+    (prompt: string) => {
+      draftRef.current = prompt;
+      setDraft(prompt);
+      // The cursor lands in the prompt's empty slot ("Topic: "), else at the end.
+      const slot = prompt.indexOf(': \n');
+      const cursor = slot >= 0 ? slot + 2 : prompt.length;
+      requestAnimationFrame(() => {
+        const input = inputRef && typeof inputRef === 'object' ? inputRef.current : null;
+        input?.focus();
+        input?.setSelection(cursor, cursor);
+      });
+    },
+    [inputRef],
+  );
+  const suggestions = useHomeSuggestions(projectId);
+  const emptyComposer =
+    draft.length === 0 &&
+    pasted.pastes.length === 0 &&
+    composer.attachments.length === 0 &&
+    !composer.header &&
+    !composer.sending;
+  const showSuggestions = emptyComposer && !!suggestions?.length;
+  // A tall draft would sit over the symbol: the hero gives way to it too.
+  const tallDraft = draft.includes('\n') || draft.length > 140;
+  // While the connectors load, neither shows: no logo that flashes before the rows.
+  const hideHero = showSuggestions || tallDraft || (emptyComposer && suggestions === null);
+  React.useEffect(() => {
+    if (!hideHero) {
+      heroChannelRef.current.hidden = false;
+      heroChannelRef.current.setHidden?.(false);
+      heroOpacity.value = withTiming(1, { duration: 180 });
+      return;
+    }
+    heroOpacity.value = withTiming(0, { duration: 180 });
+    if (heroChannelRef.current.hidden) return;
+    const timer = setTimeout(() => {
+      heroChannelRef.current.hidden = true;
+      heroChannelRef.current.setHidden?.(true);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [hideHero, heroOpacity, heroChannelRef]);
+
   return (
     <View>
+      {showSuggestions && suggestions ? (
+        <HomeSuggestions
+          rows={suggestions}
+          onPickPrompt={pickPrompt}
+        />
+      ) : null}
       {slashMatches.length > 0 && (
         <SlashCommandSuggestions commands={slashMatches} selectedIndex={0} onSelect={(c) => handleChangeText(`/${c.name} `)} />
       )}
       <Composer
         {...composer}
+        collapsible
         draftKey={draftKey({ kind: 'project', projectId })}
         projectId={projectId}
         value={draft}

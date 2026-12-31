@@ -11,7 +11,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, __DEV__: false });
 mock.module('react-native', () => ({ Platform: { OS: 'ios', Version: '18.0' } }));
 mock.module('expo-constants', () => ({ default: { expoConfig: { version: '1.6.129' } } }));
 mock.module('@/api/config', () => ({ API_URL: 'https://api.kortix.com/v1' }));
-mock.module('expo-router', () => ({
+mock.module('@/components/kortix/ErrorBoundary', () => ({
   ErrorBoundary: ({ error }: { error: Error }) =>
     React.createElement('screen', null, error.message),
 }));

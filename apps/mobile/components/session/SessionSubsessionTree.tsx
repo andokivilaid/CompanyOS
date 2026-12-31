@@ -43,10 +43,10 @@ import { cn } from '@/lib/utils/index';
 /** Height of one sub-session row. Fixed, so the trunk length is exact. */
 const SUBSESSION_ROW_HEIGHT = 40;
 /**
- * Dynamic Type caps for the fixed 40pt row: the text grows until its line
- * fills the row, and no further (`text-base` 24pt lines, `text-sm` 20pt).
+ * Dynamic Type caps for the fixed 40pt row: a title never outgrows its parent
+ * session's (`drawer-nav`, 1.35); muted text grows until its line fills the row.
  */
-const TITLE_MAX_FONT_SCALE = maxFontScaleForBox(SUBSESSION_ROW_HEIGHT, 24);
+const TITLE_MAX_FONT_SCALE = 1.35;
 const MUTED_MAX_FONT_SCALE = maxFontScaleForBox(SUBSESSION_ROW_HEIGHT, 20);
 /** Horizontal reach of an elbow; the row box starts where the curve ends (web: 3.5 spacing). */
 export const CONNECTOR_RUN = 14;

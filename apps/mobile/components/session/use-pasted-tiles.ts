@@ -92,5 +92,5 @@ export function usePastedTiles(addFile: (files: AttachedFile[]) => void, initial
   /** The tiles now, also inside a change handler that just added one. */
   const getPastes = React.useCallback(() => pastesRef.current, []);
 
-  return { pastes, takePaste, onSelectionChange, getPastes, remove, clear };
+  return { pastes, takePaste, onSelectionChange, getPastes, remove, clear, restore: update };
 }

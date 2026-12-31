@@ -34,6 +34,7 @@ import {
   drawerRowSwapKey,
   drawerSwapApplies,
   projectRouteAnimation,
+  openRoutes,
 } from './project-stack';
 
 const COVERING = [
@@ -184,9 +185,10 @@ describe('androidBackMove', () => {
 });
 
 describe('sub-pages', () => {
-  test('project Settings, Schedules, Secrets, Members, Files and Versions are the pages that open as sub-pages', () => {
+  test('project Settings, Goals, Schedules, Secrets, Members, Files and Versions are the pages that open as sub-pages', () => {
     expect([...SUB_PAGE_IDS]).toEqual([
       'page:settings',
+      'page:goals',
       'page:schedules',
       'page:secrets-nav',
       'page:members',
@@ -206,6 +208,7 @@ describe('sub-pages', () => {
 describe('subPageOpenMove', () => {
   test('push the sub-page over the screen it is opened from', () => {
     expect(subPageOpenMove({ name: PROJECT_ACCOUNT_ROUTE }, 'page:settings')).toBe('push');
+    expect(subPageOpenMove({ name: PAGE, pageId: 'page:settings' }, 'page:goals')).toBe('push');
     expect(subPageOpenMove({ name: PAGE, pageId: 'page:settings' }, 'page:schedules')).toBe('push');
   });
 
@@ -501,4 +504,10 @@ describe('drawerRowSwapKey', () => {
       expect(drawerSwapApplies(recorded, drawerSessionViewKey('s-1'))).toBe(false);
     }
   });
+});
+
+test('openRoutes leaves out the screens built ahead of their tap', () => {
+  const routes = [{ name: PROJECT_HOME_ROUTE }, { name: PROJECT_VIEW_ROUTE }, { name: PROJECT_ACCOUNT_ROUTE }];
+  expect(openRoutes({ routes, index: 1 }).map((route) => route.name)).toEqual([PROJECT_HOME_ROUTE, PROJECT_VIEW_ROUTE]);
+  expect(openRoutes({ routes })).toEqual(routes);
 });

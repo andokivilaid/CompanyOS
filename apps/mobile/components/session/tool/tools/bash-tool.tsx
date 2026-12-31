@@ -63,7 +63,7 @@ import { ToolRegistry } from '../shared/registry';
 import { InlineSessionMessagesList, SessionMetadataList } from '../shared/session-helpers';
 import { TURN_SPACE, TURN_TYPE, monoFont, useTurnPalette } from '../shared/styles';
 import type { ToolProps } from '../shared/types';
-import { ToolScroll } from '../shared/surface';
+import { ToolDetailContext, ToolScroll } from '../shared/surface';
 
 function RichOutput({ view }: { view: BashOutputView }) {
   if (view.kind === 'sessionMeta') return <SessionMetadataList sessions={view.sessions} />;
@@ -86,8 +86,12 @@ function CommandBlock({
 }) {
   const palette = useTurnPalette();
   const frame = useToolCardFrame();
+  const detail = useContext(ToolDetailContext) !== null;
   const pad = useToolCardPad();
   const paneInset = bashPaneInset(pad);
+  // On the sheet the command is one soft block and its output is plain text under it.
+  const commandInset = detail ? { padding: TURN_SPACE.cardPad } : paneInset;
+  const rule = detail ? null : { borderTopWidth: 1, borderTopColor: palette.border60 };
   const region = bashOutputRegion(view, settled);
   const exitLine = bashExitLine(exitCode);
 
@@ -96,10 +100,10 @@ function CommandBlock({
     <View style={[{ position: 'relative', overflow: 'hidden' }, frame]}>
       <ToolScroll
         maxHeight={BASH_PANE.commandMaxHeight}
-        style={{ backgroundColor: palette.muted40Bg }}
+        style={{ backgroundColor: detail ? palette.sheetBlockBg : palette.muted40Bg, borderRadius: detail ? TURN_SPACE.radiusMd : 0 }}
         showsVerticalScrollIndicator
       >
-        <View style={paneInset}>
+        <View style={commandInset}>
           <HighlightedCode code={command} language="bash" typeStyle={TURN_TYPE.xsRelaxed} color={palette.foreground90} />
         </View>
       </ToolScroll>
@@ -107,7 +111,7 @@ function CommandBlock({
       <ToolCopyButton text={command} />
 
       {region ? (
-        <View style={{ borderTopWidth: 1, borderTopColor: palette.border60 }}>
+        <View style={rule ?? { marginTop: webSpace(2) }}>
           {region === 'rich' ? (
             <RichOutput view={view} />
           ) : region === 'plain' && view.kind === 'plain' ? (
@@ -141,12 +145,7 @@ function CommandBlock({
 
       {exitLine ? (
         <View
-          style={{
-            borderTopWidth: 1,
-            borderTopColor: palette.border60,
-            paddingVertical: webSpace(2),
-            paddingHorizontal: pad ? webSpace(3) : 0,
-          }}
+          style={[rule, { paddingVertical: webSpace(2), paddingHorizontal: pad ? webSpace(3) : 0 }]}
         >
           <Text
             variant="muted"

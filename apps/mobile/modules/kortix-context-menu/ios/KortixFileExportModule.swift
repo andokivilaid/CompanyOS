@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import Photos
 import UIKit
 
 /// Download on iOS: the system export panel
@@ -18,8 +19,15 @@ public final class KortixFileExportModule: Module {
         promise.reject("ERR_EXPORT_IN_PROGRESS", "An export is already open.")
         return
       }
-      guard let presenter = self.appContext?.utilities?.currentViewController() else {
+      guard var presenter = self.appContext?.utilities?.currentViewController() else {
         promise.reject("ERR_EXPORT_NO_VIEW", "No view to present the export panel from.")
+        return
+      }
+      while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+        presenter = presented
+      }
+      guard presenter.presentedViewController == nil, !presenter.isBeingDismissed, !presenter.isBeingPresented else {
+        promise.reject("ERR_EXPORT_BUSY", "Another view is currently transitioning.")
         return
       }
       let request = ExportRequest(promise: promise) { [weak self] in self?.pending = nil }
@@ -28,7 +36,32 @@ public final class KortixFileExportModule: Module {
       panel.presentationController?.delegate = request
       self.pending = request
       presenter.present(panel, animated: true)
+      // UIKit reports a refused `present` nowhere, and it holds an accepted one
+      // back until the panel's process answers: over 2 s on a cold start. So ask
+      // late. A false failure deletes the file under a panel that then opens.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak panel] in
+        if panel?.presentingViewController == nil {
+          request.fail("ERR_EXPORT_PRESENT_FAILED", "Could not present the export panel.")
+        }
+      }
     }.runOnQueue(.main)
+
+    /// Adds a picture or a video to Photos. The first call asks to add only,
+    /// never to read. `false` when the person said no: the caller opens the
+    /// export panel instead. Rejects a format Photos does not take.
+    AsyncFunction("savePhoto") { (uri: URL, name: String, mime: String, promise: Promise) in
+      PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+        guard status == .authorized || status == .limited else { return promise.resolve(false) }
+        PHPhotoLibrary.shared().performChanges({
+          let options = PHAssetResourceCreationOptions()
+          options.originalFilename = name
+          PHAssetCreationRequest.forAsset().addResource(with: mime.hasPrefix("video/") ? .video : .photo, fileURL: uri, options: options)
+        }) { saved, error in
+          if saved { return promise.resolve(true) }
+          promise.reject("ERR_PHOTOS_SAVE", error?.localizedDescription ?? "Photos did not take the file.")
+        }
+      }
+    }
   }
 }
 
@@ -54,6 +87,13 @@ private final class ExportRequest: NSObject, UIDocumentPickerDelegate, UIAdaptiv
 
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
     settle(nil)
+  }
+
+  func fail(_ code: String, _ message: String) {
+    guard let promise else { return }
+    self.promise = nil
+    onSettle()
+    promise.reject(code, message)
   }
 
   private func settle(_ saved: [String: String]?) {

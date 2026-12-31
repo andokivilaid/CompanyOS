@@ -19,14 +19,13 @@
 
 import { PROJECT_ACTIONS } from '@kortix/sdk';
 import { useCan } from '@kortix/sdk/react';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { useColorScheme } from 'nativewind';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import {
-  UserPlusIcon as UserPlus,
   EnvelopeIcon as Mail,
   ArrowClockwiseIcon as RefreshCw,
   XIcon as X,
@@ -39,8 +38,8 @@ import { Icon } from '@/components/ui/icon';
 import { PageHeader } from '@/components/kortix/page-header';
 import { PageContent } from '@/components/kortix/page-content';
 import { PageList } from '@/components/kortix/page-list';
-import { SettingsGroup, SettingsRow, SettingsSelectRow } from '@/components/kortix/settings-list';
-import { SearchPill } from '@/components/kortix/search-pill';
+import { SettingsGroup, SettingsGroupItem, SettingsRow, SettingsSelectRow } from '@/components/kortix/settings-list';
+import { SheetTextInput } from '@/components/kortix/SheetInput';
 import { useToast } from '@/components/kortix/toast-provider';
 import { useConfirmDialog, type ConfirmRequest } from '@/components/kortix/confirm-dialog';
 import { KortixBottomSheetModal } from '@/components/kortix/sheet';
@@ -122,7 +121,7 @@ function Avatar({ email }: { email: string | null }) {
 function LeadingIcon({ icon }: { icon: AppIcon }) {
   return (
     <View className="items-center justify-center rounded-full bg-secondary" style={{ width: LEADING, height: LEADING }}>
-      <Icon as={icon} size={15} className="text-foreground/80" />
+      <Icon as={icon} size={15} className="text-foreground" />
     </View>
   );
 }
@@ -197,26 +196,20 @@ function InviteSheet({ projectId, onClose }: { projectId: string; onClose: () =>
 
   return (
     <SheetBody>
-      {/* The list pages' search pill (`SearchPill`), with the envelope: one
-          input look across the app. A row holds it: the pill is `flex-1`. */}
-      <View className="flex-row">
-        <SearchPill
-          value={email}
-          onChangeText={setEmail}
-          placeholder="Email"
-          icon={Mail}
-          clearLabel="Clear email"
-          inputProps={{
-            accessibilityLabel: 'Email',
-            autoFocus: true,
-            keyboardType: 'email-address',
-            textContentType: 'emailAddress',
-            returnKeyType: 'send',
-            onSubmitEditing: submit,
-            editable: !invite.isPending,
-          }}
-        />
-      </View>
+      <SheetTextInput
+        value={email}
+        onChangeText={setEmail}
+        placeholder="Email"
+        accessibilityLabel="Email"
+        autoFocus
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType="email-address"
+        textContentType="emailAddress"
+        returnKeyType="send"
+        onSubmitEditing={submit}
+        editable={!invite.isPending}
+      />
       <SettingsGroup>
         <SettingsSelectRow
           label="Role"
@@ -353,6 +346,15 @@ type SheetState =
   | { kind: 'member'; member: ProjectAccessMember }
   | null;
 
+type MemberListItem =
+  | { kind: 'header'; key: string; title: string; gap: boolean }
+  | { kind: 'invites-error'; key: string }
+  | { kind: 'pending'; key: string; invite: PendingProjectInvite; index: number; count: number }
+  | { kind: 'member'; key: string; member: ProjectAccessMember; index: number; count: number };
+
+const GROUP_TITLE_STYLE = { fontSize: 13, lineHeight: 18 } as const;
+const memberListKey = (item: MemberListItem) => item.key;
+
 export function MembersNavPage({
   page,
   projectId,
@@ -369,7 +371,10 @@ export function MembersNavPage({
 
   const [sheet, setSheet] = useState<SheetState>(null);
   const sheetRef = React.useRef<BottomSheetModal>(null);
-  const open = (s: NonNullable<SheetState>) => { haptics.tap(); setSheet(s); };
+  const open = useCallback((s: NonNullable<SheetState>) => {
+    haptics.tap();
+    setSheet(s);
+  }, []);
   const close = () => sheetRef.current?.dismiss();
   useEffect(() => { if (sheet) sheetRef.current?.present(); }, [sheet]);
 
@@ -383,8 +388,104 @@ export function MembersNavPage({
         }),
     [accessQuery.data],
   );
-  const pending = canManage ? (invitesQuery.data?.pending ?? []) : [];
+  const pending = useMemo(
+    () => (canManage ? (invitesQuery.data?.pending ?? []) : []),
+    [canManage, invitesQuery.data?.pending],
+  );
+  const invitesFailed = canManage && invitesQuery.isError;
   const bgColor = isDark ? THEME.dark.background : THEME.light.background;
+
+  const listItems = useMemo<MemberListItem[]>(() => {
+    const items: MemberListItem[] = [];
+    const hasPendingSection = pending.length > 0 || invitesFailed;
+    if (hasPendingSection) {
+      items.push({ kind: 'header', key: 'header:pending', title: 'Pending invites', gap: false });
+      if (invitesFailed && pending.length === 0) {
+        items.push({ kind: 'invites-error', key: 'invites-error' });
+      } else {
+        pending.forEach((invite, index) => {
+          items.push({ kind: 'pending', key: `pending:${invite.invite_id}`, invite, index, count: pending.length });
+        });
+      }
+    }
+    if (members.length > 0) {
+      items.push({ kind: 'header', key: 'header:people', title: 'People', gap: hasPendingSection });
+      members.forEach((member, index) => {
+        items.push({ kind: 'member', key: member.user_id, member, index, count: members.length });
+      });
+    }
+    return items;
+  }, [invitesFailed, members, pending]);
+
+  const retryInvites = useCallback(() => {
+    haptics.tap();
+    void invitesQuery.refetch();
+  }, [invitesQuery]);
+
+  const renderListItem = useCallback(
+    (item: MemberListItem) => {
+      if (item.kind === 'header') {
+        return (
+          <View className={item.gap ? 'mt-6 px-4' : 'px-4'}>
+            <Text
+              variant="muted"
+              className="mb-2 px-4 font-roobert-medium text-muted-foreground"
+              style={GROUP_TITLE_STYLE}>
+              {item.title}
+            </Text>
+          </View>
+        );
+      }
+      if (item.kind === 'invites-error') {
+        return (
+          <View className="px-4">
+            <SettingsGroupItem index={0} count={1}>
+              <View className="flex-row items-center justify-between gap-3 px-4 py-3">
+                <Text variant="muted" className="flex-1">
+                  Unable to load pending invites.
+                </Text>
+                <Button variant="secondary" size="sm" className="rounded-full" onPress={retryInvites}>
+                  <Text>Try again</Text>
+                </Button>
+              </View>
+            </SettingsGroupItem>
+          </View>
+        );
+      }
+      if (item.kind === 'pending') {
+        const inv = item.invite;
+        return (
+          <View className="px-4">
+            <SettingsGroupItem index={item.index} count={item.count}>
+              <SettingsRow
+                leading={<LeadingIcon icon={Mail} />}
+                label={inv.email}
+                value={inv.invite_expired ? 'Expired' : roleLabel(inv.project_role)}
+                onPress={() => open({ kind: 'pending', invite: inv })}
+              />
+            </SettingsGroupItem>
+          </View>
+        );
+      }
+      const m = item.member;
+      // Only a direct project grant is editable here.
+      const tappable = canManage && !m.has_implicit_access && !!m.project_role;
+      return (
+        <View className="px-4">
+          <SettingsGroupItem index={item.index} count={item.count}>
+            <SettingsRow
+              leading={<Avatar email={m.email} />}
+              label={userLabel(m)}
+              value={memberRoleLabel(m)}
+              right={tappable ? undefined : NO_CHEVRON}
+              onPress={tappable ? () => open({ kind: 'member', member: m }) : undefined}
+            />
+          </SettingsGroupItem>
+        </View>
+      );
+    },
+    [canManage, open, retryInvites],
+  );
 
   const sheetTitle =
     sheet?.kind === 'invite' ? 'Invite member'
@@ -403,55 +504,23 @@ export function MembersNavPage({
       />
 
       <PageContent>
-        <PageList
-          isLoading={accessQuery.isLoading}
+        <PageList<MemberListItem>
+          isLoading={!!projectId && accessQuery.isPending}
           errorMessage={accessQuery.isError && members.length === 0 ? ((accessQuery.error as Error)?.message || 'Unable to load members') : null}
           onRetry={() => void accessQuery.refetch()}
-          onRefresh={() => Promise.all([accessQuery.refetch(), canManage ? invitesQuery.refetch() : null])}>
-          <View className="gap-6 px-4 pt-1">
-            {pending.length > 0 ? (
-              <SettingsGroup title="Pending invites">
-                {pending.map((inv) => (
-                  <SettingsRow
-                    key={inv.invite_id}
-                    leading={<LeadingIcon icon={Mail} />}
-                    label={inv.email}
-                    value={inv.invite_expired ? 'Expired' : roleLabel(inv.project_role)}
-                    onPress={() => open({ kind: 'pending', invite: inv })}
-                  />
-                ))}
-              </SettingsGroup>
-            ) : null}
-
-            <SettingsGroup title="People">
-              {canManage ? (
-                <SettingsRow leading={<LeadingIcon icon={UserPlus} />} label="Invite member" onPress={() => open({ kind: 'invite' })} />
-              ) : null}
-              {members.map((m) => {
-                // Only a direct project grant is editable here.
-                const tappable = canManage && !m.has_implicit_access && !!m.project_role;
-                return (
-                  <SettingsRow
-                    key={m.user_id}
-                    leading={<Avatar email={m.email} />}
-                    label={userLabel(m)}
-                    value={memberRoleLabel(m)}
-                    right={tappable ? undefined : NO_CHEVRON}
-                    onPress={tappable ? () => open({ kind: 'member', member: m }) : undefined}
-                  />
-                );
-              })}
-            </SettingsGroup>
-
-          </View>
-        </PageList>
+          onRefresh={() => Promise.all([accessQuery.refetch(), canManage ? invitesQuery.refetch() : null])}
+          header={<View className="h-1" />}
+          data={listItems}
+          keyExtractor={memberListKey}
+          renderItem={renderListItem}
+        />
       </PageContent>
 
       <KortixBottomSheetModal
         ref={sheetRef}
         title={sheetTitle}
-        snapPoints={sheet?.kind === 'pending' ? ['42%'] : sheet?.kind === 'invite' ? ['58%'] : ['52%']}
-        enableDynamicSizing={false}
+        enableDynamicSizing
+        enablePanDownToClose
         onDismiss={() => setSheet(null)}
         keyboardBehavior="interactive"
         keyboardBlurBehavior="restore">

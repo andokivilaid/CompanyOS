@@ -4,6 +4,8 @@
 // (KRTX-2555). A page that draws its own menu calls `preventDefault` on the
 // DOM `contextmenu` event, and then Chromium sends this handler nothing.
 
+const { copyText } = require('./clipboard-file');
+
 const MAX_SUGGESTIONS = 5;
 
 /** Only a web or mail link goes to the system browser. */
@@ -76,7 +78,7 @@ function attachContextMenu(webContents, { Menu, shell, clipboard, getWindow, sav
       replaceMisspelling: (word) => webContents.replaceMisspelling(word),
       addToDictionary: (word) => webContents.session.addWordToSpellCheckerDictionary(word),
       openExternal: (url) => shell.openExternal(url),
-      copyText: (text) => clipboard.writeText(text),
+      copyText: (text) => copyText(clipboard, text),
       copyImageAt: (x, y) => webContents.copyImageAt(x, y),
       saveImageAs: (url) => {
         saveAs?.();

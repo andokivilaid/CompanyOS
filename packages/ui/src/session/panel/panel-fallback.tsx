@@ -81,6 +81,7 @@ export function SessionPanelFallback({
 function PanelViewModal({ projectId, projectSessionId, runtimeSessionId }: SessionPanelFallbackProps) {
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tReminders = useTranslations('reminders');
+  const tDrives = useTranslations('drives');
   const tCloudBrowser = useTranslations('sessionCloudBrowser');
   const request = usePanelFallbackStore((s) => s.request);
   if (!request) return null;
@@ -100,7 +101,7 @@ function PanelViewModal({ projectId, projectSessionId, runtimeSessionId }: Sessi
             ? tCloudBrowser('title')
           : target?.changes
             ? 'Changes'
-            : 'Files';
+            : tDrives('sessionFiles');
 
   const body =
     view === 'browser' ? (

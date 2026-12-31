@@ -35,6 +35,8 @@ const BY_CODE: Record<string, string> = {
   CR_RISK_NOT_LOW: 'review.mergeError.riskNotLow',
   CR_ALREADY_MERGED: 'review.mergeError.alreadyMerged',
   CR_HEAD_NOT_PUSHED: 'review.mergeError.headMoved',
+  // The merge still runs on the server: it can land.
+  CR_HELD_MERGE_BUSY: 'review.mergeError.unknown',
 };
 
 /** The sentence a failed merge toasts, as an i18n key and its values. */

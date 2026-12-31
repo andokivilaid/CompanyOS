@@ -46,6 +46,8 @@ function redirectedInput(
 
 interface SecretBrokerExecuteOptions {
   transport?: BrokerTransport;
+  /** Acquires workspace admission once, after preparing the first request. */
+  admit?: () => () => void;
   /** Other secrets this session may spend on this destination, keyed to the
    *  handle that stands in for each of them inside the sandbox. */
   substitutions?: readonly SecretSubstitution[];
@@ -64,9 +66,28 @@ export async function executeSecretBrokerRequest(
   const transport = options.transport ?? pinnedHttpsTransport;
   const substitutions = options.substitutions ?? [];
   const applied = options.applied ?? new Set<string>();
+  // Prepare before admission so an out-of-policy request never spends a token.
+  const first = prepareSecretBrokerRequest(policy, secret, input, substitutions);
+  const release = options.admit?.();
+  try {
+    return await forwardSecretBrokerRequest(policy, secret, input, first, transport, substitutions, applied);
+  } finally {
+    release?.();
+  }
+}
+
+async function forwardSecretBrokerRequest(
+  policy: SecretEgressPolicy,
+  secret: string,
+  input: SecretBrokerRequest,
+  first: ReturnType<typeof prepareSecretBrokerRequest>,
+  transport: BrokerTransport,
+  substitutions: readonly SecretSubstitution[],
+  applied: Set<string>,
+): Promise<SecretBrokerResponse> {
   let current = input;
   for (let redirects = 0; ; redirects += 1) {
-    const prepared = prepareSecretBrokerRequest(policy, secret, current, substitutions);
+    const prepared = redirects === 0 ? first : prepareSecretBrokerRequest(policy, secret, current, substitutions);
     for (const identifier of prepared.substituted) applied.add(identifier);
     const upstream = await transport(prepared);
     if ([301, 302, 303, 307, 308].includes(upstream.status)) {

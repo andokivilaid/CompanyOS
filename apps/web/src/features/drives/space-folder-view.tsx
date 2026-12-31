@@ -460,7 +460,7 @@ function useFolderLabels(driveId: string, currentPath: string, on: boolean): ((p
   if (!on) return undefined;
   const entries = holder.data?.entries ?? [];
   const names = new Map((held?.startsWith('/Users/') ? distinguishPeople(entries) : entries).map((e) => [e.path, e.name]));
-  return (p) => driveDisplayLabel(p, t) ?? (p === '/Users' ? t('users') : names.get(p));
+  return (p) => driveDisplayLabel(p, t) ?? names.get(p);
 }
 
 function SpaceFolderEmpty({ tab, place }: { tab: SpaceFolder['tab']; place: string }) {

@@ -105,6 +105,12 @@ export function useSandboxFileDataUrl(
   });
 }
 
+/** The authenticated request that reads one file's bytes, from whichever store holds it. */
+export function sandboxFileRequest(sandboxUrl: string | undefined, filePath: string, source?: SessionFileSource | null) {
+  return isSessionAttachmentRef(filePath) ? sessionAttachmentDownloadRequest(filePath)
+    : source ? source.files.downloadRequest(filePath) : fileDownloadRequest(filePath, sandboxUrl);
+}
+
 /**
  * Download a file straight to the cache directory from its storage provider.
  * The bytes stream to disk natively and never enter the JS heap, so this works
@@ -117,8 +123,7 @@ export async function downloadSandboxFileToCache(
   source?: SessionFileSource | null,
 ): Promise<string> {
   if (!isSessionAttachmentRef(filePath) && !source && !sandboxUrl) throw new Error('No file source');
-  const request = await (isSessionAttachmentRef(filePath) ? sessionAttachmentDownloadRequest(filePath)
-    : source ? source.files.downloadRequest(filePath) : fileDownloadRequest(filePath, sandboxUrl));
+  const request = await sandboxFileRequest(sandboxUrl, filePath, source);
   const safe = fileName.replace(/[^A-Za-z0-9._-]/g, '_');
   const target = `${FileSystem.cacheDirectory}download-${Date.now()}-${++downloadSeq}-${safe}`;
   const result = await FileSystem.downloadAsync(request.url, target, { headers: request.headers });

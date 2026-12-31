@@ -7,8 +7,9 @@
  * `@/components/ui/button` with `rounded-full`, so both platforms show a pill.
  *
  * `PlatformFullWidthButton` is the full-width sibling (the auth sign-in
- * pills): on iOS a native SwiftUI capsule drawn in the design-system variant's
- * own colours, elsewhere the design-system `Button`.
+ * pills): a lightweight Reanimated `Pressable` (0.97 press scale + continuous
+ * corner curve on iOS) drawn in the design-system variant's tokens, avoiding
+ * `UIHostingController` bridge overhead on the auth screen.
  *
  * OTA safety: `runtimeVersion` is a fixed string, so an OTA update can reach a
  * binary built before `@expo/ui` was added. The SwiftUI path is used only when
@@ -17,16 +18,23 @@
  */
 
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 import { useColorScheme } from 'nativewind';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import { type AppIcon } from '@/lib/icons';
 
-import { Button } from '@/components/ui/button';
+import { Button, buttonTextVariants, buttonVariants } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
-import { Text } from '@/components/ui/text';
-import mobileType from '@/lib/ui/type-scale.json';
+import { Text, TextClassContext } from '@/components/ui/text';
 import { THEME, toHexColor } from '@/lib/utils/theme';
+import { cn } from '@/lib/utils/utils';
 
 type SwiftUIModule = typeof import('@expo/ui/swift-ui');
 type SwiftUIModifiers = typeof import('@expo/ui/swift-ui/modifiers');
@@ -50,9 +58,6 @@ const ICON_BUTTON_SIZE = 40;
  * Matches `Button size="default"` (h-10).
  */
 const LABEL_BUTTON_HEIGHT = ICON_BUTTON_SIZE;
-
-/** True when this binary can render the native SwiftUI button. */
-const hasNativeButtons = swiftUI != null;
 
 interface PlatformButtonProps {
   /** Visible text. Omit for an icon-only button (then `accessibilityLabel` names it). */
@@ -90,6 +95,7 @@ export function PlatformButton({
       disabled: disabledModifier,
       fixedSize,
       font,
+      foregroundStyle,
       frame,
       lineLimit,
       padding,
@@ -116,12 +122,15 @@ export function PlatformButton({
     // clipped to a circle / capsule, keeps native press behaviour with no
     // shadow to clip. The fill must be hex: the modifier silently drops hsl
     // and UIKit semantic names (`secondarySystemFill` rendered no fill at all).
-    const fill = toHexColor(THEME[colorScheme === 'dark' ? 'dark' : 'light'].secondary);
+    const scheme = colorScheme === 'dark' ? 'dark' : 'light';
+    const fill = toHexColor(THEME[scheme].secondary);
+    const ink = toHexColor(THEME[scheme].foreground);
     return (
-      <Host matchContents colorScheme={colorScheme === 'dark' ? 'dark' : 'light'}>
+      <Host matchContents colorScheme={scheme}>
         <NativeButton
           modifiers={[
             buttonStyle('plain'),
+            foregroundStyle(ink),
             label
               ? padding({ horizontal: 14 })
               : frame({ width: ICON_BUTTON_SIZE, height: ICON_BUTTON_SIZE }),
@@ -153,34 +162,18 @@ export function PlatformButton({
   );
 }
 
-/** Native heights, equal to `Button` `size="lg"` (h-11) and `size="xl"` (h-12). */
+/** Pill heights matching `Button` `size="lg"` (h-11) and `size="xl"` (h-12). */
 const FULL_WIDTH_HEIGHT = { lg: 44, xl: 48 } as const;
-/** `left-5`: the leading icon's inset from the pill's left edge. */
-const FULL_WIDTH_INSET = 20;
-/**
- * Width kept free on both sides of the label: the leading icon's slot on the
- * left, an empty slot of the same width on the right, so the label stays
- * centred on the pill like the design-system button's.
- */
-const FULL_WIDTH_SLOT = 20;
-/** A width larger than any screen: `frame(maxWidth:)` then fills the Host. */
-const FILL_WIDTH = 10_000;
-/**
- * Room below the pill for `shadow-sm` (1pt down, 2pt blur). The Host clips
- * what is outside it, so the Host grows by this much on both edges and the
- * wrapper takes it back with a negative margin.
- */
-const FULL_WIDTH_SHADOW_BLEED = 3;
+const PRESS_IN = { duration: 90, easing: Easing.out(Easing.quad) };
+const PRESS_OUT = { duration: 140, easing: Easing.out(Easing.quad) };
 
 interface PlatformFullWidthButtonProps {
   label: string;
-  /**
-   * Drawn at the pill's left edge: a brand icon or a spinner. On iOS it is a
-   * React Native view hosted inside the native button, so it dims with the
-   * label when pressed.
-   */
+  /** Drawn at the pill's left edge: a brand icon or a spinner. */
   leading?: React.ReactElement;
-  /** Design-system variant. The native button draws the same tokens. */
+  /** `inline` puts `leading` beside the label, the pair centred. Default `edge`. */
+  leadingPosition?: 'edge' | 'inline';
+  /** Design-system variant. */
   variant?: 'default' | 'outline';
   size?: 'lg' | 'xl';
   disabled?: boolean;
@@ -189,118 +182,63 @@ interface PlatformFullWidthButtonProps {
 
 /**
  * A full-width pill (`rounded-full`) with the label centred and `leading`
- * pinned to the left edge. iOS with the `ExpoUI` module: a native SwiftUI
- * button (plain style, so the system press dimming applies) filled and
- * stroked with the variant's tokens from `components/ui/button.tsx`.
- * Elsewhere: the design-system `Button`.
+ * pinned to the left edge. Uses a lightweight Reanimated `Pressable` (0.97
+ * press scale + continuous corner curve) in the design-system variant's tokens.
  */
 export function PlatformFullWidthButton({
   label,
   leading,
+  leadingPosition = 'edge',
   variant = 'default',
   size = 'lg',
   disabled,
   onPress,
 }: PlatformFullWidthButtonProps) {
-  const { colorScheme } = useColorScheme();
-  const scheme = colorScheme === 'dark' ? 'dark' : 'light';
+  const reduced = useReduceMotion();
+  const scale = useSharedValue(1);
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+  const height = FULL_WIDTH_HEIGHT[size];
 
-  if (swiftUI && swiftUIModifiers) {
-    const { Host, Button: NativeButton, HStack, RNHostView, Spacer, Text: NativeText } = swiftUI;
-    const {
-      accessibilityLabel: a11yLabel,
-      background,
-      buttonStyle,
-      disabled: disabledModifier,
-      font,
-      foregroundColor,
-      frame,
-      lineLimit,
-      opacity,
-      padding,
-      shadow,
-      shapes,
-      strokeBorder,
-    } = swiftUIModifiers;
-    const colors = THEME[scheme];
-    const height = FULL_WIDTH_HEIGHT[size];
-    // The variant classes, as hex (the modifiers drop hsl):
-    //   default  bg-primary, text-primary-foreground
-    //   outline  bg-background + border-border; dark: bg-input/30 + border-input
-    // Both carry `shadow-sm shadow-black/5`.
-    const outline = variant === 'outline';
-    const fill = outline
-      ? scheme === 'dark'
-        ? toHexColor(colors.input, 0.3)
-        : toHexColor(colors.background)
-      : toHexColor(colors.primary);
-    const textColor = toHexColor(outline ? colors.foreground : colors.primaryForeground);
-    const stroke = outline ? toHexColor(scheme === 'dark' ? colors.input : colors.border) : null;
-    return (
-      <View style={{ marginVertical: -FULL_WIDTH_SHADOW_BLEED }}>
-        <Host
-          colorScheme={scheme}
-          style={{ width: '100%', height: height + 2 * FULL_WIDTH_SHADOW_BLEED }}>
-          <NativeButton
-            modifiers={[
-              buttonStyle('plain'),
-              disabledModifier(!!disabled),
-              // `Button` renders `opacity-50` while disabled.
-              opacity(disabled ? 0.5 : 1),
-              a11yLabel(label),
-            ]}
-            onPress={onPress}>
-            <HStack
-              spacing={0}
-              modifiers={[
-                padding({ horizontal: FULL_WIDTH_INSET }),
-                // SDK 58 splits fixed and flexible frames: a fixed height is min = max.
-                frame({ maxWidth: FILL_WIDTH, minHeight: height, maxHeight: height }),
-                background(fill, shapes.capsule()),
-                ...(stroke
-                  ? [strokeBorder({ color: stroke, style: { lineWidth: 1 }, shape: 'capsule' })]
-                  : []),
-                shadow({ radius: 1, y: 1, color: '#0000000d' }), // hex-allowlist: black at 5% alpha (#0000000d), the variants' shadow-black/5
-              ]}>
-              <HStack modifiers={[frame({ width: FULL_WIDTH_SLOT, alignment: 'leading' })]}>
-                {leading ? (
-                  // `pointerEvents="none"`: a tap on the icon reaches the
-                  // native button. `collapsable={false}` keeps this wrapper a
-                  // real view, so Fabric cannot flatten it away and leave the
-                  // SVG to catch the touch.
-                  <RNHostView matchContents>
-                    <View pointerEvents="none" collapsable={false}>
-                      {leading}
-                    </View>
-                  </RNHostView>
-                ) : (
-                  <Spacer />
-                )}
-              </HStack>
-              <Spacer />
-              <NativeText
-                modifiers={[
-                  font({ family: 'Roobert-Medium', size: mobileType.body.fontSize }),
-                  foregroundColor(textColor),
-                  lineLimit(1),
-                ]}>
-                {label}
-              </NativeText>
-              <Spacer />
-              <Spacer modifiers={[frame({ width: FULL_WIDTH_SLOT })]} />
-            </HStack>
-          </NativeButton>
-        </Host>
-      </View>
-    );
-  }
+  const handlePressIn = React.useCallback(() => {
+    if (reduced || disabled) return;
+    scale.value = withTiming(0.97, PRESS_IN);
+  }, [disabled, reduced, scale]);
+
+  const handlePressOut = React.useCallback(() => {
+    if (reduced) return;
+    scale.value = withTiming(1, PRESS_OUT);
+  }, [reduced, scale]);
 
   return (
-    <Button variant={variant} size={size} className="rounded-full" disabled={disabled} onPress={onPress}>
-      {leading ? (
-        <View className="absolute bottom-0 left-5 top-0 justify-center">{leading}</View>
-      ) : null}
-      <Text>{label}</Text>
-    </Button>
+    <Animated.View style={animatedStyle}>
+      <TextClassContext.Provider value={buttonTextVariants({ variant, size })}>
+        <Pressable
+          role="button"
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={{ disabled: !!disabled }}
+          disabled={disabled}
+          onPress={onPress}
+          onPressIn={handlePressIn}
+          onPressOut={handlePressOut}
+          className={cn(disabled && 'opacity-50', buttonVariants({ variant, size }), 'w-full rounded-full')}
+          style={{
+            height,
+            borderRadius: height / 2,
+            ...(Platform.OS === 'ios' ? { borderCurve: 'continuous' as const } : null),
+          }}>
+          {leading && leadingPosition === 'inline' ? (
+            <View pointerEvents="none">{leading}</View>
+          ) : leading ? (
+            <View pointerEvents="none" className="absolute bottom-0 left-5 top-0 justify-center">
+              {leading}
+            </View>
+          ) : null}
+          <Text numberOfLines={1}>{label}</Text>
+        </Pressable>
+      </TextClassContext.Provider>
+    </Animated.View>
   );
 }

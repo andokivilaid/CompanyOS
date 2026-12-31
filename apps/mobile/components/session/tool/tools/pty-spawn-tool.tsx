@@ -13,6 +13,7 @@
 import { Fragment, useMemo, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { isErrorOutput } from '@kortix/sdk';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { TerminalWindowIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
@@ -95,10 +96,11 @@ export function PtySpawnTool({ call, defaultOpen, forceOpen, locked }: ToolProps
         <ToolResultCard>
           <View style={{ rowGap: webSpace(2), paddingHorizontal: webSpace(2), paddingVertical: webSpace(1.5) }}>
             {view.command ? (
-              <Text variant="muted" selectable style={[TURN_TYPE.xsRelaxed, { fontFamily: monoFont }]}>
-                <Text style={{ color: palette.muted50 }}>$</Text>{' '}
-                <Text style={{ color: palette.foreground80 }}>{view.command}</Text>
-              </Text>
+              <MarkdownText selectable style={[TURN_TYPE.xsRelaxed, { fontFamily: monoFont, color: palette.foreground80 }]}>
+                <MarkdownText style={{ color: palette.muted50 }}>$</MarkdownText>
+                {' '}
+                <MarkdownText style={{ color: palette.foreground80 }}>{view.command}</MarkdownText>
+              </MarkdownText>
             ) : null}
             {view.hasMeta ? <InlineMeta items={meta} /> : null}
           </View>

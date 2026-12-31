@@ -9,7 +9,8 @@
  * - Glass: the switcher capsule (tap or drag), the chat input and every toast
  *   type, so a Liquid Glass change can be checked without a live session.
  * - Links to the other debug screens, and to the MFA code screen
- *   (`/mfa-preview`: fake verify, `000000` passes).
+ *   (`/mfa-preview`: fake verify, `000000` passes) and the launch update
+ *   screen (`/update-preview`).
  *
  * Open it from the project home's "Debug" button, or `kortix://debug`.
  */
@@ -24,7 +25,7 @@ import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import * as Updates from 'expo-updates';
-import { useReducedMotion } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import { useColorScheme } from 'nativewind';
 
 import { Composer } from '@/components/kortix/composer';
@@ -43,7 +44,7 @@ const yesNo = (value: boolean) => (value ? 'Yes' : 'No');
 
 function useDetectRows(): Row[] {
   const insets = useSafeAreaInsets();
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useReduceMotion();
   const { colorScheme } = useColorScheme();
   const [reduceTransparency, setReduceTransparency] = React.useState<boolean | null>(null);
 
@@ -207,8 +208,17 @@ export function DebugScreen() {
           <Button variant="secondary" size="sm" className="rounded-full" onPress={() => router.push('/session-fixture')}>
             <Text>Session fixture</Text>
           </Button>
+          <Button variant="secondary" size="sm" className="rounded-full" onPress={() => router.push('/session-states')}>
+            <Text>Session states</Text>
+          </Button>
+          <Button variant="secondary" size="sm" className="rounded-full" onPress={() => router.push('/markdown-sample')}>
+            <Text>Markdown sample</Text>
+          </Button>
           <Button variant="secondary" size="sm" className="rounded-full" onPress={() => router.push('/mfa-preview')}>
             <Text>MFA code screen</Text>
+          </Button>
+          <Button variant="secondary" size="sm" className="rounded-full" onPress={() => router.push('/update-preview')}>
+            <Text>Update screen</Text>
           </Button>
         </View>
       </ScrollView>

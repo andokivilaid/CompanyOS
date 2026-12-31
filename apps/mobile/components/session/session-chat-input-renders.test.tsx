@@ -38,13 +38,18 @@ const NO_UPLOADS = {};
 const attachments = { files: NO_FILES, uploads: NO_UPLOADS, add() {}, remove() {}, takeForSend: async () => ({ files: [], fileParts: [] }), clearAfterSend() {}, reclaim() {} };
 const NO_ALGORITHMS: any[] = [];
 const toast = { error() {} };
+const noopConfirm = () => {};
+const noopPickSource = () => {};
+const confirmDialogState = { confirm: noopConfirm, dialog: null };
 
 const moduleMocks: Record<string, Record<string, any>> = {
-  'react-native': { View: ({ children }: any) => children ?? null, Pressable: ({ children }: any) => children ?? null, TextInput: Empty, StyleSheet: { create: (s: any) => s, hairlineWidth: 1 } },
+  'react-native': { View: ({ children }: any) => children ?? null, Pressable: ({ children }: any) => children ?? null, TextInput: Empty, Linking: { openSettings() {} }, StyleSheet: { create: (s: any) => s, hairlineWidth: 1 } },
   nativewind: { useColorScheme: () => ({ colorScheme: 'light' }) },
-  '@/components/kortix/composer': { Composer: (props: any) => { composer = props; return null; }, COMPOSER_CONTROL_HIT_SLOP: 4 },
+  '@/components/kortix/composer': { Composer: (props: any) => { composer = props; return props.attachControl ?? null; }, COMPOSER_CONTROL_HIT_SLOP: 4 },
+  '@/components/kortix/confirm-dialog': { useConfirmDialog: () => confirmDialogState },
   './MentionSuggestions': { MentionSuggestions: (props: typeof suggestions) => { suggestions = props; return null; } },
-  './AttachSheet': { AttachSheet: memoSheet('AttachSheet') },
+  './ComposerAttachMenu': { ComposerAttachMenu: memoSheet('ComposerAttachMenu') },
+  './useAttachmentPicker': { useAttachmentPicker: () => noopPickSource },
   './SessionFilesSheet': { SessionFilesSheet: memoSheet('SessionFilesSheet') },
   './ModelPickerSheet': { ModelPickerSheet: memoSheet('ModelPickerSheet') },
   './autocontinue': {
@@ -124,10 +129,10 @@ async function type(text: string) {
   expect(composer.value).toBe(text);
 }
 
-test('typing, "@", "#" and "/" do not re-render the memoized sheets', async () => {
+test('typing, "@", "#" and "/" do not re-render the memoized sheets or attach menu', async () => {
   await mount();
   const mounted = { ...sheetRenders };
-  expect(Object.keys(mounted).sort()).toEqual(['AttachSheet', 'AutoContinueSheet', 'ModelPickerSheet', 'SessionFilesSheet']);
+  expect(Object.keys(mounted).sort()).toEqual(['AutoContinueSheet', 'ComposerAttachMenu', 'ModelPickerSheet', 'SessionFilesSheet']);
 
   for (const text of ['h', 'he', 'hello', 'hello @', 'hello @ag', 'hello #', 'hello #rev', '/', '/re', '']) await type(text);
   expect(sheetRenders).toEqual(mounted);

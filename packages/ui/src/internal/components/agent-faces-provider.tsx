@@ -10,6 +10,8 @@ import { AgentFacesContext, type AgentFace, type AgentFaces } from './agent-face
 /** The first element of `agentConfigQueryKey` (`internal/hooks/projects/use-agent-config.ts`). */
 const AGENT_CONFIG_KEY = 'agent-config';
 
+const inventory = contract('inventory');
+
 /** Module-level, so React Query keeps the same object while no face changes. */
 function rosterFaces(bots: Bot[]): Record<string, AgentFace> {
   return Object.fromEntries(
@@ -47,7 +49,10 @@ export function AgentFacesProvider({ projectId, children }: { projectId: string;
     queryKey: qk.project.botList(projectId, true),
     queryFn: () => listBots(projectId, { archived: true }),
     enabled: flag.enabled,
-    ...contract('inventory'),
+    ...inventory,
+    // A failed roster with no list beside it still heals, at a pace slower than the poll of `useBots`: with one, only that poll reads.
+    refetchInterval: (query) =>
+      typeof inventory.refetchInterval === 'function' && inventory.refetchInterval(query) ? inventory.staleTime : false,
     select: rosterFaces,
   });
 

@@ -59,6 +59,7 @@ import {
   syncPushRegistration,
 } from '@/lib/notifications/registration';
 import { projectHref } from '@/lib/projects/switcher';
+import { markLaunchedFromNotification } from '@/lib/updates/launch-update';
 import { addResumeListener } from '@/lib/utils/app-resume';
 import { useNotificationStore } from '@/stores/notification-store';
 import { usePushStore } from '@/stores/push-store';
@@ -67,7 +68,16 @@ import { usePushStore } from '@/stores/push-store';
 const PUSH_RESUME_DELAY_MS = 600;
 
 /** Tapped notification ids already handled (the listener and the cold-start read can both see one). */
+const MAX_HANDLED_RESPONSES = 200;
 const handledResponses = new Set<string>();
+
+function rememberHandledResponse(id: string) {
+  handledResponses.add(id);
+  if (handledResponses.size > MAX_HANDLED_RESPONSES) {
+    const oldest = handledResponses.values().next().value;
+    if (oldest !== undefined) handledResponses.delete(oldest);
+  }
+}
 
 /** Mark inbox rows read, then refetch the inbox. Fire and forget: a failure leaves the rows unread. */
 function markRead(ids: string[], queryClient: QueryClient) {
@@ -78,6 +88,8 @@ function markRead(ids: string[], queryClient: QueryClient) {
 
 /** A Yes/No tap that arrived while auth was still loading: answered on sign-in. */
 let pendingAnswer: PushAnswer | null = null;
+/** Notification ids tapped while auth was still loading: marked read once signed in. */
+let pendingReadIds: string[] = [];
 
 /** Post the tapped option to the ask, then refetch the asks. A failure opens the thread to answer there. */
 function sendAnswer(answer: PushAnswer, queryClient: QueryClient) {
@@ -108,7 +120,7 @@ function handleResponse(
   if (!answer && response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
   const id = response.notification.request.identifier;
   if (handledResponses.has(id)) return;
-  handledResponses.add(id);
+  rememberHandledResponse(id);
   // A release build ignores a push from another backend (KRTX-2938). A local
   // build's API_URL is a LAN host, never the stack's public KORTIX_URL.
   if (pushFromOtherBackend(raw, API_URL) && !__DEV__) return;
@@ -119,7 +131,10 @@ function handleResponse(
   }
   const data = parsePushData(raw);
   if (!data) return;
-  if (data.notificationId) markRead([data.notificationId], queryClient);
+  if (data.notificationId) {
+    if (signedIn.current) markRead([data.notificationId], queryClient);
+    else pendingReadIds.push(data.notificationId);
+  }
   usePushStore.getState().requestOpen(data.projectId, data.sessionId);
 }
 
@@ -175,9 +190,9 @@ function setUpNotifications() {
 }
 
 export function PushNotificationsBridge() {
-  const { isAuthenticated, isLoading, mfaRequired } = useAuthContext();
-  // A session that owes the TOTP code gets no pushes and opens no session.
-  const signedIn = isAuthenticated && !mfaRequired;
+  const { isAuthenticated, isLoading, mfaRequired, passwordRecoveryRequired } = useAuthContext();
+  // A session that owes the TOTP code or password recovery gets no pushes and opens no session.
+  const signedIn = isAuthenticated && !mfaRequired && !passwordRecoveryRequired;
   // Auth resolved with no session. While auth loads (a cold-start tap), a tap waits.
   const signedOut = !isLoading && !isAuthenticated;
   const router = useRouter();
@@ -198,14 +213,22 @@ export function PushNotificationsBridge() {
     if (!signedOut) return;
     usePushStore.setState({ pendingOpen: null });
     pendingAnswer = null;
+    pendingReadIds = [];
   }, [signedOut]);
 
-  // A Yes/No tap that cold-started the app: answer it once signed in.
+  // A Yes/No tap or inbox read queued during cold start: flush once signed in.
   useEffect(() => {
-    if (!signedIn || !pendingAnswer) return;
-    const answer = pendingAnswer;
-    pendingAnswer = null;
-    sendAnswer(answer, queryClient);
+    if (!signedIn) return;
+    if (pendingAnswer) {
+      const answer = pendingAnswer;
+      pendingAnswer = null;
+      sendAnswer(answer, queryClient);
+    }
+    if (pendingReadIds.length > 0) {
+      const ids = pendingReadIds;
+      pendingReadIds = [];
+      markRead(ids, queryClient);
+    }
   }, [signedIn, queryClient]);
 
   // Channels, handler, and the tap and arrival listeners. The last response
@@ -224,7 +247,9 @@ export function PushNotificationsBridge() {
           void queryClient.invalidateQueries({ queryKey: qk.notifications.scope() });
         })
       );
-      handleResponse(Notifications.getLastNotificationResponse(), queryClient, signedOutRef, signedInRef);
+      const lastResponse = Notifications.getLastNotificationResponse();
+      if (lastResponse) markLaunchedFromNotification();
+      handleResponse(lastResponse, queryClient, signedOutRef, signedInRef);
       Notifications.clearLastNotificationResponse();
     } catch (error) {
       log.warn('[PUSH] Notification listeners not set:', error);
@@ -329,7 +354,6 @@ export function PushNotificationsBridge() {
       targetProjectId: pendingOpen.projectId,
     });
     if (move === 'wait') return;
-    usePushStore.getState().markOpenNavigated();
     try {
       if (move === 'replace-project') {
         // A root-stack replace: router.replace cannot leave one `projects/[id]`
@@ -338,6 +362,7 @@ export function PushNotificationsBridge() {
       } else if (move === 'replace') {
         router.replace(projectHref(pendingOpen.projectId));
       }
+      usePushStore.getState().markOpenNavigated();
     } catch (error) {
       log.warn('[PUSH] Could not open the tapped session:', error);
     }

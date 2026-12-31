@@ -40,12 +40,15 @@ function tokenAal(accessToken: string): unknown {
 export function authRedirect(input: {
   isAuthenticated: boolean;
   mfaRequired: boolean;
+  passwordRecoveryRequired?: boolean;
   segments: readonly string[];
-}): '/' | '/auth' | '/auth/mfa' | null {
+}): '/' | '/auth' | '/auth/mfa' | '/auth/reset-password' | null {
   const [first, second] = input.segments;
   if (first === undefined) return null;
   const onMfa = first === 'auth' && second === 'mfa';
-  if (!input.isAuthenticated) return first === 'auth' && !onMfa ? null : '/auth';
+  const onResetPassword = first === 'auth' && second === 'reset-password';
+  if (!input.isAuthenticated) return first === 'auth' && !onMfa && !onResetPassword ? null : '/auth';
   if (input.mfaRequired) return onMfa ? null : '/auth/mfa';
+  if (input.passwordRecoveryRequired) return onResetPassword ? null : '/auth/reset-password';
   return first === 'auth' ? '/' : null;
 }

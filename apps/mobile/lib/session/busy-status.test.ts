@@ -5,7 +5,6 @@ import {
   BUSY_RETRY_LABEL,
   STATUS_STALL_AFTER_MS,
   STATUS_THROTTLE_MS,
-  attemptFailuresSummary,
   busyStatusLabels,
   failureLine,
   failureTarget,
@@ -143,7 +142,5 @@ describe('gateway meta (web GatewayMetaLine / GatewayAttemptFailureList)', () =>
   test('failure line and summary match web output', () => {
     expect(failureLine(failure)).toBe(' · HTTP 529 ·overloaded · Overloaded');
     expect(failureLine({ ...failure, status: undefined })).toBe(' · overloaded · Overloaded');
-    expect(attemptFailuresSummary(1)).toBe('1 attempt');
-    expect(attemptFailuresSummary(3)).toBe('3 attempts');
   });
 });

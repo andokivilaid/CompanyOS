@@ -49,7 +49,7 @@ import { artifactHref, relativeTime } from './artifact-meta';
 import {
   fileNameOf,
   groupReviewOutputs,
-  reviewFileKind,
+  reviewKindOf,
   type ReviewFolder,
   type ReviewOutput,
   type ReviewOutputState,
@@ -59,10 +59,14 @@ const REVIEW_PAGE = 200;
 const REVIEW_POLL_MS = 30_000;
 
 /**
- * Every output handed in for review, as folders. `all` walks the whole list (the open tab);
- * without it one page answers whether there are any (`any`).
+ * What agents made, as folders: every output handed in for review, and the `artifacts` their
+ * sessions published without one. `all` walks the whole review list (the open tab); without it
+ * one page answers whether anything was handed in (`submitted`).
  */
-export function useReviewFolders(projectId: string, { enabled, all }: { enabled: boolean; all: boolean }) {
+export function useReviewFolders(
+  projectId: string,
+  { enabled, all, artifacts }: { enabled: boolean; all: boolean; artifacts: readonly Artifact[] },
+) {
   const t = useTranslations('artifacts');
   const locale = useLocale();
   const query = useReviewItemPages(
@@ -76,12 +80,16 @@ export function useReviewFolders(projectId: string, { enabled, all }: { enabled:
   }, [all, enabled, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   const folders = useMemo(() => {
     const day = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
-    return groupReviewOutputs(reviewItemsOf(query.data), {
-      fallbackName: (agent, created) =>
-        t('reviewFolderName', { agent: agentDisplayName(agent), date: day.format(new Date(created)) }),
-      noSessionName: t('reviewNoSession'),
-    });
-  }, [query.data, locale, t]);
+    return groupReviewOutputs(
+      reviewItemsOf(query.data),
+      {
+        fallbackName: (agent, created) =>
+          t('reviewFolderName', { agent: agentDisplayName(agent), date: day.format(new Date(created)) }),
+        noSessionName: t('reviewNoSession'),
+      },
+      all ? artifacts : [],
+    );
+  }, [query.data, artifacts, all, locale, t]);
   // The counts are right only once the last page is in: until the first full walk, the frame stays.
   const [walkedId, setWalkedId] = useState<string | null>(null);
   const walked = walkedId === projectId;
@@ -90,6 +98,7 @@ export function useReviewFolders(projectId: string, { enabled, all }: { enabled:
   return {
     folders,
     any: folders.length > 0,
+    submitted: reviewItemsOf(query.data).some((item) => item.kind === 'output'),
     loading: enabled && !walked && !complete && !query.isError && !isFetchNextPageError,
     /** A page could not be read: what loaded still shows. */
     error: query.error,
@@ -98,7 +107,7 @@ export function useReviewFolders(projectId: string, { enabled, all }: { enabled:
 }
 
 /** One glyph per state: an open ring is the person's to do, as in the review list. */
-const STATE_GLYPH: Record<ReviewOutputState, { icon: Icon; weight: 'fill' | 'bold'; tone: string }> = {
+const STATE_GLYPH: Record<Exclude<ReviewOutputState, 'notSubmitted'>, { icon: Icon; weight: 'fill' | 'bold'; tone: string }> = {
   needsYou: { icon: CircleIcon, weight: 'bold', tone: STATUS_TEXT.info },
   withReviewer: { icon: CircleHalfIcon, weight: 'fill', tone: STATUS_TEXT.neutral },
   waitingForChanges: { icon: ArrowUUpLeftIcon, weight: 'bold', tone: STATUS_TEXT.warning },
@@ -109,7 +118,7 @@ const STATE_GLYPH: Record<ReviewOutputState, { icon: Icon; weight: 'fill' | 'bol
   snoozed: { icon: ClockIcon, weight: 'bold', tone: STATUS_TEXT.neutral },
 };
 
-function StateGlyph({ state }: { state: ReviewOutputState }) {
+function StateGlyph({ state }: { state: keyof typeof STATE_GLYPH }) {
   const { icon: Glyph, weight, tone } = STATE_GLYPH[state];
   return <Glyph aria-hidden weight={weight} className={cn('size-3.5 shrink-0', tone)} />;
 }
@@ -136,7 +145,7 @@ function folderContents(folder: ReviewFolder): FolderPreviewItem[] {
           key: `${id}:${file.path}`,
           name: files.length > 1 ? reviewFileLabel(file) : title,
           // A file of no Library kind is drawn by its extension, which its title may not have.
-          kind: reviewFileKind(file.path) ?? 'file',
+          kind: reviewKindOf(file) ?? 'file',
           file: file.path,
         }))
       : [{ key: id, name: title, kind: 'doc' }],
@@ -235,11 +244,12 @@ export function ReviewCrumb({ name, onOpen, back = false }: { name: string; onOp
 }
 
 /**
- * Where an output opens: an approved artifact is a finished artifact, so it opens itself; anything
- * else opens its review, which also holds the earlier versions.
+ * Where an output opens: an approved artifact is a finished artifact, and one never handed in has
+ * no review, so both open themselves; anything else opens its review, which also holds the earlier
+ * versions.
  */
 function outputHref(projectId: string, output: ReviewOutput, file: ApiReviewFile | undefined): string {
-  if (output.state === 'approved' && file?.artifact_id) return artifactHref(projectId, file.artifact_id);
+  if ((output.state === 'approved' || output.state === 'notSubmitted') && file?.artifact_id) return artifactHref(projectId, file.artifact_id);
   const review = reviewHref(projectId) ?? `/workspaces/${projectId}/review`;
   return `${review}?id=${encodeURIComponent(output.id)}`;
 }
@@ -247,6 +257,9 @@ function outputHref(projectId: string, output: ReviewOutput, file: ApiReviewFile
 function OutputMeta({ output, className }: { output: ReviewOutput; className?: string }) {
   const t = useTranslations('artifacts');
   const locale = useLocale();
+  if (output.state === 'notSubmitted') {
+    return <span className={cn(META, className)}>{relativeTime(output.updated, locale)}</span>;
+  }
   return (
     <span className={cn(META, className)}>
       <StateGlyph state={output.state} />
@@ -269,7 +282,7 @@ function useReviewArtifact(projectId: string, file: ApiReviewFile | undefined) {
 }
 
 function FileGlyph({ file, artifact, className }: { file?: ApiReviewFile; artifact?: Artifact; className: string }) {
-  const kind = artifact ? artifactKindOf(artifact) : file ? reviewFileKind(file.path) : 'doc';
+  const kind = artifact ? artifactKindOf(artifact) : file ? reviewKindOf(file) : 'doc';
   if (!kind) return <FileTypeIcon name={fileNameOf(file!.path)} className={className} />;
   const Glyph = KIND_GLYPH[kind];
   return <Glyph className={className} />;

@@ -61,8 +61,12 @@ test('a joining reader reports an active mirror wait in the deadline log snapsho
     await paused;
     await runWithContext('GET', '/synthetic/diff', async () => {
       const joined = refreshMirror(project, true);
-      // refreshStore enters the lock synchronously before its first await.
-      const log = requestTimingLogField(25_000, 503);
+      // The read checks the disk before it joins the lock the owner holds.
+      let log = requestTimingLogField(25_000, 503);
+      for (let turn = 0; turn < 200 && !log?.includes('git_wait;dur='); turn += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        log = requestTimingLogField(25_000, 503);
+      }
       expect(log).toContain('git_wait;dur=');
       expect(log).not.toContain('git_refresh;dur=');
       release();

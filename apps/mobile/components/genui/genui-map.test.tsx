@@ -72,7 +72,10 @@ mock.module('@/components/kortix/settings-list', () => ({
   SettingsRow: host('settings-row'),
 }));
 mock.module('@/components/markdown/markdown-image', () => ({ MarkdownImage: host('markdown-image') }));
-mock.module('@/components/markdown/markdown-text', () => ({ openExternalLink: (href: unknown) => opened.push(href) }));
+mock.module('@/components/markdown/markdown-text', () => ({
+  MarkdownText: host('text'),
+  openExternalLink: (href: unknown) => opened.push(href),
+}));
 mock.module('./components/connect-apps', () => ({ GenuiConnectApps: host('connect-apps') }));
 mock.module('./map/map-sheet', () => ({ MapSheet: host('map-sheet'), MapWebView: host('map-webview') }));
 // The chart card's Show data sheet is reachable through the shared genui imports; gorhom does not load under Bun.

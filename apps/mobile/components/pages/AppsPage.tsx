@@ -22,7 +22,7 @@ import { useAppAccess } from '@kortix/sdk/react';
 import { useQuery } from '@tanstack/react-query';
 import { useIsFocused } from 'expo-router';
 import { useColorScheme } from 'nativewind';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState, Pressable, View, type ListViewToken } from 'react-native';
 import { WebView } from 'react-native-webview';
 
@@ -63,14 +63,77 @@ interface AppsPageProps {
 }
 
 const VIEWABILITY = { itemVisiblePercentThreshold: 10 };
+const appKeyExtractor = (app: App) => app.app_id;
 
+/** Ref-backed per-key membership tracker so scroll viewability updates only affected cards. */
+class KeySetTracker {
+  private keys = new Set<string>();
+  private listeners = new Map<string, Set<() => void>>();
+
+  has(key: string): boolean {
+    return this.keys.has(key);
+  }
+
+  replace(nextKeys: Iterable<string>) {
+    const next = new Set(nextKeys);
+    const changed: string[] = [];
+    for (const key of this.keys) {
+      if (!next.has(key)) changed.push(key);
+    }
+    for (const key of next) {
+      if (!this.keys.has(key)) changed.push(key);
+    }
+    this.keys = next;
+    for (const key of changed) this.notify(key);
+  }
+
+  add(key: string) {
+    if (this.keys.has(key)) return;
+    this.keys.add(key);
+    this.notify(key);
+  }
+
+  clear() {
+    if (this.keys.size === 0) return;
+    const prev = Array.from(this.keys);
+    this.keys.clear();
+    for (const key of prev) this.notify(key);
+  }
+
+  subscribe(key: string, listener: () => void): () => void {
+    let set = this.listeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(key, set);
+    }
+    set.add(listener);
+    return () => {
+      set?.delete(listener);
+      if (set?.size === 0) this.listeners.delete(key);
+    };
+  }
+
+  private notify(key: string) {
+    const set = this.listeners.get(key);
+    if (!set) return;
+    for (const listener of set) listener();
+  }
+}
+
+function useTrackedKey(tracker: KeySetTracker, key: string): boolean {
+  return useSyncExternalStore(
+    useCallback((listener) => tracker.subscribe(key, listener), [tracker, key]),
+    () => tracker.has(key),
+    () => false,
+  );
+}
 
 export function AppsPage({ page, projectId, onOpenDrawer }: AppsPageProps) {
   const { colorScheme } = useColorScheme();
   const bgColor = colorScheme === 'dark' ? THEME.dark.background : THEME.light.background;
   const toast = useToast();
 
-  const { data, isLoading, isError, error, refetch } = useQuery({
+  const { data, isPending, isError, error, refetch } = useQuery({
     queryKey: projectKeys.apps(projectId),
     queryFn: () => listApps(projectId),
     enabled: !!projectId,
@@ -96,26 +159,32 @@ export function AppsPage({ page, projectId, onOpenDrawer }: AppsPageProps) {
   const previewsOn = focused && foreground && !browsing;
 
   const [slots] = useState(createPreviewSlots);
-  const [visible, setVisible] = useState<ReadonlySet<string>>(() => new Set());
+  const visibilityTracker = useMemo(() => new KeySetTracker(), []);
   // FlatList refuses a changed `onViewableItemsChanged`: keep one function.
   const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ListViewToken[] }) => {
-    setVisible(new Set(viewableItems.map((item) => item.key)));
+    visibilityTracker.replace(viewableItems.map((item) => item.key));
   }).current;
 
   // Failed previews stay on their fallback until a pull to refresh.
-  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const failedTracker = useMemo(() => new KeySetTracker(), []);
   const [generation, setGeneration] = useState(0);
-  const markFailed = useCallback((key: string) => {
-    setFailed((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
-  }, []);
+  const markFailed = useCallback(
+    (key: string) => {
+      failedTracker.add(key);
+    },
+    [failedTracker],
+  );
   const refresh = useCallback(() => {
-    setFailed(new Set());
+    failedTracker.clear();
     setGeneration((value) => value + 1);
     return refetch();
-  }, [refetch]);
+  }, [failedTracker, refetch]);
 
+  const openingRef = useRef<Set<string>>(new Set());
   const openOne = useCallback(
     (app: App) => {
+      if (openingRef.current.has(app.app_id)) return;
+      openingRef.current.add(app.app_id);
       haptics.tap();
       setBrowsing(true);
       void openApp(app, {
@@ -131,9 +200,29 @@ export function AppsPage({ page, projectId, onOpenDrawer }: AppsPageProps) {
                 : 'Could not open this app',
           );
         })
-        .finally(() => setBrowsing(false));
+        .finally(() => {
+          openingRef.current.delete(app.app_id);
+          if (openingRef.current.size === 0) setBrowsing(false);
+        });
     },
     [projectId, toast],
+  );
+
+  const renderAppItem = useCallback(
+    (app: App) => (
+      <AppCard
+        app={app}
+        projectId={projectId}
+        slots={slots}
+        previewsOn={previewsOn}
+        visibilityTracker={visibilityTracker}
+        failedTracker={failedTracker}
+        generation={generation}
+        onFail={markFailed}
+        onOpen={openOne}
+      />
+    ),
+    [failedTracker, generation, markFailed, openOne, previewsOn, projectId, slots, visibilityTracker],
   );
 
   return (
@@ -144,7 +233,7 @@ export function AppsPage({ page, projectId, onOpenDrawer }: AppsPageProps) {
         {bottomSearch ? null : <SearchListHeader value={search} onChangeText={setSearch} placeholder="Search apps" />}
 
         <PageList<App>
-          isLoading={isLoading}
+          isLoading={!!projectId && isPending}
           errorMessage={
             isError && apps.length === 0
               ? ((error as Error)?.message ?? 'Unable to load apps')
@@ -156,21 +245,10 @@ export function AppsPage({ page, projectId, onOpenDrawer }: AppsPageProps) {
           header={<View className="h-1" />}
           bottomInset={bottomSearch ? bottomInset : undefined}
           data={filtered}
-          keyExtractor={(app) => app.app_id}
+          keyExtractor={appKeyExtractor}
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={VIEWABILITY}
-          renderItem={(app) => (
-            <AppCard
-              app={app}
-              projectId={projectId}
-              slots={slots}
-              onScreen={previewsOn && visible.has(app.app_id)}
-              failed={failed.has(previewKey(app))}
-              generation={generation}
-              onFail={markFailed}
-              onOpen={openOne}
-            />
-          )}
+          renderItem={renderAppItem}
         />
       </PageContent>
 
@@ -179,12 +257,13 @@ export function AppsPage({ page, projectId, onOpenDrawer }: AppsPageProps) {
   );
 }
 
-function AppCard({
+const AppCard = memo(function AppCard({
   app,
   projectId,
   slots,
-  onScreen,
-  failed,
+  previewsOn,
+  visibilityTracker,
+  failedTracker,
   generation,
   onFail,
   onOpen,
@@ -192,8 +271,9 @@ function AppCard({
   app: App;
   projectId: string;
   slots: PreviewSlots;
-  onScreen: boolean;
-  failed: boolean;
+  previewsOn: boolean;
+  visibilityTracker: KeySetTracker;
+  failedTracker: KeySetTracker;
   generation: number;
   onFail: (key: string) => void;
   onOpen: (app: App) => void;
@@ -201,6 +281,9 @@ function AppCard({
   const state = appPreviewState(app);
   const denied = state === 'denied';
   const key = previewKey(app);
+  const isVisible = useTrackedKey(visibilityTracker, app.app_id);
+  const failed = useTrackedKey(failedTracker, key);
+  const onScreen = previewsOn && isVisible;
   const wantsPreview = state === 'live' && onScreen && !failed;
 
   useEffect(() => {
@@ -257,7 +340,7 @@ function AppCard({
       </SettingsGroupItem>
     </View>
   );
-}
+});
 
 /**
  * The page itself, laid out at a desktop width and scaled into the card

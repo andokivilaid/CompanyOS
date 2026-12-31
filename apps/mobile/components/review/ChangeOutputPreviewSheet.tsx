@@ -20,7 +20,7 @@
  * pinch-to-zoom page. Anything else: "No preview", Share / Download.
  */
 import * as React from 'react';
-import { Platform, ScrollView, Share, View } from 'react-native';
+import { FlatList, Platform, ScrollView, Share, View, type ListRenderItem } from 'react-native';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { Gesture, GestureDetector, Directions } from 'react-native-gesture-handler';
 import { useColorScheme } from 'nativewind';
@@ -45,7 +45,7 @@ import { Text } from '@/components/ui/text';
 import { FilePreviewType, getFilePreviewType } from '@/lib/files/preview-type';
 import { saveFileToDevice } from '@/lib/files/save-to-device';
 import { haptics } from '@/lib/haptics';
-import { CaretLeftIcon, CaretRightIcon, DownloadSimpleIcon, ExportIcon } from '@/lib/icons';
+import { CaretLeftIcon, CaretRightIcon, DownloadSimpleIcon, ShareNetworkIcon } from '@/lib/icons';
 import { log } from '@/lib/logger';
 import { outputExtension, parseCsv, splitOutputPath } from '@/lib/review/change-outputs';
 import { imageViewerHtml, isImageDataUrl, sheetViewerHtml, type ViewerColors } from '@/lib/review/output-viewer-html';
@@ -145,7 +145,7 @@ export const ChangeOutputPreviewSheet = React.forwardRef<SheetRef, ChangeOutputP
         disabled={saving}
         onPress={() => void (iosShare ? share() : download())}
         accessibilityLabel={iosShare ? t('review.outputs.share') : t('review.outputs.download')}>
-        <Icon as={iosShare ? ExportIcon : DownloadSimpleIcon} size={20} className="text-foreground" />
+        <Icon as={iosShare ? ShareNetworkIcon : DownloadSimpleIcon} size={20} className="text-foreground" />
       </Button>
     ) : undefined;
 
@@ -346,7 +346,7 @@ function NoPreview({
       <View className="mt-3 flex-row gap-3">
         {onShare ? (
           <Button variant="secondary" size="lg" className="rounded-full" onPress={onShare}>
-            <Icon as={ExportIcon} size={18} />
+            <Icon as={ShareNetworkIcon} size={18} />
             <Text>{t('review.outputs.share')}</Text>
           </Button>
         ) : null}
@@ -473,15 +473,46 @@ function OutputViewer({
 
 /** Cell width: about 18 characters of `text-sm`. */
 const CSV_CELL_WIDTH = 140;
+const csvRowKey = (_row: string[], index: number) => String(index);
+
+const CsvRowView = React.memo(function CsvRowView({
+  row,
+  rowIndex,
+  columns,
+}: {
+  row: string[];
+  rowIndex: number;
+  columns: number;
+}) {
+  return (
+    <View className={rowIndex > 0 && rowIndex % 2 === 0 ? 'flex-row rounded-md bg-secondary' : 'flex-row'}>
+      {Array.from({ length: columns }, (_, cellIndex) => (
+        <View key={cellIndex} className="px-3 py-2" style={{ width: CSV_CELL_WIDTH }}>
+          <Text
+            variant={rowIndex === 0 ? 'small' : 'muted'}
+            className={rowIndex === 0 ? 'leading-5' : undefined}
+            numberOfLines={rowIndex === 0 ? 1 : 2}>
+            {row[cellIndex] ?? ''}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+});
 
 /**
  * A CSV as a grid: the first row as the header in ink, every second row on
  * the muted fill, no lines. Scrolls both ways; at most 500 rows × 50 columns.
+ * Vertical rows are virtualized with `FlatList` inside the horizontal scroller.
  */
 function CsvGrid({ text, tab, bottomInset }: { text: string; tab: boolean; bottomInset: number }) {
   const { t } = useTranslation();
   const { rows, truncated } = React.useMemo(() => parseCsv(text, { delimiter: tab ? '\t' : ',' }), [text, tab]);
-  const columns = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  const columns = React.useMemo(() => rows.reduce((max, row) => Math.max(max, row.length), 0), [rows]);
+  const renderRow = React.useCallback<ListRenderItem<string[]>>(
+    ({ item, index }) => <CsvRowView row={item} rowIndex={index} columns={columns} />,
+    [columns],
+  );
   if (rows.length === 0) {
     return (
       <View className="flex-1 items-center justify-center px-8" style={{ paddingBottom: bottomInset }}>
@@ -490,34 +521,24 @@ function CsvGrid({ text, tab, bottomInset }: { text: string; tab: boolean; botto
     );
   }
   return (
-    // Vertical outside, horizontal inside: on Android the outer scroll view
-    // sees a drag first, and a horizontal one takes any drag that drifts sideways.
-    <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: bottomInset + 16 }}>
-      <ScrollView horizontal showsHorizontalScrollIndicator>
-        <View className="px-4 pt-2">
-          {rows.map((row, rowIndex) => (
-            <View
-              key={rowIndex}
-              className={rowIndex > 0 && rowIndex % 2 === 0 ? 'flex-row rounded-md bg-secondary' : 'flex-row'}>
-              {Array.from({ length: columns }, (_, cellIndex) => (
-                <View key={cellIndex} className="px-3 py-2" style={{ width: CSV_CELL_WIDTH }}>
-                  <Text
-                    variant={rowIndex === 0 ? 'small' : 'muted'}
-                    className={rowIndex === 0 ? 'leading-5' : undefined}
-                    numberOfLines={rowIndex === 0 ? 1 : 2}>
-                    {row[cellIndex] ?? ''}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          ))}
-          {truncated ? (
+    <ScrollView horizontal showsHorizontalScrollIndicator className="flex-1" contentContainerStyle={{ flexGrow: 1 }}>
+      <FlatList
+        data={rows}
+        keyExtractor={csvRowKey}
+        renderItem={renderRow}
+        nestedScrollEnabled
+        initialNumToRender={20}
+        maxToRenderPerBatch={15}
+        windowSize={5}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: bottomInset + 16 }}
+        ListFooterComponent={
+          truncated ? (
             <Text variant="muted" className="px-3 pt-3">
               {t('review.outputs.csvTruncated', { count: rows.length })}
             </Text>
-          ) : null}
-        </View>
-      </ScrollView>
+          ) : undefined
+        }
+      />
     </ScrollView>
   );
 }

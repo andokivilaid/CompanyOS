@@ -19,6 +19,8 @@ export function Switch(props: SwitchProps) {
   const { checked, onCheckedChange, disabled, accessibilityLabel, accessibilityHint, testID } = props;
   return (
     <NativeSwitch
+      // React Native pins its iOS switch to `flex-start`: it sat above a taller row's centre.
+      style={{ alignSelf: 'center' }}
       value={checked}
       onValueChange={onCheckedChange}
       disabled={disabled ?? undefined}

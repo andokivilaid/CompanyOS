@@ -36,30 +36,33 @@ export function useProfileEditor() {
 
   const [isUploadingPhoto, setIsUploadingPhoto] = React.useState(false);
   const [isSavingName, setIsSavingName] = React.useState(false);
+  const photoBusyRef = React.useRef(false);
+  const nameBusyRef = React.useRef(false);
 
   const changePhoto = React.useCallback(async () => {
-    if (!user?.id || isUploadingPhoto) return;
+    if (!user?.id || photoBusyRef.current) return;
+    photoBusyRef.current = true;
     haptics.tap();
 
-    // The system photo picker runs outside the app, so it needs no photo
-    // library permission prompt.
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.8,
-    });
-    const asset = result.canceled ? null : result.assets?.[0];
-    if (!asset?.uri) return;
-
-    setIsUploadingPhoto(true);
     try {
+      // The system photo picker runs outside the app, so it needs no photo
+      // library permission prompt.
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+      });
+      const asset = result.canceled ? null : result.assets?.[0];
+      if (!asset?.uri) return;
+
+      setIsUploadingPhoto(true);
       const body = await fetch(asset.uri).then(response => response.arrayBuffer());
       const { publicUrl } = await uploadProfileAvatar(body, {
         backendUrl: API_URL, accessToken: await getAuthToken(),
       });
       const { error: updateError } = await supabase.auth.updateUser({
-        data: { full_name: displayName, avatar_url: publicUrl },
+        data: { avatar_url: publicUrl },
       });
       if (updateError) throw updateError;
 
@@ -69,20 +72,22 @@ export function useProfileEditor() {
       haptics.warning();
       toast.error(error?.message || t('profile.photoFailed', 'Could not update your photo. Try again.'));
     } finally {
+      photoBusyRef.current = false;
       setIsUploadingPhoto(false);
     }
-  }, [displayName, isUploadingPhoto, t, toast, user?.id]);
+  }, [t, toast, user?.id]);
 
   /** Saves the display name. Resolves `true` on success; failures show a toast. */
   const saveName = React.useCallback(
     async (name: string): Promise<boolean> => {
       const trimmed = name.trim();
-      if (!user?.id || !trimmed || trimmed.length > PROFILE_NAME_MAX_LENGTH) return false;
+      if (!user?.id || nameBusyRef.current || !trimmed || trimmed.length > PROFILE_NAME_MAX_LENGTH) return false;
 
+      nameBusyRef.current = true;
       setIsSavingName(true);
       try {
         const { error } = await supabase.auth.updateUser({
-          data: { full_name: trimmed, avatar_url: avatarUrl },
+          data: { full_name: trimmed },
         });
         if (error) throw error;
         setDisplayName(trimmed);
@@ -93,10 +98,11 @@ export function useProfileEditor() {
         toast.error(error?.message || t('nameEdit.failedToUpdate', 'Could not update your name. Try again.'));
         return false;
       } finally {
+        nameBusyRef.current = false;
         setIsSavingName(false);
       }
     },
-    [avatarUrl, t, toast, user?.id]
+    [t, toast, user?.id]
   );
 
   return {

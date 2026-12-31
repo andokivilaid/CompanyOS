@@ -21,9 +21,11 @@ import { getFileIcon } from './file-icon';
 export function ExplorerFilePreview({
   embedded = false,
   shareContext,
+  pathLabel,
 }: {
   embedded?: boolean;
   shareContext?: { projectId: string; sessionId: string };
+  pathLabel?: (path: string) => string | undefined;
 } = {}) {
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const selectedFilePath = useFilesStore((s) => s.selectedFilePath);
@@ -87,6 +89,7 @@ export function ExplorerFilePreview({
       }
       statusSlot={statusSlot}
       shareContext={shareContext}
+      pathLabel={pathLabel}
       embedded={embedded}
       docMarkdown
       historyLabel={tI18nHardcoded.raw(

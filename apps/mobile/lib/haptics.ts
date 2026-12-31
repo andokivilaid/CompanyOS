@@ -29,30 +29,51 @@ const isEnabled = (): boolean => {
   }
 };
 
+const androidHaptic = (
+  effect: Haptics.AndroidHaptics | undefined,
+  fallback: () => Promise<void>,
+): void => {
+  if (Platform.OS === 'android' && effect && typeof Haptics.performAndroidHapticsAsync === 'function') {
+    Haptics.performAndroidHapticsAsync(effect).catch(() => {});
+    return;
+  }
+  fallback().catch(() => {});
+};
+
 export const haptics = {
   tap: () => {
     if (!isEnabled()) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    androidHaptic(Haptics.AndroidHaptics?.Clock_Tick, () =>
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
+    );
   },
   medium: () => {
     if (!isEnabled()) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    androidHaptic(Haptics.AndroidHaptics?.Context_Click, () =>
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
+    );
   },
   selection: () => {
     if (!isEnabled()) return;
-    Haptics.selectionAsync().catch(() => {});
+    androidHaptic(Haptics.AndroidHaptics?.Segment_Tick, () => Haptics.selectionAsync());
   },
   success: () => {
     if (!isEnabled()) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    androidHaptic(Haptics.AndroidHaptics?.Confirm, () =>
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
+    );
   },
   warning: () => {
     if (!isEnabled()) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+    androidHaptic(Haptics.AndroidHaptics?.Reject, () =>
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning),
+    );
   },
   error: () => {
     if (!isEnabled()) return;
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    androidHaptic(Haptics.AndroidHaptics?.Reject, () =>
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),
+    );
   },
   // A surface opening (the project drawer). iOS: a light impact, which UIKit
   // silences when System Haptics is off. Android: the view's haptic feedback,
@@ -60,10 +81,9 @@ export const haptics = {
   // does not).
   open: () => {
     if (!isEnabled()) return;
-    (Platform.OS === 'android'
-      ? Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Context_Click)
-      : Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
-    ).catch(() => {});
+    androidHaptic(Haptics.AndroidHaptics?.Context_Click, () =>
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
+    );
   },
 };
 
@@ -78,14 +98,15 @@ export function useOpenHaptic(open: boolean): void {
 }
 
 // ---------------------------------------------------------------------------
-// Global gate — patches expo-haptics so direct callers respect the setting.
+// Global gate — patches expo-haptics so direct callers respect the setting
+// and Android callers get crisp View HapticFeedbackConstants instead of buzzy
+// raw Vibrator calls.
 //
 // Every file in this app uses `import * as Haptics from 'expo-haptics'`, which
-// resolves to a single module namespace object. Replacing the three async
-// functions on that object once at startup means every subsequent call from
-// anywhere — chat, settings rows, drawers, tool views — reads the wrapped
-// version and gets gated. Original functions are saved and called through so
-// behaviour is identical when the toggle is on.
+// resolves to a single module namespace object. Replacing the async functions
+// on that object once at startup means every subsequent call from anywhere —
+// chat, settings rows, drawers, tool views — reads the wrapped version and
+// gets gated.
 // ---------------------------------------------------------------------------
 
 let installed = false;
@@ -97,24 +118,53 @@ export function installHapticsGate(): void {
   const originalImpact = Haptics.impactAsync;
   const originalSelection = Haptics.selectionAsync;
   const originalNotification = Haptics.notificationAsync;
+  const originalPerformAndroid = Haptics.performAndroidHapticsAsync;
 
   // Cast to `any` so we can write back onto the imported namespace. Metro's
   // interop layer makes these properties writable; this is the same trick
   // libraries like `react-native-reanimated` use to install global handlers.
   const HapticsAny = Haptics as any;
 
+  if (typeof originalPerformAndroid === 'function') {
+    HapticsAny.performAndroidHapticsAsync = (type: Haptics.AndroidHaptics) => {
+      if (!isEnabled()) return Promise.resolve();
+      return originalPerformAndroid(type);
+    };
+  }
+
   HapticsAny.impactAsync = (style?: Haptics.ImpactFeedbackStyle) => {
     if (!isEnabled()) return Promise.resolve();
+    if (Platform.OS === 'android' && typeof originalPerformAndroid === 'function') {
+      const effect =
+        style === Haptics.ImpactFeedbackStyle.Light || style === Haptics.ImpactFeedbackStyle.Soft
+          ? Haptics.AndroidHaptics?.Clock_Tick
+          : Haptics.AndroidHaptics?.Context_Click;
+      if (effect) return originalPerformAndroid(effect);
+    }
     return originalImpact(style);
   };
 
   HapticsAny.selectionAsync = () => {
     if (!isEnabled()) return Promise.resolve();
+    if (
+      Platform.OS === 'android' &&
+      typeof originalPerformAndroid === 'function' &&
+      Haptics.AndroidHaptics?.Segment_Tick
+    ) {
+      return originalPerformAndroid(Haptics.AndroidHaptics.Segment_Tick);
+    }
     return originalSelection();
   };
 
   HapticsAny.notificationAsync = (type?: Haptics.NotificationFeedbackType) => {
     if (!isEnabled()) return Promise.resolve();
+    if (Platform.OS === 'android' && typeof originalPerformAndroid === 'function') {
+      const effect =
+        type === Haptics.NotificationFeedbackType.Success
+          ? Haptics.AndroidHaptics?.Confirm
+          : Haptics.AndroidHaptics?.Reject;
+      if (effect) return originalPerformAndroid(effect);
+    }
     return originalNotification(type);
   };
 }

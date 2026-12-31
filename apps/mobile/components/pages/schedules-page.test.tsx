@@ -20,6 +20,8 @@ const Empty = () => null;
 
 type Can = { allowed: boolean; reason: string | null; isLoading: boolean; isError: boolean };
 const can = (allowed: boolean, isLoading = false): Can => ({ allowed, reason: null, isLoading, isError: false });
+let triggersPending = false;
+let pageListLoading: boolean | undefined;
 let cans: Record<string, Can> = {};
 const probes: Array<{ target: unknown; actions: readonly string[] }> = [];
 let header: any;
@@ -48,6 +50,7 @@ const fakes: Record<string, Record<string, unknown>> = {
   nativewind: { useColorScheme: () => ({ colorScheme: 'light' }) },
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
   '@/components/kortix/sheet-parts': { SheetScrollView: host('SheetScroll'), SheetRawTextInput: host('SheetInput') },
+  '@/components/kortix/SheetInput': { SheetTextInput: host('SheetInput') },
   '@kortix/sdk/react': {
     useCans: (target: unknown, actions: readonly string[]) => {
       probes.push({ target, actions });
@@ -66,7 +69,10 @@ const fakes: Record<string, Record<string, unknown>> = {
   },
   '@/components/kortix/page-content': { PageContent: host('PageContent') },
   '@/components/kortix/page-list': {
-    PageList: ({ data, renderItem }: any) => React.createElement('List', null, data.map((t: any, i: number) => renderItem(t, i))),
+    PageList: ({ data, renderItem, isLoading }: any) => {
+      pageListLoading = isLoading;
+      return React.createElement('List', null, data.map((t: any, i: number) => renderItem(t, i)));
+    },
     StatusDot: Empty,
   },
   '@/components/kortix/pinned-bar': { PinnedBar: host('PinnedBar'), usePinnedBarInset: () => 0 },
@@ -103,7 +109,14 @@ const fakes: Record<string, Record<string, unknown>> = {
     PromptEditView: Empty,
   },
   '@/lib/projects/hooks': {
-    useProjectTriggers: () => ({ data: { triggers: [TRIGGER], errors: [] }, isLoading: false, isError: false, error: null, refetch() {} }),
+    useProjectTriggers: () => ({
+      data: triggersPending ? undefined : { triggers: [TRIGGER], errors: [] },
+      isLoading: false,
+      isPending: triggersPending,
+      isError: false,
+      error: null,
+      refetch() {},
+    }),
     useCreateProjectTrigger: () => mutation,
     useUpdateProjectTrigger: () => mutation,
     useDeleteProjectTrigger: () => mutation,
@@ -150,7 +163,7 @@ function openAs(next: Record<string, Can>) {
   pickers = [];
   prompt = undefined;
   act(() => {
-    tree = create(<SchedulesPage page={{ id: 'page:schedules', label: 'Trigger' }} projectId="proj-1" />);
+    tree = create(<SchedulesPage page={{ id: 'page:schedules', label: 'Triggers' }} projectId="proj-1" />);
   });
   act(() => rows.find((r) => r.label === TRIGGER.name)!.onPress!());
 }
@@ -158,6 +171,8 @@ afterEach(() => {
   act(() => tree?.unmount());
   tree = undefined;
   probes.length = 0;
+  triggersPending = false;
+  pageListLoading = undefined;
 });
 
 /** The detail sheet's pinned bar: its button labels, by visible text or accessibility label. */
@@ -232,7 +247,7 @@ describe('Schedules sheet characterization', () => {
   test('create renders recurring presets, timezone, name and prompt fields before a schedule is selected', () => {
     cans = {};
     act(() => {
-      tree = create(<SchedulesPage page={{ id: 'page:schedules', label: 'Trigger' }} projectId="proj-1" />);
+      tree = create(<SchedulesPage page={{ id: 'page:schedules', label: 'Triggers' }} projectId="proj-1" />);
     });
     const rendered = JSON.stringify(tree.toJSON());
     for (const label of ['Recurring', 'Run once', 'Custom cron', 'Timezone', 'Name', 'Prompt', 'Create schedule', 'Every 5 minutes', 'Every 15 minutes', 'Hourly', 'Daily at 9:00', 'Weekdays at 9:00', 'Mondays at 9:00']) {
@@ -248,5 +263,13 @@ describe('Schedules sheet characterization', () => {
     expect(rows.map((row) => row.label)).toEqual(expect.arrayContaining(['Runs', 'Cron', 'Time zone', 'Last fired', 'Source']));
     expect(prompt.value).toBe(TRIGGER.prompt_template);
     expect(barButtons()).toEqual(['Fire now', 'Pause schedule', 'Delete schedule']);
+  });
+
+  test('offline paused first load (isPending true, isLoading false) passes isLoading to PageList (B9)', () => {
+    triggersPending = true;
+    act(() => {
+      tree = create(<SchedulesPage page={{ id: 'page:schedules', label: 'Triggers' }} projectId="proj-1" />);
+    });
+    expect(pageListLoading).toBe(true);
   });
 });

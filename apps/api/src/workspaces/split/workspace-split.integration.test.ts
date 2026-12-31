@@ -428,7 +428,7 @@ withDb('workspace split', () => {
     expect(await db.select({ userId: accountSecretGrants.userId }).from(accountSecretGrants).where(eq(accountSecretGrants.secretId, secretCopy))).toEqual([{ userId: MEMBER }]);
     const [original] = await db.select().from(accountSecretResources).where(eq(accountSecretResources.secretId, ACCOUNT_SECRET));
     expect(original?.accountId).toBe(LEGACY);
-    const [pool] = await db.select().from(sessionProviderSecretPools).where(eq(sessionProviderSecretPools.sessionId, SESSION));
+    const [pool] = await db.select().from(sessionProviderSecretPools).where(and(eq(sessionProviderSecretPools.sessionId, SESSION), eq(sessionProviderSecretPools.providerId, 'anthropic')));
     expect(pool?.secretIds).toEqual([secretCopy, PROJECT_SECRET]);
     // The project secret moved with its member grant (a plain transfer drops it).
     const [projectSecret] = await db.select().from(accountSecretResources).where(eq(accountSecretResources.secretId, PROJECT_SECRET));
@@ -594,7 +594,7 @@ withDb('workspace split', () => {
     expect(grants.some((g) => g.principalId === CUSTOM_USER && g.roleId === CUSTOM_ROLE)).toBe(true);
     const [invite] = await db.select().from(accountInvitations).where(and(eq(accountInvitations.accountId, LEGACY), eq(accountInvitations.email, INVITEE)));
     expect(invite?.bootstrapGrants).toEqual([{ project_id: KEEPER, role: 'member' }, { project_id: MOVED, role: 'member' }]);
-    const [pool] = await db.select().from(sessionProviderSecretPools).where(eq(sessionProviderSecretPools.sessionId, SESSION));
+    const [pool] = await db.select().from(sessionProviderSecretPools).where(and(eq(sessionProviderSecretPools.sessionId, SESSION), eq(sessionProviderSecretPools.providerId, 'anthropic')));
     expect(pool?.secretIds).toEqual([ACCOUNT_SECRET, PROJECT_SECRET]);
     const [projectSecret] = await db.select().from(accountSecretResources).where(eq(accountSecretResources.secretId, PROJECT_SECRET));
     expect(decryptAccountSecret(LEGACY, projectSecret!.valueEnc)).toBe('synthetic-project-value');

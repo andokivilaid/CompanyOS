@@ -88,18 +88,39 @@ export function nativeSheetHiddenBottom(input: {
 }
 
 /**
+ * Threshold below which `measureInWindow` Y on a partial detent (`< 1`) is
+ * treated as Fabric modal-local shadow coordinates rather than true window Y.
+ */
+export const BOGUS_PARTIAL_SHEET_Y = 16;
+
+/**
  * How many points of the content box lie below the screen, from the box's
  * frame in window coordinates (`measureInWindow` once the sheet rests). This
  * is the measured answer; `nativeSheetHiddenBottom` is the estimate used until
- * it arrives. TestFlight 1.6.2 (171): the estimate left the picker's
- * Agent · Model tabs below the screen at the 85% detent, so the box is not
- * sized the way the estimate assumes.
+ * it arrives.
+ *
+ * - At full detent (`detentFraction >= 1`), nothing lies below the screen (`0`).
+ * - At a partial detent (`detentFraction < 1`), `y <= 16` indicates Fabric
+ *   reported modal-local coordinates instead of true window Y: ignore it and
+ *   fall back to `fallback` (the analytical `nativeSheetHiddenBottom` estimate)
+ *   so pinned bottom controls never drop off-screen.
+ * - Caps at 65% of `height` so 50%-56% detents (~44%-50% below screen) are
+ *   never under-trimmed while an off-screen sheet still clamps safely.
  */
-export function nativeSheetBoxBelowScreen(input: { y: number; height: number; windowHeight: number }): number {
-  const { y, height, windowHeight } = input;
+export function nativeSheetBoxBelowScreen(input: {
+  y: number;
+  height: number;
+  windowHeight: number;
+  detentFraction?: number;
+  fallback?: number;
+}): number {
+  const { y, height, windowHeight, detentFraction, fallback } = input;
   if (!Number.isFinite(y) || !(height > 0) || !(windowHeight > 0)) return 0;
-  // Never hide the whole box: a sheet still off screen measures nothing useful.
-  return Math.round(Math.min(Math.max(0, y + height - windowHeight), height / 2));
+  if (detentFraction !== undefined && detentFraction >= 1) return 0;
+  if (detentFraction !== undefined && detentFraction < 1 && y <= BOGUS_PARTIAL_SHEET_Y) {
+    return fallback ?? 0;
+  }
+  return Math.round(Math.min(Math.max(0, y + height - windowHeight), Math.round(height * 0.65)));
 }
 
 /** gorhom's `snapPoints`: `'50%'`, a number in points, or a Reanimated shared value. */

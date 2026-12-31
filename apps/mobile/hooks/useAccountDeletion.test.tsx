@@ -10,10 +10,11 @@ const { act, create } = require('react-test-renderer') as {
 
 let clipRemovals = 0;
 let signOuts = 0;
+let deletionStatusImpl: () => Promise<unknown> = async () => ({});
 mock.module('@kortix/sdk', () => ({
   cancelAccountDeletion: async () => ({}),
   deleteAccountImmediately: async () => ({ success: true }),
-  getAccountDeletionStatus: async () => ({}),
+  getAccountDeletionStatus: () => deletionStatusImpl(),
   requestAccountDeletion: async () => ({}),
 }));
 mock.module('@/api/supabase', () => ({ supabase: { auth: {} } }));
@@ -30,7 +31,7 @@ mock.module('@/lib/session/dictation-clips', () => ({
   },
 }));
 
-const { useDeleteAccountImmediately } = await import('./useAccountDeletion');
+const { useAccountDeletionStatus, useDeleteAccountImmediately } = await import('./useAccountDeletion');
 
 test('deleting the account now also deletes every dictation clip kept on the phone', async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,5 +53,60 @@ test('deleting the account now also deletes every dictation clip kept on the pho
   });
   expect(signOuts).toBe(1);
   expect(clipRemovals).toBe(1);
+  await act(async () => tree?.unmount());
+});
+
+test('immediate deletion awaits the supplied full signOut cleanup before resolving', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  let fullSignOutFinished = false;
+  let mutation: ReturnType<typeof useDeleteAccountImmediately> | undefined;
+  function Probe() {
+    mutation = useDeleteAccountImmediately({
+      signOut: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        fullSignOutFinished = true;
+      },
+    });
+    return null;
+  }
+  let tree: { unmount: () => void } | undefined;
+  await act(async () => {
+    tree = create(
+      <QueryClientProvider client={new QueryClient()}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+  });
+  await act(async () => {
+    await mutation?.mutateAsync();
+  });
+  expect(fullSignOutFinished).toBe(true);
+  await act(async () => tree?.unmount());
+});
+
+test('useAccountDeletionStatus surfaces network/5xx errors instead of returning false pending deletion', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  deletionStatusImpl = async () => {
+    throw new Error('503 Service Unavailable');
+  };
+  let query: ReturnType<typeof useAccountDeletionStatus> | undefined;
+  function Probe() {
+    query = useAccountDeletionStatus();
+    return null;
+  }
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let tree: { unmount: () => void } | undefined;
+  await act(async () => {
+    tree = create(
+      <QueryClientProvider client={client}>
+        <Probe />
+      </QueryClientProvider>,
+    );
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  expect(query?.isError).toBe(true);
+  expect(query?.data).toBeUndefined();
   await act(async () => tree?.unmount());
 });

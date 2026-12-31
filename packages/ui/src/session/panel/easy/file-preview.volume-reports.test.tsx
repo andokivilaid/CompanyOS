@@ -1,5 +1,6 @@
 import { afterAll, expect, mock, test } from 'bun:test';
-import { configureKortix, platformConfig, type ToolCallBlock } from '@kortix/sdk';
+import { ApiError, configureKortix, platformConfig, type ToolCallBlock } from '@kortix/sdk';
+import { useRuntimeConnectionStore } from '@kortix/sdk/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Window } from 'happy-dom';
 import { act } from 'react';
@@ -123,6 +124,89 @@ test.each(['stopped', 'none', 'running'])('inline and side-panel PDF/XLSX with b
     await act(async () => root.unmount());
     host.remove();
     client.clear();
+    configureKortix(previous);
+  }
+});
+
+test.each([
+  ['side panel', "This file couldn't be opened.Drive refused to list its folders.", () => <FilePreview path="/drives/me/plan.txt" name="plan.txt" onClose={() => {}} />],
+  ['result card', 'Drive refused to list its folders.', () => <ShowTool sessionId="" call={{ ...htmlCall, input: { type: 'file', path: '/drives/me/plan.txt' } }} />],
+])('an Agent chat with no session, %s: a Drive file that does not open is not blamed on a computer, and Refresh opens it with its Drive link', async (_surface, reason, view) => {
+  const previous = platformConfig();
+  const connection = useRuntimeConnectionStore.getState();
+  useRuntimeConnectionStore.setState({ status: 'unreachable', healthy: false });
+  let denied = true;
+  const knownMounts = async () => {
+    if (denied) throw new ApiError('Drive refused to list its folders.', { status: 403 });
+    return [{ driveId: 'd1', mountPath: '/drives/me', subdir: '/Users/ana' }];
+  };
+  configureKortix({ backendUrl: 'https://api.example.test/v1', getToken: async () => 'synthetic', fetch: async (input, init) => {
+    const url = new URL(new Request(input, init).url);
+    if (url.pathname === '/v1/p/config') return Response.json({});
+    if (url.pathname !== '/v1/drives/d1/files/content') throw new Error(`Unexpected request: ${url}`);
+    return new Response('Film the teaser');
+  } });
+  const host = document.createElement('main');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const shows = async (text: string) => {
+    for (const deadline = Date.now() + 4_000; !host.textContent?.includes(text) && Date.now() < deadline;) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+    }
+    expect(host.textContent).toContain(text);
+  };
+  try {
+    await act(async () => root.render(
+      <IntlTestProvider><TestUiHost><QueryClientProvider client={new QueryClient()}>
+        <SessionDriveFilesScope projectId="proj_drive" sessionId={null} knownMounts={knownMounts} />
+        {view()}
+      </QueryClientProvider></TestUiHost></IntlTestProvider>,
+    ));
+    await shows(reason);
+    denied = false;
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label*="efresh"]')?.click());
+    await shows('Film the teaser');
+    expect(host.querySelector('a[aria-label="Open in Drive"]')?.getAttribute('href')).toContain('path=Users/ana&file=plan.txt');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    useRuntimeConnectionStore.setState(connection);
+    configureKortix(previous);
+  }
+});
+
+test('a result card says why its file did not open: a missing file and a refused Drive folder read apart', async () => {
+  const previous = platformConfig();
+  const volume = '/v1/workspaces/proj_card/sessions/ses_card/workspace-volume';
+  configureKortix({ backendUrl: 'https://api.example.test/v1', getToken: async () => 'synthetic', fetch: async (input, init) => {
+    const url = new URL(new Request(input, init).url);
+    if (url.pathname === '/v1/p/config') return Response.json({});
+    if (url.pathname === volume) return Response.json({ name: 'kws-ses_card', region: null, mount: '/workspace', box: 'stopped', writable: true });
+    if (url.pathname === `${volume}/files/content`) return Response.json({ message: 'File or folder not found', code: 'path_not_found' }, { status: 404 });
+    if (url.pathname === '/v1/workspaces/proj_card/sessions/ses_card/drives') return Response.json({ drives: [], personal: true });
+    throw new Error(`Unexpected request: ${url}`);
+  } });
+  const host = document.createElement('main');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const card = (name: string) => host.querySelector(`[data-card=${name}]`)?.textContent;
+  try {
+    await act(async () => root.render(
+      <QueryClientProvider client={new QueryClient()}><IntlTestProvider><TestUiHost><SessionIdsProvider projectId="proj_card" sessionId="ses_card">
+        <SessionDriveFilesScope projectId="proj_card" sessionId="ses_card" />
+        <div data-card="missing"><ShowContentRenderer type="file" path="/workspace/notes.txt" /></div>
+        <div data-card="refused"><ShowContentRenderer type="file" path="/drives/other/notes.txt" /></div>
+      </SessionIdsProvider></TestUiHost></IntlTestProvider></QueryClientProvider>,
+    ));
+    const settled = () => card('missing')?.includes('may have') && card('refused')?.includes('Drive folder');
+    for (const deadline = Date.now() + 4_000; !settled() && Date.now() < deadline;) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+    }
+    expect(card('missing')).toContain('It may have been moved or deleted, or you don’t have access to it.');
+    expect(card('refused')).toContain('This session does not have that Drive folder.');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
     configureKortix(previous);
   }
 });

@@ -192,6 +192,9 @@ const required = () =>
     { status: 400 },
   );
 
+/** The merge outlasts its request: the server runs it on. */
+const running = () => Response.json({ code: 'CR_HELD_MERGE_BUSY', error: 'Change request #12 is still merging.' }, { status: 409 });
+
 /** The server's rule with `path_access` on: no revision → 400; another revision → 409; this one merges. */
 const serverRule = (body: string) => {
   const named = (JSON.parse(body || '{}') as { expected_revision?: number }).expected_revision;
@@ -345,6 +348,21 @@ describe('Review screen: m merges a suggestion at the revision of the diff on sc
     rendered.renderer.destroy();
   });
 
+  test('409 CR_HELD_MERGE_BUSY: the merge still runs, never an error', async () => {
+    const toasts: string[] = [];
+    const rendered = await mountReview(toasts);
+    mergeAnswer = running;
+
+    await press(rendered, 'return');
+    await until(rendered, () => rendered.captureCharFrame().includes('description: revision 2'), 'the diff');
+    await press(rendered, 'm');
+    await press(rendered, 'y');
+    await until(rendered, () => toasts.length === 1, 'the answer');
+
+    expect(toasts).toEqual(['info: #12 is still merging. Refresh to see when it lands.']);
+    rendered.renderer.destroy();
+  });
+
   test('a git change request reads only its diff and merges with the body it always sent: {}', async () => {
     const toasts: string[] = [];
     const rendered = await mountReview(toasts);
@@ -448,6 +466,21 @@ describe('Approvals screen: a approves a suggestion at the revision of the files
 
     expect(crTraffic()).toEqual(['GET cr-held', 'GET cr-held/diff', 'POST cr-held/merge {"expected_revision":2}']);
     await until(rendered, () => toasts.includes('info: Change merged.'), 'the toast');
+    rendered.renderer.destroy();
+  });
+
+  test('409 CR_HELD_MERGE_BUSY: the merge still runs, never an error', async () => {
+    const toasts: string[] = [];
+    const rendered = await mountApprovals(toasts);
+    mergeAnswer = running;
+
+    await press(rendered, 'return');
+    await until(rendered, () => rendered.captureCharFrame().includes('agents/scout.yaml  +1 −1'), 'the files');
+    await press(rendered, 'a');
+    await press(rendered, 'y');
+    await until(rendered, () => toasts.length === 1, 'the answer');
+
+    expect(toasts).toEqual(['info: This change is still merging. Refresh to see when it lands.']);
     rendered.renderer.destroy();
   });
 

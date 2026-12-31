@@ -29,11 +29,15 @@ export const EMPTY_SESSION_FILTER: SessionFilter = { query: '', statuses: [], sc
 interface SessionFilterState {
   /** project id → filter. A project with no entry is unfiltered. */
   byProject: Record<string, SessionFilter>;
+  /** Incremented by the sidebar's Search button to reliably focus the Sessions search input. */
+  searchFocusNonce: number;
   setQuery: (projectId: string, query: string) => void;
   toggleStatus: (projectId: string, status: SessionStatusFilter) => void;
   setScope: (projectId: string, scope: SessionScope) => void;
-  /** The Filter sheet's Archived row: the archived sessions, or the list again. */
+  /** The Filter dropdown's Archived row: the archived sessions, or the list again. */
   toggleArchived: (projectId: string) => void;
+  /** Requests expanding and focusing the Sessions page search input (even if already on the page). */
+  requestSearchFocus: () => void;
   /** The page's one Reset: search, statuses, scope and the Archived view. */
   resetProject: (projectId: string) => void;
   /** Sign-out: forget every project's filter. */
@@ -42,6 +46,8 @@ interface SessionFilterState {
 
 export const useSessionFilterStore = create<SessionFilterState>()((set) => ({
   byProject: {},
+  searchFocusNonce: 0,
+  requestSearchFocus: () => set((state) => ({ searchFocusNonce: state.searchFocusNonce + 1 })),
   setQuery: (projectId, query) =>
     set((state) => {
       const current = state.byProject[projectId] ?? EMPTY_SESSION_FILTER;
@@ -73,5 +79,5 @@ export const useSessionFilterStore = create<SessionFilterState>()((set) => ({
       const { [projectId]: _removed, ...rest } = state.byProject;
       return { byProject: rest };
     }),
-  reset: () => set({ byProject: {} }),
+  reset: () => set({ byProject: {}, searchFocusNonce: 0 }),
 }));

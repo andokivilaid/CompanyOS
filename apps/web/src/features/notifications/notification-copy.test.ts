@@ -33,7 +33,6 @@ describe('notification copy', () => {
 
     test(`${file}: the Inbox page has its title, and no flag copy is left`, () => {
       expect(catalog.notifications.inbox.title.length).toBeGreaterThan(0);
-      expect(catalog.notifications.inbox.emailOptIn.length).toBeGreaterThan(0);
       expect(catalog.notifications.bell).toBeUndefined();
       expect(catalog.settings.featureFlags.flags.notification_center).toBeUndefined();
     });

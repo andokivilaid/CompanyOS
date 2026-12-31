@@ -45,6 +45,10 @@ describe('mergeErrorLine', () => {
     }
   });
 
+  test('a merge that still runs on the server never says nothing was merged', () => {
+    expect(mergeErrorLine(refused('CR_HELD_MERGE_BUSY')).key).toBe('review.mergeError.unknown');
+  });
+
   test('a 403 with no known code says the viewer may not merge', () => {
     expect(mergeErrorLine(refused('403', undefined, 403)).key).toBe('review.mergeError.forbidden');
   });

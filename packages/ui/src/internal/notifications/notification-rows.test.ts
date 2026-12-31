@@ -11,8 +11,6 @@ import {
   pollsWhileHidden,
   rowDestination,
   sessionUnreadRowId,
-  tabRows,
-  tabUnreadCount,
   webNotificationType,
   withoutNotificationParam,
 } from './notification-rows';
@@ -280,62 +278,4 @@ test('sessionUnreadRowId is the newest unread row of that session', () => {
   expect(sessionUnreadRowId(rows, 'ses-a')).toBe(newest.id);
   expect(sessionUnreadRowId(rows, 'ses-c')).toBeNull();
   expect(sessionUnreadRowId(undefined, 'ses-a')).toBeNull();
-});
-
-describe('tabRows', () => {
-  const rows = [
-    row({ kind: 'question' }),
-    row({ kind: 'turn_done' }),
-    row({ kind: 'automation_failed', read: true }),
-    row({ kind: 'shared' }),
-  ];
-
-  test('Needs you holds what waits on the person; Done holds the rest; All holds every row', () => {
-    expect(tabRows(rows, 'needs').map((r) => r.kind)).toEqual(['question', 'automation_failed']);
-    expect(tabRows(rows, 'done').map((r) => r.kind)).toEqual(['turn_done', 'shared']);
-    expect(tabRows(rows, 'all')).toHaveLength(4);
-  });
-
-  test('unread rows come first, each group in inbox order', () => {
-    const readNew = row({ kind: 'turn_done', read: true, title: 'read new' });
-    const unreadOld = row({ kind: 'turn_done', title: 'unread old' });
-    const readOld = row({ kind: 'shared', read: true, title: 'read old' });
-    const unreadOlder = row({ kind: 'turn_done', title: 'unread older' });
-    expect(tabRows([readNew, unreadOld, readOld, unreadOlder], 'done').map((r) => r.title)).toEqual([
-      'unread old',
-      'unread older',
-      'read new',
-      'read old',
-    ]);
-  });
-
-  test('a tab counts only its unread rows', () => {
-    expect(tabUnreadCount(rows, 'needs')).toBe(1);
-    expect(tabUnreadCount(rows, 'done')).toBe(2);
-  });
-  test('Needs you leaves out an answered question or a decided permission; All keeps it', () => {
-    const answered = row({ kind: 'question', resolved: true, title: 'answered' });
-    const decided = row({ kind: 'permission', resolved: true, title: 'decided' });
-    const open = row({ kind: 'question', resolved: false, title: 'open' });
-    const legacy = row({ kind: 'permission', title: 'older API, no field' });
-    const failed = row({ kind: 'turn_error', title: 'failed' });
-    const all = [answered, decided, open, legacy, failed];
-    expect(tabRows(all, 'needs').map((r) => r.title)).toEqual(['open', 'older API, no field', 'failed']);
-    expect(tabRows(all, 'done').map((r) => r.title)).toEqual([]);
-    expect(tabRows(all, 'all')).toHaveLength(5);
-    expect(tabUnreadCount(all, 'needs')).toBe(3);
-  });
-
-  test('a read turn_error, automation_failed or channel_failed stays in Needs you', () => {
-    const failed = row({ kind: 'turn_error', read: true });
-    const automation = row({ kind: 'automation_failed', read: true });
-    const channel = row({ kind: 'channel_failed', read: true, session_id: null });
-    expect(tabRows([failed, automation, channel], 'needs')).toHaveLength(3);
-  });
-
-  test('a channel that works again is Done, not Needs you', () => {
-    const recovered = row({ kind: 'channel_recovered', session_id: null });
-    expect(tabRows([recovered], 'needs')).toHaveLength(0);
-    expect(tabRows([recovered], 'done')).toHaveLength(1);
-  });
 });

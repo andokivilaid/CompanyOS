@@ -20,6 +20,7 @@ import { Pressable, View } from 'react-native';
 import { looksLikeHtml, wsDomain } from '@kortix/sdk';
 import { extractReadableHtml, safeHttpUrl } from '@kortix/shared';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { DisclosureContent } from '@/components/session/chain-of-thought';
 import { Text } from '@/components/ui/text';
 import { ArrowSquareOutIcon } from '@/lib/icons';
@@ -135,8 +136,7 @@ export function WebFetchTool({ call, defaultOpen, forceOpen, locked }: ToolProps
       {!output ? null : isError && safeUrl ? (
         <ToolScroll maxHeight={BODY_MAX_HEIGHT}>
           <FetchSourceRow url={url} title={domain} domain={domain} />
-          <Text
-            variant="muted"
+          <MarkdownText
             selectable
             style={[
               TURN_TYPE.xsRelaxed,
@@ -149,21 +149,25 @@ export function WebFetchTool({ call, defaultOpen, forceOpen, locked }: ToolProps
             ]}
           >
             {errorSummary}
-          </Text>
+          </MarkdownText>
         </ToolScroll>
       ) : readable ? (
         <ToolScroll maxHeight={BODY_MAX_HEIGHT}>
           <FetchSourceRow url={url} title={readable.title || domain} domain={domain} />
-          <Text
-            variant="muted"
+          <MarkdownText
             selectable
             style={[
               TURN_TYPE.xsRelaxed,
-              { paddingHorizontal: TURN_SPACE.cardPad, paddingVertical: webSpace(2), color: palette.foreground80 },
+              {
+                fontFamily: 'Roobert-Regular',
+                paddingHorizontal: TURN_SPACE.cardPad,
+                paddingVertical: webSpace(2),
+                color: palette.foreground80,
+              },
             ]}
           >
             {readableText || 'No readable text content.'}
-          </Text>
+          </MarkdownText>
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: rawOpen }}
@@ -186,13 +190,12 @@ export function WebFetchTool({ call, defaultOpen, forceOpen, locked }: ToolProps
           <DisclosureContent open={rawOpen}>
             {/* Stays boxed at `max-h-96`: 8000 characters of markup behind an explicit fold. */}
             <ToolScroll maxHeight={TURN_SPACE.outputMaxHeight} contentContainerStyle={{ paddingHorizontal: TURN_SPACE.cardPad, paddingBottom: webSpace(2) }}>
-              <Text
-                variant="muted"
+              <MarkdownText
                 selectable
                 style={{ fontSize: 11, lineHeight: 17.875, fontFamily: monoFont, color: palette.muted70 }}
               >
                 {rawHtmlPreview}
-              </Text>
+              </MarkdownText>
             </ToolScroll>
           </DisclosureContent>
         </ToolScroll>

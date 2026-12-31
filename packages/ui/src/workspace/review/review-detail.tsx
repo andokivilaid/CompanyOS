@@ -1751,6 +1751,8 @@ export function ReviewDetail({
   const mergePreview = useChangeRequestMergePreview(crId, Boolean(crId) && item.status === 'needs_you');
   // The request itself: the review item does not carry auto-merge or revert.
   const record = useChangeRequest(crId).data?.change_request ?? null;
+  // The server still runs a merge of it: one whose request ran out of time, or another person's.
+  const merging = record?.merging === true;
   const [composing, setComposing] = useState(false);
 
   // The last check of a change that is closed now is history: its conflict is over.
@@ -1860,7 +1862,7 @@ export function ReviewDetail({
     onResolved();
   };
   const merge = () => {
-    if (!actions.allows(item, 'approve') || nothingToMerge || conflicts.length > 0) return false;
+    if (!actions.allows(item, 'approve') || merging || nothingToMerge || conflicts.length > 0) return false;
     // The server's rating counts until a lower level the person picked is accepted.
     if (mergeNeedsConfirm(item) || (shownChange && mergeNeedsConfirm(shownChange))) {
       setConfirmMerge(true);
@@ -1973,6 +1975,8 @@ export function ReviewDetail({
   // The change's one verb, written for its state.
   const primary: PillPrimary | null = !change
     ? null
+    : merging
+    ? { label: tChange('merging'), onClick: () => undefined, loading: true }
     : change.status === 'needs_you'
       ? !actions.allows(change, 'approve')
         ? null
@@ -2007,7 +2011,7 @@ export function ReviewDetail({
             onClick: () => actions.openSession?.(change.sessionId as string),
           }
         : null;
-  const canDismiss = Boolean(change && change.status === 'needs_you' && actions.allows(change, 'dismiss'));
+  const canDismiss = Boolean(change && !merging && change.status === 'needs_you' && actions.allows(change, 'dismiss'));
 
   // Over a page the dialog's own two buttons stand at the top right: the bar
   // shares their centre line and leaves them room. On a phone the actions take

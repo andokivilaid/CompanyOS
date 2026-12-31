@@ -26,9 +26,43 @@ export function sessionChangeRequests(
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-/** Those that wait on this viewer, newest first: the ask above the chat input. */
-export function changeRequestsAwaitingViewer(items: readonly ChangeItem[]): ChangeItem[] {
-  return items.filter((item) => item.status === 'needs_you').reverse();
+/**
+ * The one state the header button shows, the most urgent first: a request that
+ * waits on this viewer, one auto-merge checks right now, one that waits on
+ * someone else or on the agent, else the newest request's outcome.
+ */
+export type SessionChangesState = 'needs_you' | 'checking' | 'open' | 'changes_requested' | 'applied' | 'closed';
+
+export interface SessionChangesSummary {
+  /** What this viewer has to decide, newest first. */
+  needsYou: ChangeItem[];
+  /** Every other request, newest first. */
+  others: ChangeItem[];
+  state: SessionChangesState;
+}
+
+/** What the header button and its sheet read. Null while the session opened no change request. */
+export function summarizeSessionChanges(
+  items: readonly ChangeItem[],
+  recordOf?: (crId: string) => ChangeRequest | undefined,
+): SessionChangesSummary | null {
+  if (items.length === 0) return null;
+  // One that auto-merge checks right now waits on nobody yet.
+  const checking = (item: ChangeItem) =>
+    item.status === 'needs_you' &&
+    !!item.detail.crId &&
+    recordOf?.(item.detail.crId)?.auto_merge?.status === 'checking';
+  const newestFirst = [...items].reverse();
+  const needsYou = newestFirst.filter((item) => item.status === 'needs_you' && !checking(item));
+  const others = newestFirst.filter((item) => !needsYou.includes(item));
+  return { needsYou, others, state: needsYou.length > 0 ? 'needs_you' : stateOf(others, checking) };
+}
+
+function stateOf(items: readonly ChangeItem[], checking: (item: ChangeItem) => boolean): SessionChangesState {
+  if (items.some(checking)) return 'checking';
+  if (items.some((item) => item.status === 'waiting')) return 'open';
+  if (items.some((item) => item.status === 'changes_requested')) return 'changes_requested';
+  return items[0].status === 'approved' || items[0].status === 'done' ? 'applied' : 'closed';
 }
 
 /** A turn's key (its user message id) and its start, epoch ms. */

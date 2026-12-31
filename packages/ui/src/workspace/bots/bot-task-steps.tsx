@@ -72,6 +72,18 @@ export function foldSteps(steps: readonly ShownStep[]): { earlier: ShownStep[]; 
   return { earlier: steps.slice(0, cut), rest: steps.slice(cut) };
 }
 
+/**
+ * The steps a short view of a plan holds: at most `limit`, in order, always with the one in
+ * progress and one after it. It stays on the first steps while they hold that one. Pure.
+ */
+export function stepWindow(steps: readonly ShownStep[], limit: number): { start: number; end: number } {
+  if (steps.length <= limit) return { start: 0, end: steps.length };
+  const firstOpen = steps.findIndex((step) => step.state !== 'done');
+  const current = firstOpen < 0 ? steps.length - 1 : firstOpen;
+  const start = Math.min(Math.max(0, current - (limit - 2)), steps.length - limit);
+  return { start, end: start + limit };
+}
+
 const GLYPH: Record<ShownStepState, React.ReactNode> = {
   done: <SolidCheckIcon className="text-muted-foreground size-4" />,
   // The step in progress works: the same spinner as "Planning the steps…", so the working mark never changes family.
@@ -111,6 +123,7 @@ export function BotTaskSteps({
   subagents = 0,
   className,
   fold = false,
+  limit,
   planning = false,
   times = false,
   onOpenStep,
@@ -120,6 +133,8 @@ export function BotTaskSteps({
   className?: string;
   /** Fold the finished steps before the one in progress under "N earlier steps" (`foldSteps`). */
   fold?: boolean;
+  /** Show at most this many steps (`stepWindow`); "Show more" opens the rest. */
+  limit?: number;
   /** No plan yet: one "Planning the steps…" row in place of the list. */
   planning?: boolean;
   /** Each finished step says how long it took, at the row's end. */
@@ -128,6 +143,7 @@ export function BotTaskSteps({
   onOpenStep?: () => void;
 }) {
   const t = useTranslations('botPage.tasks');
+  const [all, setAll] = useState(false);
   if (steps.length === 0) {
     if (!planning) return null;
     return (
@@ -139,7 +155,10 @@ export function BotTaskSteps({
       </div>
     );
   }
-  const { earlier, rest } = fold ? foldSteps(steps) : { earlier: [], rest: [...steps] };
+  const short = limit === undefined ? null : stepWindow(steps, limit);
+  const hidden = short ? steps.length - (short.end - short.start) : 0;
+  const { earlier, rest } = fold ? foldSteps(steps) : { earlier: [], rest: short && !all ? steps.slice(short.start, short.end) : [...steps] };
+  const offset = short && !all ? short.start : earlier.length;
   const row = (step: ShownStep, index: number) => (
     <li key={`${index}:${step.title}`} className={cn('flex gap-2.5', step.state === 'done' && DONE_ROW)}>
       <span role="img" aria-label={t(`step.${step.state}`)} className="flex h-6 w-4 shrink-0 items-center justify-center">
@@ -182,7 +201,18 @@ export function BotTaskSteps({
           </DisclosureContent>
         </Disclosure>
       ) : null}
-      <ol className="flex flex-col gap-1">{rest.map((step, index) => row(step, earlier.length + index))}</ol>
+      <ol className="flex flex-col gap-1">{rest.map((step, index) => row(step, offset + index))}</ol>
+      {hidden > 0 ? (
+        // On the words of the steps, past their marks.
+        <button
+          type="button"
+          aria-expanded={all}
+          onClick={() => setAll((open) => !open)}
+          className="text-muted-foreground hover:text-foreground focus-visible:ring-ring hit-area-2 ml-6.5 h-6 w-fit rounded-sm text-sm tabular-nums transition-colors duration-(--duration-fast) outline-none focus-visible:ring-2"
+        >
+          {all ? t('showLess') : t('showMore', { count: hidden })}
+        </button>
+      ) : null}
     </div>
   );
 }

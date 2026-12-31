@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { loadLocaleBundle, resolveBootLocale, resolveUiLocale } from './boot-locale';
-import { SUPPORTED_LOCALES } from './locale-config';
+import { LANGUAGE_PICKER_ENABLED, SUPPORTED_LOCALES } from './locale-config';
 
 describe('resolveBootLocale', () => {
   test('no user boots in English', () => {
@@ -46,11 +46,15 @@ describe('loadLocaleBundle', () => {
     expect(Object.keys(bundle).length).toBeGreaterThan(0);
   });
 
-  test('every locale bundle is distinct from English except English itself', () => {
+  test('non-English bundles load distinct catalogs only when the language picker is enabled', () => {
     const en = loadLocaleBundle('en');
     for (const locale of SUPPORTED_LOCALES) {
       if (locale === 'en') continue;
-      expect(loadLocaleBundle(locale)).not.toBe(en);
+      if (LANGUAGE_PICKER_ENABLED) {
+        expect(loadLocaleBundle(locale)).not.toBe(en);
+      } else {
+        expect(loadLocaleBundle(locale)).toBe(en);
+      }
     }
   });
 });

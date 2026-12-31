@@ -93,6 +93,18 @@ describe('ChangeRequestLinkCard state chip', () => {
   });
 });
 
+describe('ChangeRequestLinkCard while the server still merges', () => {
+  test('its button says "Merging…" and is disabled; without it, Merge is offered', () => {
+    const button = (markup: string) => markup.match(/<button[^>]*>(?:(?!<\/button>).)*Merg(?:e|ing…)<\/button>/)?.[0] ?? '';
+    const running = button(render('open', { extra: { merging: true } }));
+    expect(running).toContain('Merging…');
+    expect(running).toContain('disabled=""');
+    const idle = button(render('open'));
+    expect(idle).toContain('Merge<');
+    expect(idle).not.toContain('disabled=""');
+  });
+});
+
 // Config Volume P1.8: the card reads `merge_mode`, `auto_merge` and `revert`.
 describe('ChangeRequestLinkCard auto-merge and revert', () => {
   const autoMerge = (

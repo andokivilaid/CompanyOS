@@ -1325,6 +1325,29 @@ describe('provisionSessionSandbox — mid-provision delete race', () => {
     expect(recordedEvents.some((e) => e.outcome === 'stopped')).toBe(true);
   });
 
+  test('deletion during create removes only the returned box and never rewrites an established row identity', async () => {
+    scenario.projectSessionStatusAtCheck = 'stopped';
+    scenario.projectSessionMetadataAtCheck = { deletedAt: new Date().toISOString() };
+    const eventRecorded = waitFor((resolve) => {
+      onProviderEvent = resolve;
+    });
+    await provisionSessionSandbox(baseOpts());
+    await eventRecorded;
+
+    expect(removedIds).toEqual([EXTERNAL_ID]);
+    expect(stoppedIds).toEqual([]);
+    expect(computeSessionsOpened).toEqual([]);
+    const archived = updateCalls.find(
+      (call) => call.table === sessionSandboxes && call.updates.status === 'archived',
+    );
+    expect(archived).toBeDefined();
+    expect(archived?.updates).not.toHaveProperty('externalId');
+    expect(archived?.updates).not.toHaveProperty('baseUrl');
+    expect(mergedMetadata(archived?.updates)).not.toHaveProperty('providerExternalId');
+    expect(recordedEvents.some((event) => event.outcome === 'stopped')).toBe(true);
+    expect(updateCalls.some((call) => call.table === projectSessions && call.updates.status === 'running')).toBe(false);
+  });
+
   test('manual stop racing provider create stops and preserves the sandbox instead of removing it', async () => {
     scenario.projectSessionStatusAtCheck = 'stopped';
     const eventRecorded = waitFor((resolve) => {

@@ -23,8 +23,8 @@ const BOTTOM_INSET = 34;
 const COMPOSER = 64;
 // What the floating composer covers: its area, the safe area under it
 // (`composerSafeAreaPadding`: the inset less the card's own 12pt) and the
-// list's 12pt end gap.
-const CLEARANCE = COMPOSER + (BOTTOM_INSET - 12) + 12;
+// list's 32pt end gap (the last turn's actions clear the composer).
+const CLEARANCE = COMPOSER + (BOTTOM_INSET - 12) + 32;
 
 type HostProps = React.PropsWithChildren<Record<string, unknown>>;
 const host =
@@ -91,7 +91,7 @@ let lastEnded: { message_id: string; end_reason: string } | undefined;
 /** Loads the older page. Null: the thread holds every message. */
 let loadOlder: (() => Promise<void>) | null = null;
 /** Where the reader left each session. */
-let savedOffsets: Record<string, { scrollOffset: number }> = {};
+let savedPlaces: Record<string, { readingPlace: { fromEnd: number; lastTurnId: string } }> = {};
 let statusOverride: Record<string, unknown> | null = null;
 let thread: unknown = null;
 type ComposerProps = { onSend: (text: string, options: { agent?: string; model?: unknown; variant?: string }) => Promise<void>; onAgentChange: (name: string) => void; onCommand?: (command: { name: string }) => unknown; onStop?: () => unknown; onEnqueue?: (text: string, options: { model?: unknown }) => Promise<void> };
@@ -183,7 +183,7 @@ const fakes: Record<string, Record<string, unknown>> = {
     useSessionParticipants: () => query(),
     useSessionMessageAuthors: () => query(),
   },
-  '@/stores/tab-store': { useTabStore: { getState: () => ({ tabStateById: savedOffsets, setTabState: noop, navigateToSession: noop }) } },
+  '@/stores/tab-store': { useTabStore: { getState: () => ({ tabStateById: savedPlaces, setTabState: noop, navigateToSession: noop }) } },
   '@/stores/message-queue-store': {
     useMessageQueueStore: { getState: () => ({ hydrate: async () => {}, getSessionMessages: () => [], remove: noop }) },
   },
@@ -193,6 +193,7 @@ const fakes: Record<string, Record<string, unknown>> = {
   '@/components/session/tool/shared/connector-handoff-context': { ConnectorHandoffContext: React.createContext(null) },
   '@/lib/logger': { log: { log: noop, error: noop } },
   '@/components/markdown/inline-code': { MarkdownActionsProvider: Pass },
+  '@/components/session/find-in-chat': { FindScroll: Pass, FindUnit: Pass, FindInChatBar: () => null },
   '@/components/session/FloatingMenuButton': {
     FLOATING_MENU_CLEARANCE: 72,
     FloatingMenuButton: ({ title, children }: React.PropsWithChildren<{ title?: React.ReactNode }>) => <>{title}{children}</>,
@@ -233,6 +234,7 @@ const fakes: Record<string, Record<string, unknown>> = {
     },
     useSessionLogRecord: () => null,
     useSessionStreamConnected: () => true,
+    useSessionLogOlder: () => ({ hasOlder: loadOlder !== null, olderFailed: false, isLoadingOlder: false, loadOlder, trim: noop }),
     useSessionSync: () => ({ hasOlder: loadOlder !== null, isLoadingOlder: false, loadOlder, retryTranscript: noop }),
     useRuntimeSession: () => query(),
     useRuntimeSessions: () => query(),
@@ -258,7 +260,7 @@ const fakes: Record<string, Record<string, unknown>> = {
     }),
     // Registered before the graph walk: every name the page imports must be here.
     ...Object.fromEntries(
-      ['abortRuntimeSession', 'answerPermission', 'answerQuestion', 'executeRuntimeCommand', 'extractSendErrorMessage', 'promptRuntimeMessage', 'rejectQuestion', 'useSessionLogOlder', 'usePermissionSelfHeal', 'useQuestionSelfHeal', 'useRuntimeConnectionStore'].map((name) => [name, noop]),
+      ['abortRuntimeSession', 'answerPermission', 'answerQuestion', 'executeRuntimeCommand', 'extractSendErrorMessage', 'promptRuntimeMessage', 'rejectQuestion', 'usePermissionSelfHeal', 'useQuestionSelfHeal', 'useRuntimeConnectionStore'].map((name) => [name, noop]),
     ),
   },
 };
@@ -272,8 +274,12 @@ await mockGraph(
     '@kortix/shared',
     'zustand',
     'lib/session/auto-scroll',
+    'lib/session/tail-window',
+    'lib/session/reading-place',
+    'components/session/use-tail-turns',
     'lib/session/stable-turns',
     'lib/session/turn-meta',
+    'lib/session/turn-timestamps',
     'lib/session/turn-body',
     'lib/session/user-message',
     'lib/session/agent-runs',
@@ -336,7 +342,7 @@ afterEach(async () => {
   stopPending = false;
   lastEnded = undefined;
   loadOlder = null;
-  savedOffsets = {};
+  savedPlaces = {};
 });
 
 /** `count` exchanges; every user/assistant pair renders as one turn. Busy: the last answer still streams. */
@@ -405,7 +411,8 @@ async function mount(turns: number, isBusy: boolean) {
     tree = create(<SessionPage sessionId="ses_test" onBack={noop} onOpenDrawer={noop} />);
   });
   const rendered = allOf('session-turn');
-  expect(rendered).toHaveLength(turns);
+  // A long thread opens with its newest turns only.
+  expect(rendered).toHaveLength(Math.min(turns, 3));
   // Busy: the newest turn is the working one and carries the status.
   expect(rendered.at(-1)!.props.sessionStatus).toEqual(isBusy ? { type: 'busy' } : undefined);
 }
@@ -453,9 +460,9 @@ test('a turn that arrives while the reader drags away from the end leaves them t
   const end = content - VIEWPORT;
   // At rest at the end, then a drag up that has not come to rest.
   await act(async () => {
-    list().props.onScrollBeginDrag();
+    list().props.onScrollBeginDrag(scrollEvent(end, content));
     list().props.onScrollEndDrag(scrollEvent(end, content));
-    list().props.onScrollBeginDrag();
+    list().props.onScrollBeginDrag(scrollEvent(end, content));
     list().props.onScroll(scrollEvent(end - 400, content));
   });
   scrolls.length = 0;
@@ -469,7 +476,7 @@ test('a turn that arrives while the reader rests at the end is followed', async 
   const { content } = await layOut(150);
   const end = content - VIEWPORT;
   await act(async () => {
-    list().props.onScrollBeginDrag();
+    list().props.onScrollBeginDrag(scrollEvent(end, content));
     list().props.onScrollEndDrag(scrollEvent(end, content));
   });
   scrolls.length = 0;
@@ -477,6 +484,9 @@ test('a turn that arrives while the reader rests at the end is followed', async 
   const after = await layOut(150);
   expect(scrolls).toEqual([after.content - VIEWPORT]);
 });
+
+/** "Show earlier messages" in the list's header, or null. */
+const olderButton = () => list().props.ListHeaderComponent.props.children;
 
 test('older turns keep the reader in place until the thread follows its end again (KRTX-6207)', async () => {
   loadOlder = async () => {};
@@ -494,7 +504,7 @@ test('older turns keep the reader in place until the thread follows its end agai
   try {
     // The touch on the button releases follow; the button then loads the page.
     await act(async () => list().props.onTouchStart());
-    await act(async () => list().props.ListHeaderComponent.props.children.props.onPress());
+    await act(async () => olderButton().props.onPress());
     await rerenderWith(rows);
     // Most older turns mount only as the reader scrolls up into them, long after the page landed.
     await act(async () => { jest.advanceTimersByTime(60_000); });
@@ -508,17 +518,57 @@ test('older turns keep the reader in place until the thread follows its end agai
   const end = taller.content - VIEWPORT;
   expect(end).toBeGreaterThan(content - VIEWPORT);
   await act(async () => {
-    list().props.onScrollBeginDrag();
+    list().props.onScrollBeginDrag(scrollEvent(end, taller.content));
     list().props.onScrollEndDrag(scrollEvent(end, taller.content));
   });
   expect(list().props.maintainVisibleContentPosition).toBeUndefined();
 });
 
+test('a long thread draws its newest turns first, and older ones join as the reader nears the top', async () => {
+  const ids = () => list().findAll((node) => node.type === ('session-turn' as never)).map((node) => node.props.turn.id);
+  loadOlder = async () => {};
+  await mount(12, false);
+  expect(ids()).toEqual(['msg_u9', 'msg_u10', 'msg_u11']);
+  // Not the start of the thread yet, so nothing earlier is offered.
+  expect(olderButton()).toBeNull();
+  // Tall turns: two screens stand above the end, so nothing joins.
+  const { content } = await layOut(VIEWPORT * 2);
+  expect(ids()).toHaveLength(3);
+  jest.useFakeTimers();
+  try {
+    await act(async () => {
+      list().props.onScrollBeginDrag(scrollEvent(content - VIEWPORT, content));
+      list().props.onScroll(scrollEvent(200, content));
+    });
+    expect(ids()).toHaveLength(8);
+    expect(list().props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+    await act(async () => { jest.advanceTimersByTime(2_500); });
+    expect(ids()).toHaveLength(12);
+    expect(olderButton()).not.toBeNull();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('a reopened thread stands where the reader left it, and at its end after a newer turn', async () => {
+  savedPlaces = { ses_test: { readingPlace: { fromEnd: 900, lastTurnId: 'msg_u11' } } };
+  await mount(12, false);
+  scrolls.length = 0;
+  const { content } = await layOut(VIEWPORT * 2);
+  expect(scrolls.at(-1)).toBe(content - VIEWPORT - 900);
+  await act(async () => tree?.unmount());
+
+  await mount(13, false);
+  scrolls.length = 0;
+  const next = await layOut(VIEWPORT * 2);
+  expect(scrolls.at(-1)).toBe(next.content - VIEWPORT);
+});
+
 test('the hold of one thread does not carry over to the next', async () => {
   loadOlder = async () => {};
-  savedOffsets = { ses_next: { scrollOffset: 300 } };
+  savedPlaces = { ses_next: { readingPlace: { fromEnd: 300, lastTurnId: 'msg_u2' } } };
   await mount(3, false);
-  await act(async () => list().props.ListHeaderComponent.props.children.props.onPress());
+  await act(async () => olderButton().props.onPress());
   expect(list().props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
   await act(async () => tree?.update(<SessionPage sessionId="ses_next" onBack={noop} onOpenDrawer={noop} />));
   expect(list().props.maintainVisibleContentPosition).toBeUndefined();

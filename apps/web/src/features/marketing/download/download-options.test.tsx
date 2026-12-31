@@ -8,8 +8,8 @@ import { DownloadOptions } from './download-options';
 
 /**
  * /download is prerendered, so the visitor's platform is picked in the browser.
- * A client render (a nav click) fills the visitor's own button on its first
- * frame; the prerendered HTML fills none, never a wrong one.
+ * A client render (a nav click) shows the visitor's own button on its first
+ * frame; the prerendered HTML hides the button, never shows a wrong one.
  */
 
 const UA = {
@@ -36,7 +36,7 @@ afterEach(async () => {
   root = null;
 });
 
-/** The hrefs of the solid (`variant="default"`) buttons after a client render. */
+/** The hrefs of the solid (`data-variant="primary"`) buttons after a client render. */
 async function filledHrefs(userAgent: string, url = 'https://kortix.com/download'): Promise<string[]> {
   const win = new Window({ url, settings: { navigator: { userAgent } } });
   Object.defineProperties(globalThis, {
@@ -49,8 +49,8 @@ async function filledHrefs(userAgent: string, url = 'https://kortix.com/download
   const mounted = createRoot(container);
   root = mounted;
   await act(async () => mounted.render(<DownloadOptions />));
-  return Array.from(container.querySelectorAll('a[data-slot="button"]'))
-    .filter((a) => a.className.split(' ').includes('bg-foreground'))
+  return Array.from(container.querySelectorAll('a[data-variant="primary"]'))
+    .filter((a) => !a.closest('.invisible'))
     .map((a) => a.getAttribute('href') ?? '');
 }
 
@@ -66,6 +66,20 @@ test('?platform= overrides the user agent', async () => {
   ]);
 });
 
-test('the prerendered HTML fills no button, so it can never fill the wrong one', () => {
-  expect(renderToStaticMarkup(<DownloadOptions />)).not.toContain('bg-foreground text-background');
+test('a phone visitor gets no QR code', async () => {
+  await filledHrefs(UA.ios);
+  expect(document.body.textContent).not.toContain('Scan to get the app');
+});
+
+test('the visitor’s own platform is not repeated in the row', async () => {
+  await filledHrefs(UA.windows);
+  const row = Array.from(document.querySelectorAll('ul a')).map((a) => a.getAttribute('href'));
+  expect(row).not.toContain(HREF.windows);
+  expect(row).toContain(HREF.macos);
+});
+
+test('the prerendered HTML names no platform and hides the button', () => {
+  const html = renderToStaticMarkup(<DownloadOptions />);
+  expect(html.match(/<h1[^>]*>([^<]*)/)?.[1]).toBe('Download Kortix.');
+  expect(html).toMatch(/class="[^"]*invisible[^"]*"[^>]*><a[^>]*data-variant="primary"/);
 });

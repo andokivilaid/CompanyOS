@@ -12,6 +12,7 @@ import type { AccountBranding } from '../projects-client/accounts';
 import { auditFilterQuery } from '../projects-client/audit-filter';
 import { platformApiBase } from './shared';
 import { getBackendUrl } from '../../session/server-store/url-helpers';
+import { send } from '../../http/transport';
 import { withWorkspaceRouteFallback } from '../../http/workspace-routes';
 
 export interface HostRequestOptions {
@@ -600,18 +601,21 @@ export interface AccountAuditExport {
   nextCursor?: string | null;
 }
 
+/** A host can have no token for a moment while its session loads. An export waits up to 1.8 s for
+ *  it on every page, so a gap mid-export does not discard the pages already read. */
+const EXPORT_TOKEN_RETRY = { attempts: 4, baseDelayMs: 600, invalidateBetweenAttempts: true };
+
+/** One page of an audit export. Without `options` it goes through the configured client. */
 export async function downloadAccountAudit(
   accountId: string,
   query: Parameters<typeof auditFilterQuery>[0] & { format: 'csv' | 'jsonl' },
-  options: HostRequestOptions,
+  options?: HostRequestOptions,
 ): Promise<AccountAuditExport> {
-  const response = await withWorkspaceRouteFallback(fetch)(
-    `${platformApiBase(options.backendUrl)}/accounts/${encodeURIComponent(accountId)}/audit/export?${auditFilterQuery(query)}`,
-    {
-      headers: requestHeaders(options, false),
-      ...(options.signal ? { signal: options.signal } : {}),
-    },
-  );
+  const url = `${platformApiBase(options?.backendUrl ?? getBackendUrl())}/accounts/${encodeURIComponent(accountId)}/audit/export?${auditFilterQuery(query)}`;
+  // No deadline on either path: a page holds up to 10,000 rows and can come from the archive.
+  const response = options
+    ? await withWorkspaceRouteFallback(fetch)(url, { headers: requestHeaders(options, false), signal: options.signal })
+    : await send(url, { headers: { Accept: 'application/json' } }, { timeoutMs: null, tokenRetry: EXPORT_TOKEN_RETRY });
   if (!response.ok) {
     const body = await parseResponseBody(response);
     throw new HostBoundaryError(errorMessage(response, body), response.status, body);
@@ -623,6 +627,43 @@ export async function downloadAccountAudit(
     rowCount: response.headers.get('x-audit-row-count'),
     complete: response.headers.get('x-audit-complete') !== 'false',
     nextCursor: response.headers.get('x-audit-next-cursor') || null,
+  };
+}
+
+/**
+ * A whole audit export as one file: every page from `query.cursor` on, joined under the first
+ * page's CSV header. Rejects when any page fails, so a file is never partial. Without `options`
+ * it goes through the configured client, and rejects with `AuthError` when nobody is signed in.
+ */
+export async function downloadCompleteAccountAudit(
+  accountId: string,
+  query: Parameters<typeof downloadAccountAudit>[1],
+  options?: HostRequestOptions,
+): Promise<{ blob: Blob; filename: string; rowCount: number }> {
+  const { format } = query;
+  const chunks: string[] = [];
+  let cursor = query.cursor;
+  let rowCount = 0;
+  let firstPage = true;
+  let filename: string | null = null;
+  for (;;) {
+    const result = await downloadAccountAudit(accountId, { ...query, cursor }, options);
+    filename ??= result.filename;
+    rowCount += Number(result.rowCount ?? 0);
+    let chunk = await result.blob.text();
+    if (format === 'csv' && !firstPage) chunk = chunk.replace(/^[^\r\n]*(?:\r?\n|$)/, '');
+    if (chunk) chunks.push(chunk.replace(/\s+$/, ''));
+    firstPage = false;
+    if (result.complete) break;
+    if (!result.nextCursor || result.nextCursor === cursor) {
+      throw new Error('Export returned an invalid continuation cursor');
+    }
+    cursor = result.nextCursor;
+  }
+  return {
+    blob: new Blob([chunks.join('\n')], { type: format === 'csv' ? 'text/csv' : 'application/x-ndjson' }),
+    filename: filename ?? `audit-${new Date().toISOString().slice(0, 10)}.${format}`,
+    rowCount,
   };
 }
 

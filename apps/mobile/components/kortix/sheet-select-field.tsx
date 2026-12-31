@@ -1,15 +1,19 @@
-import { FlatList } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pressable } from 'react-native';
 
 import { IOS_NATIVE_SELECT_AVAILABLE, IosNativeSelect } from '@/components/kortix/native-select';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, type Option } from '@/components/ui/select';
+import { AnchoredMenu, MenuRow } from '@/components/kortix/anchored-menu';
+import { Icon } from '@/components/ui/icon';
+import { Text } from '@/components/ui/text';
 import { haptics } from '@/lib/haptics';
-import { OVERLAY_PORTAL_HOST } from '@/lib/ui/portal-hosts';
+import { CaretUpDownIcon } from '@/lib/icons';
+import { cn } from '@/lib/utils/utils';
 
-const FIELD_CLASS = 'h-11 rounded-xl border-0 bg-secondary px-4 shadow-none';
+type SelectFieldOption = { value: string; label: string };
+
+const FIELD_CLASS = 'h-12 flex-row items-center gap-2 rounded-xl bg-secondary px-4 active:opacity-80';
 
 /** A pick-one form field. Use the iOS system menu where available; keep the
- * anchored, scrollable sheet dropdown on Android and older iOS binaries. */
+ * shared `AnchoredMenu` on Android and older iOS binaries. */
 export function SheetSelectField({
   label,
   selected,
@@ -20,14 +24,13 @@ export function SheetSelectField({
   onChange,
 }: {
   label: string;
-  selected: Option;
-  options: readonly NonNullable<Option>[];
+  selected: SelectFieldOption | undefined;
+  options: readonly SelectFieldOption[];
   placeholder: string;
   emptyLabel?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
 }) {
-  const insets = useSafeAreaInsets();
   const change = (value: string) => {
     if (disabled || value === selected?.value || !options.some((option) => option.value === value)) return;
     haptics.selection();
@@ -47,37 +50,44 @@ export function SheetSelectField({
     );
   }
 
+  const locked = disabled || options.length === 0;
   return (
-    <Select
-      value={selected}
-      onValueChange={(option) => {
-        if (option) change(option.value);
-      }}>
-      <SelectTrigger
-        accessibilityLabel={label}
-        accessibilityValue={{ text }}
-        className={FIELD_CLASS}
-        disabled={disabled || options.length === 0}>
-        <SelectValue placeholder={text} className="min-w-0 flex-1 text-base" />
-      </SelectTrigger>
-      <SelectContent
-        portalHost={OVERLAY_PORTAL_HOST}
-        insets={{ top: insets.top, bottom: insets.bottom + 12, left: 16, right: 16 }}
-        className="w-64">
-        <FlatList
-          data={options}
-          keyExtractor={optionKey}
-          renderItem={renderSelectOption}
-          style={{ maxHeight: 320 }}
-          keyboardShouldPersistTaps="handled"
-        />
-      </SelectContent>
-    </Select>
+    <AnchoredMenu
+      matchTrigger
+      accessibilityLabel={label}
+      disabled={locked}
+      list={{
+        data: options,
+        keyExtractor: optionKey,
+        renderItem: ({ item }) => (
+          <MenuRow
+            radio
+            label={item.label}
+            checked={item.value === selected?.value}
+            onPress={() => change(item.value)}
+          />
+        ),
+      }}
+      trigger={(open, expanded) => (
+        <Pressable
+          onPress={() => {
+            haptics.tap();
+            open();
+          }}
+          disabled={locked}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityValue={{ text }}
+          accessibilityState={{ expanded, disabled: locked }}
+          className={cn(FIELD_CLASS, locked && 'opacity-50')}>
+          <Text className={cn('flex-1', !selected && 'text-muted-foreground')} numberOfLines={1}>
+            {text}
+          </Text>
+          <Icon as={CaretUpDownIcon} size={16} className="text-muted-foreground" />
+        </Pressable>
+      )}
+    />
   );
 }
 
-const optionKey = (option: NonNullable<Option>) => option.value;
-
-function renderSelectOption({ item }: { item: NonNullable<Option> }) {
-  return <SelectItem {...item} />;
-}
+const optionKey = (option: SelectFieldOption) => option.value;

@@ -21,18 +21,49 @@ const can = (allowed: boolean, isLoading = false): Can => ({ allowed, reason: nu
 let cans: Record<string, Can> = {};
 const probes: Array<{ target: unknown; actions: readonly string[] }> = [];
 let header: any;
-const empty = { data: [], isLoading: false, isError: false, error: null, refetch: async () => {} };
+const empty = { data: [], isLoading: false, isPending: false, isError: false, error: null, refetch: async () => {} };
 // The Done rows the list shows.
-let reviewItems: unknown[] = [];
+let reviewItems: unknown[] | undefined = [];
+let reviewPending = false;
+let reviewFocused = true;
+let lastReviewOptions: Record<string, unknown> | undefined;
+let branchesState: Record<string, unknown> = { ...empty, data: { branches: [] } };
 let rowLabels: string[] = [];
+
+const flatListFake = ({ data = [], renderItem, keyExtractor, ListHeaderComponent, ListEmptyComponent, ListFooterComponent }: any) =>
+  React.createElement(
+    'FlatList',
+    null,
+    ListHeaderComponent,
+    data.length > 0
+      ? data.map((item: any, index: number) =>
+          React.createElement(
+            React.Fragment,
+            { key: keyExtractor ? keyExtractor(item, index) : index },
+            renderItem({ item, index }),
+          ),
+        )
+      : ListEmptyComponent,
+    ListFooterComponent,
+  );
 
 const fakes: Record<string, Record<string, unknown>> = {
   'react-native': {
     View: host('View'),
     ScrollView: host('ScrollView'),
+    FlatList: flatListFake,
     RefreshControl: Empty,
     useWindowDimensions: () => ({ width: 400, height: 800 }),
   },
+  'expo-router/react-navigation': { useIsFocused: () => reviewFocused },
+  '@/components/kortix/sheet-parts': { SheetScrollView: host('Scroll'), SheetFlatList: flatListFake },
+  '@/components/kortix/sheet': {
+    KortixBottomSheetModal: React.forwardRef(({ children }: any, ref: any) => {
+      React.useImperativeHandle(ref, () => ({ present() {}, dismiss() {} }));
+      return React.createElement('Modal', null, children);
+    }),
+  },
+  '@/components/ui/skeleton': { Skeleton: host('Skeleton') },
   nativewind: { useColorScheme: () => ({ colorScheme: 'light' }) },
   'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
@@ -53,10 +84,13 @@ const fakes: Record<string, Record<string, unknown>> = {
   },
   '@/components/kortix/pinned-bar': { PinnedBar: Empty, usePinnedBarInset: () => 0 },
   '@/components/kortix/toast-provider': { useToast: () => ({ error() {}, success() {} }) },
-  '@/lib/projects/hooks': { useProjectBranches: () => empty, useProjectSessions: () => empty },
+  '@/lib/projects/hooks': { useProjectBranches: () => branchesState, useProjectSessions: () => empty },
   '@/lib/review/use-review': {
     reviewKeys: { list: () => ['review'] },
-    useReviewItems: () => ({ ...empty, data: reviewItems }),
+    useReviewItems: (_projectId: string, options: Record<string, unknown>) => {
+      lastReviewOptions = options;
+      return { ...empty, data: reviewItems, isPending: reviewPending };
+    },
   },
   '@/components/kortix/page-content': { PageContent: host('PageContent') },
   '@/lib/haptics': { haptics: { tap() {}, selection() {}, success() {}, warning() {} } },
@@ -64,6 +98,7 @@ const fakes: Record<string, Record<string, unknown>> = {
   '@/components/ui/text': { Text: host('Text') },
   '@/components/kortix/settings-list': {
     SettingsGroup: host('Group'),
+    SettingsGroupItem: host('GroupItem'),
     // A host node, so a test reads the rows on screen: a memoized row does
     // not render again when only its siblings change.
     SettingsRow: (props: any) => {
@@ -104,6 +139,10 @@ afterEach(() => {
   tree = undefined;
   probes.length = 0;
   reviewItems = [];
+  reviewPending = false;
+  reviewFocused = true;
+  lastReviewOptions = undefined;
+  branchesState = { ...empty, data: { branches: [] } };
   rowLabels = [];
 });
 
@@ -137,5 +176,41 @@ describe('the Review page +', () => {
   test('while the probe is unresolved there is no + (fail closed)', () => {
     renderAs({});
     expect(header.onAdd).toBeUndefined();
+  });
+
+  test('offline paused first load shows skeletons instead of "Nothing needs you"', () => {
+    reviewItems = undefined;
+    reviewPending = true;
+    renderAs({});
+    expect(tree.root.findAllByType('Skeleton').length).toBeGreaterThanOrEqual(3);
+    const texts = tree.root.findAllByType('Text').map((n: any) => String(n.props.children));
+    expect(texts).not.toContain('Nothing needs you');
+  });
+
+  test('pauses review polling while blurred without clearing the project id', () => {
+    reviewFocused = false;
+    renderAs({});
+    expect(lastReviewOptions?.poll).toBe(false);
+  });
+
+  test('Versions sheet error state offers a Try again button that refetches branches', () => {
+    let refetched = 0;
+    branchesState = {
+      ...empty,
+      data: undefined,
+      isError: true,
+      refetch: async () => {
+        refetched += 1;
+      },
+    };
+    renderAs({});
+    const texts = tree.root.findAllByType('Text').map((n: any) => String(n.props.children));
+    expect(texts).toContain('The versions did not load.');
+    const retry = tree.root.findAllByType('Button').find((b: any) =>
+      String(b.props.children?.props?.children ?? '') === 'Try again',
+    );
+    expect(retry).toBeDefined();
+    act(() => retry.props.onPress());
+    expect(refetched).toBe(1);
   });
 });

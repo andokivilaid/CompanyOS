@@ -16,9 +16,12 @@ const source = readFileSync(import.meta.dir + '/ArtifactActionsSheet.tsx', 'utf8
 const Empty = () => null;
 const Pass = ({ children }: any) => children ?? null;
 let rows: Array<{ label: string; onPress: () => void }> = [];
+let sheetProps: { title?: string; titleLeading?: unknown } = {};
+let inputValues: string[] = [];
 let dismissed = 0;
 
-const SheetStub = React.forwardRef(({ children, onDismiss }: any, ref) => {
+const SheetStub = React.forwardRef(({ children, onDismiss, title, titleLeading }: any, ref) => {
+  sheetProps = { title, titleLeading };
   React.useImperativeHandle(ref, () => ({
     present() {},
     dismiss() {
@@ -40,7 +43,14 @@ const moduleMocks: Record<string, Record<string, any>> = {
     useArtifactFolders: () => ({ data: [] }),
     useArtifactMutations: () => ({ pin: {}, update: {}, remove: {} }),
   },
+  '@/components/artifacts/artifact-folders': { ArtifactFolderGlyph: Empty, folderChildren: () => [] },
   '@/components/kortix/sheet-parts': { SheetScrollView: Pass },
+  '@/components/kortix/SheetInput': {
+    SheetTextInput: (props: { value?: string }) => {
+      if (typeof props.value === 'string') inputValues.push(props.value);
+      return null;
+    },
+  },
   '@/components/kortix/sheet': { KortixBottomSheetModal: SheetStub, useCloseThen },
   '@/components/kortix/confirm-dialog': { useConfirmDialog: () => ({ confirm() {}, dialog: null }) },
   '@/components/kortix/settings-list': {
@@ -77,6 +87,8 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   rows = [];
+  sheetProps = {};
+  inputValues = [];
   dismissed = 0;
 });
 afterEach(async () => {
@@ -108,4 +120,26 @@ test('no Ask AI row where the caller cannot start a chat', async () => {
   await present();
   expect(rows.length).toBeGreaterThan(0);
   expect(askAiRow()).toBeUndefined();
+});
+
+test('present with initialView opens Rename or Move directly instead of Options (B7)', async () => {
+  const managed = { ...ARTIFACT, can_manage: true };
+  const ref = React.createRef<any>();
+  await act(async () => {
+    tree = create(<ArtifactActionsSheet ref={ref} projectId="project-1" />);
+  });
+
+  rows = [];
+  inputValues = [];
+  await act(async () => ref.current.present(managed, 'rename'));
+  expect(sheetProps.title).toBe('artifacts.rename');
+  expect(sheetProps.titleLeading).toBeUndefined();
+  expect(inputValues.at(-1)).toBe('Q3 plan');
+  expect(rows).toEqual([]);
+
+  rows = [];
+  await act(async () => ref.current.present(managed, 'move'));
+  expect(sheetProps.title).toBe('artifacts.moveToFolder');
+  expect(sheetProps.titleLeading).toBeUndefined();
+  expect(rows.some((r) => r.label === 'artifacts.folderRoot')).toBe(true);
 });

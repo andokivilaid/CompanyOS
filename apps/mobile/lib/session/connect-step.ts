@@ -10,15 +10,10 @@
  */
 import type { SessionStartResult } from '@kortix/sdk';
 
-/** Structurally `SessionConnectError` (components/session/SessionConnecting). */
-export interface ConnectFailure {
-  title: string;
-  message: string;
-  /** Raw error text, shown verbatim under the message. */
-  detail?: string;
-  /** The provider removed the box: the action continues the session on a new computer (`recover`), not a restart. */
-  lost?: boolean;
-}
+import { requestIssue, startIssue, type SessionConnectError, type SessionIssue } from './session-issue';
+
+/** What the loop reports when it stops: the issue the reader sees, and the raw cause for the log. */
+export type ConnectFailure = SessionConnectError;
 
 export type ConnectStep =
   /** Not ready yet: wait, then call `/start` again. */
@@ -28,12 +23,11 @@ export type ConnectStep =
   /** Stop the loop and show this failure. */
   | { kind: 'fail'; failure: ConnectFailure };
 
-const LOST_TITLE = "This session's computer was lost";
-const LOST_MESSAGE =
-  'Its cloud sandbox disappeared on the provider side. Continue the session on a new computer: it starts from the session branch and brings this conversation back. Work that was not committed and pushed stays lost.';
-
 /** Failed `/start` requests in a row before the loop gives up. */
 export const MAX_START_REQUEST_FAILURES = 3;
+
+/** How long a resumable hibernated `stopped` sandbox may keep polling `/start` before failing. */
+export const STOPPED_RESUME_WAIT_MS = 90_000;
 
 type StartAnswer = Pick<SessionStartResult, 'stage' | 'retriable' | 'failure' | 'reason'> & {
   sandbox: { status: string; external_id: string | null } | null;
@@ -42,22 +36,22 @@ type StartAnswer = Pick<SessionStartResult, 'stage' | 'retriable' | 'failure' | 
 export function connectStepFromStart(start: StartAnswer): ConnectStep {
   // The provider removed the box and no in-place recovery answered (KRTX-2419).
   if (start.reason === 'runtime_identity_unavailable') {
-    return { kind: 'fail', failure: { title: LOST_TITLE, message: LOST_MESSAGE, lost: true } };
+    return fail('lost', start.failure?.message);
   }
   if (start.stage === 'failed' || start.sandbox?.status === 'error') {
-    return fail(
-      'Session failed to start',
-      start.failure?.message ?? 'The sandbox could not be provisioned.',
-    );
+    return fail(startIssue(start.failure), start.failure?.message);
   }
   if (start.sandbox?.status === 'active' && start.sandbox.external_id) {
     return { kind: 'open' };
   }
+  // A hibernated sandbox that is resuming reports `stage: 'stopped'` with
+  // `retriable: true`: let the connect loop retry within STOPPED_RESUME_WAIT_MS
+  // instead of failing immediately on the first answer.
+  if (start.stage === 'stopped' && start.retriable === true) {
+    return { kind: 'poll' };
+  }
   if (start.stage === 'stopped' || start.retriable === false) {
-    return fail(
-      'Session is not running',
-      start.failure?.message ?? 'The session runtime stopped. Restart it to continue.',
-    );
+    return fail('stopped', start.failure?.message);
   }
   return { kind: 'poll' };
 }
@@ -76,13 +70,9 @@ export function connectStepFromRequestError(
   const message = error instanceof Error && error.message ? error.message : null;
   // No HTTP status: the request never reached the API (DNS, refused, offline).
   if (status === null) {
-    return fail(
-      'Could not reach the server',
-      'The app could not connect to the Kortix API. Check the connection and try again.',
-      message ?? undefined,
-    );
+    return fail('offline', message ?? undefined);
   }
-  return fail('Could not start session', message ?? `Request failed (${status})`);
+  return fail(requestIssue(status), message ?? `Request failed (${status})`);
 }
 
 function statusOf(error: unknown): number | null {
@@ -90,21 +80,60 @@ function statusOf(error: unknown): number | null {
   return typeof status === 'number' ? status : null;
 }
 
-function fail(title: string, message: string, detail?: string): ConnectStep {
-  return { kind: 'fail', failure: detail ? { title, message, detail } : { title, message } };
+function fail(issue: SessionIssue, detail?: string): ConnectStep {
+  return { kind: 'fail', failure: detail ? { issue, detail } : { issue } };
 }
+
+/** Maximum cooldown pause respected from `failure.evidence.next_retry_at`. */
+const MAX_RETRY_COOLDOWN_MS = 60_000;
 
 /**
  * The wait before `/start` poll `attempt + 1` while the runtime is not ready
  * (COR-185): 300 ms after the first answer, 700 ms after the second, then
- * 1.5 s. A warm or fast box is usually ready on the 2nd or 3rd answer, so a
- * flat 1.5 s wait cost up to ~2 s before the thread opened. A failed request
- * keeps its own flat 1.5 s wait in `ensureAndOpen`.
+ * 1.5 s. When the server names a cooldown retry time
+ * (`failure.evidence.next_retry_at`), honor it (clamped to `[base, 60s]`) so
+ * the client does not hammer `/start` before the server will re-attempt.
  */
-export function startPollDelayMs(attempt: number): number {
-  if (attempt <= 1) return 300;
-  if (attempt === 2) return 700;
-  return 1_500;
+export function startPollDelayMs(
+  attempt: number,
+  start?: Pick<SessionStartResult, 'failure'> | null,
+  now: number = Date.now(),
+): number {
+  const base = attempt <= 1 ? 300 : attempt === 2 ? 700 : 1_500;
+  const nextRetryAt = start?.failure?.evidence?.next_retry_at;
+  if (nextRetryAt) {
+    const atMs = Date.parse(nextRetryAt);
+    if (Number.isFinite(atMs)) {
+      return Math.max(base, Math.min(atMs - now + 1_000, MAX_RETRY_COOLDOWN_MS));
+    }
+  }
+  return base;
+}
+
+/**
+ * Fingerprint of observable wake progress in a `/start` answer. When this key
+ * changes between polls, the sandbox moved forward (stage, boot phase, image
+ * step, sandbox status, or provider/runtime observation) so the connect loop
+ * extends its wall-clock deadline instead of timing out a healthy slow boot.
+ */
+export function wakeProgressKey(
+  start: Pick<SessionStartResult, 'stage' | 'action' | 'reason' | 'boot' | 'sandbox' | 'observation'>,
+): string {
+  const runtimeObs = start.observation?.runtime as { boot_phase?: string | null; status?: string | null } | undefined;
+  return [
+    start.stage ?? '',
+    start.action ?? '',
+    start.reason ?? '',
+    start.boot?.phase ?? '',
+    start.boot?.since ?? '',
+    start.boot?.image?.state ?? '',
+    start.boot?.image?.since ?? '',
+    start.sandbox?.status ?? '',
+    start.sandbox?.external_id ?? '',
+    start.observation?.provider?.status ?? '',
+    runtimeObs?.boot_phase ?? '',
+    runtimeObs?.status ?? '',
+  ].join('|');
 }
 
 /**
@@ -139,15 +168,25 @@ export function sessionImageStep(
 
 /**
  * How long `ensureAndOpen` waits for the session before it fails it. A first
- * image build takes minutes, so every answer that reports an image step moves
- * the deadline to `MAX_START_WAIT_MS` after that answer: the loop gives up only
- * when the server has said nothing about an image for that long. A failed
- * build still ends the loop at once (`stage: failed`).
+ * image build takes minutes, and real wake progress (`runtimeWakeProgressAt`)
+ * proves the server is advancing, so either moves the deadline forward to
+ * `MAX_START_WAIT_MS` after that observation: the loop gives up only when
+ * nothing moved for that long. A failed build still ends the loop at once
+ * (`stage: failed`).
  */
 export const MAX_START_WAIT_MS = 4 * 60_000;
 
-export function startWaitDeadline(deadline: number, now: number, image: SessionImageStep | null): number {
-  return image ? Math.max(deadline, now + MAX_START_WAIT_MS) : deadline;
+export function startWaitDeadline(
+  deadline: number,
+  now: number,
+  image: SessionImageStep | null,
+  runtimeWakeProgressAt?: number | null,
+): number {
+  let next = image ? Math.max(deadline, now + MAX_START_WAIT_MS) : deadline;
+  if (typeof runtimeWakeProgressAt === 'number' && Number.isFinite(runtimeWakeProgressAt)) {
+    next = Math.max(next, runtimeWakeProgressAt + MAX_START_WAIT_MS);
+  }
+  return next;
 }
 
 /** `m:ss` from `since` to `now`. A `since` ahead of this clock reads `0:00`. */

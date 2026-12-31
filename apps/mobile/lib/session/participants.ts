@@ -58,6 +58,21 @@ export function participantStack(
 }
 
 /**
+ * Two or more different people wrote prompts in this session. Only then does
+ * a face above each prompt tell anyone apart: a private session, or one where
+ * only its owner has written, draws no avatars (Jay, 2026-12-21).
+ */
+export function hasMultipleMemberAuthors(authors: SessionMessageAuthors | undefined): boolean {
+  if (!authors) return false;
+  const ids = new Set<string>();
+  for (const author of Object.values(authors.authors)) {
+    if (author.kind === 'member') ids.add(author.user_id);
+    if (ids.size > 1) return true;
+  }
+  return false;
+}
+
+/**
  * The person whose avatar sits above a message, or null. Every member message
  * draws its author, the viewer included, in every session (web
  * `MessageSenderAbove`): nothing moves when a second person joins. Another

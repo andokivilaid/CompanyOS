@@ -40,6 +40,7 @@ import { HtmlDocumentFrame, HtmlPreview } from './html-preview';
 import { useSessionIds } from '../../providers/session-ids';
 import { JsonTreeView } from './json-tree-view';
 import { FileHeader } from './file-header';
+import { MediaLoadFailed } from './media-load-failed';
 import { type LastSaves, useFileContentState } from './use-file-content-state';
 import { type FileCaption, useFileCaption } from '../../internal/stores/file-preview-store';
 import { DownloadIcon } from '../../icons/download';
@@ -298,7 +299,7 @@ function SingleFileRenderer({
     blobLoading, blobError, sharedImagePath, retrySharedImage, heicImageUrl, heicConverting, displayContent,
     handleDownload, handleSave, handleDiscard, handleEditorChange, imageDataUrl,
     needsBlob, isContentReady, contentError, showLoadingState, isSandboxWaking,
-    isNotFound, onMediaError,
+    isNotFound, onMediaError, mediaError, retryMedia, mediaDriveLink,
   } = useFileContentState({
     filePath,
     onSaved,
@@ -490,6 +491,8 @@ function SingleFileRenderer({
               <div className="flex h-full items-center justify-center p-8">
                 <ImageUnavailable onRetry={retrySharedImage} />
               </div>
+            ) : mediaError ? (
+              <MediaLoadFailed target={{ path: filePath, name: fileName, source, driveLink: mediaDriveLink }} error={mediaError} onRetry={retryMedia} />
             ) : errorFallback ? (
               errorFallback(contentError, filePath)
             ) : isNotFound ? (

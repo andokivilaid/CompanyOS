@@ -149,11 +149,11 @@ export const BASH_PANE = {
 
 /**
  * Web `paneInset = pad || 'py-2'` plus the `pr-11` copy reserve: inline takes
- * the full card pad; the panel keeps only the vertical 8px around the
- * command/output hairline.
+ * the full card pad. The activity sheet (no pad) keeps only the vertical 8px and
+ * reserves nothing: its Copy button is in the title row.
  */
-export function bashPaneInset(pad: number): { padding?: number; paddingVertical?: number; paddingRight: number } {
+export function bashPaneInset(pad: number): { padding?: number; paddingVertical?: number; paddingRight?: number } {
   return pad
     ? { padding: pad, paddingRight: webSpace(11) }
-    : { paddingVertical: webSpace(2), paddingRight: webSpace(11) };
+    : { paddingVertical: webSpace(2) };
 }

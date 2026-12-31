@@ -9,12 +9,15 @@ import {
   chevronVisible,
   distanceFromEnd,
   extentShortfall,
+  followsAgainWhenCovered,
   isAtEnd,
   momentumFollows,
+  movedTowardEnd,
   nextFollow,
   scrollEnd,
   settleMotion,
   turnTopGap,
+  waitForMomentumEnd,
 } from './auto-scroll';
 
 describe('constants mirror apps/web use-auto-scroll.ts and session-chat.tsx', () => {
@@ -183,6 +186,94 @@ describe('nextFollow — follow on/off transitions', () => {
   test('coming to rest away from the end does not release an active follow', () => {
     expect(nextFollow(true, { type: 'rest', distanceFromEnd: 10 })).toBe(true);
   });
+
+  test('an own programmatic scroll arriving at the end while not following never re-latches follow', () => {
+    expect(
+      nextFollow(false, {
+        ...scroll,
+        ours: true,
+        movedTowardEnd: true,
+        distanceFromEnd: 0,
+      }),
+    ).toBe(false);
+  });
+
+  test('a layout/keyboard clamp arriving at the end while not following never re-latches follow', () => {
+    expect(
+      nextFollow(false, {
+        ...scroll,
+        geometryChanged: true,
+        movedTowardEnd: true,
+        distanceFromEnd: 0,
+      }),
+    ).toBe(false);
+  });
+
+  test('coming to rest at the end after an upward drag clamped by keyboard dismiss does not re-latch follow', () => {
+    expect(
+      nextFollow(false, {
+        type: 'rest',
+        distanceFromEnd: 0,
+        draggedAwayFromEnd: true,
+      }),
+    ).toBe(false);
+    expect(
+      nextFollow(false, {
+        type: 'rest',
+        distanceFromEnd: 0,
+        draggedAwayFromEnd: false,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('movedTowardEnd — strict downward scroll detection', () => {
+  test('stationary or micro-jitter scroll events do not count as moving toward end', () => {
+    expect(movedTowardEnd(2200, 2200)).toBe(false);
+    expect(movedTowardEnd(2200, 2200.4)).toBe(false);
+    expect(movedTowardEnd(2200, 2196)).toBe(false);
+    expect(movedTowardEnd(2200, 2201)).toBe(true);
+  });
+});
+
+describe('waitForMomentumEnd — Android onScrollEndDrag always defers to onMomentumScrollEnd', () => {
+  test('Android waits for momentum end even when velocityY is 0 (flick velocity bug in ReactScrollView)', () => {
+    expect(
+      waitForMomentumEnd({
+        platform: 'android',
+        offset: 2200,
+        velocityY: 0,
+        targetOffsetY: undefined,
+      }),
+    ).toBe(true);
+  });
+
+  test('iOS delegates to momentumFollows', () => {
+    expect(
+      waitForMomentumEnd({
+        platform: 'ios',
+        offset: 2200,
+        velocityY: 0,
+        targetOffsetY: undefined,
+      }),
+    ).toBe(false);
+    expect(
+      waitForMomentumEnd({
+        platform: 'ios',
+        offset: 2200,
+        velocityY: 1.2,
+        targetOffsetY: undefined,
+      }),
+    ).toBe(true);
+    expect(
+      waitForMomentumEnd({
+        platform: 'ios',
+        offset: 2200,
+        velocityY: 1.2,
+        targetOffsetY: 2200,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe('settleMotion — how a following viewport reaches the end', () => {
@@ -263,4 +354,31 @@ test('short and long transcripts settle with only the composer clearance across 
       }
     }
   }
+});
+
+describe('followsAgainWhenCovered: the keyboard opens on a list that is not following', () => {
+  const resting = {
+    dragging: false,
+    laidOut: true,
+    previousCover: 0,
+    nextCover: 336,
+    distanceFromEnd: 0,
+  };
+
+  test('a list resting at its end follows again', () => {
+    expect(followsAgainWhenCovered(resting)).toBe(true);
+  });
+
+  test('a reader above the end, or a card a tap expanded, stays in place', () => {
+    expect(followsAgainWhenCovered({ ...resting, distanceFromEnd: 240 })).toBe(false);
+  });
+
+  test('a finger on the list keeps control', () => {
+    expect(followsAgainWhenCovered({ ...resting, dragging: true })).toBe(false);
+  });
+
+  test('a cover that shrinks, or a list not laid out yet, changes nothing', () => {
+    expect(followsAgainWhenCovered({ ...resting, previousCover: 336, nextCover: 0 })).toBe(false);
+    expect(followsAgainWhenCovered({ ...resting, laidOut: false })).toBe(false);
+  });
 });

@@ -14,7 +14,9 @@ import {
 } from '@/lib/icons';
 import { Button } from '@/components/ui/button';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { GlassButtons, GlassGroup, useLiquidGlassAvailable } from '@/components/kortix/liquid-glass';
 import { PinnedBar, usePinnedBarInset } from '@/components/kortix/pinned-bar';
+import { useToast } from '@/components/kortix/toast-provider';
 import { Text } from '@/components/ui/text';
 import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
@@ -31,13 +33,14 @@ import { allowBrowserNavigation, isTrustedProxyUrl } from '@/lib/utils/html-embe
 
 interface BrowserPageProps {
   page: PageTab;
-  onBack: () => void;
+  onBack?: () => void;
   onOpenDrawer: () => void;
 }
 
 export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
+  const toast = useToast();
   const { sandboxId } = useSandboxContext();
 
   const webViewRef = useRef<React.ElementRef<typeof WebView>>(null);
@@ -52,6 +55,15 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [authHeaders, setAuthHeaders] = useState<Record<string, string> | null>(null);
+  const [authError, setAuthError] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Save state when unmounting (tab switch)
   const currentUrlRef = useRef(currentUrl);
@@ -87,17 +99,37 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
   }, [initialUrl, initialPort, sandboxId, getProxyUrl]);
 
   // Resolve the SDK's request headers (the session token) for the API origin
-  // on mount; only set URL if no saved state
-  React.useEffect(() => {
-    authenticatedRequest(API_URL).then(({ headers }) => {
-      setAuthHeaders(headers);
-      if (!currentUrl && resolvedInitialUrl) {
-        setCurrentUrl(resolvedInitialUrl);
-        setUrlInput(formatDisplayUrl(resolvedInitialUrl));
-      }
-    }).catch(() => {}); // No session token: the page stays blank, as before.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // on mount; only set URL if no saved state.
+  const loadAuthHeaders = useCallback(() => {
+    setAuthError(false);
+    authenticatedRequest(API_URL)
+      .then(({ headers }) => {
+        if (!mountedRef.current) return;
+        setAuthHeaders(headers);
+        setAuthError(false);
+        if (!currentUrlRef.current && resolvedInitialUrl) {
+          setCurrentUrl(resolvedInitialUrl);
+          setUrlInput(formatDisplayUrl(resolvedInitialUrl));
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current) return;
+        setAuthError(true);
+        // A non-proxy initial URL can still load without proxy auth headers.
+        if (
+          !currentUrlRef.current &&
+          resolvedInitialUrl &&
+          !isTrustedProxyUrl(resolvedInitialUrl, API_URL)
+        ) {
+          setCurrentUrl(resolvedInitialUrl);
+          setUrlInput(formatDisplayUrl(resolvedInitialUrl));
+        }
+      });
   }, [resolvedInitialUrl]);
+
+  React.useEffect(() => {
+    loadAuthHeaders();
+  }, [loadAuthHeaders]);
 
   const handleNavigationChange = useCallback((nav: WebViewNavigation) => {
     setCanGoBack(nav.canGoBack);
@@ -121,6 +153,7 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
 
   const handleRefresh = useCallback(() => {
     haptics.tap();
+    setLoadError(null);
     webViewRef.current?.reload();
   }, []);
 
@@ -133,13 +166,15 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
   const handleOpenExternal = useCallback(() => {
     if (currentUrl) {
       haptics.tap();
-      Linking.openURL(currentUrl);
+      // Browser page's explicit "Open in browser" hands off to the system browser (design.md §1).
+      Linking.openURL(currentUrl).catch(() => toast.error('Could not open the link'));
     }
-  }, [currentUrl]);
+  }, [currentUrl, toast]);
 
   const handleUrlSubmit = useCallback(() => {
     haptics.tap();
     setIsEditing(false);
+    setLoadError(null);
     let url = urlInput.trim();
     if (!url) return;
 
@@ -193,15 +228,18 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
     </View>
   );
 
-  const hasPage = !!(currentUrl && authHeaders);
-  const trustedPreview = isTrustedProxyUrl(currentUrl, API_URL);
+  const needsProxyAuth = Boolean(currentUrl && isTrustedProxyUrl(currentUrl, API_URL));
+  const hasPage = Boolean(currentUrl && (!needsProxyAuth || authHeaders));
+  const proxyAuthFailed =
+    authError && !authHeaders && (needsProxyAuth || Boolean(resolvedInitialUrl && isTrustedProxyUrl(resolvedInitialUrl, API_URL)));
 
   return (
     <View className="flex-1 bg-background">
       <PageHeader
         title={addressField}
         fillTitle
-        onOpenDrawer={onOpenDrawer}
+        onBack={onBack}
+        onOpenDrawer={onBack ? undefined : onOpenDrawer}
       />
       <PageContent>
         {hasPage ? (
@@ -216,13 +254,21 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
                 // Only a sandbox-preview proxy URL ever sees the live Supabase
                 // token or shared cookies; any other origin or API-host path
                 // (a typed URL, artifact content, a followed link) must not.
-                headers: trustedPreview ? authHeaders ?? undefined : undefined,
+                headers: needsProxyAuth ? authHeaders ?? undefined : undefined,
               }}
               originWhitelist={['*']}
               onShouldStartLoadWithRequest={allowBrowserNavigation}
               onNavigationStateChange={handleNavigationChange}
-              onLoadStart={() => setIsLoading(true)}
+              onLoadStart={() => {
+                setLoadError(null);
+                setIsLoading(true);
+              }}
               onLoadEnd={() => setIsLoading(false)}
+              onError={(event) => {
+                setIsLoading(false);
+                setLoadError(event.nativeEvent.description || 'Could not load this page.');
+              }}
+              renderError={() => <View style={{ flex: 1, backgroundColor: background }} />}
               startInLoadingState
               renderLoading={() => (
                 <View className="absolute inset-0 items-center justify-center bg-background">
@@ -237,9 +283,37 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
               allowsInlineMediaPlayback
               mediaPlaybackRequiresUserAction={false}
               allowsFullscreenVideo
-              sharedCookiesEnabled={trustedPreview}
+              sharedCookiesEnabled={needsProxyAuth}
               style={{ flex: 1, backgroundColor: background }}
             />
+            {loadError ? (
+              <View
+                className="absolute inset-0 items-center justify-center gap-4 bg-background px-8"
+                style={{ paddingBottom: toolbarInset }}>
+                <Text variant="muted" className="text-center">
+                  {loadError}
+                </Text>
+                <Button variant="secondary" size="lg" className="rounded-full" onPress={handleRefresh}>
+                  <Text>Try again</Text>
+                </Button>
+              </View>
+            ) : null}
+          </View>
+        ) : proxyAuthFailed ? (
+          <View className="flex-1 items-center justify-center gap-4 px-8" style={{ paddingBottom: toolbarInset }}>
+            <Text variant="muted" className="text-center">
+              Could not authenticate preview request.
+            </Text>
+            <Button
+              variant="secondary"
+              size="lg"
+              className="rounded-full"
+              onPress={() => {
+                haptics.tap();
+                loadAuthHeaders();
+              }}>
+              <Text>Try again</Text>
+            </Button>
           </View>
         ) : (
           <View className="flex-1 items-center justify-center gap-2 px-8" style={{ paddingBottom: toolbarInset }}>
@@ -256,26 +330,31 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
 
       {/* The project drawer's bottom bar layout (Jay, 2026-09-23): 44pt
           controls at the two edges (`justify-between px-5`), 16pt above the
-          safe area — with NO fade: the opaque capsules float straight over the
-          site. Left: Back · Forward. Right: Reload/Stop · Open in browser. */}
+          safe area — with NO fade: on iOS 26 the Liquid Glass capsules float
+          straight over the site inside a shared GlassGroup; elsewhere opaque
+          capsules. Left: Back · Forward. Right: Reload/Stop · Open in browser. */}
       <PinnedBar
         controlHeight={TOOLBAR_CONTROL_HEIGHT}
         background={background}
         fade={false}
         className="justify-between px-5">
-        <ToolbarPill>
-          <ToolbarButton icon={ArrowLeft} label="Back" disabled={!canGoBack} onPress={handleGoBack} />
-          <ToolbarButton icon={ArrowRight} label="Forward" disabled={!canGoForward} onPress={handleGoForward} />
-        </ToolbarPill>
-        <ToolbarPill>
-          <ToolbarButton
-            icon={isLoading ? X : RefreshCw}
-            label={isLoading ? 'Stop loading' : 'Reload'}
-            disabled={!hasPage}
-            onPress={isLoading ? handleStop : handleRefresh}
-          />
-          <ToolbarButton icon={ExternalLink} label="Open in browser" disabled={!currentUrl} onPress={handleOpenExternal} />
-        </ToolbarPill>
+        <GlassGroup
+          spacing={12}
+          style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <ToolbarPill>
+            <ToolbarButton icon={ArrowLeft} label="Back" disabled={!canGoBack} onPress={handleGoBack} />
+            <ToolbarButton icon={ArrowRight} label="Forward" disabled={!canGoForward} onPress={handleGoForward} />
+          </ToolbarPill>
+          <ToolbarPill>
+            <ToolbarButton
+              icon={isLoading ? X : RefreshCw}
+              label={isLoading ? 'Stop loading' : 'Reload'}
+              disabled={!hasPage}
+              onPress={isLoading ? handleStop : handleRefresh}
+            />
+            <ToolbarButton icon={ExternalLink} label="Open in browser" disabled={!currentUrl} onPress={handleOpenExternal} />
+          </ToolbarPill>
+        </GlassGroup>
       </PinnedBar>
     </View>
   );
@@ -284,8 +363,18 @@ export function BrowserPage({ page, onBack, onOpenDrawer }: BrowserPageProps) {
 /** `Button size="lg"` (h-11): the drawer's New session pill and avatar. */
 const TOOLBAR_CONTROL_HEIGHT = 44;
 
-/** A 44pt `secondary` capsule holding two 40pt icon buttons, 2pt from its ends. */
+/** A 44pt capsule holding two 40pt icon buttons: shared Liquid Glass on iOS 26, `secondary` elsewhere. */
 function ToolbarPill({ children }: { children: React.ReactNode }) {
+  const glassy = useLiquidGlassAvailable();
+  if (glassy) {
+    return (
+      <GlassButtons shared radius={TOOLBAR_CONTROL_HEIGHT / 2}>
+        <View className="flex-row items-center px-0.5" style={{ height: TOOLBAR_CONTROL_HEIGHT }}>
+          {children}
+        </View>
+      </GlassButtons>
+    );
+  }
   return (
     <View className="flex-row items-center rounded-full bg-secondary px-0.5" style={{ height: TOOLBAR_CONTROL_HEIGHT }}>
       {children}

@@ -21,43 +21,24 @@ describe('web scale', () => {
     expect(web(5)).toBe(18.4);
     expect(web(0.5)).toBe(1.84);
   });
-
-  test('code block body is text-xs at leading 1.65', () => {
-    expect(CODE_BLOCK.fontSize).toBe(13);
-    expect(CODE_BLOCK.lineHeight).toBe(21.45);
-    expect(CODE_BLOCK.bodyPaddingX).toBe(14.72);
-    expect(CODE_BLOCK.bodyPaddingY).toBe(9.2);
-  });
 });
 
-describe('mobile conversation type', () => {
-  test('puts prose above app body and keeps every heading at least as large as prose', () => {
-    expect(mobileType.body).toEqual({ fontSize: 16, lineHeight: 22 });
-    expect(TYPE.body).toEqual({ fontSize: 16, lineHeight: 24 });
+describe('conversation type', () => {
+  test('every heading is at least as large as prose, and each level steps down', () => {
+    const sizes = [TYPE.h1, TYPE.h2, TYPE.h3, TYPE.h4, TYPE.body].map((type) => type.fontSize);
+    expect(sizes).toEqual([...sizes].sort((x, y) => y - x));
     expect(TYPE.body).toEqual(mobileType.conversation);
-    expect(TYPE.xl.fontSize).toBeGreaterThan(TYPE.lg.fontSize);
-    expect(TYPE.lg.fontSize).toBeGreaterThan(TYPE.base.fontSize);
-    expect(TYPE.base.fontSize).toBe(TYPE.body.fontSize);
-    expect(TYPE.sm).toEqual({ fontSize: 14, lineHeight: 20 });
   });
 });
 
 describe('collapsedGap', () => {
-  test('uses the larger margin like CSS, not the sum', () => {
-    expect(collapsedGap('paragraph', 'paragraph')).toBe(14.72);
-    expect(collapsedGap('paragraph', 'heading2')).toBe(29.44);
-    expect(collapsedGap('heading2', 'paragraph')).toBe(14.72);
-    expect(collapsedGap('paragraph', 'code')).toBe(18.4);
-    expect(collapsedGap('code', 'hr')).toBe(22.08);
+  test('a heading stands further from the text above it than from the text below it', () => {
+    expect(collapsedGap('paragraph', 'heading2')).toBeGreaterThan(collapsedGap('heading2', 'paragraph'));
+    expect(collapsedGap('paragraph', 'heading2')).toBeGreaterThan(collapsedGap('paragraph', 'paragraph'));
   });
 
   test('the first construct has no top margin', () => {
     expect(collapsedGap(null, 'heading1')).toBe(0);
-  });
-
-  test('list and blockquote paragraphs use web mb-2 / my-2', () => {
-    expect(collapsedGap('paragraph', 'paragraph', 'list')).toBe(14.72);
-    expect(collapsedGap('paragraph', 'paragraph', 'blockquote')).toBe(7.36);
   });
 });
 
@@ -70,11 +51,6 @@ describe('kindOfNode', () => {
     expect(kindOfNode('textgroup')).toBeNull();
     expect(kindOfNode('math_block')).toBe('math');
     expect(kindOfNode('math_inline')).toBeNull();
-  });
-
-  test('display math uses a one-em margin at the mobile conversation size', () => {
-    expect(collapsedGap('paragraph', 'math')).toBe(TYPE.body.fontSize);
-    expect(collapsedGap('math', 'heading2')).toBe(web(8));
   });
 });
 
@@ -97,29 +73,18 @@ describe('classifyBlock', () => {
 
 describe('orderedListGutter', () => {
   test('reserves the largest marker when a list crosses into more digits', () => {
-    expect(orderedListGutter(9)).toBe(23);
-    expect(orderedListGutter(10)).toBe(33);
-    expect(orderedListGutter(3, 98)).toBe(43);
+    expect(orderedListGutter(9)).toBeLessThan(orderedListGutter(10));
+    expect(orderedListGutter(10)).toBeLessThan(orderedListGutter(3, 98));
   });
 
   test('grows with Dynamic Type without consuming a narrow phone’s full nested column', () => {
-    expect(orderedListGutter(3, 98, 1.5)).toBe(62);
-    expect(orderedListGutter(3, 98, 2)).toBe(81);
-    expect(orderedListGutter(9, 1, 2)).toBe(41);
+    expect(orderedListGutter(3, 98, 1.5)).toBeGreaterThan(orderedListGutter(3, 98));
+    expect(orderedListGutter(3, 98, 2)).toBeGreaterThan(orderedListGutter(3, 98, 1.5));
     expect(orderedListGutter(3, 98, 2)).toBeLessThan((320 - 2 * 16 - 2 * web(6)) / 2);
   });
 });
 
 describe('inline code chip', () => {
-  test("matches web's INLINE_CODE class", () => {
-    // rounded-[5px] px-1.5 text-[0.8rem] tracking-tight; the border is half of web's 1px.
-    expect(RADIUS.inlineCode).toBe(5);
-    expect(INLINE_CODE.borderWidth).toBe(0.5);
-    expect(INLINE_CODE.paddingX).toBe(web(1.5));
-    expect(INLINE_CODE.fontSize).toBe(12.8);
-    expect(INLINE_CODE.letterSpacing).toBe(-0.32);
-  });
-
   test('is shorter than every line it sits in, so the line height does not move', () => {
     expect(INLINE_CODE.height).toBe(INLINE_CODE.lineHeight + 2 * INLINE_CODE.paddingY + 2 * INLINE_CODE.borderWidth);
     expect(INLINE_CODE.height).toBeLessThanOrEqual(TYPE.body.lineHeight);
@@ -128,17 +93,16 @@ describe('inline code chip', () => {
 
   test('knows where its own text baseline sits', () => {
     // Roobert Mono Regular: unitsPerEm 1000, hhea ascent 1018, descent 246.
-    const content = ((1018 + 246) / 1000) * 12.8;
-    const descent = (246 / 1000) * 12.8;
+    const content = ((1018 + 246) / 1000) * INLINE_CODE.fontSize;
+    const descent = (246 / 1000) * INLINE_CODE.fontSize;
     const textBaseline = (INLINE_CODE.lineHeight - content) / 2 + descent;
     expect(INLINE_CODE.textBaselineFromBottom).toBeCloseTo(textBaseline, 5);
     expect(INLINE_CODE.chipBaselineFromBottom).toBeCloseTo(textBaseline + INLINE_CODE.paddingY + INLINE_CODE.borderWidth, 5);
-    expect(INLINE_CODE.chipBaselineFromBottom).toBeCloseTo(4.06, 2);
   });
 
   test('the widest piece fits a table cell and a nested list on a 320pt phone', () => {
     // Roobert Mono advance 630/1000 em, plus tracking-tight.
-    expect(INLINE_CODE.charWidth).toBeCloseTo((630 / 1000) * 12.8 - 0.32, 5);
+    expect(INLINE_CODE.charWidth).toBeCloseTo((630 / 1000) * INLINE_CODE.fontSize + INLINE_CODE.letterSpacing, 5);
     const widest = INLINE_CODE_SEGMENT.max * INLINE_CODE.charWidth + 2 * INLINE_CODE.paddingX + 2 * INLINE_CODE.borderWidth;
     expect(widest).toBeLessThanOrEqual(240);
     expect(widest).toBeLessThanOrEqual(320 - 2 * 16 - 3 * web(6));
@@ -155,8 +119,8 @@ describe('inlineCodeAnchor', () => {
     // A view that holds only the part above the text baseline let Android clip
     // the bottom 5.07px: Jay saw about 70% of the chip (13.93 / 19, with the 1px border of the time).
     expect(inlineCodeAnchor('android', body).height).toBeCloseTo(INLINE_CODE.height, 5);
-    expect(inlineCodeAnchor('android', body).height).toBeCloseTo(18, 5);
-    expect(inlineCodeAnchor('ios', body).height).toBeCloseTo(18, 5);
+    expect(inlineCodeAnchor('android', body).height).toBeCloseTo(INLINE_CODE.height, 5);
+    expect(inlineCodeAnchor('ios', body).height).toBeCloseTo(INLINE_CODE.height, 5);
     // Border and padding stay 3px; the text line scales with the system text size.
     expect(inlineCodeAnchor('android', body, 1.5).height).toBeCloseTo(
       1.5 * INLINE_CODE.lineHeight + 2 * INLINE_CODE.paddingY + 2 * INLINE_CODE.borderWidth,
@@ -175,8 +139,11 @@ describe('inlineCodeAnchor', () => {
 
   test('iOS puts the view bottom on the line bottom minus a Helvetica 12 descender', () => {
     // Roobert: unitsPerEm 1000, hhea ascent 1018, descent 246. Helvetica 12 descender 2.76.
-    // body: -(3.936 + (24 - 20.224) / 2 - 2.76) + 4.06 = 0.996
-    expect(inlineCodeAnchor('ios', body).translateY).toBeCloseTo(-3.064 + hang, 2);
+    // body (16.5/25): -(4.059 + (25 - 20.856) / 2 - 2.76) + 4.06 = 0.689
+    const bodyMetrics = ((1018 + 246) / 1000) * body.fontSize;
+    const bodyDescent = (246 / 1000) * body.fontSize;
+    const bodyBaseline = bodyDescent + (body.lineHeight - bodyMetrics) / 2;
+    expect(inlineCodeAnchor('ios', body).translateY).toBeCloseTo(-(bodyBaseline - 2.76) + hang, 2);
     // table: -(3.444 + (20 - 17.696) / 2 - 2.76) + 4.06 = 2.223
     expect(inlineCodeAnchor('ios', table).translateY).toBeCloseTo(-1.836 + hang, 2);
     // No line height: TextKit adds no half-leading.

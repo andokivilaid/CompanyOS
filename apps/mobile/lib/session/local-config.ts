@@ -6,7 +6,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   composerSelectableAgents,
   resolveComposerAgent,
@@ -149,6 +149,8 @@ export interface ResolvedConfig {
  * runtime config model, and the provider default. The per-agent pick is this
  * phone's choice for OTHER sessions, so it never overrides a session's model.
  */
+const EMPTY_VARIANTS: string[] = [];
+
 export function useResolvedConfig(i: {
   /** The raw roster. Undefined while it loads. */
   agents: Agent[] | undefined;
@@ -168,75 +170,134 @@ export function useResolvedConfig(i: {
   /** The model of the session's newest user message (`latestPromptModel` from @kortix/sdk). */
   lastPromptModel?: { providerID: string; modelID: string };
 }): ResolvedConfig {
-  const store = useLocalConfigStore();
+  const sessionKey = i.sessionKey ?? null;
+  const storedSessionAgent = useLocalConfigStore((s) => (sessionKey ? s.sessionAgents[sessionKey] : undefined));
+  const storedSessionModel = useLocalConfigStore((s) => (sessionKey ? s.sessionModels[sessionKey] : undefined));
+  const globalDefault = useLocalConfigStore((s) => s.globalDefault);
   const [unboundAgent, setUnboundAgent] = useState<string | null>(null);
-  const pickedAgent = i.sessionKey ? store.sessionAgents[i.sessionKey] : unboundAgent;
+  const pickedAgent = sessionKey ? storedSessionAgent : unboundAgent;
   const [unboundModel, setUnboundModel] = useState<{ providerID: string; modelID: string }>();
-  const threadPick = i.sessionKey ? store.sessionModels[i.sessionKey] : unboundModel;
+  const threadPick = sessionKey ? storedSessionModel : unboundModel;
 
   const agents = useMemo(
     () => composerSelectableAgents(i.agents, { includeSubagents: true }),
     [i.agents],
   );
-  const agentName = resolveComposerAgent({
-    agents: i.agents,
-    boundAgent: i.boundAgent,
-    defaultAgent: i.defaultAgent,
-    // A saved agent outranks this phone's picks: another client may have switched it.
-    selectedAgent: i.boundAgent ? null : (pickedAgent ?? i.latestAgent),
-  }).selected;
+  const agentName = useMemo(
+    () =>
+      resolveComposerAgent({
+        agents: i.agents,
+        boundAgent: i.boundAgent,
+        defaultAgent: i.defaultAgent,
+        // A saved agent outranks this phone's picks: another client may have switched it.
+        selectedAgent: i.boundAgent ? null : (pickedAgent ?? i.latestAgent),
+      }).selected,
+    [i.agents, i.boundAgent, i.defaultAgent, pickedAgent, i.latestAgent],
+  );
   // A bound agent outside the roster still runs server-side: name it.
-  const agent = agentName ? (agents.find((a) => a.name === agentName) ?? ({ name: agentName } as Agent)) : null;
+  const agent = useMemo(
+    () => (agentName ? (agents.find((a) => a.name === agentName) ?? ({ name: agentName } as Agent)) : null),
+    [agentName, agents],
+  );
 
   const agentSlot = agentName ?? '_default';
-  const sessionModels = [
-    ...(threadPick ? [threadPick] : []),
-    ...sessionModelCandidates({
-      session: i.session,
-      lastPromptModel: i.lastPromptModel,
-    }),
-  ];
-  const { model: modelKey } = resolveComposerModel({
-    models: i.models,
-    picks: [...sessionModels, store.agentModels[agentSlot]],
-    serverDefault: resolveModelDefault(i.modelDefaults, agentName ?? undefined),
-    globalDefault: store.globalDefault ?? undefined,
-    agentModel: agent?.model,
-    configModel: i.configModel,
-    providers: i.providers,
-  });
-  const model = modelKey
-    ? (i.models.find((m) => m.providerID === modelKey.providerID && m.modelID === modelKey.modelID) ?? null)
-    : null;
+  const agentModelPick = useLocalConfigStore((s) => s.agentModels[agentSlot]);
+
+  const sessionModels = useMemo(
+    () => [
+      ...(threadPick ? [threadPick] : []),
+      ...sessionModelCandidates({
+        session: i.session,
+        lastPromptModel: i.lastPromptModel,
+      }),
+    ],
+    [threadPick, i.session, i.lastPromptModel],
+  );
+
+  const resolvedModelKey = useMemo(() => {
+    const { model: nextModelKey } = resolveComposerModel({
+      models: i.models,
+      picks: [...sessionModels, agentModelPick],
+      serverDefault: resolveModelDefault(i.modelDefaults, agentName ?? undefined),
+      globalDefault: globalDefault ?? undefined,
+      agentModel: agent?.model,
+      configModel: i.configModel,
+      providers: i.providers,
+    });
+    return nextModelKey;
+  }, [
+    i.models,
+    sessionModels,
+    agentModelPick,
+    i.modelDefaults,
+    agentName,
+    globalDefault,
+    agent?.model,
+    i.configModel,
+    i.providers,
+  ]);
+  const model = useMemo(
+    () =>
+      resolvedModelKey
+        ? (i.models.find(
+            (m) => m.providerID === resolvedModelKey.providerID && m.modelID === resolvedModelKey.modelID,
+          ) ?? null)
+        : null,
+    [i.models, resolvedModelKey],
+  );
+  const modelKey = useMemo(
+    () => (model ? { providerID: model.providerID, modelID: model.modelID } : null),
+    [model],
+  );
 
   // ── Variant ──
   const variantKey = model ? `${model.providerID}/${model.modelID}` : '';
-  const variants = model?.variants ? Object.keys(model.variants) : [];
-  const variant = variantKey ? (store.modelVariants[variantKey] ?? null) : null;
+  const variants = useMemo(
+    () => (model?.variants ? Object.keys(model.variants) : EMPTY_VARIANTS),
+    [model],
+  );
+  const variant = useLocalConfigStore((s) => (variantKey ? (s.modelVariants[variantKey] ?? null) : null));
 
-  const setModel = (providerID: string, modelID: string) => {
-    if (i.sessionKey) store.setSessionModel(i.sessionKey, { providerID, modelID });
-    else setUnboundModel({ providerID, modelID });
-    store.setModelForAgent(agentSlot, { providerID, modelID });
-    // An explicit pick retires the legacy setup-wizard default.
-    if (store.globalDefault) store.setGlobalDefault(null);
-  };
-
-  return {
-    agent,
-    agents,
-    model,
-    modelKey: model ? { providerID: model.providerID, modelID: model.modelID } : null,
-    sessionModels,
-    variant,
-    variants,
-    setAgent: (name) => {
-      if (i.sessionKey) store.setSessionAgent(i.sessionKey, name);
+  const setAgent = useCallback(
+    (name: string) => {
+      if (sessionKey) useLocalConfigStore.getState().setSessionAgent(sessionKey, name);
       else setUnboundAgent(name);
     },
-    setModel,
-    setVariant: (v) => {
-      if (variantKey) store.setVariant(variantKey, v);
+    [sessionKey],
+  );
+
+  const setModel = useCallback(
+    (providerID: string, modelID: string) => {
+      const state = useLocalConfigStore.getState();
+      if (sessionKey) state.setSessionModel(sessionKey, { providerID, modelID });
+      else setUnboundModel({ providerID, modelID });
+      state.setModelForAgent(agentSlot, { providerID, modelID });
+      // An explicit pick retires the legacy setup-wizard default.
+      if (state.globalDefault) state.setGlobalDefault(null);
     },
-  };
+    [sessionKey, agentSlot],
+  );
+
+  const setVariant = useCallback(
+    (v: string | null) => {
+      if (variantKey) useLocalConfigStore.getState().setVariant(variantKey, v);
+    },
+    [variantKey],
+  );
+
+  return useMemo<ResolvedConfig>(
+    () => ({
+      agent,
+      agents,
+      model,
+      modelKey,
+      sessionModels,
+      variant,
+      variants,
+      setAgent,
+      setModel,
+      setVariant,
+    }),
+    [agent, agents, model, modelKey, sessionModels, variant, variants, setAgent, setModel, setVariant],
+  );
 }

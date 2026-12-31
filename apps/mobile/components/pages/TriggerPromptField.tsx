@@ -14,7 +14,7 @@ import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { useSheetBottomPadding } from '@/hooks/useSheetKeyboard';
 
 import { SheetTextInput } from '@/components/kortix/SheetInput';
-import { SheetTitleRow } from '@/components/kortix/sheet';
+import { SheetTitleRow, useSheetBackHandler } from '@/components/kortix/sheet';
 import { SheetBackButton } from '@/components/kortix/sheet-push';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -76,6 +76,14 @@ export function PromptEditView({
   const footerPadding = useSheetBottomPadding();
   const [draft, setDraft] = React.useState(value);
   const changed = draft !== value && draft.trim().length > 0;
+
+  useSheetBackHandler(
+    React.useCallback(() => {
+      haptics.tap();
+      onBack();
+      return true;
+    }, [onBack]),
+  );
 
   return (
     <View className="flex-1">

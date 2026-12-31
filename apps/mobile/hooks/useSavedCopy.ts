@@ -5,6 +5,9 @@
  * the web makes) and paints it into its session store, so the thread that opens
  * next starts from the same messages.
  *
+ * - The page this device kept from the last visit (`currentSavedCopyStore`), at
+ *   once: a session opened before shows its messages without a round trip, and
+ *   offline. The server's page then reconciles into it by message id.
  * - The session log: its newest page (`GET …/log`). A sub-agent's thread
  *   loads from the heads that page names (`useSessionLogThread`).
  * - No page (a new session, a failed read): no copy.
@@ -12,7 +15,7 @@
  * No project flag is read, and no v1 transcript, from the API or the device.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { readSavedSessionCopy, sessionLogOfV1Rows, type SavedSessionCopy, type SessionLogThread } from '@kortix/sdk';
+import { currentSavedCopyStore, readSavedSessionCopy, sessionLogOfV1Rows, type SavedSessionCopy, type SessionLogThread } from '@kortix/sdk';
 import { useSessionLogRecord, useSessionLogThread, useSessionStateStore, useSessionSync } from '@kortix/sdk/react';
 
 export interface SavedCopyTarget {
@@ -35,15 +38,30 @@ export function useSavedCopy(target: SavedCopyTarget | null): {
     // A sub-agent: `useSessionSync` below reads the log.
     if (!target || !key || target.child) return;
     let current = true;
+    let kept: SavedSessionCopy['log'] = null;
+    let answered = false;
+    const show = (result: SavedSessionCopy) => {
+      // The SDK's session store holds the page, as `useSession` will.
+      if (result.log) useSessionStateStore.getState().applySessionLogPage(target.sessionId, result.log);
+      setRead({ key, ...result });
+    };
+    void Promise.resolve(currentSavedCopyStore()?.read(target.projectId, target.sessionId) ?? null)
+      .then((log) => {
+        if (!current || answered || !log) return;
+        kept = log;
+        show({ empty: false, log });
+      })
+      .catch(() => {});
     void readSavedSessionCopy({
       projectId: target.projectId,
       sessionId: target.sessionId,
       runtimeSessionId: target.rootId,
     }).then((result) => {
       if (!current) return;
-      // The SDK's session store holds the page, as `useSession` will.
-      if (result.log) useSessionStateStore.getState().applySessionLogPage(target.sessionId, result.log);
-      setRead({ key, ...result });
+      answered = true;
+      // No answer from the server (offline, a failed read): the kept page stays on screen.
+      if (!result.log && kept) return;
+      show(result);
     });
     return () => {
       current = false;

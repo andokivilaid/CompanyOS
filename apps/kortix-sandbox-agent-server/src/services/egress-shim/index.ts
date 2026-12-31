@@ -13,13 +13,12 @@
  * credential come from.
  */
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import type http from 'node:http'
+import { createHash, X509Certificate } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { logger } from '@/lib/log/logger'
-import { createEphemeralCa } from './ca'
+import { EgressCaRollover } from './ca-rollover'
 import { createEgressShim } from './shim'
 import { resolveShimConfig, type ShimConfig, shimUnavailableReason } from '@kortix/api-contract/egress-shim-rules'
 
@@ -45,11 +44,7 @@ const SYSTEM_BUNDLES = [
   '/etc/pki/tls/certs/ca-bundle.crt',
 ]
 
-export interface StartedEgressShim {
-  readonly port: number
-  readonly caPath: string
-  readonly caBundlePath: string
-  readonly fingerprint: string
+interface StartedEgressShim {
   /** Hosts the shim terminates. Everything else tunnels blind. */
   readonly hosts: readonly string[]
   /** Env for the AGENT's clients — see {@link egressShimAgentEnv}. */
@@ -65,7 +60,8 @@ function atomicWrite(path: string, contents: string, mode: number): void {
 }
 
 /** System roots + our CA, so adding trust never subtracts any. */
-function writeTrustBundle(certPem: string): void {
+function writeTrustBundle(certs: readonly string[]): void {
+  const certPem = certs.join('\n')
   let system = ''
   for (const candidate of SYSTEM_BUNDLES) {
     if (!existsSync(candidate)) continue
@@ -83,10 +79,23 @@ function writeTrustBundle(certPem: string): void {
       looked: SYSTEM_BUNDLES,
     })
   }
-  const joined = system ? `${system.trimEnd()}\n${certPem.trimEnd()}\n` : certPem
-  // World-readable on purpose: every client the agent runs has to read it.
+  // update-ca-certificates may have put a previous shim CA in the base bundle.
+  // Strip it before appending exactly the current overlap, even after a daemon swap.
+  const base = system.replace(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----\r?\n?/g, (pem) => {
+    try {
+      const cert = new X509Certificate(pem)
+      return cert.ca && cert.subject === cert.issuer && /^CN=Kortix Egress CA \(/m.test(cert.subject) ? '' : pem
+    } catch {
+      return pem
+    }
+  })
+  const joined = base.trim() ? `${base.trimEnd()}\n${certPem.trimEnd()}\n` : certPem
+  // Each replacement is atomic. The issuer does not switch unless both succeed.
   atomicWrite(CA_BUNDLE_PATH, joined, 0o644)
   atomicWrite(CA_ONLY_PATH, certPem, 0o644)
+  if (!installSystemTrust(certs)) {
+    logger.info('[egress-shim] only the client trust bundles were updated')
+  }
 }
 
 /**
@@ -96,12 +105,18 @@ function writeTrustBundle(certPem: string): void {
  * belt-and-braces for a client that reads neither. It needs root and the
  * Debian helper; a failure is logged and ignored rather than fatal.
  */
-function installSystemTrust(certPem: string): boolean {
+function installSystemTrust(certs: readonly string[]): boolean {
+  // Most daemon builds run as a regular user; those clients use the bundles.
+  if (process.getuid?.() !== 0) return false
   const target = '/usr/local/share/ca-certificates/kortix-egress.crt'
+  const overlap = '/usr/local/share/ca-certificates/kortix-egress-overlap.crt'
   try {
-    mkdirSync(dirname(target), { recursive: true })
-    writeFileSync(target, certPem, { encoding: 'utf8', mode: 0o644 })
-    const result = spawnSync('update-ca-certificates', [], { stdio: 'ignore', timeout: 30_000 })
+    const [first, second] = certs
+    if (!first) return false
+    atomicWrite(target, first, 0o644)
+    if (second) atomicWrite(overlap, second, 0o644)
+    else rmSync(overlap, { force: true })
+    const result = spawnSync('update-ca-certificates', ['--fresh'], { stdio: 'ignore', timeout: 30_000 })
     return result.status === 0
   } catch {
     return false
@@ -206,16 +221,11 @@ export function egressShimPort(env: NodeJS.ProcessEnv = process.env): number {
   return Number(env.KORTIX_EGRESS_SHIM_PORT) || DEFAULT_SHIM_PORT
 }
 
-// The session's CA, minted once per daemon process and REUSED across shim
-// restarts (a rule change restarts the listener — see syncEgressShim). Two
-// reasons: every agent shell that already sourced the trust bundle keeps
-// trusting the same root instead of failing TLS until it re-sources, and
-// node-forge's RSA keygen is the whole restart cost (1-4 s of pure JS — the
-// CI lane timed out at exactly that on 2026-08-25).
-let sessionCa: ReturnType<typeof createEphemeralCa> | null = null
+// Capability changes replace the listener, not this sandbox's trust lifecycle.
+let sessionCa: EgressCaRollover | null = null
 let sessionCaSeed: string | null = null
 
-/** Stop the listener and drop the in-memory CA key. Safe to call with no shim. */
+/** Stop the listener. The in-memory CA survives a same-session re-arm. */
 export function stopEgressShim(): void {
   started?.stop()
 }
@@ -246,18 +256,19 @@ export async function startEgressShim(
 
   const port = egressShimPort(env)
   const hosts = [...new Set(config.rules.flatMap((rule) => rule.hosts))]
-  const caSeed = env.KORTIX_PROJECT_ID?.slice(0, 8) ?? 'sandbox'
+  const caSeed = env.KORTIX_SESSION_ID?.trim() || config.projectId
   if (!sessionCa || sessionCaSeed !== caSeed) {
-    sessionCa = createEphemeralCa(caSeed)
+    sessionCa = new EgressCaRollover(caSeed.slice(0, 8), writeTrustBundle, (outcome) => {
+      if (outcome === 'failed') logger.error('[egress-shim] CA renewal failed')
+      else logger.info('[egress-shim] CA renewal', { outcome })
+    })
     sessionCaSeed = caSeed
   }
-  const ca = sessionCa
-
-  writeTrustBundle(ca.certPem)
-  const systemTrust = installSystemTrust(ca.certPem)
+  const rollover = sessionCa
+  const ca = rollover.refresh()
 
   const server = await createEgressShim({
-    ca,
+    ca: () => rollover.refresh(),
     rules: config.rules,
     apiUrl: config.apiUrl,
     projectId: config.projectId,
@@ -280,23 +291,18 @@ export async function startEgressShim(
     port,
     hosts,
     identifiers: config.rules.map((rule) => rule.identifier),
-    caFingerprint: ca.fingerprint.slice(0, 16),
-    caNotAfter: ca.notAfter.toISOString(),
-    systemTrust,
+    caFingerprint: ca?.fingerprint.slice(0, 16),
+    caNotAfter: ca?.notAfter.toISOString(),
   })
 
   started = {
-    port,
-    caPath: CA_ONLY_PATH,
-    caBundlePath: CA_BUNDLE_PATH,
-    fingerprint: ca.fingerprint,
     hosts,
     env: egressShimAgentEnv(port, config.apiUrl),
     stop: () => {
       started = null
       armedSignature = null
       try {
-        ;(server as http.Server).close()
+        server.close()
       } catch {
         // Shutdown races are not worth a stack trace.
       }
@@ -328,9 +334,8 @@ export interface EgressShimSyncResult {
  * Stop-then-start rather than a reconfigure: the rules are baked into the
  * listener (and into every leaf it has issued) at construction. The listening
  * socket is released by `close()` before it returns, so the rebind does not
- * race even while a tunnel is still draining. It does mint a fresh CA, which a
- * client holding the old trust bundle in memory will not accept — one more
- * reason the unchanged case must not restart.
+ * race even while a tunnel is still draining. A same-session re-arm preserves
+ * the CA rollover state and the trust already installed in clients.
  *
  * Never throws. A shim that will not come up is a boundary secret that will not
  * work, but it is not a reason to fail the rest of an env push — the project
@@ -342,6 +347,7 @@ export async function syncEgressShim(
   const next = resolveShimConfig(env)
   const nextSignature = shimConfigSignature(next)
   if (nextSignature === armedSignature) {
+    if (started) sessionCa?.refresh()
     return { outcome: 'unchanged', hosts: started?.hosts ?? [] }
   }
 

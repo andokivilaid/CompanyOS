@@ -57,7 +57,7 @@ async function shimFor(
   overrides: Partial<Parameters<typeof createEgressShim>[0]> = {},
 ): Promise<{ port: number }> {
   const server = await createEgressShim({
-    ca: CA,
+    ca: () => CA,
     rules: [{ hosts: ['api.example.com'], identifier: 'DEMO_TOKEN' }],
     apiUrl,
     projectId: 'proj-1',
@@ -636,6 +636,51 @@ describe('the streaming relay transport', () => {
     return secured
   }
 
+  test.each(['broker', 'relay'] as const)('%s delivers admission and upstream 429s without retrying', async (transport) => {
+    const codec = await import('@kortix/api-contract/secret-relay')
+    const paths: string[] = []
+    const refusal = { code: 'workspace_secret_egress_limit', retry_after_seconds: 7 }
+    const apiUrl = fakeKortix(async (req) => {
+      if (req.headers.has(codec.RELAY_PROBE_HEADER)) {
+        return new Response(null, {
+          status: transport === 'relay' ? 204 : 404,
+          headers: { [codec.RELAY_VERSION_HEADER]: '1' },
+        })
+      }
+      paths.push(new URL(req.url).pathname)
+      await req.text()
+      if (paths.length === 1) {
+        return Response.json(refusal, {
+          status: 429,
+          headers: { 'Retry-After': '7', [codec.RELAY_ERROR_HEADER]: refusal.code },
+        })
+      }
+      const headers = { 'content-type': 'application/json', 'retry-after': '5' }
+      const body = '{"origin":"upstream"}'
+      return transport === 'relay'
+        ? relayResponse(429, Object.entries(headers), [body])
+        : Response.json({ status: 429, headers, body_base64: Buffer.from(body).toString('base64') })
+    })
+    const { port } = await shimFor(apiUrl)
+    async function throughShim(method: 'GET' | 'POST', payload: string, retryAfter: string) {
+      const secured = await guest(port)
+      try {
+        const body = method === 'POST' ? 'Content-Length: 2\r\n\r\n{}' : '\r\n'
+        secured.write(`${method} /v1/search HTTP/1.1\r\nHost: api.example.com\r\n${body}`)
+        const wire = await readUntil(secured, '', payload)
+        expect(wire).toMatch(/^HTTP\/1\.1 429 /)
+        expect(wire.toLowerCase()).toContain(`\r\nretry-after: ${retryAfter}\r\n`)
+        expect(wire).toContain(payload)
+      } finally {
+        secured.destroy()
+      }
+    }
+    await throughShim('GET', JSON.stringify(refusal), '7')
+    await throughShim('POST', '{"origin":"upstream"}', '5')
+    const path = `/v1/workspaces/proj-1/secrets/DEMO_TOKEN/${transport}`
+    expect(paths).toEqual([path, path])
+  })
+
   test('the probe selects the relay, and the guest request arrives there', async () => {
     let sawRelay = false
     const { port } = await startStreamingShim({
@@ -987,7 +1032,7 @@ describe('the streaming relay transport', () => {
     })
     const server = await Promise.race([
       createEgressShim({
-        ca: CA,
+        ca: () => CA,
         rules: [{ hosts: ['api.example.com'], identifier: 'DEMO_TOKEN' }],
         apiUrl,
         projectId: 'proj-1',

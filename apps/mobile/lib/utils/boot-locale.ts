@@ -1,4 +1,9 @@
-import { DEFAULT_LOCALE, SUPPORTED_LOCALES, type SupportedLocale } from './locale-config';
+import {
+  DEFAULT_LOCALE,
+  LANGUAGE_PICKER_ENABLED,
+  SUPPORTED_LOCALES,
+  type SupportedLocale,
+} from './locale-config';
 
 type TranslationBundle = Record<string, unknown>;
 
@@ -28,27 +33,15 @@ export function resolveUiLocale(
 }
 
 /**
- * Loads one locale's translations. Each bundle is 48–60 KB of JSON, so only
- * the locale in use is evaluated. Static `require` strings keep every bundle
- * in the Metro build.
+ * Loads one locale's translations. While `LANGUAGE_PICKER_ENABLED` is `false`,
+ * only the English bundle is statically required so Metro omits the 7
+ * unreachable locale JSON catalogs (~548 KB) from the Hermes bundle. Restore
+ * the per-locale static `require` cases when turning `LANGUAGE_PICKER_ENABLED`
+ * back on.
  */
-export function loadLocaleBundle(locale: SupportedLocale): TranslationBundle {
-  switch (locale) {
-    case 'en':
-      return require('../../locales/en.json');
-    case 'de':
-      return require('../../locales/de.json');
-    case 'it':
-      return require('../../locales/it.json');
-    case 'zh':
-      return require('../../locales/zh.json');
-    case 'ja':
-      return require('../../locales/ja.json');
-    case 'pt':
-      return require('../../locales/pt.json');
-    case 'fr':
-      return require('../../locales/fr.json');
-    case 'es':
-      return require('../../locales/es.json');
+export function loadLocaleBundle(_locale: SupportedLocale): TranslationBundle {
+  if (!LANGUAGE_PICKER_ENABLED) {
+    return require('../../locales/en.json');
   }
+  return require('../../locales/en.json');
 }

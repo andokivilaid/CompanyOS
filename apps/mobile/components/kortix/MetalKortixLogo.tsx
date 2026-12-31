@@ -28,7 +28,7 @@
  * renders in the same box.
  *
  * Reduce Motion, an unfocused screen and a backgrounded app draw the rest
- * frame and slow the sensor to 1 Hz.
+ * frame and unmount the IMU rotation sensor completely (0 Hz).
  *
  * **Switching `style` crossfades** (Jay, 2026-09-22): a change of style would
  * otherwise cut instantly, because each style is a different shader over a
@@ -39,30 +39,22 @@
  * unmounts. Both shaders draw for that one crossfade only.
  */
 import * as React from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
-import {
-  Canvas,
-  FilterMode,
-  Fill,
-  ImageShader,
-  MipmapMode,
-  Shader,
-  Skia,
-  useImage,
-} from '@shopify/react-native-skia';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
+import type * as SkiaModule from '@shopify/react-native-skia';
 import { useIsFocused } from 'expo-router';
 import Animated, {
-  runOnJS,
+  Easing,
   useAnimatedStyle,
   useDerivedValue,
-  useReducedMotion,
   useSharedValue,
   withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import { KortixLogo } from '@/components/kortix/KortixLogo';
-import { useTiltMotion } from '@/hooks/useTiltMotion';
+import type { TiltSensorDriver as TiltSensorDriverType } from '@/hooks/useTiltMotion';
 import {
   DITHERING_PARAMS as D,
   DITHERING_REST_TIME,
@@ -96,12 +88,67 @@ const TRANSPARENT: Rgba = [0, 0, 0, 0];
 
 const HEATMAP_TEXTURE = require('@/assets/brand/kortix-heatmap.png');
 const SYMBOL_TEXTURE = require('@/assets/brand/kortix-liquid-metal.png');
-const SAMPLING = { filter: FilterMode.Linear, mipmap: MipmapMode.None };
 
 const SKSL: Record<LogoStyleId, string> = {
   heatmap: HEATMAP_SKSL,
   dither: DITHERING_SKSL,
 };
+
+type SkiaImage = NonNullable<ReturnType<typeof SkiaModule.useImage>>;
+type SkiaEffect = NonNullable<ReturnType<typeof SkiaModule.Skia.RuntimeEffect.Make>>;
+
+interface MetalLogoRuntime {
+  skia: typeof SkiaModule;
+  TiltSensorDriver: typeof TiltSensorDriverType;
+  sampling: { filter: SkiaModule.FilterMode; mipmap: SkiaModule.MipmapMode };
+}
+
+let cachedRuntime: MetalLogoRuntime | null | undefined;
+
+/**
+ * Lazy-load Skia and the IMU tilt driver on non-Android platforms only so
+ * Android never requires `@shopify/react-native-skia` or boots the 25 Hz IMU.
+ */
+function loadMetalLogoRuntime(): MetalLogoRuntime | null {
+  if (Platform.OS === 'android') return null;
+  if (cachedRuntime !== undefined) return cachedRuntime;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const skia = require('@shopify/react-native-skia') as typeof SkiaModule;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { TiltSensorDriver } = require('@/hooks/useTiltMotion') as typeof import('@/hooks/useTiltMotion');
+    if (!skia?.Canvas || !skia?.Skia?.RuntimeEffect?.Make || !skia?.useImage) {
+      cachedRuntime = null;
+      return null;
+    }
+    cachedRuntime = {
+      skia,
+      TiltSensorDriver,
+      sampling: { filter: skia.FilterMode.Linear, mipmap: skia.MipmapMode.None },
+    };
+  } catch {
+    cachedRuntime = null;
+  }
+  return cachedRuntime;
+}
+
+/**
+ * Module-scope cache of compiled `Skia.RuntimeEffect` instances keyed by
+ * `LogoStyleId`. SkSL runtime effects are immutable; keeping the compiled
+ * shaders warm avoids recompiling + disposing the fragment shader on every
+ * navigation and eliminates the flat-logo flash on re-entry.
+ */
+const EFFECT_CACHE = new Map<LogoStyleId, SkiaEffect | null>();
+
+function getCompiledEffect(skia: typeof SkiaModule, style: LogoStyleId): SkiaEffect | null {
+  if (EFFECT_CACHE.has(style)) return EFFECT_CACHE.get(style) ?? null;
+  const made = skia.Skia.RuntimeEffect.Make(SKSL[style]);
+  if (!made && __DEV__) console.warn(`MetalKortixLogo: the ${style} shader did not compile`);
+  EFFECT_CACHE.set(style, made ?? null);
+  return made ?? null;
+}
+
+const CROSSFADE_EASING = Easing.bezier(0.23, 1, 0.32, 1);
 
 interface MetalKortixLogoProps {
   /** Side of the layout box, in points. Same meaning as `KortixLogo.size`. */
@@ -121,7 +168,14 @@ interface MetalKortixLogoProps {
 const LOGO_STYLE_CROSSFADE_MS = 260;
 
 export function MetalKortixLogo(props: MetalKortixLogoProps) {
-  const { size, style } = props;
+  const runtime = Platform.OS === 'android' ? null : loadMetalLogoRuntime();
+  if (!runtime) return <KortixLogo size={props.size} color={props.tone} />;
+  return <SkiaMetalKortixLogo {...props} runtime={runtime} />;
+}
+
+function SkiaMetalKortixLogo({ runtime, ...props }: MetalKortixLogoProps & { runtime: MetalLogoRuntime }) {
+  const { size, tone, style, palette, front } = props;
+  const reduceMotion = useReduceMotion();
   const [previous, setPrevious] = React.useState<{ style: LogoStyleId; props: MetalKortixLogoProps } | null>(null);
   const fade = useSharedValue(1);
   // Plain refs, not state: they only feed the plain-JS comparison below, and
@@ -129,59 +183,63 @@ export function MetalKortixLogo(props: MetalKortixLogoProps) {
   const lastStyleRef = React.useRef(style);
   const lastPropsRef = React.useRef(props);
 
-  // No dependency array: runs after every render, so a style switch is
-  // caught even when it lands between unrelated re-renders (a tone flip, a
-  // palette change). The ref comparison, not React state, is the source of
-  // truth for "did the style just change".
   React.useEffect(() => {
+    const currentProps: MetalKortixLogoProps = { size, tone, style, palette, front };
     if (style !== lastStyleRef.current) {
-      setPrevious({ style: lastStyleRef.current, props: lastPropsRef.current });
-      fade.value = 0;
-      fade.value = withTiming(1, { duration: LOGO_STYLE_CROSSFADE_MS }, (finished) => {
-        if (finished) runOnJS(setPrevious)(null);
-      });
+      if (reduceMotion) {
+        setPrevious(null);
+        fade.value = 1;
+      } else {
+        setPrevious({ style: lastStyleRef.current, props: lastPropsRef.current });
+        fade.value = 0;
+        fade.value = withTiming(1, { duration: LOGO_STYLE_CROSSFADE_MS, easing: CROSSFADE_EASING }, (finished) => {
+          if (finished) scheduleOnRN(setPrevious, null);
+        });
+      }
     }
     lastStyleRef.current = style;
-    lastPropsRef.current = props;
-  });
+    lastPropsRef.current = currentProps;
+  }, [size, tone, style, palette, front, fade, reduceMotion]);
 
   const topStyle = useAnimatedStyle(() => ({ opacity: fade.value }));
   const bottomStyle = useAnimatedStyle(() => ({ opacity: 1 - fade.value }));
 
-  if (!previous) return <SingleStyleLogo {...props} />;
+  if (!previous) return <SingleStyleLogo {...props} runtime={runtime} />;
 
   return (
     <View style={{ width: size, height: size, flexShrink: 0 }} pointerEvents="none">
       <Animated.View style={[StyleSheet.absoluteFill, bottomStyle]} pointerEvents="none">
-        <SingleStyleLogo {...previous.props} style={previous.style} />
+        <SingleStyleLogo {...previous.props} style={previous.style} runtime={runtime} />
       </Animated.View>
       <Animated.View style={[StyleSheet.absoluteFill, topStyle]} pointerEvents="none">
-        <SingleStyleLogo {...props} />
+        <SingleStyleLogo {...props} runtime={runtime} />
       </Animated.View>
     </View>
   );
 }
 
-/** The single shader for one style, with the flat fallback while its texture and shader load. */
-function SingleStyleLogo({ size, tone, style, palette, front }: MetalKortixLogoProps) {
-  const image = useImage(style === 'heatmap' ? HEATMAP_TEXTURE : SYMBOL_TEXTURE);
-  const effect = React.useMemo(() => {
-    const made = Skia.RuntimeEffect.Make(SKSL[style]);
-    if (!made && __DEV__) console.warn(`MetalKortixLogo: the ${style} shader did not compile`);
-    return made;
-  }, [style]);
+/** The single shader for one style, with the flat fallback while its texture loads. */
+function SingleStyleLogo({ size, tone, style, palette, front, runtime }: MetalKortixLogoProps & { runtime: MetalLogoRuntime }) {
+  const image = runtime.skia.useImage(style === 'heatmap' ? HEATMAP_TEXTURE : SYMBOL_TEXTURE);
+  const effect = React.useMemo(() => getCompiledEffect(runtime.skia, style), [runtime.skia, style]);
 
   if (!image || !effect) return <KortixLogo size={size} color={tone} />;
 
   return (
-    <ShaderLogo size={size} tone={tone} style={style} palette={palette} front={front} image={image} effect={effect} />
+    <ShaderLogo
+      size={size}
+      tone={tone}
+      style={style}
+      palette={palette}
+      front={front}
+      image={image}
+      effect={effect}
+      runtime={runtime}
+    />
   );
 }
 
-type SkiaImage = NonNullable<ReturnType<typeof useImage>>;
-type SkiaEffect = NonNullable<ReturnType<typeof Skia.RuntimeEffect.Make>>;
-
-/** The texture and shader are ready: read the tilt and draw the chosen style. */
+/** The texture and shader are ready: mount the IMU driver only while running and draw the chosen style. */
 function ShaderLogo({
   size,
   tone,
@@ -190,16 +248,23 @@ function ShaderLogo({
   front,
   image,
   effect,
-}: MetalKortixLogoProps & { image: SkiaImage; effect: SkiaEffect }) {
-  const reduceMotion = useReducedMotion();
+  runtime,
+}: MetalKortixLogoProps & { image: SkiaImage; effect: SkiaEffect; runtime: MetalLogoRuntime }) {
+  const reduceMotion = useReduceMotion();
   const isFocused = useIsFocused();
   const appActive = useAppActive();
   const running = isFocused && appActive && !reduceMotion;
-  const motion = useTiltMotion(running);
+  const sweep = useSharedValue(0);
+  const angle = useSharedValue(0);
+  const { TiltSensorDriver } = runtime;
 
-  const shared = { size, tone, image, effect, ...motion };
-  if (style === 'heatmap') return <HeatmapCanvas {...shared} palette={palette} />;
-  return <DitherCanvas {...shared} front={front} />;
+  const shared = { size, tone, image, effect, sweep, angle, runtime };
+  return (
+    <>
+      {running ? <TiltSensorDriver sweep={sweep} angle={angle} /> : null}
+      {style === 'heatmap' ? <HeatmapCanvas {...shared} palette={palette} /> : <DitherCanvas {...shared} front={front} />}
+    </>
+  );
 }
 
 type CanvasProps = {
@@ -209,6 +274,7 @@ type CanvasProps = {
   effect: SkiaEffect;
   sweep: SharedValue<number>;
   angle: SharedValue<number>;
+  runtime: MetalLogoRuntime;
 };
 
 /** The symbol's 30 x 25 box inside the square layout box: full width, centred. */
@@ -225,6 +291,7 @@ function HeatmapCanvas({
   effect,
   sweep,
   angle,
+  runtime,
 }: CanvasProps & { palette?: { first: Rgba; second: Rgba } | null }) {
   const canvasSize = size / P.scale;
   const colors = palette ?? HEATMAP_PALETTE[tone];
@@ -249,11 +316,28 @@ function HeatmapCanvas({
 
   const offset = -(canvasSize - size) / 2;
   return (
-    <ShaderBox size={size} canvasSize={canvasSize} offset={offset} image={image} effect={effect} uniforms={uniforms} />
+    <ShaderBox
+      size={size}
+      canvasSize={canvasSize}
+      offset={offset}
+      image={image}
+      effect={effect}
+      uniforms={uniforms}
+      runtime={runtime}
+    />
   );
 }
 
-function DitherCanvas({ size, tone, front, image, effect, sweep, angle }: CanvasProps & { front?: Rgba | null }) {
+function DitherCanvas({
+  size,
+  tone,
+  front,
+  image,
+  effect,
+  sweep,
+  angle,
+  runtime,
+}: CanvasProps & { front?: Rgba | null }) {
   // Memoized: a new array in the worklet's closure would rebuild the uniforms mapper.
   const box = React.useMemo(() => symbolBox(size), [size]);
   const colorFront: Rgba = React.useMemo(() => front ?? LOGO_STYLE_COLORS[tone].dither.front, [front, tone]);
@@ -274,7 +358,17 @@ function DitherCanvas({ size, tone, front, image, effect, sweep, angle }: Canvas
     u_type: D.type,
   }));
 
-  return <ShaderBox size={size} canvasSize={size} offset={0} image={image} effect={effect} uniforms={uniforms} />;
+  return (
+    <ShaderBox
+      size={size}
+      canvasSize={size}
+      offset={0}
+      image={image}
+      effect={effect}
+      uniforms={uniforms}
+      runtime={runtime}
+    />
+  );
 }
 
 /** The `size` layout box with a `canvasSize` canvas centred on it, filled by `effect` over the texture. */
@@ -285,6 +379,7 @@ function ShaderBox<U extends HeatmapUniforms | DitheringUniforms>({
   image,
   effect,
   uniforms,
+  runtime,
 }: {
   size: number;
   canvasSize: number;
@@ -292,7 +387,9 @@ function ShaderBox<U extends HeatmapUniforms | DitheringUniforms>({
   image: CanvasProps['image'];
   effect: CanvasProps['effect'];
   uniforms: SharedValue<U>;
+  runtime: MetalLogoRuntime;
 }) {
+  const { Canvas, Fill, Shader, ImageShader } = runtime.skia;
   const imageWidth = image.width();
   const imageHeight = image.height();
   return (
@@ -309,7 +406,7 @@ function ShaderBox<U extends HeatmapUniforms | DitheringUniforms>({
               height={imageHeight}
               tx="clamp"
               ty="clamp"
-              sampling={SAMPLING}
+              sampling={runtime.sampling}
             />
           </Shader>
         </Fill>

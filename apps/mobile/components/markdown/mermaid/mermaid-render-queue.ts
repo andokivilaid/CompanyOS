@@ -33,11 +33,17 @@ export type MermaidOutcome = { ok: true; diagram: MermaidDiagram } | { ok: false
 interface Pending {
   id: number;
   chart: string;
+  dark: boolean;
   key: string;
   sent: boolean;
   promise: Promise<MermaidOutcome>;
   settle: (outcome: MermaidOutcome) => void;
   timer: ReturnType<typeof setTimeout>;
+}
+
+/** The colours are in the SVG, so each theme is its own render. */
+function cacheKey(chart: string, dark: boolean): string {
+  return `${dark ? 'dark' : 'light'}\n${chart.trim()}`;
 }
 
 export class MermaidRenderQueue {
@@ -52,12 +58,12 @@ export class MermaidRenderQueue {
   constructor(private readonly timeoutMs = MERMAID_RENDER_TIMEOUT_MS) {}
 
   /** A finished render for `chart`, or null. Synchronous, for the first paint. */
-  peek(chart: string): MermaidOutcome | null {
-    return this.results.get(chart.trim()) ?? null;
+  peek(chart: string, dark = false): MermaidOutcome | null {
+    return this.results.get(cacheKey(chart, dark)) ?? null;
   }
 
-  render(chart: string): Promise<MermaidOutcome> {
-    const key = chart.trim();
+  render(chart: string, dark = false): Promise<MermaidOutcome> {
+    const key = cacheKey(chart, dark);
     const known = this.results.get(key);
     if (known) return Promise.resolve(known);
     const inFlight = this.pending.get(key);
@@ -70,6 +76,7 @@ export class MermaidRenderQueue {
     const request: Pending = {
       id: this.nextId++,
       chart,
+      dark,
       key,
       sent: false,
       promise,
@@ -147,7 +154,7 @@ export class MermaidRenderQueue {
   private send(request: Pending): void {
     if (!this.inject || request.sent) return;
     request.sent = true;
-    this.inject(rendererRenderScript(request.id, request.chart));
+    this.inject(rendererRenderScript(request.id, request.chart, request.dark));
   }
 
   private finish(request: Pending, outcome: MermaidOutcome, cache: boolean): void {

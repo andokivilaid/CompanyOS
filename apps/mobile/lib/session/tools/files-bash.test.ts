@@ -119,7 +119,7 @@ describe('BashTool command card geometry (web class strings → pane values)', (
   });
 
   test('panel: the inset shrinks to the vertical half (py-2), not to nothing', () => {
-    expect(bashPaneInset(0)).toEqual({ paddingVertical: webSpace(2), paddingRight: webSpace(11) });
+    expect(bashPaneInset(0)).toEqual({ paddingVertical: webSpace(2) });
   });
 });
 

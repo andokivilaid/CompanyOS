@@ -54,18 +54,24 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Read the change until `settled` holds, up to `attempts` reads. True when it
- * settled; false when the reads ran out or failed every time.
+ * settled; false when the reads ran out or failed every time. While the change
+ * says its merge runs (`merging`), the count starts again; once it no longer
+ * says so, the merge ended without landing: false at once.
  */
 export async function waitForChangeRequest(
   read: () => Promise<{ change_request: ChangeRequest }>,
   settled: (cr: ChangeRequest) => boolean,
   { attempts = SETTLE_ATTEMPTS, sleep = () => wait(SETTLE_INTERVAL_MS) } = {},
 ): Promise<boolean> {
-  for (let i = 0; i < attempts; i += 1) {
+  let merging = false;
+  for (let left = attempts; left > 0; left -= 1) {
     await sleep();
     try {
       const { change_request } = await read();
       if (settled(change_request)) return true;
+      if (change_request.merging) left = attempts + 1;
+      else if (merging) return false;
+      merging = change_request.merging === true;
     } catch {
       // A failed read is not an answer: read again.
     }

@@ -1,17 +1,35 @@
 package com.kortix.app
 import expo.modules.splashscreen.SplashScreenManager
 
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
+import com.facebook.react.ReactApplication
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 import expo.modules.ReactActivityDelegateWrapper
 
 class MainActivity : ReactActivity() {
+  override fun attachBaseContext(newBase: Context) {
+    super.attachBaseContext(TextScale.wrap(newBase))
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    TextScale.follow(this)
+    super.onConfigurationChanged(newConfig)
+    // React Native tells JavaScript about a new text size only when the app comes back to the
+    // front. A size changed from the quick settings tile never leaves it, so ask for it here.
+    val deviceInfo =
+      (application as ReactApplication).reactHost?.currentReactContext?.getNativeModule("DeviceInfo")
+    (deviceInfo as? LifecycleEventListener)?.onHostResume()
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // Set the theme to AppTheme BEFORE onCreate to support
     // coloring the background, status bar, and navigation bar.

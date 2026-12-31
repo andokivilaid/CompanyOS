@@ -1738,7 +1738,8 @@ export function DriveExplorer({
             icon: rootIcon,
             crumbs: [
               ...(rootLabel ? [rootLabel] : []),
-              ...normalizedCurrentPath.split('/').filter(Boolean),
+              // The root's name stands for /workspace: never both.
+              ...normalizedCurrentPath.replace(rootLabel ? /^\/?workspace(?=\/|$)/ : '', '').split('/').filter(Boolean),
             ],
           }
         }
@@ -1766,7 +1767,7 @@ export function DriveExplorer({
       ) : null}
 
       {/* File preview modal */}
-      <ExplorerFilePreview embedded={embedded} shareContext={shareContext} />
+      <ExplorerFilePreview embedded={embedded} shareContext={shareContext} pathLabel={pathLabel} />
 
       {/* History popover */}
       {historyPopoverPath && (
