@@ -415,6 +415,8 @@ export const AGENT_FILE_MANAGE_ACTION = PROJECT_ACTIONS.PROJECT_AGENT_WRITE;
  * suggestion.
  */
 export const AGENT_FILE_WRITE_OPERATION_ACTION = PROJECT_ACTIONS.PROJECT_AGENT_WRITE;
+/** The declared action (`x-kortix-action`) of a knowledge document write. The config write gate decides the access. */
+export const KNOWLEDGE_WRITE_OPERATION_ACTION = PROJECT_ACTIONS.PROJECT_FILE_WRITE;
 
 /**
  * The level a route gate reads at `tree` with `path_access` on (PR4): read

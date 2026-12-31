@@ -2,12 +2,21 @@
 // decides when a late result is spoken. A connection lives ~10 min: on goAway the adapter opens a
 // fresh session at the next turn boundary, seeded with this call's transcript. Session resumption
 // is not used because it makes Google retain session state for up to 24 h (no zero retention).
+// In a Kortix box there is no Google key: each session opens with a one-session token from the Kortix API (src/live.ts).
 import { type Provider, b64, unb64 } from './model'
 
 const URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent'
+// Gemini takes one frame a second at most.
+const FRAME_MS = 1000
+// Gemini refuses a session with a voice it does not know, and a caller may name another vendor's ("Ashley").
+const VOICES = new Set(
+  'Zephyr Puck Charon Kore Fenrir Leda Orus Aoede Callirrhoe Autonoe Enceladus Iapetus Umbriel Algieba Despina Erinome Algenib Rasalgethi Laomedeia Achernar Alnilam Schedar Gacrux Pulcherrima Achird Zubenelgenubi Vindemiatrix Sadachbia Sadaltager Sulafat'.split(' '),
+)
 
 export const gemini: Provider = (o, h) => {
-  let ws: WebSocket
+  let ws: WebSocket | undefined
+  let live = o.live // the token of the session about to open
+  const voice = o.voice && VOICES.has(o.voice) ? o.voice : undefined
   const history: string[] = [] // this call's finished turns, to seed a replacement session
   let away = false // server asked us to move to a new connection
   let retries = 0
@@ -16,7 +25,7 @@ export const gemini: Provider = (o, h) => {
   const pending = new Set<string>() // tool calls the model still waits on
   const dropped = new Set<string>() // tool calls the model gave up on (barge-in, reconnect)
   const said = { user: '', agent: '' }
-  const send = (m: object) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m))
+  const send = (m: object) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m))
   const flush = (role: 'user' | 'agent') => {
     if (said[role].trim()) h.text(role, said[role].trim()), history.push(`${role}: ${said[role].trim()}`)
     said[role] = ''
@@ -35,14 +44,14 @@ export const gemini: Provider = (o, h) => {
   }
 
   function connect() {
-    const sock = (ws = new WebSocket(`${URL}?key=${process.env.GEMINI_API_KEY}`))
+    const sock = (ws = new WebSocket(live ? `${process.env.GEMINI_LIVE_URL ?? `${URL}Constrained`}?access_token=${encodeURIComponent(live.token)}` : `${URL}?key=${process.env.GEMINI_API_KEY}`))
     sock.onopen = () =>
       send({
         setup: {
-          model: `models/${o.model ?? 'gemini-3.8-live'}`,
+          model: `models/${live?.model ?? o.model ?? 'gemini-3.8-live'}`,
           generationConfig: {
             responseModalities: ['AUDIO'],
-            ...(o.voice && { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: o.voice } } } }),
+            ...(voice && { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } }),
             ...(o.think && { thinkingConfig: isNaN(+o.think) ? { thinkingLevel: o.think } : { thinkingBudget: +o.think } }),
           },
           ...(o.vad && { realtimeInputConfig: { automaticActivityDetection: { endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', silenceDurationMs: o.vad } } }),
@@ -78,11 +87,31 @@ export const gemini: Provider = (o, h) => {
       if (closed) return
       for (const id of pending) dropped.add(id)
       pending.clear()
-      if (e.code !== 1007 && e.code !== 1008 && retries++ < 3) return connect() // 1007/1008: bad config, do not retry
+      if (e.code !== 1007 && e.code !== 1008 && retries++ < 3) return void reconnect() // 1007/1008: bad config, do not retry
       h.close(`gemini ${e.code} ${e.reason}`)
     }
   }
+  // A token opens one session, so the next session takes its own.
+  async function reconnect() {
+    if (o.live) {
+      live = await o.renew?.()
+      if (closed) return
+      if (!live) return h.close('gemini gave no new session')
+    }
+    connect()
+  }
   connect()
+  // What the caller shares: the newest frame, one a second.
+  let frame: Uint8Array | undefined
+  let frameTimer: ReturnType<typeof setTimeout> | undefined
+  let framedAt = -Infinity
+  const sendFrame = () => {
+    frameTimer = undefined
+    if (!frame) return
+    framedAt = performance.now()
+    send({ realtimeInput: { video: { data: b64(frame), mimeType: 'image/jpeg' } } })
+    frame = undefined
+  }
   // Test hook: force the goAway path every N ms to exercise reconnects without 10 min calls.
   if (process.env.GEMINI_CYCLE_MS) setInterval(() => (away = true), +process.env.GEMINI_CYCLE_MS)
 
@@ -106,6 +135,11 @@ export const gemini: Provider = (o, h) => {
       send({ realtimeInput: state === 'start' ? { activityStart: {} } : { activityEnd: {} } })
     },
     note: (text) => turn(`[system] Context update, do not reply: ${text}`, false),
-    close: () => ((closed = true), ws.close()),
+    image: (jpeg) => {
+      frame = jpeg
+      if (!jpeg) return turn('[system] Context update, do not reply: the user stopped sharing the screen.', false)
+      frameTimer ??= setTimeout(sendFrame, Math.max(0, framedAt + FRAME_MS - performance.now()))
+    },
+    close: () => ((closed = true), clearTimeout(frameTimer), ws?.close()),
   }
 }

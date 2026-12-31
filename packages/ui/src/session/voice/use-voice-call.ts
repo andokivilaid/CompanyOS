@@ -28,6 +28,7 @@ interface RelayMessage {
   role?: string;
   who?: string;
   text?: string;
+  message?: string;
   inRate?: number;
   outRate?: number;
 }
@@ -141,7 +142,7 @@ export function useVoiceCall(sessionId: string, sandboxId: string) {
           return void share.sampler.snap();
         }
         case 'closed':
-          return void step({ type: 'closed' });
+          return void step({ type: 'closed', message: message.message });
       }
     };
 

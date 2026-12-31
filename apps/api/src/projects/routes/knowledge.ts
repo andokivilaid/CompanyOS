@@ -33,6 +33,7 @@ import {
   updateKnowledgeFile,
   uploadKnowledgeFiles,
 } from '../knowledge/store';
+import { KNOWLEDGE_WRITE_OPERATION_ACTION } from '../../iam/path-access';
 import { loadProjectForUser } from '../lib/access';
 import { CONFIG_VOLUME_SERVED_CODE } from '../manifest-io';
 import { projectsApp } from '../lib/app';
@@ -193,6 +194,9 @@ export function registerKnowledgeRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/knowledge',
+      operationId: 'knowledge.list',
+      'x-kortix-action': 'project.file.read',
+      'x-kortix-exposure': 'agent',
       tags: ['files'],
       summary: 'List the documents in the project knowledge folder',
       ...auth,
@@ -223,6 +227,9 @@ export function registerKnowledgeRoutes(): void {
     createRoute({
       method: 'post',
       path: '/{workspaceId}/knowledge',
+      operationId: 'knowledge.upload',
+      'x-kortix-action': KNOWLEDGE_WRITE_OPERATION_ACTION,
+      'x-kortix-exposure': 'agent',
       tags: ['files'],
       summary: 'Upload documents to the project knowledge folder',
       description:
@@ -327,6 +334,9 @@ export function registerKnowledgeRoutes(): void {
     createRoute({
       method: 'patch',
       path: '/{workspaceId}/knowledge',
+      operationId: 'knowledge.update',
+      'x-kortix-action': KNOWLEDGE_WRITE_OPERATION_ACTION,
+      'x-kortix-exposure': 'agent',
       tags: ['files'],
       summary: 'Move a knowledge document or change its description',
       ...auth,
@@ -374,6 +384,9 @@ export function registerKnowledgeRoutes(): void {
     createRoute({
       method: 'delete',
       path: '/{workspaceId}/knowledge',
+      operationId: 'knowledge.delete',
+      'x-kortix-action': KNOWLEDGE_WRITE_OPERATION_ACTION,
+      'x-kortix-exposure': 'agent',
       tags: ['files'],
       summary: 'Delete a knowledge document',
       ...auth,
@@ -411,6 +424,9 @@ export function registerKnowledgeRoutes(): void {
     createRoute({
       method: 'get',
       path: '/{workspaceId}/knowledge/file',
+      operationId: 'knowledge.read',
+      'x-kortix-action': 'project.file.read',
+      'x-kortix-exposure': 'agent',
       tags: ['files'],
       summary: 'Download the exact bytes of a knowledge document',
       ...auth,

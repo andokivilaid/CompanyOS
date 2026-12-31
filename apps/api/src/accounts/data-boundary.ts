@@ -36,6 +36,9 @@
  *   `global.` profile (packages/llm-gateway dispatch.ts
  *   bedrockProfilePrefixes), and a new session prefers an EU Bedrock model
  *   when the workspace has one (llm-gateway/resolution/default-model.ts).
+ *   Voice calls and dictation on the workspace's own Google key go to the
+ *   Gemini API the same way (llm-gateway/google-speech.ts): Google offers no
+ *   EU region for that key.
  * - Channels (Slack, Teams, Telegram, Discord, the email inbox, phone
  *   numbers, Kortix Bot over iMessage through Linq), Kortix Toolbox's paid
  *   data tools (Treg), dictation and push notifications to the mobile app.
@@ -83,6 +86,7 @@ export * from './data-boundary-core';
 export const DATA_BOUNDARY_MODELS_NOTICE =
   'Every model and provider still works. Where their data goes depends on the provider and how you set it up. ' +
   'Kortix models and Claude and ChatGPT logins run in the United States. ' +
+  'Voice calls and dictation on your own Google key can run outside the EU. ' +
   'Amazon Bedrock keeps data in the EU with an eu-* region and a bare or eu. model id.';
 
 export type DataBoundaryPartState = 'in_eu' | 'blocked' | 'open' | 'depends';

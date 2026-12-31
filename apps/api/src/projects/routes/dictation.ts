@@ -7,6 +7,7 @@ import { createDictationRateLimitMiddleware } from '../../middleware/rate-limit'
 import { assertProjectCapability, loadProjectForUser } from '../lib/access';
 import { projectsApp } from '../lib/app';
 import { capturePersonEvent } from './product-events';
+import { ownKeyDictationAvailable } from '../dictation/own-key';
 import {
   DICTATION_MAX_BYTES,
   DICTATION_MAX_SECONDS,
@@ -19,15 +20,15 @@ const params = z.object({ workspaceId: z.string().uuid() });
 const SURFACES = ['web', 'desktop', 'mobile', 'other'] as const;
 
 const infoSchema = z.object({
-  available: z.boolean().openapi({ description: 'False on a server that serves no managed models (a self-host without Platinum).' }),
-  credits_per_minute: z.number().openapi({ description: 'The price: credits per minute of audio, billed per second. 1 credit = $0.01.' }),
+  available: z.boolean().openapi({ description: 'False when neither Kortix managed speech nor a Google API key of the workspace serves it.' }),
+  credits_per_minute: z.number().openapi({ description: 'The price: credits per minute of audio, billed per second. 1 credit = $0.01. 0 when the workspace\'s own Google API key serves it: Google bills that key.' }),
   max_seconds: z.number().int().openapi({ description: 'The longest clip a composer records.' }),
   max_bytes: z.number().int(),
 });
 
 const resultSchema = z.object({
   text: z.string().openapi({ description: 'The words heard, trimmed. Empty when the clip held no speech.' }),
-  seconds: z.number().openapi({ description: 'The billed audio duration.' }),
+  seconds: z.number().openapi({ description: 'The billed audio duration. 0 when the workspace\'s own Google API key served the clip.' }),
   credits: z.number().openapi({ description: 'Credits charged for this clip (1 credit = $0.01).' }),
 });
 
@@ -58,10 +59,12 @@ export function registerDictationRoutes(): void {
       const { workspaceId: projectId } = c.req.valid('param');
       const loaded = await loadProjectForUser(c, projectId, 'read');
       if (!loaded) return c.json({ error: 'Not found' }, 404);
+      const managed = dictationAvailable();
+      const ownKey = !managed && await ownKeyDictationAvailable({ accountId: loaded.row.accountId, projectId, userId: loaded.userId });
       return c.json(
         {
-          available: dictationAvailable(),
-          credits_per_minute: DICTATION_CREDITS_PER_MINUTE,
+          available: managed || ownKey,
+          credits_per_minute: ownKey ? 0 : DICTATION_CREDITS_PER_MINUTE,
           max_seconds: DICTATION_MAX_SECONDS,
           max_bytes: DICTATION_MAX_BYTES,
         },

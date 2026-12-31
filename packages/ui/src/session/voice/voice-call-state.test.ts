@@ -55,6 +55,11 @@ describe('reduceCall', () => {
     expect(reduceCall(closed, { type: 'ready' })).toBe(closed);
   });
 
+  test('a call the relay refuses keeps its words; a close without words has none', () => {
+    expect(run([{ type: 'closed', message: 'Add a Google key.' }])).toMatchObject({ phase: 'ended', message: 'Add a Google key.' });
+    expect(run([{ type: 'closed', message: 7 }]).message).toBeNull();
+  });
+
   test('a failed audio start ends a live call as failed', () => {
     expect(run([{ type: 'ready' }, { type: 'audio-failed' }])).toMatchObject({ phase: 'ended', end: 'failed' });
   });

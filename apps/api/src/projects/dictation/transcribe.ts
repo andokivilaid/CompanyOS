@@ -11,6 +11,9 @@
  * one ledger row ("Dictation") keyed on that row, project budgets respected.
  *
  * Audio and text are never stored or logged: only sizes, seconds and status.
+ *
+ * Without managed speech, a workspace with its own Google API key dictates
+ * through Gemini (`own-key.ts`): Google bills that key and Kortix charges nothing.
  */
 import { config } from '../../config';
 import { logger } from '../../lib/logger';
@@ -23,6 +26,7 @@ import {
   recordGatewayUsage,
 } from '../../llm-gateway/hooks';
 import { releaseBudgetReservation } from '../../llm-gateway/budgets';
+import { transcribeOnOwnKey } from './own-key';
 import { checkUploadType, type UploadFormat, UPLOAD_SNIFF_BYTES } from '../../shared/upload-type-policy';
 
 /** The managed Whisper (Platinum Inference `/audio/transcriptions`). */
@@ -76,7 +80,7 @@ export type DictationResult =
       retryAfterSeconds?: number;
     };
 
-/** Dictation runs where Kortix serves managed models (not on a self-host without Platinum). */
+/** Kortix's managed Whisper serves dictation here (not on a self-host without Platinum). */
 export function dictationAvailable(): boolean {
   return Boolean(config.KORTIX_MANAGED_PROVIDER_ENABLED && config.PLATINUM_INFERENCE_API_KEY);
 }
@@ -152,6 +156,8 @@ export async function transcribeDictation(
 
   const { accountId, projectId, userId } = scope;
   if (!dictationAvailable()) {
+    const own = await transcribeOnOwnKey(scope, audio, container.extension, signal);
+    if (own) return own;
     return refusal(503, 'dictation_unavailable', 'Dictation is not available on this server.');
   }
   // A blocking project budget reserves here; recordGatewayUsage (or the

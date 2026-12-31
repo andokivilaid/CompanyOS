@@ -1,7 +1,7 @@
 {
   "generatedAt": "static",
-  "count": 2193,
-  "aliases": 880,
+  "count": 2204,
+  "aliases": 885,
   "routes": [
     {
       "method": "GET",
@@ -4276,31 +4276,6 @@
     },
     {
       "method": "GET",
-      "path": "/v1/projects/:workspaceId/knowledge",
-      "aliasOf": "/v1/workspaces/:workspaceId/knowledge"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/projects/:workspaceId/knowledge",
-      "aliasOf": "/v1/workspaces/:workspaceId/knowledge"
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/projects/:workspaceId/knowledge",
-      "aliasOf": "/v1/workspaces/:workspaceId/knowledge"
-    },
-    {
-      "method": "DELETE",
-      "path": "/v1/projects/:workspaceId/knowledge",
-      "aliasOf": "/v1/workspaces/:workspaceId/knowledge"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/projects/:workspaceId/knowledge/file",
-      "aliasOf": "/v1/workspaces/:workspaceId/knowledge/file"
-    },
-    {
-      "method": "GET",
       "path": "/v1/projects/:workspaceId/gateway/breakdown",
       "aliasOf": "/v1/workspaces/:workspaceId/gateway/breakdown"
     },
@@ -4613,6 +4588,31 @@
       "method": "GET",
       "path": "/v1/projects/:workspaceId/jwks.json",
       "aliasOf": "/v1/workspaces/:workspaceId/jwks.json"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/projects/:workspaceId/knowledge",
+      "aliasOf": "/v1/workspaces/:workspaceId/knowledge"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/projects/:workspaceId/knowledge",
+      "aliasOf": "/v1/workspaces/:workspaceId/knowledge"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/projects/:workspaceId/knowledge",
+      "aliasOf": "/v1/workspaces/:workspaceId/knowledge"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/projects/:workspaceId/knowledge",
+      "aliasOf": "/v1/workspaces/:workspaceId/knowledge"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/projects/:workspaceId/knowledge/file",
+      "aliasOf": "/v1/workspaces/:workspaceId/knowledge/file"
     },
     {
       "method": "GET",
@@ -6341,6 +6341,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/voice/live"
+    },
+    {
+      "method": "POST",
       "path": "/v1/webhooks/auth/send-email"
     },
     {
@@ -7902,26 +7906,6 @@
     },
     {
       "method": "GET",
-      "path": "/v1/workspaces/:workspaceId/knowledge"
-    },
-    {
-      "method": "POST",
-      "path": "/v1/workspaces/:workspaceId/knowledge"
-    },
-    {
-      "method": "PATCH",
-      "path": "/v1/workspaces/:workspaceId/knowledge"
-    },
-    {
-      "method": "DELETE",
-      "path": "/v1/workspaces/:workspaceId/knowledge"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/workspaces/:workspaceId/knowledge/file"
-    },
-    {
-      "method": "GET",
       "path": "/v1/workspaces/:workspaceId/gateway/breakdown"
     },
     {
@@ -8467,6 +8451,26 @@
     {
       "method": "DELETE",
       "path": "/v1/workspaces/:workspaceId/keys/:keyId"
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/workspaces/:workspaceId/knowledge"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/workspaces/:workspaceId/knowledge"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/workspaces/:workspaceId/knowledge"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/knowledge"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/workspaces/:workspaceId/knowledge/file"
     },
     {
       "method": "POST",

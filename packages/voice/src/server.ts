@@ -10,6 +10,7 @@ import * as brain from './brain'
 import { cascade } from './cascade'
 import { costEvents, costSink, type Sink } from './cost'
 import { gemini } from './gemini'
+import { chooseEngine, renewToken } from './live'
 import { book, bookSoon, disclose, greeted } from './lang'
 import type { Model, Provider } from './model'
 import { realtime } from './realtime'
@@ -72,8 +73,21 @@ async function open(ws: WS) {
   }
   const charged = costEvents(emit)
   call.cost = (item, usd, ...rest) => ((call.spent = (call.spent ?? 0) + usd), charged(item, usd, ...rest))
-  const provider = providers[q.get('provider') ?? process.env.PROVIDER ?? 'cascade']
-  if (!provider) return emit({ type: 'closed', why: 'unknown provider' }), ws.close()
+  // The engine a call or a deployment names wins; else a Kortix box asks which speech serves this session (src/live.ts).
+  const wanted = q.get('provider') ?? process.env.PROVIDER
+  const engine = wanted ? undefined : await chooseEngine()
+  if (ended(call)) return
+  // `message`: words for the caller, which a call page shows as they are (`why` can be a vendor's close reason).
+  const refuse = (why: string) => (emit({ type: 'closed', why, message: why }), ws.close())
+  if (engine?.engine === 'unavailable') {
+    console.error(`[voice] no speech for the call: ${engine.message}`)
+    await brain.session(q.get('session')).then((sid) => brain.remember(sid, engine.message)).catch(() => {})
+    return refuse(engine.message)
+  }
+  // A meeting needs the cascade's room rules (who is addressed, whose words may act): Gemini Live would answer everyone.
+  if (engine?.engine === 'gemini' && (q.get('room') === '1' || q.has('trusted'))) return refuse('Meetings need Kortix managed speech.')
+  const provider = providers[wanted ?? (engine?.engine === 'gemini' ? 'gemini' : 'cascade')]
+  if (!provider) return refuse('unknown provider')
   const lang = (q.get('lang') ?? process.env.VOICE_LANG ?? 'en').toLowerCase().split('-')[0]!
   // The assistant's name in this call: the call page's persona (?agent=), else the agent the session runs (a host binds it:
   // a call placed from the engineering agent's page greeted as "Kortix"), else this deployment's (VOICE_NAME).
@@ -120,7 +134,8 @@ async function open(ws: WS) {
       agentTools: brain.tools(call.sid),
       // A meeting's trusted speakers (?trusted=Ana,Ben; empty: nobody): only their words reach the agent.
       trusted: q.has('trusted') ? (q.get('trusted') ?? '').split(',').map((n) => n.trim()).filter(Boolean).slice(0, 20) : undefined,
-      instructions: INSTRUCTIONS + (past.text && `\n\nRecent session history, oldest first:\n${past.text}`),
+      ...(engine?.engine === 'gemini' && { live: { token: engine.token, model: engine.model }, renew: renewToken }),
+      instructions: (agent === NAME ? INSTRUCTIONS : INSTRUCTIONS.split(`You are ${NAME},`).join(`You are ${agent},`)) + (past.text && `\n\nRecent session history, oldest first:\n${past.text}`),
       thread: past.thread,
       tools,
     },
