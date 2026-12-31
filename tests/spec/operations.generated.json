@@ -1261,6 +1261,18 @@
   },
   {
     "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/knowledge",
+    "typed": true,
+    "operation_id": "knowledge.delete",
+    "action": "project.file.write",
+    "exposure": "agent",
+    "summary": "Delete a knowledge document",
+    "tags": [
+      "workspaces"
+    ]
+  },
+  {
+    "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/members/:userId",
     "typed": true,
     "operation_id": "members.remove",
@@ -6431,6 +6443,30 @@
   },
   {
     "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/knowledge",
+    "typed": true,
+    "operation_id": "knowledge.list",
+    "action": "project.file.read",
+    "exposure": "agent",
+    "summary": "List the documents in the workspace knowledge folder",
+    "tags": [
+      "workspaces"
+    ]
+  },
+  {
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/knowledge/file",
+    "typed": true,
+    "operation_id": "knowledge.read",
+    "action": "project.file.read",
+    "exposure": "agent",
+    "summary": "Download the exact bytes of a knowledge document",
+    "tags": [
+      "workspaces"
+    ]
+  },
+  {
+    "method": "GET",
     "path": "/v1/workspaces/:workspaceId/link-preview",
     "typed": true,
     "operation_id": "link_preview.get",
@@ -8335,6 +8371,18 @@
     "action": "account.write",
     "exposure": "agent",
     "summary": "Update the workspace session policy",
+    "tags": [
+      "workspaces"
+    ]
+  },
+  {
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/knowledge",
+    "typed": true,
+    "operation_id": "knowledge.update",
+    "action": "project.file.write",
+    "exposure": "agent",
+    "summary": "Move a knowledge document or change its description",
     "tags": [
       "workspaces"
     ]
@@ -10663,6 +10711,18 @@
   },
   {
     "method": "POST",
+    "path": "/v1/voice/live",
+    "typed": true,
+    "operation_id": "voice.live",
+    "action": "none",
+    "exposure": "internal",
+    "summary": "Choose the speech of the calling session's voice call (sandbox credential only)",
+    "tags": [
+      "voice"
+    ]
+  },
+  {
+    "method": "POST",
     "path": "/v1/webhooks/auth/send-email",
     "typed": true,
     "operation_id": "webhooks.auth.send_email",
@@ -12897,6 +12957,18 @@
     "action": "token.create",
     "exposure": "human",
     "summary": "Create an API key that acts as you, an agent, or a bot (secret returned once)",
+    "tags": [
+      "workspaces"
+    ]
+  },
+  {
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/knowledge",
+    "typed": true,
+    "operation_id": "knowledge.upload",
+    "action": "project.file.write",
+    "exposure": "agent",
+    "summary": "Upload documents to the workspace knowledge folder",
     "tags": [
       "workspaces"
     ]

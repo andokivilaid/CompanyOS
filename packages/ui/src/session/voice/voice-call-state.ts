@@ -31,6 +31,8 @@ export interface CallState {
   /** The latest line said or heard. */
   line: CallLine | null;
   end: CallEnd | null;
+  /** The relay's own words on why it refused the call. */
+  message: string | null;
   /** The browser gave no microphone: the call only listens to the voice. */
   micBlocked: boolean;
   /** Redials since the call was last live (or, before its first `ready`, since it was placed). */
@@ -44,6 +46,7 @@ export const INITIAL_CALL: CallState = {
   speaking: false,
   line: null,
   end: null,
+  message: null,
   micBlocked: false,
   redials: 0,
   liveAt: null,
@@ -62,7 +65,7 @@ export const DIAL_MS = [1_000, 2_000, 3_000, 4_000] as const;
 export type CallEvent =
   | { type: 'ready'; at?: number }
   | { type: 'text'; role?: unknown; who?: unknown; text?: unknown }
-  | { type: 'closed' }
+  | { type: 'closed'; message?: unknown }
   /** The socket closed without `closed`. `relay` is the health probe's answer, taken only for a first dial. */
   | { type: 'drop'; relay?: PreviewPortProbe }
   | { type: 'audio-failed' }
@@ -80,7 +83,7 @@ export function reduceCall(state: CallState, event: CallEvent): CallState {
       return { ...state, line: { role, who: typeof who === 'string' ? who : '', text: text.trim() } };
     }
     case 'closed':
-      return ended(state, 'closed');
+      return { ...ended(state, 'closed'), message: typeof event.message === 'string' && event.message.trim() ? event.message.trim() : null };
     case 'audio-failed':
       return state.phase === 'ended' ? state : ended(state, 'failed');
     case 'drop':

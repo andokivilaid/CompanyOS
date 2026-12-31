@@ -26,6 +26,7 @@ import type { AuditRouteLabel } from './audit-labels';
 
 // biome-ignore format: one route per line, so a diff names exactly the route that changed
 export const AUDIT_ROUTE_LABELS: Readonly<Record<string, AuditRouteLabel | string>> = {
+  'POST /v1/voice/live': { action: 'voice.live.start', title: 'Started speech for a voice call' },
   'POST /v1/computer/link': { action: 'computer.link.create', title: 'Linked computer to session' },
   'GET /v1/projects/:workspaceId/browser-accounts': { action: 'browser_account.list', title: 'Listed Browser accounts' },
   'GET /v1/workspaces/:workspaceId/browser-accounts': 'GET /v1/projects/:workspaceId/browser-accounts',

@@ -46,6 +46,14 @@ Every model call goes through the box's LLM proxy to Kortix's LLM gateway (`VOIC
 
 Everything else, such as deeper work and tools, is the session's own agent and model.
 
+### Without Kortix's managed speech
+
+A call that names no engine (`?provider=`, `PROVIDER`) first asks the API which speech serves the session: `POST /v1/voice/live` (`src/live.ts`).
+
+- `managed`: the pipeline above.
+- `gemini`: Gemini Live on the workspace's own Google key (`src/gemini.ts`). The API answers a token for one Live session, never the key. Each reconnect takes a new one. A shared screen goes to the model, one frame a second at most. Work goes to the session's agent through the `kortix` tool. Meetings (`?room=1`) are refused: Gemini Live has no rule for who is addressed. Google bills the key; Kortix does not meter it.
+- `unavailable`: the call closes with a message that says what to do, and the message is kept in the session.
+
 ## Environment
 
 | Variable | Default | |
@@ -53,5 +61,7 @@ Everything else, such as deeper work and tools, is the session's own agent and m
 | `KORTIX_VOICE_PORT` | `6902` | the box relay's port |
 | `VOICE_MODELS_URL` | the box's LLM proxy | where every model call goes |
 | `INWORLD_VOICE` | `Ashley` | the voice |
+| `PROVIDER` | asks the API | the engine of every call, in place of the API's answer |
+| `GEMINI_LIVE_URL` | Google | for tests: the Live socket a token opens |
 | `VOICE_NAME` | `Kortix` | the name the voice answers to |
 | `VOICE_TTS` | `models` in a box | `mock` for tests: a hum, no characters spent |

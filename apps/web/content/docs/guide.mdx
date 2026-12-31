@@ -1438,6 +1438,8 @@ The web app is the main place to work. It runs at [kortix.com](https://kortix.co
 
 **Voice calls.** While the message box is empty, its send button is a call button. Select it to talk to the agent. On the workspace home, the call starts a new session with the agent you picked. In a session, it calls that session's agent. The agent hears you, answers in a voice and sees a screen you share, and what you both say appears in the session's chat. The call stays in the corner while you open other pages of the workspace, with **Mute microphone**, **Share screen**, **Open the chat** and **End call**. You can also call an agent from its page in **Customize** → **Agents**. One call runs at a time. A session whose computer started before calls were turned on gets them at its next start. Voice calls are experimental and off by default. Turn them on in **Workspace admin** → **Feature flags** → **Voice calls**. The desktop app has no voice calls yet.
 
+On a self-hosted Kortix without Kortix's own speech service, voice calls and dictation run on your own Google Gemini API key. Add it in the workspace's models settings under **Google**. A call then runs on Gemini Live, and Google bills your key: Kortix charges nothing and does not count that use. The key stays on the server and never enters a session. A Google AI Ultra sign-in does not work for calls, and an agent can't join meetings this way.
+
 ### The desktop app
 
 The desktop app is the web app in a native window, for macOS, Windows and Linux. Download it at [kortix.com/download](https://kortix.com/download).
@@ -1761,7 +1763,8 @@ While it is on, sandboxes, files and web search stay in the EU, and Composio con
 | AI models | Every model and provider still works, with a warning when you set one up. Kortix models and Claude and ChatGPT subscription logins run in the United States. Your own Amazon Bedrock key in an `eu-*` region keeps data in the EU with a bare or `eu.` model id. Any other provider keeps data where that provider and your setup put it. |
 | Channels | Slack, Microsoft Teams, Telegram, Discord, email and phone still work. Messages pass through the service you connect: where it keeps them depends on that service and your plan with it. Kortix email inboxes (Resend) and phone numbers (Telnyx) run in the United States. |
 | Web search and page fetch | Agents can't search the web: no search service in the EU is set up yet, and a search never goes to a service outside the EU. Kortix reads web pages itself, in the EU: HTML and text pages up to 2 MB, without running JavaScript, so a PDF can't be read. Image search and website crawls are refused. |
-| Dictation | Still works. It runs on a speech service in the United States. |
+| Dictation | Still works. It runs on a speech service in the United States, or on your own Google key where Kortix's speech service is not set up. |
+| Voice calls | Still work. On your own Google key, Google can process the audio and the shared screen outside the EU. |
 | Push notifications | Notifications to the Kortix mobile app still work. Every app's notifications reach iPhones through Apple and Android phones through Google; ours get there through Expo, in the United States. Browser notifications are encrypted: only your browser can read them. |
 
 What to know:

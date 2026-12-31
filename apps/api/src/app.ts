@@ -225,6 +225,12 @@ import { computerLinkApp, registerComputerLinkRoutes } from './computer-link/rou
 app.use('/v1/computer/*', supabaseAuth);
 registerComputerLinkRoutes();
 app.route('/v1/computer', computerLinkApp); // POST /v1/computer/link
+// Voice calls: the relay in a session's sandbox asks which speech serves its
+// call. Only a session-scoped credential, checked in the handler, as above.
+import { registerVoiceLiveRoutes, voiceLiveApp } from './voice-live/routes';
+app.use('/v1/voice/*', supabaseAuth);
+registerVoiceLiveRoutes();
+app.route('/v1/voice', voiceLiveApp); // POST /v1/voice/live
 app.route('/v1/notifications', notificationsApp); // POST/DELETE /v1/notifications/device-token — mobile push registration
 app.route('/v1/feedback', feedbackApp); // POST /v1/feedback — product feedback from agents, the CLI and the web app
 // Auth for the platform routes that need an identity. Scoped to these exact

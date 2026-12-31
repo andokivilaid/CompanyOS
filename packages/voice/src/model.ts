@@ -1,4 +1,5 @@
 // The seam between a call and a speech-to-speech vendor. Audio is PCM16 mono little-endian.
+import type { LiveToken } from './live'
 import type { ThreadSeed } from './thread'
 
 export type Tool = { name: string; description: string; parameters: object }
@@ -24,6 +25,8 @@ export type Opts = {
   placed?: boolean // the session's agent placed this call from its own running turn: the hang-up leaves that turn running
   agentTools?: boolean // that session's agent has the voice's tools (its host gave them): it acts with them, not tags
   trusted?: string[] // in a meeting, the speakers whose words may reach the agent (unset: everyone's); the rest are its guests
+  live?: LiveToken // a Kortix box: the token of this call's Gemini Live session (src/live.ts), in place of a vendor key
+  renew?: () => Promise<LiveToken | undefined> // the token of the next one, at a reconnect
   instructions: string
   thread?: ThreadSeed // factual routing memory from the same native session
   tools: Tool[]

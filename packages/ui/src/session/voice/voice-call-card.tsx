@@ -182,6 +182,7 @@ function Card({
           </div>
         </div>
       </div>
+      {ended && state?.message ? <p className="text-foreground text-sm">{state.message}</p> : null}
       {!ended && (state?.micBlocked || line) ? (
         <p className="text-foreground line-clamp-2 text-sm">
           {state?.micBlocked ? (

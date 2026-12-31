@@ -154,6 +154,8 @@ export const WORKSPACE_BINDINGS: readonly WorkspaceBindingRule[] = [
   { pattern: '/v1/chrome/connections', methods: ['GET'], binding: OWN_SESSION, sessionBoundOnly: true },
   // The computer link: the session asks for its person's computer.
   { pattern: '/v1/computer/link', methods: ['POST'], binding: OWN_SESSION, sessionBoundOnly: true },
+  // Voice calls: the session's relay asks which speech serves its call.
+  { pattern: '/v1/voice/live', methods: ['POST'], binding: OWN_SESSION, sessionBoundOnly: true },
   // A guided setup that the session's agent runs (`kortix plan` in the
   // sandbox): the handler reports it as the person who started the session,
   // or drops it (cli/setup-events.ts `setupPersonOf`). Before `/v1/cli`.
