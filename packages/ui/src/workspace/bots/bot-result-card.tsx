@@ -70,6 +70,7 @@ export function BotFileCard({
     name: result.path.split('/').pop() || result.name,
     source,
     link: owner ? sessionFileLink(owner, result.path) : driveLink,
+    driveLink,
   };
   const tile = (
     <ChatOutcomeTile

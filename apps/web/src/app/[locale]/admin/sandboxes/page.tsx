@@ -73,6 +73,7 @@ import {
 } from '../_components/admin-panel';
 import { AdminSearch } from '../_components/admin-table';
 import { StatGrid, StatGridSkeleton, StatTile } from '../_components/stat-tile';
+import { providerWeights } from './provider-weights';
 
 // ── chart colour ────────────────────────────────────────────────────────────
 /**
@@ -196,7 +197,7 @@ export default function AdminSandboxesPage() {
 
   const dist = distQ.data;
   const allowed = useMemo(() => sortSandboxProviders(dist?.allowed ?? []), [dist]);
-  const totalW = allowed.reduce((s, p) => s + (Number(weights[p]) || 0), 0);
+  const split = providerWeights(weights, allowed);
   const list = listQ.data;
   const targets = migrating ? allowed.filter((p) => p !== migrating.provider) : [];
 
@@ -285,17 +286,14 @@ export default function AdminSandboxesPage() {
                 value={totalSandboxes.toLocaleString()}
                 hint={tI18nComplete.raw('text5cbdd59d7048')}
               />
-              {allowed.map((p) => {
-                const pct = totalW > 0 ? Math.round(((Number(weights[p]) || 0) / totalW) * 100) : 0;
-                return (
-                  <StatTile
-                    key={p}
-                    label={formatSandboxProvider(p)}
-                    value={(countByProvider[p] ?? 0).toLocaleString()}
-                    hint={tI18nComplete('text347cf684f3e7', { value0: pct })}
-                  />
-                );
-              })}
+              {split.shares.map(({ provider: p, pct }) => (
+                <StatTile
+                  key={p}
+                  label={formatSandboxProvider(p)}
+                  value={(countByProvider[p] ?? 0).toLocaleString()}
+                  hint={tI18nComplete('text347cf684f3e7', { value0: pct })}
+                />
+              ))}
             </StatGrid>
           )}
 
@@ -311,53 +309,40 @@ export default function AdminSandboxesPage() {
               ) : (
                 <>
                   <div className="flex flex-wrap gap-4">
-                    {allowed.map((p) => {
-                      const pct =
-                        totalW > 0 ? Math.round(((Number(weights[p]) || 0) / totalW) * 100) : 0;
-                      return (
-                        <Field key={p} className="w-40">
-                          <FieldLabel
-                            htmlFor={`weight-${p}`}
-                            className="flex items-center gap-1.5"
-                          >
-                            <SandboxProviderLabel provider={p} />
-                            {p === dist?.default && (
-                              <Badge variant="outline">
-                                {tI18nComplete.raw('text37a8eec1ce19')}
-                              </Badge>
-                            )}
-                          </FieldLabel>
-                          <Input
-                            id={`weight-${p}`}
-                            type="number"
-                            min={0}
-                            value={weights[p] ?? ''}
-                            onChange={(e) => setWeights({ ...weights, [p]: e.target.value })}
-                          />
-                          {/* Share of traffic, drawn once per keystroke. No
-                              transition: the bar is driven by a number input,
-                              and animating a keyboard-driven change makes the
-                              field feel like it is lagging the keys. */}
-                          <div
-                            role="presentation"
-                            className="bg-muted h-1.5 overflow-hidden rounded-full"
-                          >
-                            <div className="bg-foreground h-full" style={{ width: `${pct}%` }} />
-                          </div>
-                          <span className="text-muted-foreground text-xs tabular-nums">
-                            {pct}
-                            {tI18nComplete.raw('text499977bddecf')}
-                          </span>
-                        </Field>
-                      );
-                    })}
+                    {split.shares.map(({ provider: p, pct }) => (
+                      <Field key={p} className="w-40">
+                        <FieldLabel htmlFor={`weight-${p}`} className="flex items-center gap-1.5">
+                          <SandboxProviderLabel provider={p} />
+                          {p === dist?.default && (
+                            <Badge variant="outline">{tI18nComplete.raw('text37a8eec1ce19')}</Badge>
+                          )}
+                        </FieldLabel>
+                        <Input
+                          id={`weight-${p}`}
+                          type="number"
+                          min={0}
+                          value={weights[p] ?? ''}
+                          onChange={(e) => setWeights({ ...weights, [p]: e.target.value })}
+                        />
+                        {/* Share of traffic, drawn once per keystroke. No
+                            transition: the bar is driven by a number input,
+                            and animating a keyboard-driven change makes the
+                            field feel like it is lagging the keys. */}
+                        <div
+                          role="presentation"
+                          className="bg-muted h-1.5 overflow-hidden rounded-full"
+                        >
+                          <div className="bg-foreground h-full" style={{ width: `${pct}%` }} />
+                        </div>
+                        <span className="text-muted-foreground text-xs tabular-nums">
+                          {pct}
+                          {tI18nComplete.raw('text499977bddecf')}
+                        </span>
+                      </Field>
+                    ))}
                   </div>
                   <Button
-                    onClick={() => {
-                      const body: Record<string, number> = {};
-                      for (const k in weights) body[k] = Number(weights[k]) || 0;
-                      saveWeights.mutate(body);
-                    }}
+                    onClick={() => saveWeights.mutate(split.weights)}
                     disabled={saveWeights.isPending || !allowed.length}
                     className="gap-1.5"
                   >

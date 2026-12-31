@@ -2986,7 +2986,8 @@ read the same rules. A refusal is `403` with `code: "agent_boundary"`.
   rule for one agent by name decides before the rule for every agent.
 - With Drive-style access on, a person who shares a skill with an agent at
   **Can edit** lets it save the skill's Markdown files directly, also when
-  other agents hold that skill. A script in the skill still waits for a
+  other agents hold that skill. Undoing such a save (`kortix config revert`)
+  also saves directly. A script in the skill still waits for a
   person. An Ask or Block rule for the other agents still wins.
 - An agent always calls itself. A called agent runs with its own access,
   never its caller's.
@@ -9348,7 +9349,7 @@ Arguments, `HeadlessAuthError` codes and limits are in [Sign users in headlessly
 | `subscriptions.list(accountId, projectId)` · `.usage(accountId, secretId, projectId, storage)` | Read subscription usage for named accounts and existing ChatGPT logins. `storage` identifies `account_resource` or `project`; credentials stay in their original store. |
 | `dataBoundary.get(accountId)` · `.set(accountId, 'eu' \| null)` · `.deleteSessions(accountId)` | The EU data boundary: `boundary`, each part of the account's data with `state` (`in_eu`, `blocked`, `open`, or `depends` for a part that stays usable while the boundary is on and whose data goes where its service puts it: AI models, chat channels, dictation and push notifications; `web_search` is `in_eu` once searches run on Staan and `blocked` before), and the `blockers` to remove before it can turn on. `get(id, { showErrors: false })` reads it without the host's error toast. `set` needs `account.write` and rejects with `409 data_boundary_blocked` while blockers remain. A `sandbox` blocker carries `count`, the sessions it covers; `deleteSessions` deletes them (restorable for 30 days) and resolves `{deleted, not_allowed, failed, status}`, at most 200 per call. A feature the boundary refuses answers `403 {code: 'data_boundary', feature}`; `isDataBoundaryRefusal(body)` recognises it. |
 | `branding.get(accountId)` · `.update(accountId, { app_name })` · `.uploadAsset(accountId, kind, file)` · `.removeAsset(accountId, kind)` · `.reset(accountId)` | Organization branding. `kind`: `logo`, `icon`, `favicon`, `logo_dark`, `icon_dark`, `favicon_dark`. |
-| `audit.log(accountId, filters?)` · `audit.export(accountId, { format: 'csv' \| 'jsonl', …filters })` | The audit log, filtered by workspace, session, actor, source, outcome, request, resource, action or time · the same events as a file. |
+| `audit.log(accountId, filters?)` · `audit.export(accountId, { format: 'csv' \| 'jsonl', …filters })` | The audit log, filtered by workspace, session, actor, source, outcome, request, resource, action or time · one page of the same events as a file. The root export `downloadCompleteAccountAudit(accountId, { format, …filters })` follows every page and resolves one `{ blob, filename, rowCount }`; its filters are the REST names (`actor_type`). |
 | `audit.activity(accountId, { since?, until?, projectId?, actor?, client?, actorType?, credentialKind? })` | Activity per UTC day: per user, the active days, distinct active hours and events. `client: 'browser'` keeps only a person in a web page. |
 | `audit.webhooks.list` · `.create` · `.update` · `.remove` | Signed webhooks that stream audit events to a SIEM. |
 

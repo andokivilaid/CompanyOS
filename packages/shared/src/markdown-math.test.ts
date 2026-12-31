@@ -297,3 +297,32 @@ describe('hasReferenceDefinitionOutsideFences', () => {
     );
   });
 });
+
+describe('1 MB inputs stay linear', () => {
+  const MB = 1_000_000;
+  const fill = (unit: string) => unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
+  const timed = (run: () => string) => {
+    const started = performance.now();
+    const out = run();
+    return { out, ms: performance.now() - started };
+  };
+
+  test('250,000 `\\(` that never close', () => {
+    const text = fill('\\(a ');
+    const { out, ms } = timed(() => normalizeLatexDelimiters(text));
+    expect(ms).toBeLessThan(1000);
+    expect(out).toBe(text);
+  });
+
+  test('backtick runs of every length up to ~1,400', () => {
+    let text = 'x $ ';
+    for (let n = 1; text.length < MB; n++) text += `${'`'.repeat(n)} `;
+    const { ms } = timed(() => prepareMarkdownForMath(text));
+    expect(ms).toBeLessThan(1000);
+  });
+
+  test('an unclosed `\\(` before closed ones still leaves the closed ones converted', () => {
+    expect(normalizeLatexDelimiters('\\(a \\(b\\) c \\(d')).toBe('$a \\(b$ c \\(d');
+    expect(prepareMarkdownForMath('`` a ` b `` \\(x\\) ` c')).toBe('`` a ` b `` $x$ ` c');
+  });
+});

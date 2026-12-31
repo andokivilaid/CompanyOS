@@ -50,6 +50,42 @@ function keyboardController(): typeof import('react-native-keyboard-controller')
   return keyboardModule;
 }
 
+const keyboardHeightListeners = new Set<() => void>();
+let keyboardWillShowSub: { remove: () => void } | null = null;
+
+/**
+ * Shared subscription to `keyboardWillShow` only (no per-scroll-view
+ * `useKeyboardState` JS hook and no re-renders on `keyboardDidHide` or
+ * repeated shows of the same height).
+ */
+function subscribeKeyboardHeight(listener: () => void): () => void {
+  const keyboard = keyboardController();
+  const current = keyboard.KeyboardController?.state?.()?.height ?? 0;
+  if (current > 0) lastOpenKeyboardHeight = current;
+  keyboardHeightListeners.add(listener);
+  if (!keyboardWillShowSub && typeof keyboard.KeyboardEvents?.addListener === 'function') {
+    keyboardWillShowSub = keyboard.KeyboardEvents.addListener('keyboardWillShow', (event) => {
+      if (event.height > 0 && event.height !== lastOpenKeyboardHeight) {
+        lastOpenKeyboardHeight = event.height;
+        keyboardHeightListeners.forEach((notify) => notify());
+      }
+    });
+  }
+  return () => {
+    keyboardHeightListeners.delete(listener);
+    if (keyboardHeightListeners.size === 0 && keyboardWillShowSub) {
+      keyboardWillShowSub.remove();
+      keyboardWillShowSub = null;
+    }
+  };
+}
+
+function getKeyboardHeightSnapshot(): number {
+  const current = keyboardController().KeyboardController?.state?.()?.height ?? 0;
+  if (current > 0) lastOpenKeyboardHeight = current;
+  return lastOpenKeyboardHeight;
+}
+
 type ScrollProps = React.ComponentProps<typeof Gorhom.BottomSheetScrollView>;
 type ViewProps = React.ComponentProps<typeof Gorhom.BottomSheetView>;
 type TextInputProps = React.ComponentProps<typeof Gorhom.BottomSheetTextInput>;
@@ -68,24 +104,29 @@ function withoutGorhomScrollProps<P extends object>(props: P): P {
   return rest as P;
 }
 
-/**
- * The native sheet's scroll view. It scrolls a focused field above the
- * keyboard (window coordinates). The keyboard never overlaps it: below the
- * full detent UIKit lifts the sheet above the keyboard, and at the full detent
- * the sheet's box shrinks above it (`SheetBox`, `native-sheet.tsx`). So its
- * keyboard inset is always cancelled (`extraKeyboardSpace` −height): one layer
- * owns the keyboard's space, never two, and the value does not change with the
- * detent (keyboard-controller caches the inset until the next keyboard event).
- * The height comes from the JS `keyboardWillShow` event; the last open height
- * is the fallback, so only the first keyboard show can carry a keyboard-height
- * scroll tail for its ~250 ms animation.
- */
-const NativeScrollView = React.forwardRef<React.ComponentRef<typeof Gorhom.BottomSheetScrollView>, ScrollProps>(
+const EventNativeScrollView = React.forwardRef<React.ComponentRef<typeof Gorhom.BottomSheetScrollView>, ScrollProps>(
+  (props, ref) => {
+    const keyboardHeight = React.useSyncExternalStore(subscribeKeyboardHeight, getKeyboardHeightSnapshot);
+    const Scroll = keyboardController().KeyboardAwareScrollView;
+    return (
+      <Scroll
+        bottomOffset={KEYBOARD_GAP}
+        {...(withoutGorhomScrollProps(props) as React.ComponentProps<typeof KeyboardAwareScrollViewType>)}
+        extraKeyboardSpace={-keyboardHeight}
+        ref={ref as never}
+      />
+    );
+  }
+);
+EventNativeScrollView.displayName = 'EventNativeScrollView';
+
+const FallbackNativeScrollView = React.forwardRef<React.ComponentRef<typeof Gorhom.BottomSheetScrollView>, ScrollProps>(
   (props, ref) => {
     const keyboard = keyboardController();
-    const liveHeight = keyboard.useKeyboardState((state) => state.height);
-    if (liveHeight > 0) lastOpenKeyboardHeight = liveHeight;
-    const keyboardHeight = liveHeight > 0 ? liveHeight : lastOpenKeyboardHeight;
+    const keyboardHeight = keyboard.useKeyboardState((state) => {
+      if (state.height > 0) lastOpenKeyboardHeight = state.height;
+      return state.height > 0 ? state.height : lastOpenKeyboardHeight;
+    });
     const Scroll = keyboard.KeyboardAwareScrollView;
     return (
       <Scroll
@@ -95,6 +136,33 @@ const NativeScrollView = React.forwardRef<React.ComponentRef<typeof Gorhom.Botto
         ref={ref as never}
       />
     );
+  }
+);
+FallbackNativeScrollView.displayName = 'FallbackNativeScrollView';
+
+/**
+ * The native sheet's scroll view. It scrolls a focused field above the
+ * keyboard (window coordinates). The keyboard never overlaps it: below the
+ * full detent UIKit lifts the sheet above the keyboard, and at the full detent
+ * the sheet's box shrinks above it (`SheetBox`, `native-sheet.tsx`). So its
+ * keyboard inset is always cancelled (`extraKeyboardSpace` −height): one layer
+ * owns the keyboard's space, never two, and the value does not change with the
+ * detent (keyboard-controller caches the inset until the next keyboard event).
+ * Uses one shared `keyboardWillShow` listener instead of subscribing every
+ * sheet scroll view to JS-thread `useKeyboardState`.
+ */
+const NativeScrollView = React.forwardRef<React.ComponentRef<typeof Gorhom.BottomSheetScrollView>, ScrollProps>(
+  (props, ref) => {
+    const cleanProps = withoutGorhomScrollProps(props) as React.ComponentProps<typeof KeyboardAwareScrollViewType>;
+    const keyboard = keyboardController();
+    if (cleanProps.extraKeyboardSpace !== undefined) {
+      const Scroll = keyboard.KeyboardAwareScrollView;
+      return <Scroll bottomOffset={KEYBOARD_GAP} {...cleanProps} ref={ref as never} />;
+    }
+    if (typeof keyboard.KeyboardEvents?.addListener === 'function') {
+      return <EventNativeScrollView {...props} ref={ref} />;
+    }
+    return <FallbackNativeScrollView {...props} ref={ref} />;
   }
 );
 NativeScrollView.displayName = 'NativeScrollView';
@@ -173,15 +241,20 @@ export function useInSheet(): boolean {
   return native !== null || gorhom !== null;
 }
 
+/** The closing move of a sheet shown as a page (Android, `sheet-page.tsx`); null in every other sheet. */
+export const SheetPageDismissContext = React.createContext<(() => void) | null>(null);
+
 /**
  * Dismisses the sheet this subtree renders in: the native sheet, or the
  * top-most gorhom modal (gorhom's `useBottomSheetModal().dismiss()`).
  */
 export function useSheetDismiss(): () => void {
   const native = useNativeSheet();
+  const page = React.useContext(SheetPageDismissContext);
   const { dismiss } = Gorhom.useBottomSheetModal();
   return React.useCallback(() => {
     if (native) native.dismiss();
+    else if (page) page();
     else dismiss();
-  }, [native, dismiss]);
+  }, [native, page, dismiss]);
 }

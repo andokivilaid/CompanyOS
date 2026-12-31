@@ -30,7 +30,7 @@
  */
 
 import * as React from 'react';
-import { AppState, View } from 'react-native';
+import { AppState, ScrollView, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { useColorScheme } from 'nativewind';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -89,7 +89,8 @@ export default function NewProjectScreen() {
     () => newestProject(workspaces.rows.filter(isOpenableWorkspaceRow).map((row) => row.project)),
     [workspaces.rows]
   );
-  const invites = useMyInvites(true).data ?? [];
+  const invitesQuery = useMyInvites(true);
+  const invites = invitesQuery.data ?? [];
   const openInvite = React.useCallback(
     (inviteId: string) => {
       haptics.tap();
@@ -109,17 +110,22 @@ export default function NewProjectScreen() {
   // account again, quietly, and open the newest workspace if one exists. The
   // in-app browser round trip does its own check (`handleContinue`).
   React.useEffect(() => {
+    let cancelled = false;
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active' || webCreate.pending) return;
       void webCreate
         .refresh()
         .then((snapshot) => {
+          if (cancelled) return;
           const project = newestProject(snapshot.projects);
           if (project) openProject(project);
         })
         .catch(() => {});
     });
-    return () => sub.remove();
+    return () => {
+      cancelled = true;
+      sub.remove();
+    };
   }, [webCreate, openProject]);
   const busy = webCreate.pending;
 
@@ -146,7 +152,12 @@ export default function NewProjectScreen() {
     </View>
   );
 
-  if (asksHeardFrom({ userId, askedByUser, hasWorkspace: !!existingProject, inviteCount: invites.length })) {
+  const queriesSettled = !workspaces.isPending && !invitesQuery.isPending;
+
+  if (
+    queriesSettled &&
+    asksHeardFrom({ userId, askedByUser, hasWorkspace: !!existingProject, inviteCount: invites.length })
+  ) {
     return (
       <>
         <Stack.Screen options={{ headerShown: false }} />
@@ -161,7 +172,14 @@ export default function NewProjectScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
-      <View className="flex-1 bg-background px-6" style={{ paddingBottom: insets.bottom + 16 }}>
+      <ScrollView
+        className="flex-1 bg-background"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{
+          flexGrow: 1,
+          paddingHorizontal: 24,
+          paddingBottom: insets.bottom + 16,
+        }}>
         {signOutRow}
 
         {/* Groups by space (better-layout): 32pt between the recovery row, the
@@ -170,7 +188,7 @@ export default function NewProjectScreen() {
         <View className="flex-1 pb-10">
           {/* The home hero (tilt-following dither), centred in the free
               space above the copy. */}
-          <View className="flex-1 items-center justify-center">
+          <View className="flex-1 items-center justify-center" style={{ minHeight: 140 }}>
             <ProjectHero />
           </View>
 
@@ -236,7 +254,7 @@ export default function NewProjectScreen() {
             })}
           </Text>
         ) : null}
-      </View>
+      </ScrollView>
     </>
   );
 }

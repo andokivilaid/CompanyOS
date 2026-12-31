@@ -44,10 +44,10 @@ describe('installMediaPermissionPolicy', () => {
       handlers.request(wc, permission, (ok) => (answer = ok), details);
       return answer;
     };
-    for (const permission of ['notifications', 'clipboard-sanitized-write', 'fullscreen', 'display-capture', 'openExternal']) {
+    for (const permission of ['notifications', 'clipboard-sanitized-write', 'fullscreen', 'openExternal']) {
       expect(ask(main, permission, app)).toBe(true);
     }
-    for (const permission of ['clipboard-read', 'geolocation', 'midi', 'midiSysex', 'idle-detection']) {
+    for (const permission of ['clipboard-read', 'geolocation', 'midi', 'midiSysex', 'idle-detection', 'display-capture']) {
       expect(ask(main, permission, app)).toBe(false);
     }
   });

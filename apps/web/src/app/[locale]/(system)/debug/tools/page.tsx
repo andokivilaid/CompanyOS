@@ -1682,6 +1682,30 @@ function PanelDetailFixture({
   );
 }
 
+/** One panel mode at the panel column's size, under its caption. */
+function PanelFrame({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="text-muted-foreground mb-2 font-mono text-xs">{label}</div>
+      <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** One file in the viewer, under its caption. */
+function FileFrame({ label, ...file }: { label: string; fileName: string; content: string }) {
+  return (
+    <div>
+      <div className="text-muted-foreground mb-2 font-mono text-xs">{label}</div>
+      <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-lg border">
+        <FileViewer {...file} path={`/workspace/${file.fileName}`} onClose={() => {}} />
+      </div>
+    </div>
+  );
+}
+
 export default function DebugToolsPage() {
   const tI18nHardcoded = useTranslations('hardcodedUi');
   const tHardcodedUi = useTranslations('hardcodedUi');
@@ -1711,88 +1735,48 @@ export default function DebugToolsPage() {
           {tI18nHardcoded.raw('i18nComplete.text7d54b228a9b3')}
         </h2>
         <div className="flex flex-wrap items-start gap-6">
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.textd6915875decb')}
-            </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
-              <EasyFixture sessionId="debug-easy" messages={EASY_MESSAGES} />
-            </div>
-          </div>
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.text9f088dbebd6c')}
-            </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
-              <AdvancedFixture sessionId="debug-easy" messages={EASY_MESSAGES} />
-            </div>
-          </div>
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.textc793951cc86e')}
-            </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
-              <EasyFixture sessionId="debug-easy-empty" messages={EMPTY_MESSAGES} />
-            </div>
-          </div>
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.text6070217168a4')}
-            </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
-              <EasyFixture
-                sessionId="debug-easy-completed"
-                messages={COMPLETED_MESSAGES}
-                isSessionBusy={false}
-              />
-            </div>
-          </div>
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.textfafdc02f3d3b')}
-            </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
-              <EasyFixture
-                sessionId="debug-easy-failed"
-                messages={FAILED_MESSAGES}
-                isSessionBusy={false}
-              />
-            </div>
-          </div>
+          <PanelFrame label={tI18nHardcoded.raw('i18nComplete.textd6915875decb')}>
+            <EasyFixture sessionId="debug-easy" messages={EASY_MESSAGES} />
+          </PanelFrame>
+          <PanelFrame label={tI18nHardcoded.raw('i18nComplete.text9f088dbebd6c')}>
+            <AdvancedFixture sessionId="debug-easy" messages={EASY_MESSAGES} />
+          </PanelFrame>
+          <PanelFrame label={tI18nHardcoded.raw('i18nComplete.textc793951cc86e')}>
+            <EasyFixture sessionId="debug-easy-empty" messages={EMPTY_MESSAGES} />
+          </PanelFrame>
+          <PanelFrame label={tI18nHardcoded.raw('i18nComplete.text6070217168a4')}>
+            <EasyFixture
+              sessionId="debug-easy-completed"
+              messages={COMPLETED_MESSAGES}
+              isSessionBusy={false}
+            />
+          </PanelFrame>
+          <PanelFrame label={tI18nHardcoded.raw('i18nComplete.textfafdc02f3d3b')}>
+            <EasyFixture
+              sessionId="debug-easy-failed"
+              messages={FAILED_MESSAGES}
+              isSessionBusy={false}
+            />
+          </PanelFrame>
           {/* Same FAILED_MESSAGES data through Advanced mode — this is where
               the errored write step's real narration ("Couldn't write
               budget.csv") is visible; Easy mode deliberately never surfaces
               raw step text, only the settled outcome banner (W7). */}
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.text03748cd6138a')}
-            </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
-              <AdvancedFixture sessionId="debug-advanced-failed" messages={FAILED_MESSAGES} />
-            </div>
-          </div>
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.text9b8a8503b147')}
-            </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
-              <EasyFixture
-                sessionId="debug-easy-stopped"
-                messages={STOPPED_MESSAGES}
-                isSessionBusy={false}
-              />
-            </div>
-          </div>
+          <PanelFrame label={tI18nHardcoded.raw('i18nComplete.text03748cd6138a')}>
+            <AdvancedFixture sessionId="debug-advanced-failed" messages={FAILED_MESSAGES} />
+          </PanelFrame>
+          <PanelFrame label={tI18nHardcoded.raw('i18nComplete.text9b8a8503b147')}>
+            <EasyFixture
+              sessionId="debug-easy-stopped"
+              messages={STOPPED_MESSAGES}
+              isSessionBusy={false}
+            />
+          </PanelFrame>
           {/* A dev-only page, so this caption is a literal: one new fixture is
               not worth a hashed key in every locale file. */}
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              Outputs fold — mixed hidden rows (KRTX-1779): says "3 more items"
-            </div>
-            <div className="border-border bg-card h-[640px] w-[420px] overflow-hidden rounded-lg border">
-              <EasyFixture sessionId="debug-easy-fold" messages={FOLD_MESSAGES} />
-            </div>
-          </div>
+          <PanelFrame label='Outputs fold — mixed hidden rows (KRTX-1779): says "3 more items"'>
+            <EasyFixture sessionId="debug-easy-fold" messages={FOLD_MESSAGES} />
+          </PanelFrame>
         </div>
       </div>
 
@@ -1858,45 +1842,21 @@ export default function DebugToolsPage() {
           {tI18nHardcoded.raw('i18nComplete.textdb8b450c822e')}
         </h2>
         <div className="flex flex-wrap items-start gap-6">
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.textd912982e31da')}
-            </div>
-            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-lg border">
-              <FileViewer
-                content={MARKDOWN_PREVIEW_CONTENT}
-                fileName="jay-suthar.md"
-                path="/workspace/jay-suthar.md"
-                onClose={() => {}}
-              />
-            </div>
-          </div>
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.text28f8a1bd60bb')}
-            </div>
-            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-lg border">
-              <FileViewer
-                content={HTML_PREVIEW_CONTENT}
-                fileName="report.html"
-                path="/workspace/report.html"
-                onClose={() => {}}
-              />
-            </div>
-          </div>
-          <div>
-            <div className="text-muted-foreground mb-2 font-mono text-xs">
-              {tI18nHardcoded.raw('i18nComplete.texte5bd74e98514')}
-            </div>
-            <div className="border-border bg-popover h-[560px] w-[520px] overflow-hidden rounded-lg border">
-              <FileViewer
-                content={TS_SOURCE_CONTENT}
-                fileName="example.ts"
-                path="/workspace/example.ts"
-                onClose={() => {}}
-              />
-            </div>
-          </div>
+          <FileFrame
+            label={tI18nHardcoded.raw('i18nComplete.textd912982e31da')}
+            fileName="jay-suthar.md"
+            content={MARKDOWN_PREVIEW_CONTENT}
+          />
+          <FileFrame
+            label={tI18nHardcoded.raw('i18nComplete.text28f8a1bd60bb')}
+            fileName="report.html"
+            content={HTML_PREVIEW_CONTENT}
+          />
+          <FileFrame
+            label={tI18nHardcoded.raw('i18nComplete.texte5bd74e98514')}
+            fileName="example.ts"
+            content={TS_SOURCE_CONTENT}
+          />
         </div>
       </div>
 

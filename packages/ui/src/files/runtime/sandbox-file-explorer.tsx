@@ -48,6 +48,7 @@ export function SandboxFileExplorer({
    */
   mirrorRef?: { projectId: string; ref: string };
 } = {}) {
+  const tDrives = useTranslations('drives');
   const explorer = (
     <FileExplorerSourceProvider value={sandboxExplorerSource}>
       <SandboxServerGate leading={leading}>
@@ -55,6 +56,7 @@ export function SandboxFileExplorer({
           embedded={embedded}
           shareContext={shareContext}
           leading={leading}
+          rootLabel={tDrives('sessionFiles')}
           listingAs={listingAs}
         />
       </SandboxServerGate>

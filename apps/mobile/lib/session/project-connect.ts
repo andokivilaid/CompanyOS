@@ -2,10 +2,11 @@ import type React from 'react';
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useSandboxContext } from '@/contexts/SandboxContext';
 import { useTabStore } from '@/stores/tab-store';
+import { useWhenBackOnline } from '@/lib/network/use-when-back-online';
 import { haptics } from '@/lib/haptics';
 import { log } from '@/lib/logger';
 import { useQueryClient } from '@tanstack/react-query';
-import { projectKeys, useCreateProjectSession, useProjectSession } from '@/lib/projects/hooks';
+import { cachedSessionRow, projectKeys, useCreateProjectSession, useProjectSession } from '@/lib/projects/hooks';
 import { getSessionHealth, projectSessionForRuntimeId, sessionStartKey } from '@kortix/sdk';
 import { mapSandboxHealth, type SandboxHealth } from './project-health';
 import { getUpgradeGate } from '@/lib/billing/upgrade-gate';
@@ -21,6 +22,8 @@ import {
   shouldAwaitHealthProbe,
   startPollDelayMs,
   startWaitDeadline,
+  STOPPED_RESUME_WAIT_MS,
+  wakeProgressKey,
   type SessionImageStep,
 } from '@/lib/session/connect-step';
 import {
@@ -41,9 +44,15 @@ import { usablePrestart, type Prestart } from '@/lib/session/prestart';
 import { resolveSessionTitle } from '@/lib/session/session-list';
 import type { OpenedThread } from '@/lib/session/session-sandbox';
 import type { AttachedFile } from '@/lib/session/attachments';
-import type { SessionConnectError } from '@/components/session/SessionConnecting';
+import type { SessionConnectError } from '@/lib/session/session-issue';
 import { useFocusEffect } from 'expo-router/react-navigation';
 import { leaveSandboxOnFocus, showsSessionContent as showsSessionContentFor } from '@/lib/session/session-sandbox';
+
+/**
+ * No draft waits for the composer. One object: a new one per render made
+ * project home render again with every render of the project screen.
+ */
+const NO_DRAFT: { text: string; files: AttachedFile[] } = { text: '', files: [] };
 
 export function useProjectSessionConnect(projectId: string, projectSessions: ProjectSession[], activeSessionId: string | null, activePageId: string | null, setHomeKey: React.Dispatch<React.SetStateAction<number>>) {
   const { switchSandbox, clearSandbox } = useSandboxContext();
@@ -88,9 +97,9 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
   // failed start ("Back to project", `ProjectHome`'s `initialDraft`).
   // Cleared once the session connects.
   const firstPromptRef = useRef<Record<string, { text: string; files: AttachedFile[] }>>({});
-  const pendingDraftRef = useRef<{ text: string; files: AttachedFile[] }>({ text: '', files: [] });
+  const pendingDraftRef = useRef<{ text: string; files: AttachedFile[] }>(NO_DRAFT);
   const consumeInitialDraft = useCallback((draft: { text: string; files: AttachedFile[] }) => {
-    if (pendingDraftRef.current === draft) pendingDraftRef.current = { text: '', files: [] };
+    if (pendingDraftRef.current === draft) pendingDraftRef.current = NO_DRAFT;
   }, []);
   const showUpgradeForError = useCallback(
     (error: unknown) => {
@@ -246,6 +255,10 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
   // Resolve the session's canonical runtime through the unified /start endpoint,
   // then open the chat. The sandbox can still be warming, so retry patiently.
   const ensuringRef = useRef<string | null>(null);
+  // Monotonic attempt token: prevents an ABA race (A -> B -> A) where an older
+  // in-flight loop for session A wakes up after A was re-opened and races the
+  // new attempt for A.
+  const attemptIdRef = useRef(0);
   // The tap's /start (`prestart`): sent when an open is requested, not after
   // the connecting view's render commits and the effect below runs.
   const prestartRef = useRef<Prestart<SessionStartResult> | null>(null);
@@ -263,6 +276,8 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
   // End a connect loop in the inline failure state (web parity: InlineSessionError).
   const failConnect = useCallback((sessionId: string, err: SessionConnectError) => {
     erroredSessionRef.current = sessionId;
+    // The screen says it in plain words; the raw cause is only here.
+    if (err.detail) log.warn(`[connect] ${err.issue}: ${err.detail}`);
     setConnectError(err);
   }, []);
   // Bring a project session online and open it. POST /start is the only open
@@ -273,14 +288,19 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
       const early = usablePrestart(prestartRef.current, sessionId, Date.now());
       prestartRef.current = null;
       if (!projectId || ensuringRef.current === sessionId) return;
+      const attemptId = ++attemptIdRef.current;
       ensuringRef.current = sessionId;
-      // An image build moves this deadline (`startWaitDeadline`).
+      const isSuperseded = () => attemptIdRef.current !== attemptId || ensuringRef.current !== sessionId;
+      // An image build or wake progress advances this deadline (`startWaitDeadline`).
       let deadline = Date.now() + MAX_START_WAIT_MS;
+      let stoppedSince: number | null = null;
+      let lastWakeKey: string | null = null;
+      let runtimeWakeProgressAt: number | null = null;
       try {
         let attempt = 0;
         let requestFailures = 0;
         while (Date.now() < deadline) {
-          if (ensuringRef.current !== sessionId) return; // superseded by another open
+          if (isSuperseded()) return; // superseded by another open or goHome
           attempt += 1;
 
           // ONE server call: POST /start idempotently provisions/resumes the
@@ -292,7 +312,7 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
             requestFailures = 0;
           } catch (err) {
             if (getUpgradeGate(err)) throw err; // the outer catch opens the upgrade sheet
-            if (ensuringRef.current !== sessionId) return;
+            if (isSuperseded()) return;
             requestFailures += 1;
             const step = connectStepFromRequestError(err, requestFailures);
             if (step.kind === 'fail') {
@@ -301,18 +321,39 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
             }
             log.log(`💓 [connect] attempt ${attempt}: /start failed (${requestFailures}), retrying`);
             await new Promise((r) => setTimeout(r, 1_500));
+            if (isSuperseded()) return;
             continue;
           }
-          if (ensuringRef.current !== sessionId) return; // back on project home (goHome)
+          if (isSuperseded()) return; // back on project home or superseded (ABA)
 
+          const now = Date.now();
           const image = sessionImageStep(start);
           setImageAnswer({ sessionId, step: image });
-          deadline = startWaitDeadline(deadline, Date.now(), image);
+
+          const progressKey = wakeProgressKey(start);
+          if (lastWakeKey !== null && progressKey !== lastWakeKey) {
+            runtimeWakeProgressAt = now;
+          }
+          lastWakeKey = progressKey;
+          deadline = startWaitDeadline(deadline, now, image, runtimeWakeProgressAt);
 
           const step = connectStepFromStart(start);
           if (step.kind === 'fail') {
             failConnect(sessionId, step.failure);
             return;
+          }
+
+          // Track how long a resumable hibernated `stopped` sandbox stays in
+          // `stopped`. Auto-resume polls up to STOPPED_RESUME_WAIT_MS (90s),
+          // then fails cleanly instead of looping for the full 4 min budget.
+          if (start.stage === 'stopped') {
+            if (stoppedSince === null) stoppedSince = now;
+            if (now - stoppedSince >= STOPPED_RESUME_WAIT_MS) {
+              failConnect(sessionId, { issue: 'stopped', detail: start.failure?.message });
+              return;
+            }
+          } else {
+            stoppedSince = null;
           }
 
           const sandbox = start.sandbox;
@@ -346,16 +387,12 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
 
             const health = await getSessionHealth(sandboxUrl, { signal: AbortSignal.timeout(15_000) })
               .then(mapSandboxHealth, (): SandboxHealth => ({ status: 'unreachable' }));
-            if (ensuringRef.current !== sessionId) return; // back on project home (goHome)
+            if (isSuperseded()) return; // back on project home or superseded
 
             // Fatal runtime boot failure — stop waiting and surface it with a
             // Restart button (web parity with "Session runtime is not ready").
             if (health.bootError) {
-              failConnect(sessionId, {
-                title: 'Session runtime is not ready',
-                message: 'The sandbox booted, but the session runtime did not become usable.',
-                detail: health.bootError,
-              });
+              failConnect(sessionId, { issue: 'start', detail: health.bootError });
               return;
             }
 
@@ -371,26 +408,25 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
             log.log(`💓 [connect] attempt ${attempt}: stage=${start.stage}`);
           }
 
-          // Not ready yet: 300 ms, 700 ms, then 1.5 s between polls.
-          await new Promise((r) => setTimeout(r, startPollDelayMs(attempt)));
+          // Not ready yet: 300 ms, 700 ms, 1.5 s, or server `next_retry_at` cooldown.
+          await new Promise((r) => setTimeout(r, startPollDelayMs(attempt, start)));
+          if (isSuperseded()) return;
         }
-        failConnect(sessionId, {
-          title: 'Could not start session',
-          message: 'The session runtime did not become ready in time. Please try again.',
-        });
+        if (isSuperseded()) return;
+        failConnect(sessionId, { issue: 'slow' });
       } catch (err) {
+        if (isSuperseded()) return;
         if (showUpgradeForError(err)) {
           setConnectingProjectSessionId(null);
           return;
         }
-        failConnect(sessionId, {
-          title: 'Could not start session',
-          message: err instanceof Error ? err.message : 'The session runtime could not be started.',
-        });
+        failConnect(sessionId, { issue: 'start', detail: err instanceof Error ? err.message : undefined });
       } finally {
-        if (ensuringRef.current === sessionId) ensuringRef.current = null;
-        // Opened, failed or left: the session waits on no image any more.
-        setImageAnswer((current) => (current?.sessionId === sessionId ? null : current));
+        if (attemptIdRef.current === attemptId) {
+          if (ensuringRef.current === sessionId) ensuringRef.current = null;
+          // Opened, failed or left: the session waits on no image any more.
+          setImageAnswer((current) => (current?.sessionId === sessionId ? null : current));
+        }
       }
     },
     [projectId, queryClient, connectToProjectSession, failConnect, showUpgradeForError]
@@ -407,6 +443,10 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
         ? { sessionId: ps.session_id, runtimeId: focusRuntimeSessionId }
         : null;
       haptics.tap();
+      if (connectingIdRef.current !== ps.session_id) {
+        attemptIdRef.current += 1;
+        ensuringRef.current = null;
+      }
       prestart(ps.session_id);
       setConnectError(null);
       erroredSessionRef.current = null;
@@ -423,6 +463,10 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
   // Open a session by raw id (e.g. Fix-with-agent returns a new session).
   const handleOpenSessionById = useCallback(
     (sessionId: string) => {
+      if (connectingIdRef.current !== sessionId) {
+        attemptIdRef.current += 1;
+        ensuringRef.current = null;
+      }
       prestart(sessionId);
       pendingThreadFocusRef.current = null;
       setConnectError(null);
@@ -434,40 +478,6 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
     [navigateToSession, prestart]
   );
 
-  // Restart a session whose runtime failed to boot (web parity:
-  // restartProjectSession). Tears down + re-provisions the sandbox, clears the
-  // error/guard, and re-drives the connect loop. A lost computer cannot
-  // restart: it continues on a new one from its saved conversation
-  // (recoverProjectSession, KRTX-2419), then the same loop boots it.
-  const handleRestartSession = useCallback(async () => {
-    const sid = connectingProjectSessionId;
-    if (!sid || restartingSession) return;
-    const lost = connectError?.lost === true;
-    haptics.tap();
-    setRestartingSession(true);
-    try {
-      await (lost ? recoverProjectSession : restartProjectSession)(projectId, sid);
-      erroredSessionRef.current = null;
-      ensuringRef.current = null;
-      setConnectError(null);
-      void ensureAndOpen(sid);
-    } catch (err: any) {
-      setConnectError(
-        lost
-          ? {
-              title: 'Could not continue the session',
-              message: err?.message || 'Could not continue the session. Try again in a moment.',
-              lost: true,
-            }
-          : {
-              title: 'Restart failed',
-              message: err?.message || 'Could not restart the session runtime. Please try again.',
-            },
-      );
-    } finally {
-      setRestartingSession(false);
-    }
-  }, [connectingProjectSessionId, restartingSession, connectError, projectId, ensureAndOpen]);
   // The active tab's project-session row. The tab store's activeSessionId is a
   // RUNTIME session id — the root (connectToProjectSession navigates with
   // the row's `runtime_session_id`), or a sub-session of it (a drawer
@@ -491,14 +501,60 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
   // thread it becomes: the session's own title once it has one, else the
   // just-sent prompt, else "New session".
   const connectingSessionRow = useProjectSession(projectId, connectingProjectSessionId).data ?? null;
-  const connectingRow = connectingProjectSessionId ? connectingSessionRow : activeProjectSession;
+  // The single read has no row after it fails (offline): the list the reader
+  // tapped still knows the session's name and what the reader may do.
+  const connectingRow = connectingProjectSessionId
+    ? (connectingSessionRow ?? cachedSessionRow(queryClient, projectId, connectingProjectSessionId))
+    : activeProjectSession;
+  const canManageLifecycle = connectingRow?.can_manage_lifecycle !== false;
+
+  // Restart a session whose runtime failed to boot (web parity:
+  // restartProjectSession). Tears down + re-provisions the sandbox, clears the
+  // error/guard, and re-drives the connect loop. A lost computer cannot
+  // restart: it continues on a new one from its saved conversation
+  // (recoverProjectSession, KRTX-2419), then the same loop boots it.
+  // Non-owners without `can_manage_lifecycle` never invoke the restart endpoint
+  // (avoids 403).
+  const reopen = useCallback(
+    (sid: string) => {
+      erroredSessionRef.current = null;
+      attemptIdRef.current += 1;
+      ensuringRef.current = null;
+      setConnectError(null);
+      void ensureAndOpen(sid);
+    },
+    [ensureAndOpen]
+  );
+  // The phone was offline, the session was not: open it again as it is. A
+  // restart would stop work that still runs, and only a manager may do it.
+  const lostConnection = connectError?.issue === 'offline';
+  const retryConnect = useCallback(() => {
+    if (connectingProjectSessionId) reopen(connectingProjectSessionId);
+  }, [connectingProjectSessionId, reopen]);
+  useWhenBackOnline(lostConnection, retryConnect);
+  const handleRetryConnect = lostConnection ? retryConnect : undefined;
+  const handleRestartSessionImpl = useCallback(async () => {
+    const sid = connectingProjectSessionId;
+    if (!sid || restartingSession || !canManageLifecycle) return;
+    const lost = connectError?.issue === 'lost';
+    haptics.tap();
+    setRestartingSession(true);
+    try {
+      await (lost ? recoverProjectSession : restartProjectSession)(projectId, sid);
+      reopen(sid);
+    } catch (err: any) {
+      const detail = err?.message;
+      if (detail) log.warn(`[connect] restart failed: ${detail}`);
+      setConnectError({ issue: lost ? 'lost' : 'start', detail });
+    } finally {
+      setRestartingSession(false);
+    }
+  }, [connectingProjectSessionId, restartingSession, canManageLifecycle, connectError, projectId, reopen]);
+  const handleRestartSession = canManageLifecycle ? handleRestartSessionImpl : undefined;
   const connectingFirstPrompt = connectingProjectSessionId
     ? firstPromptRef.current[connectingProjectSessionId]
     : undefined;
-  const connectingTitle =
-    (connectingRow ? resolveSessionTitle(connectingRow) : null) ??
-    (connectingFirstPrompt?.text || null) ??
-    'New session';
+  const connectingTitle = (connectingRow ? resolveSessionTitle(connectingRow) : null) ?? 'New session';
 
   // Drive the connecting state. ensureAndOpen polls /start and opens the chat.
   // It guards against concurrent runs, so re-firing on re-render is harmless. A
@@ -553,6 +609,7 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
     if (connectingId) delete firstPromptRef.current[connectingId];
     isHomeRef.current = true;
     returnThreadRef.current = null;
+    attemptIdRef.current += 1;
     ensuringRef.current = null;
     openedThreadRef.current = null;
     connectedSessionIdRef.current = null;
@@ -600,12 +657,12 @@ export function useProjectSessionConnect(projectId: string, projectSessions: Pro
     }
   }, [connectingProjectSessionId, goHome, projectId, refreshSessionLists]);
   return {
-    connectingProjectSessionId, connectError, connectImage, restartingSession,
+    connectingProjectSessionId, connectError, connectImage, restartingSession, canManageLifecycle,
     connectingRow, connectingFirstPrompt, connectingTitle, activeProjectSession,
     openedThreadRef, openedProjectSessionIdsRef, pendingThreadFocusRef, returnThreadRef,
     isHomeRef, ensuringRef, navigateToSession, goHome, refreshSessionLists,
     firstPromptRef, freshSessionIdRef, erroredSessionRef, setConnectError, setConnectingProjectSessionId, showUpgradeForError,
-    handleOpenProjectSession, handleOpenSessionById, handleRestartSession,
+    handleOpenProjectSession, handleOpenSessionById, handleRestartSession, handleRetryConnect,
     handleCancelConnect, initialDraft: pendingDraftRef.current, consumeInitialDraft,
   };
 }

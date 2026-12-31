@@ -9,6 +9,7 @@
 
 import { useMemo } from 'react';
 import { View } from 'react-native';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Badge } from '@/components/ui/badge';
 import { Text } from '@/components/ui/text';
 import { PlugIcon } from '@/lib/icons';
@@ -39,9 +40,12 @@ export function ConnectorGetTool({ call, defaultOpen, forceOpen }: ToolProps) {
       {data ? (
         <ToolResultCard bodyStyle={{ rowGap: webSpace(2), padding: webSpace(2) }}>
           {data.description ? (
-            <Text variant="muted" style={[TURN_TYPE.xs, { marginBottom: webSpace(1), color: palette.mutedForeground }]}>
+            <MarkdownText
+              selectable
+              style={[TURN_TYPE.xs, { fontFamily: 'Roobert-Regular', marginBottom: webSpace(1), color: palette.mutedForeground }]}
+            >
               {data.description}
-            </Text>
+            </MarkdownText>
           ) : null}
           <View style={{ flexDirection: 'row', gap: TURN_SPACE.gap2 }}>
             <Badge variant="outline">
@@ -60,9 +64,9 @@ export function ConnectorGetTool({ call, defaultOpen, forceOpen }: ToolProps) {
                   backgroundColor: palette.muted,
                 }}
               >
-                <Text selectable style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.foreground }]}>
+                <MarkdownText selectable style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.foreground }]}>
                   {data.env}
-                </Text>
+                </MarkdownText>
               </View>
             </View>
           ) : null}
@@ -75,9 +79,9 @@ export function ConnectorGetTool({ call, defaultOpen, forceOpen }: ToolProps) {
                 borderTopColor: palette.border30,
               }}
             >
-              <Text variant="muted" selectable style={[TURN_TYPE.xs, { color: palette.mutedForeground }]}>
+              <MarkdownText selectable style={[TURN_TYPE.xs, { fontFamily: 'Roobert-Regular', color: palette.mutedForeground }]}>
                 {data.notes}
-              </Text>
+              </MarkdownText>
             </View>
           ) : null}
         </ToolResultCard>

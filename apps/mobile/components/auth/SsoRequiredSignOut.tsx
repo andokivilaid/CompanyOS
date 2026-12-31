@@ -24,14 +24,42 @@ export function SsoRequiredSignOut() {
   const reported = useSsoRequiredStore((s) => s.reported);
   // The signed-out user's email while the sign-out runs, else null.
   const [email, setEmail] = React.useState<string | null>(null);
+  const signingOutRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   React.useEffect(() => {
     if (!reported) return;
     useSsoRequiredStore.setState({ reported: false });
-    if (!isAuthenticated || email !== null) return;
+    if (!isAuthenticated || email !== null || signingOutRef.current) return;
+    signingOutRef.current = true;
     setEmail(user?.email ?? '');
     log.warn('🔒 The account requires single sign-on; signing out');
-    void signOut();
+    try {
+      void Promise.resolve(signOut())
+        .then((result) => {
+          if (mountedRef.current && result && result.success === false) {
+            setEmail(null);
+          }
+        })
+        .catch((error) => {
+          log.error('❌ Failed to sign out after sso_required:', error);
+          if (mountedRef.current) setEmail(null);
+        })
+        .finally(() => {
+          signingOutRef.current = false;
+        });
+    } catch (error) {
+      signingOutRef.current = false;
+      setEmail(null);
+      log.error('❌ Failed to sign out after sso_required:', error);
+    }
   }, [reported, isAuthenticated, email, user, signOut]);
 
   React.useEffect(() => {

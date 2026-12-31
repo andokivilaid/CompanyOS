@@ -286,7 +286,7 @@ function drafts(messages: readonly SessionLogMessage[], held: ReadonlySet<string
   }
   if (leading.length) {
     const first = turns[0] ?? partials[0];
-    if (first) first.assistant.unshift(...leading);
+    if (first) first.assistant = leading.concat(first.assistant);
     else turns.push({ user: leading[0]!, assistant: leading.slice(1), partial: false });
   }
   const shown = turns.filter((t) => !held.has(t.user.message_id)).flatMap((t) => {
@@ -313,7 +313,7 @@ function foldCompactionDrafts(list: Draft[], hint: string | null | undefined): {
     }
     homes.set(draft.user.message_id, home);
     if (draft.user.kind === 'compaction') home.assistant.push(draft.user);
-    home.assistant.push(...draft.assistant);
+    for (const m of draft.assistant) home.assistant.push(m);
     if (hint === draft.user.message_id) liveHint = home.user.message_id;
   }
   return { list: folded, hint: liveHint };

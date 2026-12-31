@@ -12,6 +12,7 @@ import {
   summarizeHandleRefusals,
 } from '../../secrets/handle-substitution';
 import { authorizeSecretRelay } from '../../secrets/relay-authorize';
+import { acquireSecretEgress, SecretEgressLimitError } from '../../secrets/egress-admission';
 import { recordAuditEvent } from '../../shared/audit';
 import { config } from '../../config';
 import { masterKeysForReading } from '../../shared/master-key';
@@ -41,7 +42,7 @@ export function registerSecretBrokerRoutes(): void {
       },
       responses: {
         200: json(SecretBrokerResponseSchema, 'Upstream response'),
-        ...errors(400, 403, 404, 409, 413, 502, 504),
+        ...errors(400, 403, 404, 409, 413, 429, 502, 504),
       },
     }),
     async (c) => {
@@ -216,6 +217,7 @@ export function registerSecretBrokerRoutes(): void {
 
         const applied = new Set<string>();
         const result = await executeSecretBrokerRequest(authz.policy, authz.secret, parsed.data, {
+          admit: () => acquireSecretEgress(projectId),
           substitutions: spendable.substitutions,
           applied,
         });
@@ -231,6 +233,13 @@ export function registerSecretBrokerRoutes(): void {
         });
         return c.json(result, 200);
       } catch (error) {
+        if (error instanceof SecretEgressLimitError) {
+          await recordAuditEvent({
+            ...auditBase, action: 'secret.broker.failed', outcome: 'denied', httpStatus: 429,
+            after: { reason: error.code },
+          });
+          return error.response(c);
+        }
         const brokerError =
           error instanceof SecretBrokerError
             ? error

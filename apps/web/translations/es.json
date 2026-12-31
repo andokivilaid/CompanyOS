@@ -3917,15 +3917,9 @@
     },
     "inbox": {
       "title": "Bandeja de entrada",
-      "description": "Novedades de las sesiones, los disparadores y los artefactos que te afectan, de todos los espacios de trabajo.",
       "unreadLabel": "Bandeja de entrada: {count} sin leer",
       "unreadCount": "{count} sin leer",
       "markAllRead": "Marcar todo como leído",
-      "tabAll": "Todo",
-      "tabNeedsYou": "Te necesitan",
-      "tabDone": "Hecho",
-      "emptyNeedsYou": "Nada te necesita ahora",
-      "emptyNeedsYouDescription": "Las preguntas, las solicitudes de permiso y los fallos aparecen en esta pestaña.",
       "empty": "Las notificaciones aparecerán aquí",
       "emptyDescription": "Kortix te avisa cuando una sesión termina, necesita tu respuesta o falla.",
       "loadError": "No se pudieron cargar las notificaciones",
@@ -3936,7 +3930,50 @@
       "turnOn": "Activar",
       "dismiss": "Descartar",
       "settings": "Ajustes de notificaciones",
-      "emailOptIn": "El correo está desactivado para la mayoría de los tipos hasta que lo actives."
+      "outcomes": "{count, plural, one {# artefacto} other {# artefactos}}",
+      "showAll": "Mostrar los {count}",
+      "showLess": "Ver menos",
+      "showOlder": "Ver anteriores",
+      "noMatch": "Sin coincidencias",
+      "noMatchDescription": "Ninguna novedad coincide con estos filtros.",
+      "clearFilters": "Borrar filtros",
+      "filter": {
+        "title": "Filtrar y ordenar",
+        "active": "{count, plural, one {# filtro activo} other {# filtros activos}}",
+        "status": "Estado",
+        "types": "Tipo",
+        "state": "Lectura",
+        "projects": "Espacio de trabajo",
+        "sort": "Ordenar por",
+        "group": "Agrupar por",
+        "statusOption": {
+          "needs_you": "Te necesita",
+          "updates": "Novedades"
+        },
+        "typesOption": {
+          "question": "Pregunta",
+          "permission": "Solicitud de permiso",
+          "review": "Pendiente de revisión",
+          "finished": "Terminado",
+          "failed": "Fallido",
+          "shared": "Compartido contigo",
+          "recovered": "Vuelve a funcionar"
+        },
+        "stateOption": {
+          "unread": "Sin leer",
+          "read": "Leído"
+        },
+        "sortOption": {
+          "newest": "Más recientes primero",
+          "oldest": "Más antiguos primero",
+          "unread": "Sin leer primero"
+        },
+        "groupOption": {
+          "status": "Estado",
+          "workspace": "Espacio de trabajo",
+          "none": "Sin agrupar"
+        }
+      }
     },
     "arrival": {
       "inProject": "{kind} en {project}",
@@ -4265,71 +4302,9 @@
   "signup": {
     "home": "Inicio de Kortix",
     "signIn": "Iniciar sesión",
-    "continue": "Continuar",
-    "progress": "Paso {current} de {total}",
-    "skipIntro": "Ir al registro",
-    "team": {
-      "title": "¿Dónde trabaja tu equipo?",
-      "description": "Kortix es el CompanyOS de código abierto. Elige una opción para ver cómo encaja.",
-      "email": "Correo electrónico",
-      "solo": "Solo yo por ahora",
-      "teams": "Microsoft Teams"
-    },
-    "alone": {
-      "title": "Hoy, cada uno usa la IA por su cuenta",
-      "description": "Chats separados, contexto pegado una y otra vez y resultados atrapados en la pestaña de una sola persona."
-    },
-    "together": {
-      "title": "Un workspace para personas y agentes",
-      "description": "Trabaja en el workspace de Kortix. Tu equipo comparte agentes, skills y memoria de empresa desde la web, Slack o la CLI.",
-      "channel": "Tu equipo pide tareas a los agentes directamente en {channel}. Cada hilo es una sesión en tu workspace compartido de Kortix."
-    },
-    "memory": {
-      "title": "Un framework debajo. Un repo que es tuyo.",
-      "description": "kortix.yaml declara agentes, herramientas y activadores. Amplía los agentes pi con skills, crea con @kortix/sdk y @kortix/ui y guarda cada cambio en Git."
-    },
-    "tools": {
-      "title": "Los agentes trabajan en las apps que ya usas",
-      "description": "Más de 3.000 apps con un clic, además de MCP, OpenAPI, Postman, GraphQL y HTTP directo.",
-      "channel": "Añade Kortix a {channel}, invita al bot y menciónalo con una tarea."
-    },
-    "work": {
-      "title": "Los agentes entregan trabajo terminado",
-      "description": "Cada sesión se ejecuta en su propio ordenador en la nube aislado. El trabajo de la sesión llega a main mediante un change request que aprueba una persona."
-    },
     "finish": {
       "title": "Crea tu cuenta",
       "description": "Empieza una prueba gratis de 7 días con 500 créditos. Se requiere tarjeta."
-    },
-    "art": {
-      "workspace": "Tu workspace",
-      "chat": "Chat nuevo",
-      "pasted": "Aquí está otra vez el pipeline",
-      "sessions": "Sesiones",
-      "agents": "Agentes",
-      "skills": "Skills",
-      "memory": "Memoria",
-      "launch": "Plan de lanzamiento",
-      "slackAsk": "@Kortix redacta el anuncio",
-      "toolsTitle": "Nuevos leads",
-      "toolsAsk": "Haz seguimiento de los nuevos leads de esta semana",
-      "apps": "Más de 3.000 apps",
-      "changeTitle": "Informe semanal del pipeline",
-      "changeMeta": "Change request abierto por un agente",
-      "review": "Listo para revisión",
-      "approve": "Aprobar",
-      "aloneReply": "Claro. Pega también las cifras de la semana pasada para que pueda comparar.",
-      "launchReply": "El plan está listo: tres fases, responsables y fechas.",
-      "toolGmail": "12 leads nuevos encontrados",
-      "toolHubspot": "12 contactos actualizados",
-      "toolSlack": "Resumen publicado en #sales",
-      "toolsDone": "Redacté un seguimiento para cada lead.",
-      "working": "Trabajando en ello…",
-      "openInKortix": "Abrir en Kortix",
-      "changeLeads": "Seguimientos para 12 leads nuevos",
-      "mailToAgent": "para agent@acme.kortix.email",
-      "teamsPosts": "Publicaciones",
-      "teamsFiles": "Archivos"
     }
   },
   "workspaceOnboarding": {
@@ -9320,7 +9295,7 @@
     },
     "featuresFilesComponentsFileContentRenderer": {
       "line195JsxTextFileNotFound": "Archivo no encontrado",
-      "line201JsxTextThisFileDoesNotExistOrMayHave": "Este archivo no existe o puede haber sido eliminado.",
+      "line201JsxTextThisFileDoesNotExistOrMayHave": "Puede que se haya movido o eliminado, o que no tengas acceso.",
       "line554JsxTextViewOnly": "Solo lectura",
       "line586JsxAttrTitleSaveS": "Guardar (⌘S)",
       "line600JsxAttrTitleDiscardChanges": "Descartar cambios",
@@ -15505,7 +15480,6 @@
       "text8654b486889c": "Concilia transacciones, marca excepciones y espera la aprobación final.",
       "text865837414ad3": "Un repositorio git que es la empresa.",
       "text865e89de78d9": "Subir",
-      "text866956901fd1": "Todos los archivos",
       "text866f4db9c935": "La actividad de créditos aparecerá aquí.",
       "text86771dc859f8": "¿Qué cambió en esta sesión?",
       "text86781ce4c5b4": "{value0} vuelve a seguir el modelo predeterminado",
@@ -22746,6 +22720,7 @@
     "filterMenu": {
       "since": "Desde",
       "today": "Hoy",
+      "yesterday": "Ayer",
       "week": "Última semana",
       "month": "Último mes",
       "older": "Más antiguos",
@@ -24530,7 +24505,6 @@
     "versionDeleted": "{count, plural, one {# archivo eliminado} other {# archivos eliminados}}",
     "sessionChipLabel": "{count, plural, one {# drive} other {# drives}}",
     "sessionChipTitle": "Drives en esta sesión",
-    "sessionCanUse": "Esta sesión puede usar",
     "readOnly": "Solo lectura",
     "openDrive": "Abrir Drive",
     "unavailableTitle": "Drive está desactivado en este espacio de trabajo",
@@ -24669,8 +24643,10 @@
     "you": "Tú",
     "manageFolderAccess": "Gestionar acceso",
     "viewFolderAccess": "Ver acceso",
-    "myDrive": "My drive",
-    "workspaceFolder": "Espacio de trabajo",
+    "myDrive": "Mis archivos",
+    "projectFiles": "Archivos del proyecto",
+    "sessionFiles": "Archivos de la sesión",
+    "folderUnavailable": "«{name}» no está en Drive o no tienes acceso. Se muestra la carpeta más cercana que puedes abrir.",
     "namedFolder": "{name} (carpeta)",
     "memory": {
       "title": "Memoria",
@@ -24688,7 +24664,7 @@
     "badgeEveryone": "Everyone",
     "badgePeople": "{count, plural, one {# person} other {# people}}",
     "noTeamFolders": "Aún no hay carpetas de equipo.",
-    "sessionFilesName": "Files",
+    "sessionFilesName": "Drive",
     "sessionFilesHint": "Carpetas que puede abrir",
     "sessionFilesDescription": "Las carpetas de Drive que monta esta sesión y dónde las ve el agente. Comparte una carpeta en Drive para añadirla; deja de compartirla para quitarla.",
     "readWrite": "Read & write",
@@ -28010,7 +27986,7 @@
     "reviewVersion": "Versión {number}",
     "reviewFolderName": "{agent}, {date}",
     "reviewNoSession": "Sin sesión",
-    "reviewEmpty": "Aquí aparecen los resultados que un agente envía a revisión.",
+    "reviewEmpty": "Aquí aparece lo que crean tus agentes.",
     "reviewLoadFailed": "No se pudieron cargar los resultados para revisar.",
     "keepInArtifacts": "Conservar en Artefactos",
     "keptInArtifacts": "Conservado en Artefactos",
@@ -29323,14 +29299,13 @@
     "unmount": "Quitar",
     "unmountLabel": "Quitar {path}",
     "unmountTitle": "¿Quitar {path}?",
-    "unmountDescription": "New sessions of {agent} stop mounting this folder, and running ones lose it now. The files stay in Files.",
+    "unmountDescription": "New sessions of {agent} stop mounting this folder, and running ones lose it now. The files stay in Drive.",
     "skipped": "Por encima del límite de {slots} carpetas, las sesiones no pueden abrir: {list}",
     "emptyTitle": "Aún no hay carpetas compartidas",
     "emptyDescription": "Aún no hay carpetas compartidas.",
     "pickerTitle": "Añadir una carpeta",
-    "pickerDescription": "Pick a folder in Files. Sessions of {agent} see it under /drives.",
+    "pickerDescription": "Pick a folder in Drive. Sessions of {agent} see it under /drives.",
     "pickerPath": "Folder path",
-    "pickerRoot": "Files",
     "pickerEmpty": "No folders here.",
     "pickerChoose": "Choose a folder",
     "pickerMount": "Añadir {path}",
@@ -29341,16 +29316,15 @@
     "retry": "Try again",
     "title": "Carpetas compartidas",
     "projectLead": "Todos aquí y cada sesión nueva pueden abrirlas.",
-    "unmountProjectDescription": "Todo el workspace y sus sesiones pierden este acceso compartido ahora. Los archivos permanecen en Archivos.",
+    "unmountProjectDescription": "Todo el workspace y sus sesiones pierden este acceso compartido ahora. Los archivos permanecen en Drive.",
     "pickerProjectDescription": "Todo el workspace y cada sesión nueva tendrán acceso a ella.",
     "agentTitle": "Carpetas que puede abrir",
-    "agentLead": "Carpetas de Archivos que {name} puede abrir mientras trabaja.",
+    "agentLead": "Carpetas de Drive que {name} puede abrir mientras trabaja.",
     "canView": "Puede ver",
     "canEdit": "Puede editar",
     "whoAgent": "Solo este agente",
     "whoProject": "Todos en este espacio de trabajo",
-    "sessionPath": "En sus sesiones: {path}",
-    "openFiles": "Abrir Archivos"
+    "sessionPath": "En sus sesiones: {path}"
   },
   "projectAdmin": {
     "tools": "Tools",
@@ -31746,7 +31720,9 @@
       },
       "open": "Abrir la tarea {title}, {status}",
       "planning": "Planificando los pasos…",
-      "earlierSteps": "{count, plural, one {# paso anterior} other {# pasos anteriores}}"
+      "earlierSteps": "{count, plural, one {# paso anterior} other {# pasos anteriores}}",
+      "showMore": "Mostrar {count} más",
+      "showLess": "Mostrar menos"
     },
     "sections": {
       "label": "Secciones de {name}"
@@ -31766,6 +31742,20 @@
         "files": "Archivos",
         "keys": "Claves"
       }
+    },
+    "made": {
+      "search": "Buscar artefactos y archivos",
+      "previous": "Artefacto anterior",
+      "next": "Artefacto siguiente",
+      "showToolbar": "Mostrar barra de herramientas",
+      "hideToolbar": "Ocultar barra de herramientas",
+      "fullScreen": "Pantalla completa",
+      "exitFullScreen": "Salir de pantalla completa",
+      "chat": "Chat",
+      "images": "Imágenes",
+      "noMatch": "Sin coincidencias.",
+      "artifacts": "{count, plural, one {# artefacto} other {# artefactos}}",
+      "files": "{count, plural, one {# archivo} other {# archivos}}"
     }
   },
   "botTasks": {
@@ -32643,7 +32633,6 @@
     "pickerTitle": "Elige tus archivos",
     "pickerSessionDescription": "Esta sesión solo ve lo que elijas. Memory siempre se queda.",
     "pickerAgentDescription": "Las sesiones que inicias con {agent} solo ven lo que elijas. Memory siempre se queda.",
-    "pickerRoot": "Tus archivos",
     "pickerPath": "Ruta de la carpeta",
     "pickerEmpty": "Esta carpeta está vacía",
     "pickerLoadError": "No se pudieron cargar tus archivos",
@@ -32793,6 +32782,7 @@
     "open": "Abrir",
     "openInNewWindow": "Abrir en una ventana nueva",
     "openInDefaultApp": "Abrir en la app predeterminada",
+    "openInDrive": "Abrir en Drive",
     "quickLook": "Vista rápida",
     "copyLink": "Copiar enlace",
     "copyAbsolutePath": "Ruta absoluta",
@@ -32835,5 +32825,18 @@
       "next": "Resultado siguiente",
       "close": "Cerrar"
     }
+  },
+  "downloadPage": {
+    "title": "Descarga Kortix.",
+    "titleFor": "Kortix para {platform}.",
+    "desktopLine": "Con tus archivos y tu terminal.",
+    "phoneLine": "Inicia una sesión en cualquier lugar y continúala después.",
+    "downloadFor": "Descargar para {platform}",
+    "openAppStore": "Abrir el App Store",
+    "openGooglePlay": "Abrir Google Play",
+    "everywhereElse": "En todos los demás",
+    "terminalSupport": "Kortix para tu terminal. macOS y Linux, WSL en Windows.",
+    "shotAlt": "La app de escritorio de Kortix en macOS: una sesión que revisó un pipeline de ventas, con la página que creó abierta junto al chat.",
+    "chromeExtension": "Extensión de Chrome"
   }
 }

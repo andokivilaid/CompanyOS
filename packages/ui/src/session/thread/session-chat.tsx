@@ -72,7 +72,7 @@ import {
 } from '../../providers/ui-provider';
 import { Fragment, memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react';
 import { TranscriptRowsContext, type TranscriptRows } from './transcript-rows';
-import { TranscriptFloatContext } from './transcript-float';
+import { TranscriptFloatContext, TranscriptFloatRow } from './transcript-float';
 import { AgentBusyRow, PendingPromptRows } from './thread-boot-rows';
 import { createPortal } from 'react-dom';
 import {
@@ -6297,13 +6297,17 @@ export function SessionChat({
               )}
 
               <div className={cn('pointer-events-none absolute inset-x-0 z-20 flex flex-col items-center gap-2', transcriptFloat ? 'bottom-2' : 'bottom-4')}>
-                <ScrollToLatestChevron
-                  chevron={chevron}
-                  status={scrollToLatestStatus}
-                  questionCount={scrollToLatestQuestionCount}
-                  onClick={smoothScrollToAbsoluteBottom}
+                <TranscriptFloatRow
+                  float={transcriptFloat}
+                  button={
+                    <ScrollToLatestChevron
+                      chevron={chevron}
+                      status={scrollToLatestStatus}
+                      questionCount={scrollToLatestQuestionCount}
+                      onClick={smoothScrollToAbsoluteBottom}
+                    />
+                  }
                 />
-                {transcriptFloat}
               </div>
             </div>
           )}

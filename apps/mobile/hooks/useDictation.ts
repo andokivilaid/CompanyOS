@@ -101,8 +101,17 @@ export interface Dictation {
 }
 
 // Shared by all mounted composers: a clip cannot be uploaded twice concurrently.
+const MAX_CONSUMED_CLIPS = 100;
 const uploadingClips = new Set<string>();
 const consumedClips = new Set<string>();
+
+function rememberConsumedClip(uri: string) {
+  consumedClips.add(uri);
+  if (consumedClips.size > MAX_CONSUMED_CLIPS) {
+    const oldest = consumedClips.values().next().value;
+    if (oldest !== undefined) consumedClips.delete(oldest);
+  }
+}
 
 interface DictationSession {
   userId: string;
@@ -285,7 +294,7 @@ export function useDictation({
         }
         teardown();
         // The words are persisted and in the composer: only now may the clip go.
-        consumedClips.add(uri);
+        rememberConsumedClip(uri);
         forget(uri);
       } finally {
         uploadingClips.delete(uri);
@@ -397,9 +406,14 @@ export function useDictation({
     if (!s || !s.recording) return;
     const meterId = setInterval(() => {
       if (session.current !== s || !s.recording) return;
-      const status = recorder.getStatus();
-      levels.value = pushLevel(levels.value, levelFromMetering(status.metering));
-      if (status.durationMillis >= maxSeconds * 1000) void finish();
+      try {
+        const status = recorder.getStatus();
+        levels.value = pushLevel(levels.value, levelFromMetering(status.metering));
+        if (status.durationMillis >= maxSeconds * 1000) void finish();
+      } catch (error) {
+        log.warn('[dictation] failed to read recorder status', error);
+        clearInterval(meterId);
+      }
     }, METER_INTERVAL_MS);
     return () => clearInterval(meterId);
   }, [finish, levels, maxSeconds, recorder, state]);
@@ -482,16 +496,30 @@ export function useDictation({
     [recorder]
   );
 
-  return {
-    available: !!projectId && !!userId && info.data?.available === true,
-    state,
-    active: state !== 'idle',
-    levels,
-    pending,
-    start: () => void start(),
-    finish: () => void finish(),
-    cancel,
-    retry,
-    discard,
-  };
+  const startPress = React.useCallback(() => {
+    void start();
+  }, [start]);
+
+  const finishPress = React.useCallback(() => {
+    void finish();
+  }, [finish]);
+
+  const available = !!projectId && !!userId && info.data?.available === true;
+  const active = state !== 'idle';
+
+  return React.useMemo<Dictation>(
+    () => ({
+      available,
+      state,
+      active,
+      levels,
+      pending,
+      start: startPress,
+      finish: finishPress,
+      cancel,
+      retry,
+      discard,
+    }),
+    [available, state, active, levels, pending, startPress, finishPress, cancel, retry, discard],
+  );
 }

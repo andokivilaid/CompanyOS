@@ -18,7 +18,7 @@
  * the page says so instead of a list.
  */
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -29,7 +29,7 @@ import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { PageContent } from '@/components/kortix/page-content';
 import { PageHeader } from '@/components/kortix/page-header';
 import { PageList } from '@/components/kortix/page-list';
-import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
+import { SettingsGroup, SettingsGroupItem, SettingsRow } from '@/components/kortix/settings-list';
 import { KortixBottomSheetModal } from '@/components/kortix/sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { useToast } from '@/components/kortix/toast-provider';
@@ -80,6 +80,14 @@ const firstLine = (text: string) => text.split('\n')[0]?.trim() ?? '';
 
 type Action = 'restore' | 'revert';
 
+type VersionListItem =
+  | { kind: 'header'; key: string; title: string; gap: boolean }
+  | { kind: 'held'; key: string; cr: ChangeRequest; record: HeldRecord; index: number; count: number }
+  | { kind: 'version'; key: string; version: ConfigVersionEntry; index: number; count: number };
+
+const GROUP_TITLE_STYLE = { fontSize: 13, lineHeight: 18 } as const;
+const versionListKey = (item: VersionListItem) => item.key;
+
 export function VersionsPage({ page, projectId, onBack, onOpenDrawer }: VersionsPageProps) {
   const { t } = useLanguage();
   const toast = useToast();
@@ -96,22 +104,28 @@ export function VersionsPage({ page, projectId, onBack, onOpenDrawer }: Versions
   const pages = versions.data?.pages ?? [];
   const head = pages[0]?.head ?? null;
   const rows = useMemo(() => pages.flatMap((p) => p.versions), [pages]);
-  const waiting = (held.data?.change_requests ?? []).filter((cr: ChangeRequest) => heldRecord(cr) !== null);
+  const waiting = useMemo(
+    () => (held.data?.change_requests ?? []).filter((cr: ChangeRequest) => heldRecord(cr) !== null),
+    [held.data?.change_requests],
+  );
   const now = Date.now();
 
-  const heldReason = (record: HeldRecord) =>
-    record.detail || (record.reason === 'automerge' ? t('versions.heldAutomerge', 'The agent may not apply config changes on its own.') : (record.reason ?? ''));
+  const heldReason = useCallback(
+    (record: HeldRecord) =>
+      record.detail || (record.reason === 'automerge' ? t('versions.heldAutomerge', 'The agent may not apply config changes on its own.') : (record.reason ?? '')),
+    [t],
+  );
 
-  const openVersion = (versionId: string) => {
+  const openVersion = useCallback((versionId: string) => {
     haptics.tap();
     setOpenId(versionId);
     sheetRef.current?.present();
-  };
+  }, []);
 
-  const openReview = () => {
+  const openReview = useCallback(() => {
     haptics.tap();
     useTabStore.getState().navigateToPage('page:review');
-  };
+  }, []);
 
   const run = (action: Action, versionId: string) => {
     const done = (result: { status: 'applied'; noop: boolean } | { status: 'held'; message?: string }) => {
@@ -160,62 +174,108 @@ export function VersionsPage({ page, projectId, onBack, onOpenDrawer }: Versions
   };
 
   const volumeOff = versions.isError && isVolumeOff(versions.error);
+  const listItems = useMemo<VersionListItem[]>(() => {
+    if (!versions.isSuccess) return [];
+    const items: VersionListItem[] = [];
+    if (waiting.length > 0) {
+      items.push({ kind: 'header', key: 'header:held', title: t('versions.heldTitle', 'Waiting for a person'), gap: false });
+      waiting.forEach((cr, index) => {
+        items.push({ kind: 'held', key: `held:${cr.cr_id}`, cr, record: heldRecord(cr)!, index, count: waiting.length });
+      });
+    }
+    if (rows.length > 0) {
+      items.push({
+        kind: 'header',
+        key: 'header:history',
+        title: t('versions.historyTitle', 'All versions'),
+        gap: waiting.length > 0,
+      });
+      rows.forEach((version, index) => {
+        items.push({ kind: 'version', key: version.id, version, index, count: rows.length });
+      });
+    }
+    return items;
+  }, [rows, t, versions.isSuccess, waiting]);
+
+  const renderListItem = useCallback(
+    (item: VersionListItem) => {
+      if (item.kind === 'header') {
+        return (
+          <View className={item.gap ? 'mt-6 px-4' : 'px-4'}>
+            <Text
+              variant="muted"
+              className="mb-2 px-4 font-roobert-medium text-muted-foreground"
+              style={GROUP_TITLE_STYLE}>
+              {item.title}
+            </Text>
+          </View>
+        );
+      }
+      if (item.kind === 'held') {
+        const reason = heldReason(item.record);
+        return (
+          <View className="px-4">
+            <SettingsGroupItem index={item.index} count={item.count}>
+              <SettingsRow
+                icon={GitPullRequestIcon}
+                label={item.cr.title}
+                description={item.record.author?.label ? `${item.record.author.label} · ${reason}` : reason}
+                value={`#${item.cr.number}`}
+                onPress={openReview}
+                accessibilityHint={t('versions.openReviewHint', 'Opens Review')}
+              />
+            </SettingsGroupItem>
+          </View>
+        );
+      }
+      return (
+        <View className="px-4">
+          <SettingsGroupItem index={item.index} count={item.count}>
+            <VersionRow
+              version={item.version}
+              current={item.version.id === head}
+              now={now}
+              onOpen={() => openVersion(item.version.id)}
+            />
+          </SettingsGroupItem>
+        </View>
+      );
+    },
+    [head, heldReason, now, openReview, openVersion, t],
+  );
 
   return (
     <View className="flex-1 bg-background">
       <PageHeader title={t('versions.title', page.label)} onBack={onBack} onOpenDrawer={onBack ? undefined : onOpenDrawer} />
       <PageContent>
-        <PageList
-          isLoading={versions.isLoading}
+        <PageList<VersionListItem>
+          isLoading={!!projectId && versions.isPending}
           errorMessage={versions.isError && !volumeOff ? t('versions.loadFailed', 'Could not load versions') : null}
           onRetry={() => void versions.refetch()}
           emptyLabel={volumeOff ? t('versions.gitOnly', "This workspace keeps its config in git. Its history is the repository's commits.") : null}
-          onRefresh={() => Promise.all([versions.refetch(), held.refetch()])}>
-          {versions.isSuccess ? (
-            <View className="gap-6 px-4 pt-1">
-              {waiting.length ? (
-                <SettingsGroup title={t('versions.heldTitle', 'Waiting for a person')}>
-                  {waiting.map((cr) => {
-                    const record = heldRecord(cr)!;
-                    const reason = heldReason(record);
-                    return (
-                      <SettingsRow
-                        key={cr.cr_id}
-                        icon={GitPullRequestIcon}
-                        label={cr.title}
-                        description={record.author?.label ? `${record.author.label} · ${reason}` : reason}
-                        value={`#${cr.number}`}
-                        onPress={openReview}
-                        accessibilityHint={t('versions.openReviewHint', 'Opens Review')}
-                      />
-                    );
-                  })}
-                </SettingsGroup>
-              ) : null}
-
-              <View>
-                <SettingsGroup title={t('versions.historyTitle', 'All versions')}>
-                  {rows.map((version) => (
-                    <VersionRow key={version.id} version={version} current={version.id === head} now={now} onOpen={() => openVersion(version.id)} />
-                  ))}
-                </SettingsGroup>
-                {versions.hasNextPage ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="mt-3 self-center rounded-full"
-                    disabled={versions.isFetchingNextPage}
-                    onPress={() => {
-                      haptics.tap();
-                      void versions.fetchNextPage();
-                    }}>
-                    <Text>{t('versions.showMore', 'Show more')}</Text>
-                  </Button>
-                ) : null}
+          onRefresh={() => Promise.all([versions.refetch(), held.refetch()])}
+          header={<View className="h-1" />}
+          data={listItems}
+          keyExtractor={versionListKey}
+          renderItem={renderListItem}
+          footer={
+            versions.isSuccess && versions.hasNextPage ? (
+              <View className="px-4">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="mt-3 self-center rounded-full"
+                  disabled={versions.isFetchingNextPage}
+                  onPress={() => {
+                    haptics.tap();
+                    void versions.fetchNextPage();
+                  }}>
+                  <Text>{t('versions.showMore', 'Show more')}</Text>
+                </Button>
               </View>
-            </View>
-          ) : null}
-        </PageList>
+            ) : undefined
+          }
+        />
       </PageContent>
 
       <VersionSheet
@@ -237,11 +297,13 @@ function VersionRow({ version, current, now, onOpen }: { version: ConfigVersionE
   const { t } = useLanguage();
   const at = Date.parse(version.created_at);
   const label = firstLine(version.message) || t('versions.noMessage', 'No message');
+  const relative = shortRelative(at, now);
+  const spoken = spokenRelative(at, now);
   return (
     <SettingsRow
       label={label}
       description={version.author.label}
-      value={shortRelative(at, now)}
+      value={relative || undefined}
       labelAccessory={
         current ? (
           <Badge variant="secondary">
@@ -250,7 +312,7 @@ function VersionRow({ version, current, now, onOpen }: { version: ConfigVersionE
         ) : undefined
       }
       onPress={onOpen}
-      accessibilityLabel={`${label}, ${version.author.label}, ${spokenRelative(at, now)}`}
+      accessibilityLabel={[label, version.author.label, spoken].filter(Boolean).join(', ')}
     />
   );
 }
@@ -283,7 +345,8 @@ function VersionSheet({
     () => new Intl.DateTimeFormat(currentLanguage, { dateStyle: 'medium', timeStyle: 'short' }),
     [currentLanguage],
   );
-  const when = version ? dateFormatter.format(new Date(version.created_at)) : null;
+  const createdTs = version ? Date.parse(version.created_at) : Number.NaN;
+  const when = Number.isFinite(createdTs) ? dateFormatter.format(new Date(createdTs)) : null;
   const statusLabel = (status: string) =>
     status === 'added' ? t('versions.status.added', 'Added') : status === 'removed' ? t('versions.status.removed', 'Removed') : t('versions.status.changed', 'Changed');
   const canRestore = canWrite && !!version && !current;
@@ -293,8 +356,10 @@ function VersionSheet({
     <KortixBottomSheetModal ref={sheetRef} title={title} onDismiss={onDismiss}>
       <SheetScrollView>
         <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 18 }}>
-          {version ? <Text variant="muted">{`${version.author.label} · ${when}`}</Text> : null}
-          {detail.isLoading ? (
+          {version ? (
+            <Text variant="muted">{when ? `${version.author.label} · ${when}` : version.author.label}</Text>
+          ) : null}
+          {!!projectId && !!versionId && detail.isPending ? (
             <View className="items-center py-6">
               <KortixLoader size="small" />
             </View>

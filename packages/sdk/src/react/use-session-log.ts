@@ -203,13 +203,16 @@ export function useSessionLogThread(
  * root thread when `threadId` is omitted. `hasOlder` is the oldest page's `has_more`;
  * `loadOlder` reads the page before the thread's first `seq` (one request at a time, the
  * same promise to every caller). A failed read stops offering older messages, so a loop
- * that drains the history (print) ends. Nothing on v1: the session has no log.
+ * that drains the history (print) ends; `olderFailed` then says why, and calling `loadOlder`
+ * again retries the same page. Nothing on v1: the session has no log.
+ * `trim(keep)` forgets all but the thread's newest `keep` messages, which `loadOlder` reads
+ * again: a phone calls it once the reader is back at the end of a long thread.
  */
 export function useSessionLogOlder(
   session: Pick<SessionMessagesSource, 'projectId' | 'sessionId'>,
   threadId?: string | null,
   options: { enabled?: boolean; loader?: LoadSessionLogPage | null } = {},
-): { hasOlder: boolean; isLoadingOlder: boolean; loadOlder: () => Promise<void> } {
+): { hasOlder: boolean; olderFailed: boolean; isLoadingOlder: boolean; loadOlder: () => Promise<void>; trim: (keep: number) => void } {
   const loader = options.loader === undefined ? loadSessionLogPage : options.loader;
   const enabled = (options.enabled ?? true) && !!loader;
   const { projectId, sessionId } = session;
@@ -247,7 +250,15 @@ export function useSessionLogOlder(
     inFlight.current = { key, promise };
     return promise;
   }, [enabled, loader, thread, projectId, sessionId, key]);
-  return { hasOlder: enabled && more && failedKey !== key, isLoadingOlder: loadingKey === key, loadOlder };
+  const trim = useCallback(
+    (keep: number) => {
+      // An older page on its way answers for the messages just above the first one held.
+      if (enabled && thread && !inFlight.current) useSyncStore.getState().trimSessionLogThread(sessionId, thread, keep);
+    },
+    [enabled, thread, sessionId],
+  );
+  const offered = enabled && more;
+  return { hasOlder: offered && failedKey !== key, olderFailed: offered && failedKey === key, isLoadingOlder: loadingKey === key, loadOlder, trim };
 }
 
 /**

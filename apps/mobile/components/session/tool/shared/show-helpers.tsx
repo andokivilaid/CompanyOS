@@ -30,7 +30,7 @@ import { fileKeys } from '@/lib/files/hooks';
 import { IMAGE_FADE } from '@/lib/files/image-cache';
 import { showOpenTarget, type ShowRowModel } from '@/lib/session/tools/web-show';
 import { useSandboxImage } from '@/components/session/turn/use-sandbox-image';
-import { SettingsRow } from '@/components/kortix/settings-list';
+import { DENSE_ROW, SettingsRow } from '@/components/kortix/settings-list';
 import { webSpace } from '@/lib/session/user-message';
 import { TURN_SPACE, useTurnPalette } from './styles';
 import { useProxyUrl, useToolNavigation } from './navigation';
@@ -125,7 +125,7 @@ export function ShowResultRow({
 ShowResultRow.ownsRowSeparator = true;
 
 /** The leading still in a show row: the settings list's own icon slot, squared. */
-const SHOW_ROW_THUMB = 22;
+const SHOW_ROW_THUMB = DENSE_ROW.slot;
 
 /** Refresh invalidates file queries; onRefresh remounts the card body to reload image bytes. */
 export function ShowFileActions({ path, onRefresh }: { path: string; onRefresh?: () => void }) {

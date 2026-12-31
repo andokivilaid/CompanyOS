@@ -4,8 +4,16 @@
  * (ProjectScreen) registers this route and provides the project through
  * ProjectRouteProvider. See InboxPage.
  */
+import { PageBody } from '@/components/kortix/page-body';
+import { PageFrame } from '@/components/kortix/page-frame';
 import { InboxPage } from '@/components/notifications/InboxPage';
+import { useProjectRoute } from '@/components/session/ProjectRoutes';
 
 export default function ProjectInboxScreen() {
-  return <InboxPage />;
+  const { openDrawer } = useProjectRoute();
+  return (
+    <PageBody frame={<PageFrame title="Inbox" onOpenDrawer={openDrawer} />}>
+      <InboxPage />
+    </PageBody>
+  );
 }

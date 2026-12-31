@@ -2,51 +2,38 @@
  * OpenCRSheet — open a change request: pick the "from" and "into" versions,
  * preview the diff size, add a title and an optional description. The
  * Review page's `+` opens it (`ReviewPage`).
- *
- * Moved from the deleted Changes page (`components/pages/ChangesPage`,
- * COR-156), which had no entry point; only this sheet and `shortRef` were
- * still used. Unchanged except the branch pills' mono text, which now uses
- * `MONO_FONT_FAMILY` in place of Menlo.
  */
 
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { FlatList, View, Pressable } from 'react-native';
-import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { FlatList, Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { SheetScrollView, SheetRawTextInput } from '@/components/kortix/sheet-parts';
-import { GitBranchIcon as GitBranch, GitDiffIcon as GitCompare } from '@/lib/icons';
-import { Text } from '@/components/ui/text';
+import { SheetScrollView } from '@/components/kortix/sheet-parts';
+import { SheetTextInput } from '@/components/kortix/SheetInput';
+import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
 import { SheetTitleRow } from '@/components/kortix/sheet';
-import { useThemeColors } from '@/lib/theme-colors';
-import { THEME, withAlpha } from '@/lib/utils/theme';
+import { useToast } from '@/components/kortix/toast-provider';
+import { Button } from '@/components/ui/button';
+import { Icon } from '@/components/ui/icon';
+import { Label } from '@/components/ui/label';
+import { Text } from '@/components/ui/text';
+import { GitBranchIcon as GitBranch, GitDiffIcon as GitCompare } from '@/lib/icons';
 import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
 import { useOpenChangeRequest, useProjectBranches, useVersionDiff } from '@/lib/projects/hooks';
 import type { ProjectBranch } from '@/lib/projects/projects-client';
 import { haptics } from '@/lib/haptics';
-import { useToast } from '@/components/kortix/toast-provider';
-
 import { shortRef } from '@/lib/review/review-detail';
-
 
 const BranchPillItem = memo(function BranchPillItem({
   branch,
   selected,
   onSelect,
-  primary,
-  primaryLight,
-  fg,
-  muted,
-  border,
 }: {
   branch: ProjectBranch;
   selected: boolean;
   onSelect: (name: string) => void;
-  primary: string;
-  primaryLight: string;
-  fg: string;
-  muted: string;
-  border: string;
 }) {
+  const label = shortRef(branch.name);
   const handlePress = useCallback(() => {
     haptics.selection();
     onSelect(branch.name);
@@ -54,11 +41,33 @@ const BranchPillItem = memo(function BranchPillItem({
   return (
     <Pressable
       onPress={handlePress}
-      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9999, borderWidth: 1.5, borderColor: selected ? primary : border, backgroundColor: selected ? primaryLight : 'transparent' }}
-    >
-      <GitBranch size={13} color={selected ? primary : muted} />
-      <Text style={{ fontSize: 13, fontFamily: MONO_FONT_FAMILY, color: selected ? primary : fg }}>{shortRef(branch.name)}</Text>
-      {branch.is_default && <Text style={{ fontSize: 10, fontFamily: 'Roobert-Medium', color: muted }}>default</Text>}
+      hitSlop={8}
+      accessibilityRole="button"
+      accessibilityLabel={branch.is_default ? `${label}, default` : label}
+      accessibilityState={{ selected }}
+      className={
+        selected
+          ? 'flex-row items-center gap-1.5 rounded-full bg-primary px-3 py-2'
+          : 'flex-row items-center gap-1.5 rounded-full bg-secondary px-3 py-2 active:bg-accent'
+      }>
+      <Icon
+        as={GitBranch}
+        size={14}
+        className={selected ? 'text-primary-foreground' : 'text-muted-foreground'}
+      />
+      <Text
+        variant="small"
+        className={selected ? 'leading-5 text-primary-foreground' : 'leading-5 text-foreground'}
+        style={{ fontFamily: MONO_FONT_FAMILY }}>
+        {label}
+      </Text>
+      {branch.is_default ? (
+        <Text
+          variant="muted"
+          className={selected ? 'text-xs text-primary-foreground' : 'text-xs'}>
+          default
+        </Text>
+      ) : null}
     </Pressable>
   );
 });
@@ -69,34 +78,19 @@ function BranchPills({
   options,
   value,
   onSelect,
-  isDark,
 }: {
   options: ProjectBranch[];
   value: string | null;
   onSelect: (name: string) => void;
-  isDark: boolean;
 }) {
-  const theme = useThemeColors();
-  const fg = isDark ? THEME.dark.foreground : THEME.light.foreground;
-  const muted = isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground;
-  const border = isDark ? withAlpha(THEME.dark.foreground, 0.12) : withAlpha(THEME.light.foreground, 0.12);
   const renderBranch = useCallback(
     ({ item }: { item: ProjectBranch }) => (
-      <BranchPillItem
-        branch={item}
-        selected={value === item.name}
-        onSelect={onSelect}
-        primary={theme.primary}
-        primaryLight={theme.primaryLight}
-        fg={fg}
-        muted={muted}
-        border={border}
-      />
+      <BranchPillItem branch={item} selected={value === item.name} onSelect={onSelect} />
     ),
-    [value, onSelect, theme.primary, theme.primaryLight, fg, muted, border],
+    [value, onSelect],
   );
   if (options.length === 0) {
-    return <Text style={{ fontSize: 13, color: muted }}>No other versions.</Text>;
+    return <Text variant="muted">No other versions.</Text>;
   }
   return (
     <FlatList
@@ -122,7 +116,6 @@ export function OpenCRSheet({
   onCreated: (crId: string, number: number) => void;
   isDark: boolean;
 }) {
-  const theme = useThemeColors();
   const insets = useSafeAreaInsets();
   const branchesQuery = useProjectBranches(projectId, true);
   const createMut = useOpenChangeRequest(projectId);
@@ -143,15 +136,23 @@ export function OpenCRSheet({
     }
   }, [defaultBranch, baseRef]);
 
-  const vdiff = useVersionDiff(projectId, headRef ?? '', baseRef ?? '', !!headRef && !!baseRef && headRef !== baseRef);
+  const vdiff = useVersionDiff(
+    projectId,
+    headRef ?? '',
+    baseRef ?? '',
+    !!headRef && !!baseRef && headRef !== baseRef,
+  );
   const preview = vdiff.data;
   const hasChanges = !!preview && !preview.is_same_ref && !preview.is_up_to_date && preview.files_changed > 0;
-  const canSubmit = title.trim().length > 0 && !!headRef && !!baseRef && headRef !== baseRef && !vdiff.isLoading && hasChanges && !createMut.isPending;
-
-  const fg = isDark ? THEME.dark.foreground : THEME.light.foreground;
-  const muted = isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground;
-  const border = isDark ? withAlpha(THEME.dark.foreground, 0.1) : withAlpha(THEME.light.foreground, 0.12);
-  const inputBg = isDark ? withAlpha(THEME.dark.foreground, 0.05) : withAlpha(THEME.light.foreground, 0.03);
+  const canSubmit =
+    title.trim().length > 0 &&
+    !!headRef &&
+    !!baseRef &&
+    headRef !== baseRef &&
+    !vdiff.isPending &&
+    !vdiff.isError &&
+    hasChanges &&
+    !createMut.isPending;
 
   const submit = () => {
     if (!canSubmit || !headRef || !baseRef) return;
@@ -159,84 +160,148 @@ export function OpenCRSheet({
     createMut.mutate(
       { title: title.trim(), description: description.trim() || undefined, head_ref: headRef, base_ref: baseRef },
       {
-        onSuccess: (cr) => { haptics.success(); onCreated(cr.cr_id, cr.number); },
-        onError: (e: unknown) => toast.error(e instanceof Error && e.message ? e.message : 'Could not open change request.'),
+        onSuccess: (cr) => {
+          haptics.success();
+          onCreated(cr.cr_id, cr.number);
+        },
+        onError: (e: unknown) =>
+          toast.error(e instanceof Error && e.message ? e.message : 'Could not open change request.'),
       },
     );
   };
 
   return (
-    <View style={{ flex: 1 }}>
-      <SheetTitleRow title="Open a change request" onClose={() => { haptics.tap(); onClose(); }} />
+    <View className="flex-1">
+      <SheetTitleRow
+        title="Open a change request"
+        onClose={() => {
+          haptics.tap();
+          onClose();
+        }}
+      />
 
-      <SheetScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        {branchesQuery.isLoading ? (
-          <View style={{ paddingVertical: 40, alignItems: 'center' }}><KortixLoader size="small" /></View>
+      <SheetScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 16, gap: 16 }}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled">
+        {branchesQuery.isPending ? (
+          <View className="items-center py-10">
+            <KortixLoader size="small" />
+          </View>
+        ) : branchesQuery.isError && !branchesQuery.data ? (
+          <View className="items-center gap-3 py-8">
+            <Text variant="muted" className="text-center">
+              The versions did not load.
+            </Text>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="rounded-full"
+              onPress={() => {
+                haptics.tap();
+                void branchesQuery.refetch();
+              }}>
+              <Text>Try again</Text>
+            </Button>
+          </View>
         ) : headOptions.length === 0 ? (
-          <View style={{ paddingVertical: 30, alignItems: 'center', gap: 8 }}>
-            <GitCompare size={24} color={muted} />
-            <Text style={{ fontSize: 13.5, color: muted, textAlign: 'center' }}>No other versions to propose. Start a session to make changes first.</Text>
+          <View className="items-center gap-2 py-8">
+            <Icon as={GitCompare} size={24} className="text-muted-foreground" />
+            <Text variant="muted" className="text-center">
+              No other versions to propose. Start a session to make changes first.
+            </Text>
           </View>
         ) : (
           <>
-            <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginBottom: 8 }}>From version</Text>
-            <BranchPills options={headOptions} value={headRef} onSelect={setHeadRef} isDark={isDark} />
+            <View className="gap-2">
+              <Label>From version</Label>
+              <BranchPills options={headOptions} value={headRef} onSelect={setHeadRef} />
+            </View>
 
-            <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginTop: 16, marginBottom: 8 }}>Into</Text>
-            <BranchPills options={allBranches} value={baseRef} onSelect={setBaseRef} isDark={isDark} />
+            <View className="gap-2">
+              <Label>Into</Label>
+              <BranchPills options={allBranches} value={baseRef} onSelect={setBaseRef} />
+            </View>
 
-            {/* Diff preview */}
-            {headRef && baseRef && headRef !== baseRef && (
-              <View style={{ marginTop: 14, padding: 12, borderRadius: 12, backgroundColor: inputBg }}>
-                {vdiff.isLoading ? (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><KortixLoader customSize={16} /><Text style={{ fontSize: 12.5, color: muted }}>Comparing…</Text></View>
+            {headRef && baseRef && headRef !== baseRef ? (
+              <SettingsGroup>
+                {vdiff.isPending ? (
+                  <SettingsRow
+                    label="Comparing versions"
+                    right={<KortixLoader customSize={16} />}
+                  />
+                ) : vdiff.isError && !vdiff.data ? (
+                  <SettingsRow
+                    label="Could not compare versions"
+                    value="Try again"
+                    right={null}
+                    onPress={() => {
+                      haptics.tap();
+                      void vdiff.refetch();
+                    }}
+                  />
                 ) : !hasChanges ? (
-                  <Text style={{ fontSize: 12.5, color: muted }}>
-                    {preview?.is_same_ref ? 'Same version — pick a different one.' : 'Nothing to merge — these versions are already in sync.'}
-                  </Text>
-                ) : (
-                  preview && (
-                    <Text style={{ fontSize: 12.5, color: fg }}>
-                      {preview.files_changed} {preview.files_changed === 1 ? 'file' : 'files'} changed{'  '}
-                      <Text style={{ color: THEME.accent[isDark ? 'dark' : 'light'].green, fontFamily: 'Roobert-Medium' }}>+{preview.additions}</Text>{' '}
-                      <Text style={{ color: isDark ? THEME.dark.destructive : THEME.light.destructive, fontFamily: 'Roobert-Medium' }}>−{preview.deletions}</Text>
-                    </Text>
-                  )
-                )}
-              </View>
-            )}
+                  <SettingsRow
+                    label={preview?.is_same_ref ? 'Same version' : 'Already in sync'}
+                    value={preview?.is_same_ref ? 'Pick another' : 'No changes'}
+                  />
+                ) : preview ? (
+                  <SettingsRow
+                    label={`${preview.files_changed} ${preview.files_changed === 1 ? 'file' : 'files'} changed`}
+                    right={
+                      <View className="flex-row items-center gap-2">
+                        <Text variant="small" className="leading-5 text-kortix-green">
+                          +{preview.additions}
+                        </Text>
+                        <Text variant="small" className="leading-5 text-destructive">
+                          −{preview.deletions}
+                        </Text>
+                      </View>
+                    }
+                  />
+                ) : null}
+              </SettingsGroup>
+            ) : null}
 
-            <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginTop: 18, marginBottom: 6 }}>Title</Text>
-            <SheetRawTextInput
-              value={title}
-              onChangeText={setTitle}
-              placeholder={headRef ? `Changes from ${shortRef(headRef)}` : 'What does this change?'}
-              placeholderTextColor={muted}
-              style={{ height: 44, borderRadius: 11, borderWidth: 1, borderColor: border, backgroundColor: inputBg, paddingHorizontal: 12, fontSize: 14, color: fg, fontFamily: 'Roobert' }}
-            />
+            <View className="gap-2">
+              <Label>Title</Label>
+              <SheetTextInput
+                value={title}
+                onChangeText={setTitle}
+                placeholder={headRef ? `Changes from ${shortRef(headRef)}` : 'What does this change?'}
+                accessibilityLabel="Title"
+                returnKeyType="next"
+              />
+            </View>
 
-            <Text style={{ fontSize: 12, fontFamily: 'Roobert-Medium', color: muted, marginTop: 14, marginBottom: 6 }}>Description  ·  optional</Text>
-            <SheetRawTextInput
-              value={description}
-              onChangeText={setDescription}
-              placeholder="Add context for reviewers…"
-              placeholderTextColor={muted}
-              multiline
-              style={{ minHeight: 88, borderRadius: 11, borderWidth: 1, borderColor: border, backgroundColor: inputBg, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 10, fontSize: 14, color: fg, fontFamily: 'Roobert', textAlignVertical: 'top' }}
-            />
+            <View className="gap-2">
+              <Label>Description (optional)</Label>
+              <SheetTextInput
+                value={description}
+                onChangeText={setDescription}
+                placeholder="Add context for reviewers…"
+                accessibilityLabel="Description"
+                multiline
+                style={{
+                  height: undefined,
+                  minHeight: 96,
+                  borderRadius: 16,
+                  paddingTop: 12,
+                  paddingBottom: 12,
+                  textAlignVertical: 'top',
+                }}
+              />
+            </View>
           </>
         )}
       </SheetScrollView>
 
-      <View style={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: insets.bottom + 8, borderTopWidth: 1, borderTopColor: isDark ? withAlpha(THEME.dark.foreground, 0.08) : withAlpha(THEME.light.foreground, 0.08) }}>
-        <Pressable
-          onPress={submit}
-          disabled={!canSubmit}
-          style={{ height: 46, borderRadius: 9999, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8, backgroundColor: theme.primary, opacity: canSubmit ? 1 : 0.5 }}
-        >
-          {createMut.isPending && <KortixLoader size="small" forceTheme={isDark ? 'light' : 'dark'} />}
-          <Text style={{ fontSize: 15, fontFamily: 'Roobert-Medium', color: theme.primaryForeground }}>Open change request</Text>
-        </Pressable>
+      <View className="px-4 pt-3" style={{ paddingBottom: Math.max(insets.bottom, 16) }}>
+        <Button size="lg" className="rounded-full" onPress={submit} disabled={!canSubmit}>
+          {createMut.isPending ? <KortixLoader size="small" forceTheme={isDark ? 'light' : 'dark'} /> : null}
+          <Text>{createMut.isPending ? 'Opening…' : 'Open change request'}</Text>
+        </Button>
       </View>
     </View>
   );

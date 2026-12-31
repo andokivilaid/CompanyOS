@@ -498,6 +498,8 @@ export interface ChangeRequest {
    *  request from the same branch into the same base took the new title
    *  instead of a second request being written. Absent on an older API. */
   updated?: boolean;
+  /** `true` while a merge of an open held config change runs. Absent once it ended, and on an older API. */
+  merging?: true;
   /** The commit that undid this request's merge on its base branch. The request
    *  keeps `status: 'merged'`. Absent when it was not reverted, and on an older API. */
   revert?: {

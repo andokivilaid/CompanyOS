@@ -46,6 +46,7 @@ export interface BotSessionAsk {
 const SESSION_HREF = /^\/sessions\/([^/?#]+)$/;
 const BOT_HREF = /^\/bot\/([^/?#]+)$/;
 const REVIEW_HREF = /^\/review(?:[?#].*)?$/;
+const GOAL_HREF = /^\/goals\/([^/?#]+)$/;
 
 /**
  * Where an item's `href` is answered on mobile:
@@ -53,13 +54,14 @@ const REVIEW_HREF = /^\/review(?:[?#].*)?$/;
  * - `/bot/<slug>` → the Bot's current chat (an ask its chat answers)
  * - `/review…` → the Review page (it lists reviews, changes and connector calls;
  *   it opens on its Needs you segment, not on the one item)
- * - anything else (`/goals/<id>`: mobile has no goals surface) → null, the row
- *   is not tappable
+ * - `/goals/<id>` → the native Goals page
+ * - anything else → null, the row is not tappable
  */
 export type NeedsYouTarget =
   | { kind: 'session'; sessionId: string }
   | { kind: 'bot'; botId: string }
-  | { kind: 'review' };
+  | { kind: 'review' }
+  | { kind: 'goal'; goalId: string };
 
 function decodeSegment(segment: string): string | null {
   try {
@@ -79,6 +81,11 @@ export function needsYouTarget(href: string): NeedsYouTarget | null {
   if (bot) {
     const botId = decodeSegment(bot[1]);
     return botId ? { kind: 'bot', botId } : null;
+  }
+  const goal = GOAL_HREF.exec(href);
+  if (goal) {
+    const goalId = decodeSegment(goal[1]);
+    return goalId ? { kind: 'goal', goalId } : null;
   }
   return REVIEW_HREF.test(href) ? { kind: 'review' } : null;
 }

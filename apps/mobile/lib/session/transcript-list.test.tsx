@@ -284,6 +284,24 @@ for (const [held, outcome] of [
   });
 }
 
+test('older turns that join in the same update as a new window leave the reader in place', () => {
+  open();
+  hold = true;
+  rerender();
+  for (let swipe = 0; swipe < 12; swipe++) scrollBy(-300);
+  const from = readingPosition();
+  const older = turnsOf('older', 12);
+  older.forEach(({ id }) => heights.set(id, 400));
+  data = [...older, ...data];
+  act(() => {
+    // The list's own timer sets its window while React still holds the new turns.
+    tree.update(list());
+    jest.advanceTimersByTime(50);
+  });
+  settle();
+  expect(readingPosition() - from).toBe(12 * 400);
+});
+
 test('a gap between rows counts in the space of the rows that are not mounted', () => {
   gap = 8;
   open();

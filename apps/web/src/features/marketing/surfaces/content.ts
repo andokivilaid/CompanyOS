@@ -8,7 +8,7 @@
  *  Desktop: apps/desktop-electron (quick-entry.js, quick-entry-rules.js:
  *   5 recent sessions, 10 files of 20 MB, the three shortcuts; app-menu.js
  *   "Quick Entry Shortcut"; computer.js accessPrompt; attention-badge.js;
- *   instance-chooser.js; electron-builder.yml: universal dmg, 10.15+, nsis,
+ *   instance-chooser.js; electron-builder.yml: universal dmg, 13+, nsis,
  *   AppImage; Computer Use ships cua-driver on mac and win only);
  *   guide.mdx "Desktop app", "Connect your own computer".
  *   Sessions run on cloud computers: never "runs Kortix on your machine".
@@ -105,7 +105,7 @@ const DESKTOP: SurfaceContent = {
       { label: 'Windows', href: '/download/windows', icon: 'windows' },
       { label: 'Linux', href: '/download/linux', icon: 'linux' },
     ],
-    note: 'macOS 10.15 or later, one universal build · Windows 64-bit · Linux AppImage, x86_64',
+    note: 'macOS 13 or later, one universal build · Windows 64-bit · Linux AppImage, x86_64',
     caption: 'A real session in the desktop app.',
     captionMuted: 'The agent fixed the bug, proved it with tests and opened a change request.',
   },
@@ -192,7 +192,7 @@ const DESKTOP: SurfaceContent = {
       id: 'desktop-systems',
       question: 'Which systems does it run on?',
       answer:
-        'macOS 10.15 or later, as one universal build for Apple silicon and Intel. Windows 64-bit. Linux as an AppImage for x86_64; there is no arm64 build.',
+        'macOS 13 or later, as one universal build for Apple silicon and Intel. Windows 64-bit. Linux as an AppImage for x86_64; there is no arm64 build.',
     },
     {
       id: 'desktop-shortcut',

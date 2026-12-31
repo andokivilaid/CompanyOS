@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
+import { OVERLAY_PORTAL_HOST } from '@/lib/ui/portal-hosts';
 
 interface PendingConfirmDialogProps {
   open: boolean;
@@ -120,7 +121,7 @@ function PendingAlertDialog({
         if (!next && pending) return;
         onOpenChange(next);
       }}>
-      <AlertDialogContent className="rounded-3xl">
+      <AlertDialogContent portalHost={OVERLAY_PORTAL_HOST} className="rounded-3xl">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           {description ? (

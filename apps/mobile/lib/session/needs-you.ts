@@ -1,14 +1,15 @@
 /**
  * needs-you — which sessions wait on the user, and why, from the project's
  * review inbox (`useReviewItems`: connector approvals, change requests,
- * agent-submitted reviews and decisions) and from GET needs-input
- * (`useSessionsNeedingInput`: open `question`-tool questions and pending
- * connector approvals, per session; KRTX-1739). Each inbox item carries its
- * originating session (`sessionId`); web's lists fold the same two reads the
- * same way (`useSessionNeedsYouCounts`).
+ * agent-submitted reviews and decisions) and from `GET /approvals/needs-input`
+ * (`useSessionsNeedingInput`: open `question`-tool questions, parked runtime
+ * permission requests, and pending connector approvals, per session; KRTX-1739).
+ * Each inbox item carries its originating session (`sessionId`); web's lists
+ * fold the same two reads the same way (`useSessionNeedsYouCounts`).
  *
- * Pending runtime permission requests are in neither read: a session waiting
- * on one only shows it inside its open thread.
+ * Parked runtime permission requests are included in `needs-input`
+ * (`GET /approvals/needs-input`) and reconciled with live runtime permissions
+ * in `SessionPage`.
  *
  * Pure data and pure functions only — unit-tested under `bun test`.
  */

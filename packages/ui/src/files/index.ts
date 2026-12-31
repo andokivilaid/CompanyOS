@@ -27,7 +27,7 @@ export {
   useDriveUsage,
   useFolderMountNotice,
 } from './drives/drive-storage';
-export { driveDisplayLabel } from './drives/drive-display-label';
+export { driveDisplayLabel, driveMountHint } from './drives/drive-display-label';
 export { drivePathFromParam, drivePathToParam, driveUrlWithPath } from './drives/drive-path-param';
 export { FilePreviewHost } from './file-preview-host';
 export { FilesStoreProvider, getFileIcon } from './project';
@@ -60,6 +60,7 @@ export {
 } from './project/hooks/use-change-requests';
 export { useSelectedVersion } from './project/store/version-store';
 export { workspaceFileSource } from './runtime/file-source';
+export { useDriveMediaStream } from './runtime/hooks/use-media-stream';
 export { useWorkspaceSearch } from './runtime/hooks/use-workspace-search';
 export { SandboxFileExplorer } from './runtime/sandbox-file-explorer';
 export { CodeEditor } from './editor/lazy-code-editor';

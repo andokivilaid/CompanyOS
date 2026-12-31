@@ -13,8 +13,10 @@
  * mounted. Open it in a dev build with `kortix://session-fixture`.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, View } from 'react-native';
+import { FindInChatBar, FindScroll, type ScrollToIndexFailure } from '@/components/session/find-in-chat';
+import { useFindInChat } from '@/lib/session/find-in-chat';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colorScheme as nativewindColorScheme, useColorScheme } from 'nativewind';
 import { useRouter } from 'expo-router';
@@ -29,6 +31,8 @@ import { SessionTurn } from '@/components/session/SessionTurn';
 import { ActivitySheetHost } from '@/components/session/turn/activity-sheet';
 import { usePendingPermissions, usePendingQuestions, useSessionStatus } from '@/lib/session/session-store';
 import { turnTopGap } from '@/lib/session/auto-scroll';
+import { formatTurnTimestamp, shouldShowTurnTimestamp } from '@/lib/session/turn-timestamps';
+import { recordTimeMs } from '@/lib/session/turn-meta';
 import {
   isSuppressedFailedCompaction,
   lastCompactionTurnIndex as findLastCompactionTurnIndex,
@@ -114,11 +118,22 @@ export function SessionFixtureScreen() {
             pending: PENDING_TURN_IDS.has(id),
             previousPending: index > 0 && PENDING_TURN_IDS.has(turns[index - 1]!.id),
           });
+      const turnMs = recordTimeMs(item.user?.created_at) ?? recordTimeMs(item.assistant?.[0]?.created_at);
+      const prevMs =
+        index > 0
+          ? recordTimeMs(turns[index - 1]?.user?.created_at) ?? recordTimeMs(turns[index - 1]?.assistant?.[0]?.created_at)
+          : null;
+      const ts =
+        !suppressed && turnMs !== null && shouldShowTurnTimestamp(turnMs, prevMs)
+          ? formatTurnTimestamp(turnMs)
+          : null;
       return (
         <View style={gap > 0 ? { marginTop: gap } : undefined}>
           {suppressed ? null : (
             <SessionTurn
               turn={item}
+              timestampLabel={ts?.display}
+              timestampA11yLabel={ts?.accessibilityLabel}
               sessionStatus={isWorkingTurn ? sessionStatus : undefined}
               suppressBusyIndicator={isWorkingTurn && suppressWorkingBusy}
               sessionId={SESSION_ID}
@@ -141,6 +156,14 @@ export function SessionFixtureScreen() {
   const keyExtractor = useCallback((item: SessionLogTurn) => item.id, []);
   const activeQuestion = pendingQuestions[0];
 
+  // Find in chat, as `SessionPage` wires it.
+  const finding = useFindInChat((state) => state.sessionId === SESSION_ID);
+  const listRef = useRef<FlatList>(null);
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
+  const offsetRef = useRef(0);
+  const failureRef = useRef<((failure: ScrollToIndexFailure) => boolean) | null>(null);
+
   return (
     <View className="bg-background flex-1">
       <View className="bg-background px-4 pb-3" style={{ paddingTop: insets.top + 8, gap: 8 }}>
@@ -150,7 +173,15 @@ export function SessionFixtureScreen() {
             <Text>Close</Text>
           </Button>
         </View>
+        {finding ? (
+          <View className="flex-row">
+            <FindInChatBar turns={turns} />
+          </View>
+        ) : null}
         <View className="flex-row flex-wrap" style={{ gap: 8 }}>
+          <Button variant="secondary" size="sm" onPress={() => useFindInChat.getState().open(SESSION_ID)}>
+            <Text>Find</Text>
+          </Button>
           <Button variant="secondary" size="sm" onPress={toggleTheme}>
             <Text>{isDark ? 'Dark' : 'Light'}</Text>
           </Button>
@@ -165,7 +196,14 @@ export function SessionFixtureScreen() {
 
       <View className="bg-background flex-1">
         <MarkdownActionsProvider value={markdownActions}>
+          <FindScroll listRef={listRef} turnsRef={turnsRef} offsetRef={offsetRef} top={insets.top + 160} failureRef={failureRef}>
           <FlatList
+            ref={listRef}
+            onScroll={(e) => {
+              offsetRef.current = e.nativeEvent.contentOffset.y;
+            }}
+            scrollEventThrottle={16}
+            onScrollToIndexFailed={(failure) => void failureRef.current?.(failure)}
             data={turns}
             renderItem={renderTurn}
             keyExtractor={keyExtractor}
@@ -175,6 +213,8 @@ export function SessionFixtureScreen() {
             updateCellsBatchingPeriod={32}
             contentContainerStyle={{ paddingTop: 16, paddingBottom: 48 }}
             showsVerticalScrollIndicator={false}
+            overScrollMode="never"
+            scrollsChildToFocus={false}
             keyboardShouldPersistTaps="handled"
             ListFooterComponent={
               showTranscriptBusyRow ? (
@@ -188,10 +228,11 @@ export function SessionFixtureScreen() {
               ) : undefined
             }
           />
+          </FindScroll>
         </MarkdownActionsProvider>
       </View>
 
-      {showQuestion && activeQuestion ? (
+      {showQuestion && activeQuestion && !finding ? (
         <View style={{ paddingBottom: insets.bottom }}>
           <QuestionPrompt key={activeQuestion.id} request={activeQuestion} onReply={NOOP} onReject={NOOP} />
         </View>

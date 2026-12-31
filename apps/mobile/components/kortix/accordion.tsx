@@ -8,7 +8,8 @@
  */
 import { useState, type ReactNode } from 'react';
 import { Pressable, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
@@ -19,7 +20,7 @@ const CARET_TURN = { duration: 200, easing: Easing.bezier(0.23, 1, 0.32, 1) };
 
 export function AccordionItem({ title, defaultOpen = false, children }: { title: string; defaultOpen?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(defaultOpen);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useReduceMotion();
   const turn = useSharedValue(defaultOpen ? 180 : 0);
   const caret = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }));
 

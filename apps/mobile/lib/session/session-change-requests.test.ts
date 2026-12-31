@@ -6,6 +6,8 @@ import {
   canRevertChangeRequest,
   changeRequestStatusLabel,
   sessionChangeRequests,
+  summarizeSessionChanges,
+  type ChangeItem,
 } from './session-change-requests';
 
 function change(id: string, over: Partial<ReviewItem> & { number?: number } = {}): ReviewItem {
@@ -161,5 +163,37 @@ describe('anchorChangeRequests', () => {
 
   test('no turns → no anchors', () => {
     expect(anchorChangeRequests(sessionChangeRequests([change('cr:a')], 'ps-1'), []).size).toBe(0);
+  });
+});
+
+describe('summarizeSessionChanges', () => {
+  const item = (id: string, status: ReviewItem['status'] = 'needs_you') => change(`cr:${id}`, { status }) as ChangeItem;
+  const ids = (items: ChangeItem[] | undefined) => items?.map((entry) => entry.detail.crId);
+
+  test('no change request → nothing to show', () => {
+    expect(summarizeSessionChanges([])).toBeNull();
+  });
+
+  test('puts what waits on the viewer first, both lists newest first', () => {
+    const summary = summarizeSessionChanges([item('old'), item('merged', 'approved'), item('new'), item('closed', 'rejected')]);
+    expect(ids(summary?.needsYou)).toEqual(['new', 'old']);
+    expect(ids(summary?.others)).toEqual(['closed', 'merged']);
+    expect(summary?.state).toBe('needs_you');
+  });
+
+  test('one that auto-merge checks waits on nobody yet', () => {
+    const checking = (crId: string) => (crId === 'a' ? record({ auto_merge: autoMerge('checking', null) }) : undefined);
+    const summary = summarizeSessionChanges([item('a')], checking);
+    expect(summary?.needsYou).toEqual([]);
+    expect(summary?.state).toBe('checking');
+    expect(summarizeSessionChanges([item('a'), item('b')], checking)?.state).toBe('needs_you');
+  });
+
+  test('else an open one names the state, then the newest outcome', () => {
+    const state = (...items: ChangeItem[]) => summarizeSessionChanges(items)?.state;
+    expect(state(item('a', 'waiting'), item('b', 'approved'))).toBe('open');
+    expect(state(item('a', 'changes_requested'), item('b', 'approved'))).toBe('changes_requested');
+    expect(state(item('a', 'rejected'), item('b', 'approved'))).toBe('applied');
+    expect(state(item('a', 'approved'), item('b', 'dismissed'))).toBe('closed');
   });
 });

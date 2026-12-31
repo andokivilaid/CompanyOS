@@ -13,6 +13,7 @@ import { qk } from './query-keys';
 import {
   notificationInboxQueryOptions,
   useNotificationInbox,
+  useNotificationPages,
   useNotificationPreferences,
   useSessionWatch,
 } from './use-notifications';
@@ -118,11 +119,17 @@ describe('notificationInboxQueryOptions', () => {
     expect(notificationInboxQueryOptions(undefined, 20).enabled).toBe(false);
     expect(notificationInboxQueryOptions(USER, 20, false).enabled).toBe(false);
   });
+
+  test('poll: false pauses only the 60 s interval while keeping the query enabled', () => {
+    const options = notificationInboxQueryOptions(USER, 20, true, false);
+    expect(options.enabled).toBe(true);
+    expect(options.refetchInterval).toBe(false);
+  });
 });
 
 describe('useNotificationInbox', () => {
   let inbox: ReturnType<typeof useNotificationInbox>;
-  function Inbox(props: { userId: string | null; limit?: number }) {
+  function Inbox(props: { userId: string | null; limit?: number; poll?: boolean }) {
     inbox = useNotificationInbox(props);
     return null;
   }
@@ -211,6 +218,22 @@ describe('useNotificationInbox', () => {
     await act(async () => {
       for (const request of held) request.respond(200, PAGE);
     });
+  });
+
+  test('poll: false pauses the interval while keeping cached notifications visible', async () => {
+    answer = () => ({ status: 200, body: PAGE });
+    await mount(React.createElement(Inbox, { userId: USER, limit: 10, poll: true }));
+    const key = qk.notifications.inbox(USER, 10);
+    expect(inbox!.data).toEqual(PAGE);
+    expect(client.getQueryCache().find({ queryKey: key })?.observers[0]?.options.refetchInterval).toBe(60_000);
+
+    await act(async () => {
+      renderer!.update(
+        React.createElement(QueryClientProvider, { client }, React.createElement(Inbox, { userId: USER, limit: 10, poll: false })),
+      );
+    });
+    expect(inbox!.data).toEqual(PAGE);
+    expect(client.getQueryCache().find({ queryKey: key })?.observers[0]?.options.refetchInterval).toBe(false);
   });
 });
 
@@ -323,5 +346,64 @@ describe('useSessionWatch', () => {
     await settle();
     expect(failure).toBeTruthy();
     expect(watch!.data).toEqual({ watching: true });
+  });
+});
+
+describe('useNotificationPages', () => {
+  let pages: ReturnType<typeof useNotificationPages>;
+  let inbox: ReturnType<typeof useNotificationInbox>;
+  function Pages(props: { userId: string | null }) {
+    inbox = useNotificationInbox(props);
+    pages = useNotificationPages(props);
+    return null;
+  }
+  const paged = () => {
+    answer = (method, path) =>
+      method !== 'GET'
+        ? { status: 200, body: { updated: 1, unread_count: 0 } }
+        : { status: 200, body: path.includes('before=') ? { ...PAGE, notifications: [row('n5', 'S5')], next_before: null } : { ...PAGE, next_before: 'cursor-1' } };
+  };
+
+  test('no user: no request', async () => {
+    await mount(React.createElement(Pages, { userId: null }));
+    expect(requests).toEqual([]);
+  });
+
+  test('reads 50 rows, then the older page from the cursor, then stops', async () => {
+    paged();
+    await mount(React.createElement(Pages, { userId: USER }));
+    expect(pages!.hasNextPage).toBe(true);
+    await act(async () => void (await pages!.fetchNextPage()));
+    await settle();
+    expect(requests.map((r) => r.path).filter((path) => path.includes('limit=50'))).toEqual([
+      '/notifications?limit=50',
+      '/notifications?limit=50&before=cursor-1',
+    ]);
+    expect(pages!.data?.pages.flatMap((page) => page.notifications).map((n) => n.id)).toEqual(['n1', 'n2', 'n3', 'n4', 'n5']);
+    expect(pages!.hasNextPage).toBe(false);
+  });
+
+  test('marking a row of an older page read shows at once, and a rejected write restores it', async () => {
+    paged();
+    await mount(React.createElement(Pages, { userId: USER }));
+    await act(async () => void (await pages!.fetchNextPage()));
+    await settle();
+    const older = () => pages!.data?.pages[1]?.notifications[0]?.read;
+    hold = () => true;
+    let failure: unknown = null;
+    await act(async () => {
+      inbox!.markRead(['n5']).catch((error: unknown) => {
+        failure = error;
+      });
+    });
+    await settle();
+    expect(older()).toBe(true);
+    await act(async () => held.find((r) => r.method === 'POST')!.respond(500, { error: 'boom' }));
+    await settle();
+    expect(failure).toBeTruthy();
+    expect(older()).toBe(false);
+    await act(async () => {
+      for (const request of held) if (request.method === 'GET') request.respond(200, PAGE);
+    });
   });
 });

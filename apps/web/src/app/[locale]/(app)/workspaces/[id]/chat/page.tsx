@@ -5,8 +5,7 @@ import { useEffect } from 'react';
 
 import { useTranslations } from '@/i18n/use-translations';
 
-import { SpaceFileView } from '@/features/drives/space-file-view';
-import { SpaceFolderView } from '@/features/drives/space-folder-view';
+import { SpaceFileView, SpaceFolderView } from '@/features/drives/lazy-space-views';
 import { useProjectSendGate } from '@/hooks/projects/use-project-send-gate';
 import { useFeatureFlag } from '@kortix/sdk/react';
 import { MY_KORTIX_AGENT_NAME } from '@kortix/shared';

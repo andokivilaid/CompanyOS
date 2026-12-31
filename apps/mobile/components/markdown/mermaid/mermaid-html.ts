@@ -4,13 +4,13 @@
  *
  * Web renders diagrams in the browser with `mermaid` (apps/web
  * `components/ui/mermaid-renderer.tsx`). The app runs the same Mermaid build
- * (11.15.0, `assets/mermaid/mermaid.min.webjs`) with the same configuration in
- * one hidden WebView, and shows the resulting SVG string in a static WebView.
+ * (11.15.0, `assets/mermaid/mermaid.min.webjs`) with the same configuration,
+ * in its own colours, in one hidden WebView, and shows the resulting SVG string in a static WebView.
  */
 
 import { decidePreviewNavigation } from '@/lib/utils/html-embed';
 
-/** Web's `mermaid.initialize` options, verbatim. */
+/** Web's `mermaid.initialize` options, verbatim. The app adds its own colours (`mermaidOptions`). */
 export const MERMAID_CONFIG = {
   startOnLoad: false,
   securityLevel: 'strict',
@@ -23,6 +23,60 @@ export const MERMAID_CONFIG = {
     rotateCommitLabel: true,
   },
 } as const;
+
+/** Told apart in both themes, for the diagrams that need a colour per part: pie, git, timeline, mindmap. */
+const SCALE = {
+  light: ['#dbeafe', '#dcfce7', '#fef3c7', '#fce7f3', '#ede9fe', '#cffafe', '#ffedd5', '#e4e4e7'],
+  dark: ['#1e3a5f', '#1f4a33', '#574315', '#5a2640', '#3f3566', '#164e58', '#5f3a1c', '#3f3f46'],
+};
+
+/** Neutral boxes and lines that sit on the code card; colour only where it carries meaning. */
+function themeVariables(dark: boolean): Record<string, string | boolean> {
+  const [node, edge, ink, line, group, label] = dark
+    ? ['#2a2a2c', '#4a4a4f', '#f4f4f5', '#a1a1aa', '#202022', '#2a2a2c']
+    : ['#ffffff', '#d4d4d8', '#18181b', '#71717a', '#f4f4f5', '#ffffff'];
+  const scale = dark ? SCALE.dark : SCALE.light;
+  const variables: Record<string, string | boolean> = {
+    darkMode: dark,
+    background: dark ? '#1a1a1a' : '#ffffff',
+    primaryColor: node,
+    primaryBorderColor: edge,
+    primaryTextColor: ink,
+    secondaryColor: scale[0],
+    secondaryTextColor: ink,
+    secondaryBorderColor: edge,
+    tertiaryColor: group,
+    tertiaryTextColor: ink,
+    tertiaryBorderColor: edge,
+    lineColor: line,
+    textColor: ink,
+    titleColor: ink,
+    edgeLabelBackground: label,
+    clusterBkg: group,
+    clusterBorder: edge,
+    noteBkgColor: scale[2],
+    noteBorderColor: edge,
+    noteTextColor: ink,
+    pieStrokeColor: edge,
+    pieOuterStrokeColor: edge,
+  };
+  for (let i = 0; i < 12; i++) {
+    const color = scale[i % scale.length];
+    variables[`pie${i + 1}`] = color;
+    variables[`cScale${i}`] = color;
+    variables[`cScaleLabel${i}`] = ink;
+    if (i < 8) {
+      variables[`git${i}`] = color;
+      variables[`gitBranchLabel${i}`] = ink;
+    }
+  }
+  return variables;
+}
+
+/** The options the renderer page starts with, and goes to when the app's theme changes. */
+export function mermaidOptions(dark: boolean) {
+  return { ...MERMAID_CONFIG, themeVariables: themeVariables(dark) };
+}
 
 /** A render that has not answered after this long fails, and the block shows code. */
 export const MERMAID_RENDER_TIMEOUT_MS = 10_000;
@@ -78,10 +132,12 @@ export function rendererHtml(): string {
 <script>
 (function () {
   var seq = 0;
+  var dark = false;
+  var tail = Promise.resolve();
   function post(message) { window.ReactNativeWebView.postMessage(JSON.stringify(message)); }
   window.__kortixMermaidBoot = function () {
     try {
-      window.mermaid.initialize(${JSON.stringify(MERMAID_CONFIG)});
+      window.mermaid.initialize(${JSON.stringify(mermaidOptions(false))});
       post({ ready: true, version: window.mermaid.version ? window.mermaid.version() : null });
     } catch (e) {
       post({ fatal: String((e && e.message) || e) });
@@ -89,7 +145,13 @@ export function rendererHtml(): string {
   };
   window.__kortixMermaidRender = function (request) {
     var scratch = document.getElementById('scratch');
-    Promise.resolve()
+    // One at a time: a theme change re-initializes Mermaid for every render after it.
+    tail = tail
+      .then(function () {
+        if (Boolean(request.dark) === dark) return;
+        dark = Boolean(request.dark);
+        window.mermaid.initialize(dark ? ${JSON.stringify(mermaidOptions(true))} : ${JSON.stringify(mermaidOptions(false))});
+      })
       .then(function () { return window.mermaid.render('kortix-mermaid-' + (++seq), request.chart.trim(), scratch); })
       .then(function (result) { post({ id: request.id, svg: result.svg }); })
       .catch(function (e) { post({ id: request.id, error: String((e && e.message) || e) }); })
@@ -117,8 +179,8 @@ export function rendererBootScript(mermaidSource: string): string {
 }
 
 /** The call that asks the renderer page for one diagram. */
-export function rendererRenderScript(id: number, chart: string): string {
-  return `window.__kortixMermaidRender(${JSON.stringify({ id, chart })});true;`;
+export function rendererRenderScript(id: number, chart: string, dark = false): string {
+  return `window.__kortixMermaidRender(${JSON.stringify(dark ? { id, chart, dark } : { id, chart })});true;`;
 }
 
 /**
@@ -135,16 +197,27 @@ const WEB_OVERRIDES = `
 .mermaid-container .edgePath { stroke: unset !important; }
 .mermaid-container .marker { fill: unset !important; }`;
 
+/**
+ * A label's box is measured in the renderer page, then drawn scaled in the
+ * display page. On Android the scaled text comes out a few pixels wider, and
+ * the box cut its last letters off. The text now shows past its box, centred.
+ */
+const WHOLE_LABELS = `
+.mermaid-container foreignObject { overflow: visible; }
+.mermaid-container svg.flowchart foreignObject > div { display: flex !important; justify-content: center; width: 100%; }`;
+
 interface DisplayHtmlOptions {
   /** Fullscreen: the diagram fits the screen and pinch zoom is on. */
   zoomable?: boolean;
+  /** In a message: the diagram is fitted inside this height. */
+  maxHeight?: number;
 }
 
 /**
  * A static page that shows one rendered SVG. It runs no script: Mermaid's SVG
  * is already sanitized (`securityLevel: 'strict'`), and the page only parses it.
  */
-export function displayHtml(svg: string, { zoomable = false }: DisplayHtmlOptions = {}): string {
+export function displayHtml(svg: string, { zoomable = false, maxHeight }: DisplayHtmlOptions = {}): string {
   const viewport = zoomable
     ? 'width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=5,user-scalable=yes'
     : 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no';
@@ -152,10 +225,10 @@ export function displayHtml(svg: string, { zoomable = false }: DisplayHtmlOption
     ? `html,body{height:100%}body{display:flex;align-items:center;justify-content:center}
 .mermaid-container{width:100%}
 .mermaid-container svg{max-width:100%!important;max-height:100vh!important;height:auto!important;display:block!important;margin:0 auto!important}`
-    : `.mermaid-container svg{max-width:100%!important;height:auto!important;display:block!important;margin:0 auto!important}`;
+    : `.mermaid-container svg{max-width:100%!important;${maxHeight ? `max-height:${maxHeight}px!important;` : ''}height:auto!important;display:block!important;margin:0 auto!important}`;
   return `<!doctype html>
 <html><head><meta name="viewport" content="${viewport}">
 <style>html,body{margin:0;padding:0;background:transparent;-webkit-user-select:none;user-select:none}
-${layout}${WEB_OVERRIDES}</style></head>
+${layout}${WEB_OVERRIDES}${WHOLE_LABELS}</style></head>
 <body><div class="mermaid-container">${svg}</div></body></html>`;
 }

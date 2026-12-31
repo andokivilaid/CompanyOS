@@ -218,7 +218,6 @@ export function GameOfLife() {
         }
         initializeGrid();
         setKortixLogo();
-        frameCount = 0;
         animationRef.current = requestAnimationFrame(animate);
       }, 250);
     };

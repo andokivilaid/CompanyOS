@@ -6,6 +6,7 @@ import {
   WORKSPACE_ROOTS,
   answeredQuestionCalls,
   imagePathsDrawnByImageGen,
+  mediaShownInTurn,
   busyStatusText,
   commandPromptText,
   compactionTurnView,
@@ -286,6 +287,32 @@ describe('standaloneCallIdsFor', () => {
       'burst',
     ]);
   });
+
+  test('keeps a platform card with a sign-in button in the transcript, and only that one', () => {
+    const card = (links: unknown[]) => ({
+      output: JSON.stringify({
+        ok: true, tool: 'kortix_connectors', action: 'connect',
+        card: { title: 'Connect Slack', status: 'needs_you', rows: [], changes: [], links },
+      }),
+    });
+    const ids = standaloneCallIdsFor([], 's1', blocksOf([
+      tool('kortix_connectors', card([{ label: 'Sign in to Slack', href: 'https://example.com/connect' }]), 'c_link'),
+      tool('kortix_connectors', card([{ label: 'Open', href: '/connectors' }]), 'c_in_app'),
+      tool('kortix_connectors', card([]), 'c_plain'),
+      tool('bash', { output: 'https://example.com' }, 'c_bash'),
+    ]));
+    expect([...ids]).toEqual(['c_link']);
+
+    // The settled turn folds its steps behind "Worked", never the button.
+    const blocks = blocksOf([
+      tool('read'),
+      tool('kortix_connectors', card([{ label: 'Sign in to Slack', href: 'https://example.com/connect' }]), 'c_link'),
+      text('Sign in with the button above.'),
+    ]);
+    const split = turnWorkSplit(turnSegments(blocks, ids), false);
+    expect(split?.work.map((s) => s.kind)).toEqual(['burst']);
+    expect(split?.hoisted.map((s) => (s.kind === 'standalone' ? s.block.call_id : s.kind))).toEqual(['c_link']);
+  });
 });
 
 describe('turnSegments (no show carousel on mobile)', () => {
@@ -497,6 +524,12 @@ describe('showTurnBusyIndicator (web turn-busy-visibility.ts)', () => {
     expect(showTurnBusyIndicator({ working: true, hasError: true, isRetrying: false })).toBe(false);
     expect(showTurnBusyIndicator({ working: true, hasError: true, isRetrying: true })).toBe(true);
     expect(showTurnBusyIndicator({ working: true, hasError: false, isRetrying: false })).toBe(true);
+  });
+  test('a visible step ledger or live streaming text hides the generic busy line unless retrying', () => {
+    expect(showTurnBusyIndicator({ working: true, hasError: false, isRetrying: false, hasVisibleBurst: true })).toBe(false);
+    expect(showTurnBusyIndicator({ working: true, hasError: false, isRetrying: false, hasStreamingText: true })).toBe(false);
+    expect(showTurnBusyIndicator({ working: true, hasError: false, isRetrying: true, hasVisibleBurst: true })).toBe(true);
+    expect(showTurnBusyIndicator({ working: true, hasError: false, isRetrying: true, hasStreamingText: true })).toBe(true);
   });
 });
 
@@ -783,5 +816,24 @@ describe('imagePathsDrawnByImageGen: the D5 path set, read from the segments', (
     // The show of that file draws nothing: the image_gen card already drew it.
     const show = segments.flatMap((s) => (s.kind === 'standalone' ? [s.block] : [])).find((b) => b.name === 'show')!;
     expect(showDrawnByImageGen(show, paths)).toBe(true);
+  });
+
+  test('the full view swipes through the images and videos of every show in the turn, each once', () => {
+    const show = (id: string, input: Record<string, unknown>): SessionLogBlock => ({
+      type: 'tool_call', id, call_id: id, name: 'show', kind: 'other', input, status: 'complete', result: { content: [], is_error: false },
+    });
+    const turn = sessionLogTurns({
+      ...V, thread_id: 't', parent_thread_id: null, spawned_by: null, agent: null, title: null, created_at: '',
+      messages: [
+        message('u', 'user', [{ type: 'text', id: 'q', text: 'Make samples' }], 1),
+        message('a', 'assistant', [
+          show('s1', { items: [{ type: 'video', path: '/workspace/hoop.mp4' }, { type: 'image', path: 'a.png' }, { type: 'file', path: 'posts.zip' }] }),
+          { type: 'text', id: 't1', text: 'And one more.' },
+          show('s2', { type: 'image', path: '/workspace/a.png' }),
+          show('s3', { type: 'image', path: '/workspace/b.png' }),
+        ], 2),
+      ],
+    })[0]!;
+    expect(mediaShownInTurn(turnSegments(turnBlocks(turn), new Set())).map((item) => item.name)).toEqual(['hoop.mp4', 'a.png', 'b.png']);
   });
 });

@@ -55,7 +55,24 @@ const fakes: Record<string, Record<string, unknown>> = {
   },
   // The sheet's content parts (`sheet-parts.tsx`): the gorhom part in a gorhom
   // sheet, the plain one in the iOS native sheet. A host stands in for both.
-  '@/components/kortix/sheet-parts': { SheetScrollView: host('Scroll') },
+  '@/components/kortix/sheet-parts': {
+    SheetScrollView: host('Scroll'),
+    SheetFlatList: ({ data = [], renderItem, keyExtractor, ListHeaderComponent, ListEmptyComponent }: any) =>
+      React.createElement(
+        'SheetFlatList',
+        null,
+        ListHeaderComponent,
+        data.length > 0
+          ? data.map((item: any, index: number) =>
+              React.createElement(
+                React.Fragment,
+                { key: keyExtractor ? keyExtractor(item, index) : index },
+                renderItem({ item, index }),
+              ),
+            )
+          : ListEmptyComponent,
+      ),
+  },
   'expo-router': { useRouter: () => ({ push: (href: string) => pushCalls.push(href), replace: () => {} }) },
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
   'react-native-reanimated': { useDerivedValue: (v: unknown) => v },
@@ -88,7 +105,11 @@ const fakes: Record<string, Record<string, unknown>> = {
     useCloseThen: require('@/components/kortix/use-close-then').useCloseThen,
   },
   '@/components/kortix/kortix-loader': { KortixLoader: host('KortixLoader') },
-  '@/components/kortix/settings-list': { SettingsGroup: host('Group'), SettingsRow: host('Row') },
+  '@/components/kortix/settings-list': {
+    SettingsGroup: host('Group'),
+    SettingsGroupItem: host('GroupItem'),
+    SettingsRow: host('Row'),
+  },
   // The edge fade is a native mask: here it passes its children through.
   '@/components/kortix/liquid-glass': { GlassButtons: ({ children }: { children: React.ReactNode }) => children },
   '@/components/kortix/fade-edges': { FadeEdges: ({ children }: { children: React.ReactNode }) => children },
@@ -126,6 +147,7 @@ const fakes: Record<string, Record<string, unknown>> = {
       isError: workspacesFail,
       refetch: async () => {},
     }),
+    useWorkspaceStateAction: () => ({ isPending: false, variables: undefined, mutate() {} }),
   },
   '@/lib/invites/hooks': { useMyInvites: () => ({ data: invitesData }) },
   '@/lib/kortix-web': { KORTIX_WEB_URL: 'https://kortix.test' },
@@ -223,7 +245,8 @@ describe('ProjectSwitcherSheet', () => {
     expect(sheetCalls).toContain('present');
     const labels = rows().map((r: any) => r.label);
     // No account headings, no account names as rows, no New account.
-    expect(labels).toEqual(['Acme', 'Globex', 'Globex Labs', 'Create workspace']);
+    // Workspace settings and Create workspace live once in the header controls.
+    expect(labels).toEqual(['Acme', 'Globex', 'Globex Labs']);
     expect(rows()[0].checked).toBe(true);
     expect(rows()[1].checked).toBe(false);
     // Every row presses; tapping the open workspace closes instead of re-navigating.
@@ -231,13 +254,15 @@ describe('ProjectSwitcherSheet', () => {
     expect(texts()).not.toContain('New account');
   });
 
-  test('inside a workspace: "Workspace settings" closes the sheet and opens the settings page', async () => {
+  test('inside a workspace: header "Workspace settings" closes the sheet and opens the settings page', async () => {
     workspaceRows = [ROW('p-1', 'Acme')];
     let opened = 0;
     await openAs({ currentProjectId: 'p-1', onOpenWorkspaceSettings: () => (opened += 1) });
-    const settings = rows().find((r: any) => r.label === 'Workspace settings');
-    expect(settings).toBeTruthy();
-    act(() => settings.onPress());
+    const settings = tree.root.findAll(
+      (n: any) => n.type === 'Button' && n.props.accessibilityLabel === 'Workspace settings',
+    );
+    expect(settings).toHaveLength(1);
+    act(() => settings[0].props.onPress());
     expect(sheetCalls).toContain('dismiss');
     expect(opened).toBe(1);
   });
@@ -249,10 +274,14 @@ describe('ProjectSwitcherSheet', () => {
     expect(texts()).not.toContain('No workspaces yet');
   });
 
-  test('no workspace: the empty line, and Create workspace stays', async () => {
+  test('no workspace: the empty line, and header Create workspace stays', async () => {
     await openAs();
     expect(texts()).toContain('No workspaces yet');
-    expect(rows().map((r: any) => r.label)).toEqual(['Create workspace']);
+    expect(rows()).toEqual([]);
+    const add = tree.root.findAll(
+      (n: any) => n.type === 'Button' && n.props.accessibilityLabel === 'Create workspace',
+    );
+    expect(add).toHaveLength(1);
   });
 
   test('every list failed: the error line with a retry', async () => {
@@ -267,7 +296,7 @@ describe('ProjectSwitcherSheet', () => {
     // Search shows always in the switcher (ux.md §3).
     expect(typeof searchInput).toBe('function');
     act(() => searchInput!('zzz'));
-    expect(rows().map((r: any) => r.label)).toEqual(['Create workspace']);
+    expect(rows()).toEqual([]);
     expect(texts()).toContain('No matches for "zzz"');
   });
 

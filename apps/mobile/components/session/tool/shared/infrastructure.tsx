@@ -85,7 +85,7 @@ import { RunningLoader, TextShimmer, ToolMotionContext } from '@/components/kort
 import { MarkdownText } from '@/components/markdown/markdown-text';
 import { DisclosureContent } from '@/components/session/chain-of-thought';
 import { Text } from '@/components/ui/text';
-import { MagnifyingGlassIcon, WarningCircleIcon, WarningIcon } from '@/lib/icons';
+import { WarningCircleIcon, WarningIcon } from '@/lib/icons';
 import { FONT_FAMILY } from '@/lib/utils/fonts';
 import { useDisclosureState } from '@/lib/session/disclosure-store';
 import {
@@ -102,7 +102,7 @@ import { ToolError } from '../tool-error';
 import { ToolMarkdown, ToolOutputCard } from './code-card';
 import { ToolResultCard } from './result-card';
 import { TURN_SPACE, TURN_TYPE, monoFont, useTurnPalette } from './styles';
-import { ToolDetailContext, ToolIconSlot, useToolRowVariant, type ToolIcon } from './surface';
+import { ToolDetailContext, ToolDetailFallbackContext, ToolIconSlot, useToolRowVariant, type ToolIcon } from './surface';
 
 // ─── Re-exports (web import parity) ──────────────────────────────────────────
 
@@ -123,6 +123,7 @@ export {
   ToolCaret,
   ToolCopyButton,
   ToolDetailContext,
+  ToolDetailFallbackContext,
   ToolIconSlot,
   ToolScroll,
   useToolCardFrame,
@@ -389,6 +390,7 @@ export function BasicTool({
   const outcome = useContext(ToolOutcomeContext);
   const activate = useContext(BoundActivateContext);
   const detail = useContext(ToolDetailContext);
+  const fallback = useContext(ToolDetailFallbackContext);
   const { chain } = useToolRowVariant();
   const { open, toggle } = useDisclosureState(disclosureId, { auto: defaultOpen, forceOpen, locked });
   const hasBody = Boolean(children);
@@ -413,7 +415,7 @@ export function BasicTool({
     return (
       <ToolDetailContext.Provider value="nested">
         <ToolOpenContext.Provider value>
-          {hasBody ? children : <ToolEmptyState message="No details" />}
+          {hasBody ? children : (fallback ?? <ToolEmptyState message="Nothing more to show" />)}
         </ToolOpenContext.Provider>
       </ToolDetailContext.Provider>
     );
@@ -497,8 +499,7 @@ export function ToolEmptyState({ message }: { message: string }) {
         padding: TURN_SPACE.cardPad,
       }}
     >
-      <MagnifyingGlassIcon size={TURN_SPACE.statusIcon} color={palette.muted40} />
-      <Text variant="muted" style={[TURN_TYPE.xs, { color: palette.muted40 }]}>
+      <Text variant="muted" style={[TURN_TYPE.sm, { color: palette.mutedForeground }]}>
         {message}
       </Text>
     </View>

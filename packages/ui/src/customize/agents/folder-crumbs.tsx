@@ -2,13 +2,15 @@
 
 import { CaretRightIcon, FolderSimpleIcon } from '@phosphor-icons/react';
 
+import { driveDisplayLabel } from '../../files/drives/drive-display-label';
 import { useTranslations } from '../../i18n';
 import { cn } from '../../internal/lib/utils';
 
-/** A Files path as folders: Files › Agents › product-designer. */
+/** A Drive path as folders: All files › Agents › product-designer. */
 export function FolderCrumbs({ path, className }: { path: string; className?: string }) {
-  const t = useTranslations('agentMounts');
-  const parts = [t('pickerRoot'), ...path.split('/').filter(Boolean)];
+  const t = useTranslations('drives');
+  const [top, ...rest] = path.split('/').filter(Boolean);
+  const parts = [t('allFiles'), ...(top ? [driveDisplayLabel(top, t) ?? top] : []), ...rest];
   return (
     <span className={cn('text-muted-foreground flex min-w-0 items-center gap-1 text-xs', className)}>
       {parts.map((part, i) => (

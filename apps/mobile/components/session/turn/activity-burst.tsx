@@ -1,41 +1,18 @@
 /**
- * One burst — a maximal run of non-text blocks (`sessionLogTurnSegments` kind `burst`).
- *
- * The summary line matches apps/web `turn/activity-burst.tsx`:
- * `text-sm text-muted-foreground/70`, `gap-2`, the SDK's `burstSummaryLabel`
- * ("Working · N steps" as a muted shimmer, "Completed N steps", "Completed X of
- * N steps · F failed", "N steps failed"), trailing caret
- * `size-3.5 text-muted-foreground/40`.
- *
- * Mobile departs from web on purpose: the burst never expands inline. Tapping
- * the summary line opens the activity sheet (`useActivitySheetStore`, shown by
- * `ActivitySheetHost`), a timeline of every step with a detail view per step.
- * While this row owns the open sheet it republishes its live view to the store.
- * A running summary ("Working · N steps") shimmers on screen, also while it
- * owns the sheet (Jay); Reduce Motion and an off-screen turn draw it still.
- *
- * - every burst is this line, even ONE call ("Completed 1 step"): web shows
- *   those bare, mobile never expands a step inline (Jay, 2026-09-24);
- * - thinking never shows: `burstView` drops reasoning blocks;
- * - a burst that merges to nothing (plumbing only) renders nothing;
- * - in a turn's work half (`inFold`: an opened agent-run fold) the settled line names the
- *   work instead ("Ran 9 commands, read 2 files · 1 failed", `sessionLogBurstWorkLabel`).
+ * One burst's row (`Working ›`, `Worked ›`): the shared `LedgerLine`, no icon
+ * and no step count. Tapping opens the activity sheet.
  */
 
 import { memo, useCallback, useEffect, useMemo } from 'react';
 import { Pressable } from 'react-native';
 import { sessionLogBurstWorkLabel, type SessionLogBlock } from '@kortix/sdk';
-import { Text } from '@/components/ui/text';
-import { TextShimmer } from '@/components/kortix/text-shimmer';
 import { CaretRightIcon } from '@/lib/icons';
 import { burstView, samePartsList } from '@/lib/session/activity';
 import { ownsBurst } from '@/lib/session/activity-sheet';
 import { useActivitySheetStore } from '@/lib/session/activity-sheet-store';
-import { TURN_SPACE, TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
 import type { PermissionReply } from '@/components/session/tool/tool-part-renderer';
 import type { ActivityContextValue } from '@/lib/session/activity-sheet-store';
-
-// ─── Burst ───────────────────────────────────────────────────────────────────
+import { LedgerLine } from './ledger-line';
 
 interface ActivityBurstProps {
   segment: { kind: 'burst'; blocks: SessionLogBlock[] };
@@ -47,7 +24,7 @@ interface ActivityBurstProps {
   onOpenFile?: (path: string) => void;
   toDisplayPath?: (path: string) => string;
   onPermissionReply?: (requestId: string, reply: PermissionReply) => void;
-  /** In a turn's work half (an opened agent-run fold): the line names the work (`sessionLogBurstWorkLabel`), not the step count. */
+  /** In a turn's work half (an opened agent-run fold): the line names the work (`sessionLogBurstWorkLabel`), not just "Worked". */
   inFold?: boolean;
 }
 
@@ -61,7 +38,6 @@ function ActivityBurstImpl({
   onPermissionReply,
   inFold = false,
 }: ActivityBurstProps) {
-  const palette = useTurnPalette();
   const { blocks } = segment;
   const view = useMemo(() => burstView(blocks, turnLive, isTrailing), [blocks, turnLive, isTrailing]);
   const ownsSheet = useActivitySheetStore((state) => state.sheet !== null && ownsBurst(state.sheet.blockIds, blocks));
@@ -77,32 +53,26 @@ function ActivityBurstImpl({
 
   const openSheet = useCallback(() => useActivitySheetStore.getState().show(blocks, view, context), [blocks, view, context]);
 
-  const title = useMemo(() => (inFold && !view.running ? sessionLogBurstWorkLabel(blocks) : view.title), [inFold, view, blocks]);
+  const title = useMemo(() => (view.running ? 'Working' : inFold ? sessionLogBurstWorkLabel(blocks) : 'Worked'), [inFold, view.running, blocks]);
 
   if (view.hidden) return null;
 
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={title}
       accessibilityHint="Opens the activity"
+      hitSlop={BURST_HIT_SLOP}
       onPress={openSheet}
-      style={{ flexDirection: 'row', alignItems: 'center', gap: TURN_SPACE.gap2 }}
+      className="active:opacity-60"
     >
-      {view.running ? (
-        <TextShimmer variant="muted" tone="muted" style={[TURN_TYPE.sm, TABULAR]} numberOfLines={1}>
-          {title}
-        </TextShimmer>
-      ) : (
-        <Text variant="muted" numberOfLines={1} style={[TURN_TYPE.sm, TABULAR, { flexShrink: 1, color: palette.muted70 }]}>
-          {title}
-        </Text>
-      )}
-      <CaretRightIcon size={TURN_SPACE.caret} color={palette.muted40} />
+      <LedgerLine caret={CaretRightIcon} text={title} running={view.running} />
     </Pressable>
   );
 }
 
-const TABULAR = { fontVariant: ['tabular-nums' as const] };
+/** Expands the 20pt summary row to a >=44pt vertical touch target. */
+const BURST_HIT_SLOP = { top: 12, bottom: 12 } as const;
 
 /** `segment.blocks` is a fresh array per frame while a turn streams — compare element-wise. */
 export const ActivityBurst = memo(

@@ -10,25 +10,28 @@ import { MONO_FONT_FAMILY } from './mono-font';
 export { MONO_FONT_FAMILY };
 
 export const ROOBERT_FONTS = {
-  'Roobert-Light': require('@/assets/font/Roobert/Roobert-Light.ttf'),
   'Roobert-Regular': require('@/assets/font/Roobert/Roobert-Regular.ttf'),
   'Roobert-Medium': require('@/assets/font/Roobert/Roobert-Medium.ttf'),
   'Roobert-SemiBold': require('@/assets/font/Roobert/Roobert-SemiBold.ttf'),
-  'Roobert-Bold': require('@/assets/font/Roobert/Roobert-Bold.ttf'),
-  'Roobert-Heavy': require('@/assets/font/Roobert/Roobert-Heavy.ttf'),
+  'Roobert-Italic': require('@/assets/font/Roobert/Roobert-Italic.ttf'),
+  'Roobert-SemiBoldItalic': require('@/assets/font/Roobert/Roobert-SemiBoldItalic.ttf'),
   [MONO_FONT_FAMILY]: require('@/assets/font/Roobert/RoobertMono-Regular.ttf'),
 };
 
 /**
- * Font family names for use in styles
+ * Font family names for use in styles.
+ * Unused weights (`light`, `bold`, `heavy`) map to the bundled faces so
+ * callers never reference an unbundled font family.
  */
 export const FONT_FAMILY = {
-  light: 'Roobert-Light',
+  light: 'Roobert-Regular',
   regular: 'Roobert-Regular',
   medium: 'Roobert-Medium',
   semibold: 'Roobert-SemiBold',
-  bold: 'Roobert-Bold',
-  heavy: 'Roobert-Heavy',
+  bold: 'Roobert-SemiBold',
+  heavy: 'Roobert-SemiBold',
+  italic: 'Roobert-Italic',
+  semiboldItalic: 'Roobert-SemiBoldItalic',
 } as const;
 
 /**

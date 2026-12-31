@@ -220,6 +220,20 @@ describe('deleteConnectorFromManifest connection cleanup', () => {
   });
 });
 
+describe('upsertConnectorInManifest invalid slugs', () => {
+  for (const slug of [undefined, null, 42, true, {}, [], '', '   ']) {
+    test(`rejects ${JSON.stringify(slug)} before manifest access`, async () => {
+      const result = await Reflect.apply(upsertConnectorInManifest, undefined, [
+        'project-1', 'account-1', { provider: 'composio', app: 'gmail', slug },
+      ]);
+      expect(result).toEqual({ ok: false, error: 'slug must be a non-empty string', status: 400 });
+      expect(manifestReads).toBe(0);
+      expect(commitCalls).toBe(0);
+      expect(syncCalls).toBe(0);
+    });
+  }
+});
+
 describe('upsertConnectorInManifest create-only requests', () => {
   test('one concurrent create wins and the retry reports the existing slug without a second commit or sync', async () => {
     holdNextCommit = true;

@@ -51,16 +51,17 @@ function ValidationErrorCard({ errorType, toolName, validationIssues }: {
         }}
       >
         <ProhibitIcon size={TURN_SPACE.caret} color={palette.muted70} />
-        <Text variant="small" style={[TURN_TYPE.xs, { fontFamily: FONT_MEDIUM, color: palette.mutedForeground }]}>
+        <MarkdownText selectable style={[TURN_TYPE.xs, { fontFamily: FONT_MEDIUM, color: palette.mutedForeground }]}>
           {errorType || 'Error'}
-        </Text>
+        </MarkdownText>
         {toolName ? (
-          <Text variant="muted"
+          <MarkdownText
+            selectable
             numberOfLines={1}
             style={[TURN_TYPE.xs, { marginLeft: 'auto', fontFamily: monoFont, color: palette.muted50 }]}
           >
             {toolName}
-          </Text>
+          </MarkdownText>
         ) : null}
       </View>
       <View
@@ -80,10 +81,14 @@ function ValidationErrorCard({ errorType, toolName, validationIssues }: {
               <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                 {issue.path.length > 0 ? (
                   <Badge variant="secondary" style={{ marginRight: TURN_SPACE.gap1_5 }}>
-                    <Text style={{ fontFamily: monoFont }}>{issue.path.join('.')}</Text>
+                    <MarkdownText selectable style={{ fontSize: 12, lineHeight: 16, fontFamily: monoFont, color: palette.foreground }}>
+                      {issue.path.join('.')}
+                    </MarkdownText>
                   </Badge>
                 ) : null}
-                <Text style={[TURN_TYPE.xs, { color: palette.foreground80 }]}>{issue.message}</Text>
+                <MarkdownText selectable style={[TURN_TYPE.xs, { fontFamily: 'Roobert-Regular', color: palette.foreground80 }]}>
+                  {issue.message}
+                </MarkdownText>
               </View>
             </View>
             {issue.values && issue.values.length > 0 ? (
@@ -94,7 +99,9 @@ function ValidationErrorCard({ errorType, toolName, validationIssues }: {
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: webSpace(1) }}>
                   {issue.values.map((value, i) => (
                     <Badge key={i} variant="secondary">
-                      <Text style={{ fontFamily: monoFont }}>{value}</Text>
+                      <MarkdownText selectable style={{ fontSize: 12, lineHeight: 16, fontFamily: monoFont, color: palette.foreground }}>
+                        {value}
+                      </MarkdownText>
                     </Badge>
                   ))}
                 </View>

@@ -1,4 +1,4 @@
-import { useSessionFileSource } from '@/components/session/SessionFileScope';
+import { useOpenSessionMedia, useSessionFileSource } from '@/components/session/SessionFileScope';
 /**
  * `image-gen`. Port of packages/ui `session/tool/tools/image-gen-tool.tsx`
  * and its frame (`files/renderers/image-frame.tsx`); the state mapping is
@@ -36,7 +36,8 @@ import { useSessionFileSource } from '@/components/session/SessionFileScope';
 import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Image } from 'expo-image';
 import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
-import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import { useTranslation } from 'react-i18next';
 import {
   formatImageGenElapsed,
@@ -52,7 +53,9 @@ import { TextShimmer } from '@/components/kortix/text-shimmer';
 import { SessionDotMatrix } from '@/components/session/dot-matrix/session-dot-matrix';
 import { useSandboxImage, useSandboxUrl } from '@/components/session/turn/use-sandbox-image';
 import { imageCachePolicy, withContentKey } from '@/lib/files/image-cache';
+import { mediaIndex, mediaItem, uniqueMedia, type MediaItem } from '@/lib/files/media-items';
 import { rememberSharedImage, useSharedImage } from '@/lib/files/shared-image';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { webSpace } from '@/lib/session/user-message';
@@ -63,6 +66,8 @@ import type { ToolProps } from '../shared/types';
 
 const WAKE_RETRY_MS = 3000;
 const WAKE_RETRIES = 20;
+/** A session's stored file needs no waking sandbox: only a file still being saved is worth a wait. */
+const STORED_RETRIES = 5;
 const RETRY_KEY = { second: 'imageGen.retrySecond', minute: 'imageGen.retryMinute', hour: 'imageGen.retryHour' } as const;
 
 /** The one busy signal over the flat frame. */
@@ -124,7 +129,7 @@ function FadeInImage({ uri, headers, sha256, alt, openLabel, onLoaded, onError, 
   onError?: () => void;
   onPress?: () => void;
 }) {
-  const still = useReducedMotion();
+  const still = useReduceMotion();
   const opacity = useSharedValue(0);
   const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
   const source = useMemo(() => withContentKey({ uri, headers }, sha256), [uri, headers, sha256]);
@@ -221,23 +226,29 @@ function SandboxImageAttempt({ path, sha256, alt, openLabel, seed, cover, onRati
   );
 }
 
-/** A waking sandbox keeps loading: each failed load remounts the attempt, up to `WAKE_RETRIES` times. */
-function SandboxImage(props: SandboxImageProps) {
+/** An image that did not load, with a way to ask again. */
+function ImageUnavailable({ onRetry }: { onRetry: () => void }) {
   const { t } = useTranslation();
   const palette = useTurnPalette();
+  return (
+    <Overlay>
+      <View style={{ alignItems: 'center', gap: TURN_SPACE.gap2 }}>
+        <Text style={[TURN_TYPE.xs, { color: palette.mutedForeground }]}>{t('imageGen.unavailable')}</Text>
+        <Button variant="secondary" size="sm" onPress={onRetry}>
+          <Text>{t('common.retry')}</Text>
+        </Button>
+      </View>
+    </Overlay>
+  );
+}
+
+/** A failed load remounts the attempt, up to `WAKE_RETRIES` times (`STORED_RETRIES` for a stored file). */
+function SandboxImage(props: SandboxImageProps) {
+  const retries = useSessionFileSource() ? STORED_RETRIES : WAKE_RETRIES;
   const [round, setRound] = useState(0);
   const next = useCallback(() => setRound((n) => n + 1), []);
-  if (round > WAKE_RETRIES) {
-    return (
-      <Overlay>
-        <View style={{ alignItems: 'center', gap: TURN_SPACE.gap2 }}>
-          <Text style={[TURN_TYPE.xs, { color: palette.mutedForeground }]}>{t('imageGen.unavailable')}</Text>
-          <Button variant="secondary" size="sm" onPress={() => setRound(0)}>
-            <Text>{t('common.retry')}</Text>
-          </Button>
-        </View>
-      </Overlay>
-    );
+  if (round > retries) {
+    return <ImageUnavailable onRetry={() => setRound(0)} />;
   }
   return <SandboxImageAttempt key={round} {...props} onFail={next} />;
 }
@@ -260,16 +271,20 @@ function FailureNote({ error, fill = false }: { error: ImageGenView['error']; fi
   const palette = useTurnPalette();
   const plate = usePlate();
   const wait = error?.retryAfterSeconds !== undefined ? imageGenRetryDelay(error.retryAfterSeconds) : null;
-  const xs = (color: string) => [TURN_TYPE.xs, { color }];
+  const xs = (color: string) => [TURN_TYPE.xs, { fontFamily: 'Roobert-Regular', color }];
   return (
     // In a tile the plate takes the slot's box and clips a long message.
     <View style={[plate, { alignItems: 'flex-start', gap: webSpace(1) }, fill && { flex: 1, overflow: 'hidden' }]}>
       {error ? (
         <>
-          <Text selectable style={xs(palette.foreground)}>
+          <MarkdownText selectable style={xs(palette.foreground)}>
             {error.message || t('imageGen.failed')}
-          </Text>
-          {error.suggestion ? <Text style={xs(palette.mutedForeground)}>{error.suggestion}</Text> : null}
+          </MarkdownText>
+          {error.suggestion ? (
+            <MarkdownText selectable style={xs(palette.mutedForeground)}>
+              {error.suggestion}
+            </MarkdownText>
+          ) : null}
           {wait ? <Text style={xs(palette.mutedForeground)}>{t(RETRY_KEY[wait.unit], { count: wait.value })}</Text> : null}
         </>
       ) : (
@@ -300,24 +315,28 @@ function capped(ratio: number, maxHeight: number) {
  * frame whose file is still on the way says "Loading image". The frame shows
  * no prompt: a tap hands its prompt and `model` to the file sheet.
  */
-function ImageGenFrame({ image, seed, busy, model, fill }: {
+function ImageGenFrame({ image, seed, busy, model, fill, pages }: {
   image: ImageGenImage;
   seed: string;
   busy: ReactNode;
   model: string | null;
   /** A bento tile: fill the slot and crop the image to it. */
   fill: boolean;
+  /** The grid's images, to swipe between in the full view. */
+  pages: readonly MediaItem[];
 }) {
   const { t } = useTranslation();
   const palette = useTurnPalette();
   const plate = usePlate();
   const { openFile, openExternal } = useToolNavigation();
+  const openMedia = useOpenSessionMedia();
   const filePath = image.imagePath && isLocalSandboxFilePath(image.imagePath) ? image.imagePath : null;
   // A remount starts at the ratio the image already measured (R38).
   const fileSource = useSessionFileSource();
   const shared = useSharedImage(useSandboxUrl(), fileSource ? null : filePath, fileSource ? undefined : image.sha256);
   const [natural, setNatural] = useState<number | null>(shared?.ratio ?? null);
   const [urlLoaded, setUrlLoaded] = useState(false);
+  const [urlFailed, setUrlFailed] = useState(false);
   const onRatio = useCallback((ratio: number | null) => setNatural(ratio), []);
   const maxHeight = useMaxImageHeight();
 
@@ -326,19 +345,27 @@ function ImageGenFrame({ image, seed, busy, model, fill }: {
     // A path the file API cannot read: name it instead of loading forever.
     return (
       <View style={[plate, fill && { flex: 1, overflow: 'hidden' }]}>
-        <Text selectable style={[TURN_TYPE.xs, { color: palette.mutedForeground, fontFamily: monoFont }]}>
+        <MarkdownText selectable style={[TURN_TYPE.xs, { color: palette.mutedForeground, fontFamily: monoFont }]}>
           {image.imagePath}
-        </Text>
+        </MarkdownText>
       </View>
     );
   }
   const alt = image.prompt || t('imageGen.generating');
   const openLabel = image.prompt ? t('imageGen.openFullScreenPrompt', { prompt: image.prompt }) : t('imageGen.openFullScreen');
   const caption = image.prompt ? { text: image.prompt, model } : undefined;
+  const open = () => {
+    if (!filePath) return;
+    const page = pages[mediaIndex(pages, { path: filePath })];
+    if (page && pages.length > 1) openMedia(page, pages);
+    else openFile(filePath, undefined, caption);
+  };
   const directUrl = image.directUrl;
   let content: ReactNode = null;
   if (image.phase === 'generating') {
     content = <Overlay>{busy}</Overlay>;
+  } else if (directUrl && urlFailed) {
+    content = <ImageUnavailable onRetry={() => setUrlFailed(false)} />;
   } else if (directUrl) {
     content = (
       <>
@@ -350,6 +377,7 @@ function ImageGenFrame({ image, seed, busy, model, fill }: {
             setUrlLoaded(true);
             onRatio(ratio);
           }}
+          onError={() => setUrlFailed(true)}
           openLabel={openLabel}
           onPress={() => openExternal(directUrl)}
         />
@@ -362,7 +390,7 @@ function ImageGenFrame({ image, seed, busy, model, fill }: {
     );
   } else if (filePath) {
     content = (
-      <SandboxImage path={filePath} sha256={image.sha256} alt={alt} openLabel={openLabel} seed={seed} cover={fill} onRatio={onRatio} onPress={() => openFile(filePath, undefined, caption)} />
+      <SandboxImage path={filePath} sha256={image.sha256} alt={alt} openLabel={openLabel} seed={seed} cover={fill} onRatio={onRatio} onPress={open} />
     );
   }
   return (
@@ -391,6 +419,16 @@ export function ImageGenTool({ call }: ToolProps) {
   const run = useContext(ImageGenRunsContext).get(call.id);
   const views = useMemo(() => (run ? run.map(sessionLogOpenCall) : [call]).map((one) => imageGenView(one, live)), [run, call, live]);
   const grid = useMemo(() => imageGenGrid(views), [views]);
+  const pages = useMemo(
+    () =>
+      uniqueMedia(
+        grid.tiles.map(({ image, call: at }) => {
+          const page = image.imagePath && isLocalSandboxFilePath(image.imagePath) ? mediaItem({ path: image.imagePath }) : null;
+          return page && image.prompt ? { ...page, caption: { text: image.prompt, model: views[at]!.model } } : page;
+        }),
+      ),
+    [grid, views],
+  );
   const maxHeight = useMaxImageHeight();
   const view = views[0]!;
   // One tile: a lone image, or one left beside calls the image cap refused.
@@ -422,6 +460,7 @@ export function ImageGenTool({ call }: ToolProps) {
         seed={seed}
         model={callView.model}
         fill={!solo}
+        pages={pages}
         // Each call's first frame carries its busy line, the one announced
         // status per call; the others show its glyph alone, hidden from assistive tech.
         busy={

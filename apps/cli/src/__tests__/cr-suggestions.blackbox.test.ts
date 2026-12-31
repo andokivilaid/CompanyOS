@@ -89,6 +89,8 @@ let pathAccess: boolean;
 let projectReads: number;
 /** The diff route drops the patch (`patch_truncated`: over the server's diff limit), when set. */
 let truncated: boolean;
+/** The server still runs a merge of every request it shows (`merging`), when set. */
+let merging: boolean;
 
 function startApi() {
   return Bun.serve({
@@ -111,7 +113,7 @@ function startApi() {
       const one = url.pathname.match(new RegExp(`^${workspacePath}/change-requests/([0-9a-f-]+)$`));
       if (req.method === 'GET' && one) {
         const row = [PERSON, SESSION, GIT, SESSION_REV].find((x) => x.cr_id === one[1]);
-        return row ? Response.json({ change_request: row }) : Response.json({ error: 'not found' }, { status: 404 });
+        return row ? Response.json({ change_request: merging ? { ...row, merging } : row }) : Response.json({ error: 'not found' }, { status: 404 });
       }
       const diff = url.pathname.match(new RegExp(`^${workspacePath}/change-requests/([0-9a-f-]+)/diff$`));
       if (req.method === 'GET' && diff) {
@@ -227,6 +229,7 @@ beforeEach(() => {
   pathAccess = false;
   projectReads = 0;
   truncated = false;
+  merging = false;
   server = startApi();
 });
 
@@ -337,6 +340,14 @@ describe('kortix cr show and cr diff of a suggestion', () => {
     expect(git.code).toBe(0);
     expect(git.stdout).not.toContain('Revision');
   });
+
+  test('cr show of a request whose merge still runs says so, never that it waits for a person', async () => {
+    merging = true;
+    const run = await runCli(['cr', 'show', '12']);
+    expect(run.code).toBe(0);
+    expect(run.stdout).toContain('Not merged yet. Its merge is still running: run kortix cr show 12 again.');
+    expect(run.stdout).not.toContain('Waits for a person');
+  });
 });
 
 describe('kortix cr merge of a suggestion', () => {
@@ -425,6 +436,7 @@ describe('kortix cr merge of a suggestion', () => {
       'You may not accept #12: it gives an agent a skill or a file you do not read. Accepting this suggestion needs read on /Config/skills/vault. You have no access there. It adds that skill to an agent.',
     ],
     ['suggestion_changed', 409, { revision: 3, error: 'Change request #12 changed since revision 2.' }, '#12 changed since you read it (now revision 3): review it again with kortix cr diff 12, then merge it with the revision it prints.'],
+    ['CR_HELD_MERGE_BUSY', 409, { error: 'Change request #12 is still merging.' }, '#12 is still merging, or it is no longer open: see kortix cr show 12.'],
     ['CR_HELD_NEEDS_PERSON', 403, { error: "Change request #12 holds a person's suggestion. A person accepts it." }, 'Only a person accepts #12: a session, a service account or a key never does.'],
   ];
   for (const [code, httpStatus, body, line] of refusals) {

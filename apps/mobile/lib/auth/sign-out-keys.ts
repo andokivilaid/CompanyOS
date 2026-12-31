@@ -9,6 +9,7 @@ const PRESERVED_KEYS: ReadonlySet<string> = new Set([
   '@push_registration', // stores/push-store.ts: device push token, prompt shown
   '@notification_preferences', // stores/notification-store.ts: this phone's push switches
   'kortix-genui', // stores/genui-store.ts: Rich answers on/off
+  'kortix-motion', // stores/motion-store.ts: Reduce animation on/off
 ]);
 
 /** Onboarding completion flags are per-device caches of profile state. */

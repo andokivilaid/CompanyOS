@@ -16,9 +16,10 @@
  *
  * `blur` (iOS, where the binary has `ExpoBlur`) adds a progressive blur under
  * the fade: the system blur masked clear → full from the top of the bar
- * down, so the rows sliding under the controls soften before they fade (the
- * Claude iOS sidebar; Jay, 2026-11-11). The fade is lighter over the blur.
- * Android and older binaries keep the plain fade.
+ * down, so the rows sliding under the controls soften before they fade
+ * (Jay, 2026-11-11). On iOS 26 Liquid Glass, `blur` is skipped and `fade`
+ * paints a translucent scrim (0 → 0.35 → 0.72) so scrolling content refracts
+ * through the glass controls. Android and older binaries keep the opaque fade.
  */
 import * as React from 'react';
 import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
@@ -28,28 +29,30 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { withAlpha } from '@/lib/utils/theme';
 import { cn } from '@/lib/utils/utils';
+import * as liquidGlass from '@/components/kortix/liquid-glass';
 import { useNativeSheet } from '@/components/kortix/native-sheet-context';
+import { loadMaskedView, type MaskedViewComponent } from '@/lib/ui/masked-view';
 
-type MaskedViewType = React.ComponentType<{
-  maskElement: React.ReactElement;
-  pointerEvents?: 'none';
-  style?: ViewStyle;
-  children: React.ReactNode;
-}>;
+const useGlass = () =>
+  typeof liquidGlass.useLiquidGlassAvailable === 'function'
+    ? liquidGlass.useLiquidGlassAvailable()
+    : liquidGlass.LIQUID_GLASS_AVAILABLE;
 
 /**
  * The system blur and its mask, only on iOS where the binary has `ExpoBlur`
- * (an OTA can reach an older build). Required here, not imported: the
- * Android path and bun tests never load them.
+ * and `RNCMaskedView` (an OTA can reach an older build). Required here, not
+ * imported: the Android path and bun tests never load them.
  */
-const BLUR: { BlurView: typeof import('expo-blur').BlurView; MaskedView: MaskedViewType } | null = (() => {
+const BLUR: { BlurView: typeof import('expo-blur').BlurView; MaskedView: MaskedViewComponent } | null = (() => {
   if (Platform?.OS !== 'ios') return null;
   try {
     const { requireOptionalNativeModule } = require('expo') as typeof import('expo');
     if (requireOptionalNativeModule('ExpoBlur') == null) return null;
+    const MaskedView = loadMaskedView();
+    if (!MaskedView) return null;
     return {
       BlurView: (require('expo-blur') as typeof import('expo-blur')).BlurView,
-      MaskedView: (require('@react-native-masked-view/masked-view') as { default: unknown }).default as MaskedViewType,
+      MaskedView,
     };
   } catch {
     return null;
@@ -72,7 +75,7 @@ export function usePinnedBarInset(controlHeight: number, bottomGap: number = PIN
 }
 
 interface PinnedBarProps {
-  /** Height of the tallest control: 40 for `Button` default, 44 for `lg`. */
+  /** Height of the tallest control: 44 for `Button` default, 48 for `lg`. */
   controlHeight: number;
   /** The surface colour under the bar. */
   background: string;
@@ -90,6 +93,13 @@ interface PinnedBarProps {
   dark?: boolean;
   /** Space between the controls and the safe-area edge. Default `PINNED_BAR_BOTTOM_GAP` (16). Pass the same value to `usePinnedBarInset`. */
   bottomGap?: number;
+  /** How far the fade (and blur) reaches above the controls. Default 36 (blur 64). */
+  fadeAbove?: number;
+  /**
+   * A denser fade: the rows are nearly hidden behind the controls, so busy
+   * content never competes with them (the project drawer's bottom bar).
+   */
+  strong?: boolean;
   children: React.ReactNode;
 }
 
@@ -111,17 +121,22 @@ function ShiftedRoot({ shift, style, children }: { shift: SharedValue<number>; s
   );
 }
 
-export function PinnedBar({ controlHeight, background, className, fade: fadeProp = true, blur = false, dark = false, bottomGap = PINNED_BAR_BOTTOM_GAP, children }: PinnedBarProps) {
+export function PinnedBar({ controlHeight, background, className, fade: fadeProp = true, blur = false, dark = false, bottomGap = PINNED_BAR_BOTTOM_GAP, fadeAbove, strong = false, children }: PinnedBarProps) {
   const insets = useSafeAreaInsets();
+  const glassy = useGlass();
   // On the iOS 26 native sheet glass there is no colour to fade to: a fade in
   // the popover colour would draw an opaque band over the glass.
   const nativeSheet = useNativeSheet();
   const fade = fadeProp && !(nativeSheet && nativeSheet.surface === null);
   const shift = React.useContext(PinnedBarShiftContext);
   const barBottom = insets.bottom + bottomGap;
-  const blurred = blur && fade && BLUR != null;
+  // On iOS 26 Liquid Glass, never stack MaskedView + BlurView(24) or an opaque
+  // 100% barrier behind Liquid Glass controls: keep a translucent scrim so
+  // scrolling rows refract cleanly through the glass at 120fps.
+  const blurred = blur && fade && !glassy && BLUR != null;
+  const glassFade = fade && glassy;
   // The blur starts higher than the fade: rows soften before they fade.
-  const rootStyle = { height: barBottom + controlHeight + (blurred ? PINNED_BAR_BLUR_ABOVE : PINNED_BAR_FADE_ABOVE) };
+  const rootStyle = { height: barBottom + controlHeight + (fadeAbove ?? (blurred ? PINNED_BAR_BLUR_ABOVE : PINNED_BAR_FADE_ABOVE)) };
 
   const content = (
     <>
@@ -144,11 +159,15 @@ export function PinnedBar({ controlHeight, background, className, fade: fadeProp
         <LinearGradient
           pointerEvents="none"
           colors={
-            blurred
-              ? [withAlpha(background, 0), withAlpha(background, 0.5), withAlpha(background, 0.92)]
-              : [withAlpha(background, 0), withAlpha(background, 0.85), withAlpha(background, 1)]
+            strong
+              ? [withAlpha(background, 0), withAlpha(background, glassFade ? 0.8 : 0.9), withAlpha(background, glassFade ? 0.94 : 1)]
+              : glassFade
+                ? [withAlpha(background, 0), withAlpha(background, 0.35), withAlpha(background, 0.72)]
+                : blurred
+                  ? [withAlpha(background, 0), withAlpha(background, 0.5), withAlpha(background, 0.92)]
+                  : [withAlpha(background, 0), withAlpha(background, 0.85), withAlpha(background, 1)]
           }
-          locations={[0, 0.45, 1]}
+          locations={strong ? [0, 0.4, 1] : [0, 0.45, 1]}
           style={StyleSheet.absoluteFill}
         />
       ) : null}

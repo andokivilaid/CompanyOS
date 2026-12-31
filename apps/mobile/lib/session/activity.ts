@@ -236,6 +236,24 @@ export function toolDisplayName(tool: string): { display: string; server: string
   return { display, server };
 }
 
+/**
+ * The name on a failed call's row. An agent call keeps the name its working row has
+ * ("Explore", "Spawn agent"); any other tool is its identifier in words.
+ */
+export function failedCallName(tool: string, input: Record<string, unknown>): { display: string; server: string | null } {
+  const name = tool.replace(/-/g, '_');
+  if (AGENT_SPAWN_TOOLS.has(name)) return { display: 'Spawn agent', server: null };
+  if (name === 'task') {
+    const agent = typeof input.subagent_type === 'string' ? input.subagent_type.trim() : '';
+    return { display: agent ? toolDisplayName(agent).display : 'Agent', server: null };
+  }
+  return toolDisplayName(tool);
+}
+
+const AGENT_SPAWN_TOOLS: ReadonlySet<string> = new Set([
+  'agent_spawn', 'agent_task', 'agent_task_create', 'agent_task_start', 'task_create', 'task_start',
+]);
+
 /** Web `ui/types.ts` `PERMISSION_LABELS`. */
 const PERMISSION_LABELS: Record<string, string> = {
   bash: 'Run command',
@@ -255,7 +273,7 @@ export function permissionLabel(permission: string): string {
 
 /** Web `text-shimmer.tsx`: `duration={2}`, `repeatDelay` 0.5s, `bg-[length:250%]`, `spread={2}`. */
 export const SHIMMER = {
-  sweepMs: 2000,
+  sweepMs: 1400,
   holdMs: 500,
   backgroundScale: 2.5,
   spreadPerChar: 2,

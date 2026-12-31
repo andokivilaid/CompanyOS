@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
 import {
+  bubblePreview,
+  BUBBLE_PREVIEW_MAX_CHARS,
   buildMentionSegments,
   chipAccessibilityLabel,
   chipText,
@@ -105,5 +107,43 @@ describe('buildMentionSegments', () => {
       { text: 'a\n\nb ' },
       { text: '@c', type: 'file' },
     ]);
+  });
+});
+
+describe('buildMentionSegments on a 1 MB prompt', () => {
+  test('`@` and 100,000 punctuation marks before a letter split in well under a second', () => {
+    const text = `@${'.'.repeat(100_000)}a`;
+    const started = performance.now();
+    expect(buildMentionSegments({ text }).map((segment) => segment.text).join('')).toBe(text);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+  test('250,000 mentions split in well under a second', () => {
+    const text = '@ab '.repeat(250_000);
+    const started = performance.now();
+    const segments = buildMentionSegments({ text, sourceRefs: [{ start: text.length - 4, end: text.length - 1, type: 'file' }] });
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(segments.filter((segment) => segment.type).length).toBe(250_000);
+  });
+  test('trailing punctuation still leaves the mention', () => {
+    expect(buildMentionSegments({ text: 'see @README.md, then @a).' })).toEqual([
+      { text: 'see ' },
+      { text: '@README.md', type: 'file' },
+      { text: ', then ' },
+      { text: '@a', type: 'file' },
+      { text: ').' },
+    ]);
+  });
+});
+
+describe('bubblePreview', () => {
+  test('a prompt up to the limit is the whole prompt', () => {
+    const text = 'a'.repeat(BUBBLE_PREVIEW_MAX_CHARS);
+    expect(bubblePreview(text)).toBe(text);
+  });
+  test('a 1 MB prompt lays out only its start, never half a surrogate pair', () => {
+    const text = `${'a'.repeat(BUBBLE_PREVIEW_MAX_CHARS - 1)}😀${'b'.repeat(1_000_000)}`;
+    const preview = bubblePreview(text);
+    expect(preview.length).toBe(BUBBLE_PREVIEW_MAX_CHARS - 1);
+    expect(text.startsWith(preview)).toBe(true);
   });
 });

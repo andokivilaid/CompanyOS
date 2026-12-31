@@ -16,6 +16,7 @@ import { fileStatusMeta } from '@/components/diff/PatchDiffView';
 import { FileGlyph } from '@/components/files/file-icons';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
 import { SelectableMarkdownText } from '@/components/kortix/selectable-markdown';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Icon } from '@/components/ui/icon';
 import { ClockIcon, LinkIcon } from '@/lib/icons';
@@ -25,11 +26,28 @@ import { changeRequestWebUrl, splitFilePath } from '@/lib/review/review-detail';
 import { changeOutputs, type ChangeOutputRow } from '@/lib/review/change-outputs';
 import { formatApprovalExpiresIn } from '@/lib/review/review-meta';
 import { askedAnchorLine } from '@/lib/review/review-v2';
+import mobileType from '@/lib/ui/type-scale.json';
+import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
 import { openExternalLink, openLink } from '@/lib/utils/open-link';
+import { THEME } from '@/lib/utils/theme';
 import { isSafeExternalLink } from '@/lib/markdown/safe-link';
 
 /** Files listed before "N more files": the rest are one tap away on the web. */
 const MAX_FILE_ROWS = 50;
+const BODY_STYLE = { fontFamily: 'Roobert-Regular', ...mobileType.body } as const;
+const MUTED_STYLE = { fontFamily: 'Roobert-Regular', fontSize: 14, lineHeight: 20 } as const;
+const CODE_STYLE = { fontFamily: MONO_FONT_FAMILY, fontSize: 14, lineHeight: 20 } as const;
+
+function SelectableCode({ children, isDark }: { children: string; isDark: boolean }) {
+  const theme = THEME[isDark ? 'dark' : 'light'];
+  return (
+    <View className="rounded-sm bg-muted px-1.5 py-1">
+      <MarkdownText selectable style={[CODE_STYLE, { color: theme.foreground }]}>
+        {children}
+      </MarkdownText>
+    </View>
+  );
+}
 
 function Section({ title, children }: { title?: string; children: React.ReactNode }) {
   return (
@@ -40,11 +58,14 @@ function Section({ title, children }: { title?: string; children: React.ReactNod
   );
 }
 
-function Lines({ lines }: { lines: string[] }) {
+function Lines({ lines, isDark }: { lines: string[]; isDark: boolean }) {
+  const theme = THEME[isDark ? 'dark' : 'light'];
   return (
     <View className="gap-1">
       {lines.map((line, index) => (
-        <Text key={`${index}-${line}`}>{line}</Text>
+        <MarkdownText key={`${index}-${line}`} selectable style={[BODY_STYLE, { color: theme.foreground }]}>
+          {line}
+        </MarkdownText>
       ))}
     </View>
   );
@@ -103,6 +124,7 @@ export function ReviewBody({
   onAnswer: (item: ReviewItem, verdict: ReviewVerdict, text?: string) => void;
   actionable: boolean;
 } & ChangeFilesProps) {
+  const theme = THEME[files.isDark ? 'dark' : 'light'];
   switch (item.kind) {
     case 'change':
       return <ChangeBody projectId={projectId} item={item} {...files} />;
@@ -113,12 +135,18 @@ export function ReviewBody({
           {item.detail.actions.map((action) => (
             // One action: the sheet title already names it.
             <Section key={action.id} title={action.title === item.title ? undefined : action.title}>
-              <Text variant="muted">{action.consequence}</Text>
+              <MarkdownText selectable style={[MUTED_STYLE, { color: theme.mutedForeground }]}>
+                {action.consequence}
+              </MarkdownText>
               {action.previewAuthorized !== false && action.approvalContext ? (
-                <Text selectable>{action.approvalContext}</Text>
+                <MarkdownText selectable style={[BODY_STYLE, { color: theme.foreground }]}>
+                  {action.approvalContext}
+                </MarkdownText>
               ) : null}
               {action.previewAuthorized !== false && action.resolvedPreview ? (
-                <Text variant="code" selectable>{JSON.stringify(action.resolvedPreview, null, 2)}</Text>
+                <SelectableCode isDark={files.isDark}>
+                  {JSON.stringify(action.resolvedPreview, null, 2)}
+                </SelectableCode>
               ) : null}
               {action.previewAuthorized !== false && action.resolvedError ? (
                 <Text variant="muted">
@@ -138,9 +166,7 @@ export function ReviewBody({
                   {action.argsPreview.map((arg) => (
                     <View key={arg.key} className="gap-0.5">
                       <Text variant="small">{arg.key}</Text>
-                      <Text variant="code" selectable>
-                        {arg.value}
-                      </Text>
+                      <SelectableCode isDark={files.isDark}>{arg.value}</SelectableCode>
                     </View>
                   ))}
                 </View>
@@ -155,8 +181,16 @@ export function ReviewBody({
           {/* The sheet title is the question when the agent sent no separate one. */}
           {item.detail.question !== item.title || item.detail.context ? (
             <Section>
-              {item.detail.question !== item.title ? <Text>{item.detail.question}</Text> : null}
-              {item.detail.context ? <Text variant="muted">{item.detail.context}</Text> : null}
+              {item.detail.question !== item.title ? (
+                <MarkdownText selectable style={[BODY_STYLE, { color: theme.foreground }]}>
+                  {item.detail.question}
+                </MarkdownText>
+              ) : null}
+              {item.detail.context ? (
+                <MarkdownText selectable style={[MUTED_STYLE, { color: theme.mutedForeground }]}>
+                  {item.detail.context}
+                </MarkdownText>
+              ) : null}
             </Section>
           ) : null}
           <SettingsGroup>
@@ -178,11 +212,11 @@ export function ReviewBody({
       return (
         <>
           <Section title={item.detail.artifactLabel}>
-            <Text>{item.detail.note}</Text>
+            <MarkdownText selectable style={[BODY_STYLE, { color: theme.foreground }]}>
+              {item.detail.note}
+            </MarkdownText>
             {item.detail.preview ? (
-              <Text variant="code" selectable>
-                {item.detail.preview}
-              </Text>
+              <SelectableCode isDark={files.isDark}>{item.detail.preview}</SelectableCode>
             ) : null}
           </Section>
           {/* An agent-supplied link: only a safe external URL becomes a row. */}
@@ -201,7 +235,9 @@ export function ReviewBody({
       return (
         <>
           <Section title="Summary">
-            <Text>{item.detail.note}</Text>
+            <MarkdownText selectable style={[BODY_STYLE, { color: theme.foreground }]}>
+              {item.detail.note}
+            </MarkdownText>
           </Section>
           <SettingsGroup>
             {item.detail.children.map((child) => (
@@ -233,6 +269,7 @@ function ChangeBody({
   item: Extract<ReviewItem, { kind: 'change' }>;
 } & ChangeFilesProps) {
   const { t } = useTranslation();
+  const theme = THEME[isDark ? 'dark' : 'light'];
   const { detail } = item;
   const files = diff?.files ?? [];
   const shown = files.slice(0, MAX_FILE_ROWS);
@@ -274,17 +311,19 @@ function ChangeBody({
       ) : null}
       {detail.impact ? (
         <Section title="Impact">
-          <Text>{detail.impact}</Text>
+          <MarkdownText selectable style={[BODY_STYLE, { color: theme.foreground }]}>
+            {detail.impact}
+          </MarkdownText>
         </Section>
       ) : null}
       {detail.conflicts && detail.conflicts.length > 0 ? (
         <Section title="Conflicts">
-          <Lines lines={detail.conflicts} />
+          <Lines lines={detail.conflicts} isDark={isDark} />
         </Section>
       ) : null}
       {checked.length > 0 ? (
         <Section title={t('review.outputs.checked')}>
-          <Lines lines={checked} />
+          <Lines lines={checked} isDark={isDark} />
         </Section>
       ) : null}
       {detail.requestedChanges && detail.requestedChanges.length > 0 ? (
@@ -292,11 +331,15 @@ function ChangeBody({
           <View className="gap-2">
             {detail.requestedChanges.map((change, index) => (
               <View key={`${index}-${change.at ?? change.text}`} className="gap-1">
-                <Text>{change.text}</Text>
+                <MarkdownText selectable style={[BODY_STYLE, { color: theme.foreground }]}>
+                  {change.text}
+                </MarkdownText>
                 {(change.anchors ?? []).map((anchor, at) => (
                   <View key={at} className="pl-3">
                     <Text className="text-sm">{askedAnchorLine(anchor, t)}</Text>
-                    <Text variant="muted" className="text-sm">{anchor.note}</Text>
+                    <MarkdownText selectable style={[MUTED_STYLE, { color: theme.mutedForeground }]}>
+                      {anchor.note}
+                    </MarkdownText>
                   </View>
                 ))}
               </View>

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { BillingPage } from '@/components/settings/BillingPage';
 
 export default function BillingScreen() {
@@ -20,9 +19,9 @@ export default function BillingScreen() {
   const openPlans = React.useCallback(() => router.push('/plans'), [router]);
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
+    <>
       <Stack.Screen options={{ headerShown: false }} />
       <BillingPage visible={true} accountId={accountId || undefined} onClose={handleClose} onChangePlan={openPlans} />
-    </GestureHandlerRootView>
+    </>
   );
 }

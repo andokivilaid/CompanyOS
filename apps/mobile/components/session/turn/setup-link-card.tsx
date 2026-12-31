@@ -140,7 +140,6 @@ export function SetupLinkCard({ kind, token, href, label }: SetupLinkCardProps) 
         />
       }
       title={title}
-      titleLines={2}
       status={pending ? 'Preparing link…' : settled ? 'Connected' : 'Waiting for you'}
       statusTone={settled ? 'success' : 'muted'}
       action={

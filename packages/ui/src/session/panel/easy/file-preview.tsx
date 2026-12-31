@@ -34,6 +34,7 @@ import { useHeldFileSource } from '../../../files/viewer/file-source';
 import { volumeFileSource, workspaceFileSource } from '../../../files/runtime/file-source';
 import { useServerHealth } from '../../../files/runtime/hooks/use-server-health';
 import { NO_OWNER, sessionFilesKey, useSessionFileSource } from '../../../files/runtime/session-file-source';
+import { sessionDriveMountPath } from '../../../internal/files/session-drive-files';
 import { useWorkspaceVolumeSource, volumeBlobVersion } from '../../../internal/files/session-workspace-volume';
 import { type FileOwner, PostedFileOwnerContext } from '../../../internal/stores/file-preview-store';
 import { useFileContent } from '../../../files/runtime/hooks';
@@ -42,7 +43,7 @@ import { getFileIcon } from '../../../files/project/components/file-icon';
 import { useIsMobile } from '../../../internal/hooks';
 import { track } from '../../../lib/telemetry';
 import { useKortixComputerStore, useToggleExpanded } from '../../../internal/stores/kortix-computer-store';
-import { isSandboxNotReadyError } from '@kortix/sdk';
+import { ApiError, isSandboxNotReadyError } from '@kortix/sdk';
 import { saveFile } from '../../../internal/files/runtime-files';
 import {
   binaryBlobKeys,
@@ -145,7 +146,7 @@ function PreviewShell({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <div className={cn(SESSION_BAR_CLASS, 'gap-1 px-2.5')}>
+      <div data-viewer-bar="" className={cn(SESSION_BAR_CLASS, 'gap-1 px-2.5')}>
         <DetailSidebarToggle className="ml-1" />
         <ViewerPathPill
           icon={getFileIcon(fileName, { className: 'size-4', variant: 'monochrome' })}
@@ -269,12 +270,13 @@ export function FilePreview({
   const rich = !!owner || isRich(fileName);
 
   const holder = owner ?? (ids.projectId && ids.sessionId ? { projectId: ids.projectId, sessionId: ids.sessionId } : null);
-  const driveLink = useDriveLink(path);
+  const driveLink = useDriveLink(path, owner);
   const target: FileTarget = {
     path,
     name: fileName,
     source: owner ? ownerSource : workspaceFileSource,
     link: holder ? sessionFileLink(holder, path) : driveLink,
+    driveLink,
   };
   // The desktop app's File menu acts on the file this shows.
   const overPage = useOverPage();
@@ -353,6 +355,7 @@ export function FilePreview({
   };
   const fetchRevision = useContentRevision(dataUpdatedAt || undefined);
 
+  const inDrive = !!sessionDriveMountPath(path);
   // A readiness 503 means the sandbox is parked or booting — a pending state,
   // never a failure. `useFileContent` keeps polling while this is true, so the
   // content replaces the waking notice on its own.
@@ -469,10 +472,11 @@ export function FilePreview({
             <>
               <FileWarning className="size-5" />
               <span>
-                {!sandboxAlive && volumeSource === 'other'
+                {!sandboxAlive && volumeSource === 'other' && !inDrive
                   ? tI18nComplete.raw('text2a0be92cc91f')
                   : tI18nComplete.raw('textd59d8e8ed646')}
               </span>
+              {inDrive && error instanceof ApiError && !!error.status && <span className="max-w-sm text-xs">{error.message}</span>}
             </>
           )}
         </Centered>

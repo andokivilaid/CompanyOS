@@ -11,6 +11,7 @@
 
 import { useContext, useMemo, type ReactNode } from 'react';
 import { View } from 'react-native';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import {
@@ -242,9 +243,9 @@ export function ConnectorDescribeTool({ call, defaultOpen, forceOpen, locked }: 
             <ConnectorRiskBadge risk={view.risk} />
           </View>
           {view.description ? (
-            <Text variant="muted" style={[TURN_TYPE.xsRelaxed, { color: palette.mutedForeground }]}>
+            <MarkdownText selectable style={[TURN_TYPE.xsRelaxed, { fontFamily: 'Roobert-Regular', color: palette.mutedForeground }]}>
               {view.description}
-            </Text>
+            </MarkdownText>
           ) : null}
           {/* What the action is answers the card; its argument schema is for the model. */}
           <Section section={CONNECTOR_DESCRIBE_SCHEMA_SECTION}>
@@ -308,9 +309,9 @@ export function ConnectorCallTool({ call, defaultOpen, forceOpen, locked }: Tool
           {!outputIsError && view.response ? (
             <Section section={CONNECTOR_CALL_SECTIONS.response}>
               {view.response.kind === 'reason' ? (
-                <Text selectable style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.destructive }]}>
+                <MarkdownText selectable style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.destructive }]}>
                   {view.response.text}
-                </Text>
+                </MarkdownText>
               ) : (
                 <ConnectorJson value={view.response.value} />
               )}

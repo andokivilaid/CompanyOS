@@ -1,7 +1,8 @@
 /**
  * ProjectHeaderActions — the right end of the floating header on project home,
  * in a thread, and on a connecting session: the agent pill (`children`), and
- * optionally a `···` button after it.
+ * optionally a `···` button after it. The thread's change request button
+ * (`changeRequests`) joins the `···` in one button group (Jay, 2026-12-24).
  *
  * The `···` button opened the project sheet (`CustomizeSheet`), which is
  * deleted (COR-123/COR-160 Task 3). Project home and the connecting state
@@ -13,7 +14,7 @@
  *
  * `onOpenPanel` puts the panel button before the `···` (KRTX-6249): the
  * session's previews and files (`SessionPanelSheet`), web's right side panel.
- * On iOS 26 the two share one glass capsule.
+ * With the change request button between them, all three are one group.
  *
  * `-mr-2.5` mirrors `MenuButton`'s `-ml-2.5`: the last control's right edge
  * sits on the page's 16pt padding edge. When the `···` button is absent, the
@@ -33,10 +34,10 @@
  * on Android, and on a binary without `ExpoUI`, `onOpenMore` opens the sheet.
  */
 import * as React from 'react';
-import { Keyboard, View } from 'react-native';
+import { Keyboard, StyleSheet, View } from 'react-native';
 
-import { HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
-import { GlassButtons, LIQUID_GLASS_AVAILABLE } from '@/components/kortix/liquid-glass';
+import { HEADER_BUTTON_PT, HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
+import { GlassButtons, LiquidGlass, useLiquidGlassAvailable } from '@/components/kortix/liquid-glass';
 import { NATIVE_MENU_AVAILABLE, NativeMenuButton, type NativeMenuItem, type SFSymbol } from '@/components/kortix/native-menu-button';
 import { useSessionActionsContext, useSessionMenuSnapshot } from '@/components/session/use-session-actions';
 import { Button } from '@/components/ui/button';
@@ -49,17 +50,25 @@ interface ProjectHeaderActionsProps {
   onOpenMore?: () => void;
   /** Opens the session's previews and files. Omit to hide the panel button. */
   onOpenPanel?: () => void;
+  /** The thread's `SessionChangeRequestsButton`, in one group with the `···`. Absent: no change requests. */
+  changeRequests?: React.ReactNode;
   /** Controls before the `···` (the thread's `SubAgentHeaderChip`). */
   children?: React.ReactNode;
 }
 
-export function ProjectHeaderActions({ onOpenMore, onOpenPanel, children }: ProjectHeaderActionsProps) {
+export function ProjectHeaderActions({ onOpenMore, onOpenPanel, changeRequests, children }: ProjectHeaderActionsProps) {
+  const glassy = useLiquidGlassAvailable();
   const nativeItems = useNativeSessionMenu(!!onOpenMore);
+  const buttonRadius = HEADER_BUTTON_PT / 2;
+  const openMore = () => {
+    Keyboard.dismiss();
+    onOpenMore?.();
+  };
   const panelButton = onOpenPanel ? (
     <Button
       variant="ghost"
       size={HEADER_BUTTON_SIZE}
-      className={LIQUID_GLASS_AVAILABLE ? 'rounded-full' : 'rounded-full bg-background'}
+      className="rounded-full"
       onPress={() => {
         Keyboard.dismiss();
         haptics.tap();
@@ -70,31 +79,73 @@ export function ProjectHeaderActions({ onOpenMore, onOpenPanel, children }: Proj
       <Icon as={AppWindowIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
     </Button>
   ) : null;
+  if (panelButton || changeRequests) {
+    return (
+      <View className="shrink flex-row items-center gap-2" style={{ minHeight: HEADER_BUTTON_PT }}>
+        {children}
+        {/* The glass lies behind the buttons, not around them: iOS grows a
+            menu out of the glass that encloses its button, which would take
+            the buttons beside it with it. */}
+        <View className={glassy ? 'flex-row items-center' : 'flex-row items-center rounded-full bg-secondary'}>
+          {glassy ? (
+            <LiquidGlass radius={buttonRadius} interactive={false} style={StyleSheet.absoluteFill}>
+              {null}
+            </LiquidGlass>
+          ) : null}
+          {panelButton}
+          {changeRequests}
+          {nativeItems ? (
+            <NativeMenuButton
+              systemImage="ellipsis"
+              accessibilityLabel="Session actions"
+              items={nativeItems}
+              size={HEADER_BUTTON_PT}
+              iconSize={HEADER_ICON_SIZE}
+            />
+          ) : onOpenMore ? (
+            <Button
+              variant="ghost"
+              size={HEADER_BUTTON_SIZE}
+              className="rounded-full"
+              onPress={openMore}
+              accessibilityLabel="Session actions"
+              hitSlop={{ top: 10, bottom: 10, left: 0, right: 10 }}>
+              <Icon as={DotsThreeIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
+            </Button>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
   return (
-    <View className="shrink flex-row items-center">
+    <View
+      className="shrink flex-row items-center gap-2"
+      style={{ minHeight: HEADER_BUTTON_PT }}>
       {children}
       {nativeItems ? (
-        // One glass capsule around the 44pt glyphs.
-        <View className={LIQUID_GLASS_AVAILABLE ? undefined : '-mr-2.5'}>
-          <GlassButtons shared>
-            {panelButton}
-            <NativeMenuButton systemImage="ellipsis" accessibilityLabel="Session actions" items={nativeItems} />
+        // One 44pt Liquid Glass capsule centered around the 22pt menu glyph.
+        <View
+          className={glassy ? undefined : '-mr-2.5'}
+          style={{ height: HEADER_BUTTON_PT, justifyContent: 'center', alignItems: 'center' }}>
+          <GlassButtons shared radius={buttonRadius}>
+            <NativeMenuButton
+              systemImage="ellipsis"
+              accessibilityLabel="Session actions"
+              items={nativeItems}
+              size={HEADER_BUTTON_PT}
+              iconSize={HEADER_ICON_SIZE}
+            />
           </GlassButtons>
         </View>
       ) : onOpenMore ? (
-        <GlassButtons shared>
-          {panelButton}
+        <GlassButtons radius={buttonRadius}>
           <Button
             variant="ghost"
             size={HEADER_BUTTON_SIZE}
-            className={LIQUID_GLASS_AVAILABLE ? 'rounded-full' : '-mr-2.5 rounded-full bg-background'}
-            onPress={() => {
-              Keyboard.dismiss();
-              onOpenMore();
-            }}
+            className={glassy ? 'rounded-full' : '-mr-2.5 rounded-full bg-background'}
+            onPress={openMore}
             accessibilityLabel="Session actions"
-            // Beside the panel button its touch area stops at its own edge.
-            hitSlop={{ top: 10, bottom: 10, left: panelButton ? 0 : 10, right: 10 }}>
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
             <Icon as={DotsThreeIcon} size={HEADER_ICON_SIZE} className="text-foreground" />
           </Button>
         </GlassButtons>

@@ -1,7 +1,7 @@
 /**
  * The shared search debounce hook: the value lags by `delayMs`, a change inside
  * the window restarts the timer, and unmount clears it. The clock is a manual
- * fake, as `use-field-refocus.test.tsx`.
+ * fake, as the other hook tests.
  */
 import { afterEach, expect, test } from 'bun:test';
 import React from 'react';

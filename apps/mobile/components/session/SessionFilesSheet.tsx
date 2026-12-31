@@ -34,6 +34,7 @@ import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { FilePreviewSheet } from '@/components/files/FilePreviewSheet';
+import { mediaItem, uniqueMedia, type MediaItem } from '@/lib/files/media-items';
 import { KortixBottomSheetModal, useSheetHandle, type SheetRef } from '@/components/kortix/sheet';
 import { SheetTextInput } from '@/components/kortix/SheetInput';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
@@ -61,6 +62,9 @@ interface SessionFilesSheetProps {
   onSelect: (file: SessionFile) => void;
 }
 
+/** Opens a listed file, with the list's images and videos to swipe to. */
+export type PreviewSessionFile = (file: SessionFile, gallery: readonly MediaItem[]) => void;
+
 /** Memoized: the composer around it re-renders on every keystroke and passes stable props. */
 export const SessionFilesSheet = React.memo(React.forwardRef<SheetRef, SessionFilesSheetProps>(
   ({ sessionId, sandboxUrl, onSelect }, ref) => {
@@ -70,6 +74,7 @@ export const SessionFilesSheet = React.memo(React.forwardRef<SheetRef, SessionFi
       const pageBackground = THEME[tone].background;
     const [open, setOpen] = React.useState(false);
     const [previewFile, setPreviewFile] = React.useState<SessionFile | null>(null);
+    const [gallery, setGallery] = React.useState<readonly MediaItem[]>([]);
     const modalRef = useSheetHandle(ref, () => setOpen(true));
     // The previewed file's text, once it has loaded: what the title row's Copy copies.
     const [copyText, setCopyText] = React.useState('');
@@ -87,9 +92,10 @@ export const SessionFilesSheet = React.memo(React.forwardRef<SheetRef, SessionFi
           {open && sessionId ? (
             <SessionFilesBody
               sessionId={sessionId}
-              onPreview={(file) => {
+              onPreview={(file, around) => {
                 haptics.tap();
                 setPreviewFile(file);
+                setGallery(around);
                 previewSheetRef.current?.open();
               }}
             />
@@ -102,11 +108,12 @@ export const SessionFilesSheet = React.memo(React.forwardRef<SheetRef, SessionFi
         <FilePreviewSheet
           ref={previewSheetRef}
           file={previewFile}
+          gallery={gallery}
           sandboxUrl={sandboxUrl}
           pushed
-          onAdd={() => {
+          onAdd={(file) => {
             modalRef.current?.dismiss();
-            if (previewFile) onSelect(previewFile);
+            if (previewFile) onSelect({ ...previewFile, name: file.name, path: file.path });
           }}
           onDismiss={() => setPreviewFile(null)}
         />
@@ -121,7 +128,7 @@ function SessionFilesBody({
   onPreview,
 }: {
   sessionId: string;
-  onPreview: (file: SessionFile) => void;
+  onPreview: PreviewSessionFile;
 }) {
   const insets = useSafeAreaInsets();
   const thread = useRuntimeThread(sessionId);
@@ -189,7 +196,7 @@ export function SessionFileGroups({
   files: SessionFile[];
   /** The first group's title. Omit where the sheet's title already names it. */
   title?: string;
-  onPreview: (file: SessionFile) => void;
+  onPreview: PreviewSessionFile;
 }) {
   // A group without a row draws nothing (`SettingsGroup`).
   const groups = [
@@ -206,7 +213,7 @@ export function SessionFileGroups({
           label={file.name}
           // "File" says nothing the glyph does not; only a recognized kind shows.
           value={isSupportingFile(file) ? undefined : sessionFileKindLabel(file)}
-          onPress={() => onPreview(file)}
+          onPress={() => onPreview(file, uniqueMedia(files.map(({ path, uri }) => mediaItem({ path, url: uri }))))}
         />
       ))}
     </SettingsGroup>

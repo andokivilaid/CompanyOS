@@ -105,11 +105,8 @@ export function AccountTopBar({
                   empty — the same `UserAvatar` the session members and menus
                   use, so identity renders identically everywhere. */}
               <UserAvatar email={email ?? ''} name={name ?? null} avatarUrl={avatarUrl ?? null} size="sm" />
-              <span className="hidden min-w-0 flex-col sm:flex">
-                <span className="text-muted-foreground text-xs">{t('account.loggedInAs')}</span>
-                <span className="text-foreground max-w-56 truncate text-sm">
-                  {identity ?? t('account.label')}
-                </span>
+              <span className="text-foreground hidden max-w-56 min-w-0 truncate text-sm sm:block">
+                {identity ?? t('account.label')}
               </span>
               {signingOut ? (
                 <Loading className="size-4 shrink-0" />

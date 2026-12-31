@@ -992,6 +992,50 @@ describe('ai-sdk anthropic/bedrock prompt caching (ported from native)', () => {
     });
   });
 
+  // Asserted on the wire body, not on buildAiSdkArgs: the marker was built
+  // correctly and lost inside the AI SDK, which merges consecutive tool messages.
+  for (const family of ['bedrock', 'anthropic'] as const) {
+    for (const toolCalls of [1, 2, 12]) {
+      it(`${family}: the request after ${toolCalls} tool call(s) marks its last tool result, and only that one`, async () => {
+        const ids = Array.from({ length: toolCalls }, (_, i) => `call_${i}`);
+        let wire: any;
+        await callUpstreamViaAiSdk(
+          {
+            tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object', properties: {} } } }],
+            messages: [
+              { role: 'user', content: 'go' },
+              {
+                role: 'assistant',
+                content: null,
+                tool_calls: ids.map((id) => ({ id, type: 'function', function: { name: 'read', arguments: '{}' } })),
+              },
+              ...ids.map((id) => ({ role: 'tool', tool_call_id: id, content: `result ${id}` })),
+            ],
+          },
+          {
+            provider: family,
+            kind: family,
+            baseUrl: family === 'bedrock' ? 'https://bedrock-runtime.us-east-1.amazonaws.com' : 'https://api.anthropic.com/v1',
+            apiKey: 'test',
+            resolvedModel: family === 'bedrock' ? BEDROCK_CLAUDE : 'claude-opus-5-6',
+          } as UpstreamDescriptor,
+          {
+            fetch: async (_url, init) => {
+              wire = JSON.parse(String(init?.body));
+              return new Response('{}', { status: 400 });
+            },
+          },
+        ).catch(() => {});
+
+        const blocks: any[] = wire.messages.at(-1).content;
+        const marked = blocks.map((b) => Boolean(b.cachePoint ?? b.cache_control));
+        expect(blocks.filter((b) => b.toolResult ?? b.type === 'tool_result')).toHaveLength(toolCalls);
+        expect(marked.filter(Boolean)).toHaveLength(1);
+        expect(marked.at(-1)).toBe(true);
+      });
+    }
+  }
+
   it('never attaches cacheControl/cachePoint providerOptions for the openai family', () => {
     const openai = buildAiSdkArgs(
       {

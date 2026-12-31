@@ -10,7 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import {
   projectSecrets,
   projectSessionSecretHandles,
@@ -30,9 +30,12 @@ import {
 } from '@kortix/api-contract/secret-relay';
 import { Hono } from 'hono';
 import { config } from '../config';
+import { resetRateLimiters } from '../middleware/rate-limit';
 import * as realAccess from '../projects/lib/access';
 import * as realProjectSecrets from '../projects/secrets';
 import { mintHandle } from '../secrets/strategy';
+import * as realPinnedTransport from '../secrets/broker/pinned-transport';
+import type { PreparedBrokerRequest } from '../secrets/broker/request-gate';
 
 const PROJECT_ID = '33333333-3333-4333-8333-333333333333';
 const ACCOUNT_ID = '44444444-4444-4444-8444-444444444444';
@@ -140,6 +143,14 @@ interface UpstreamCall {
   chunks: number[];
 }
 let upstreamCalls: UpstreamCall[] = [];
+const brokered: PreparedBrokerRequest[] = [];
+mock.module('../secrets/broker/pinned-transport', () => ({
+  ...realPinnedTransport,
+  pinnedHttpsTransport: async (request: PreparedBrokerRequest) => {
+    brokered.push(request);
+    return { status: 200, headers: {}, body: Buffer.alloc(0) };
+  },
+}));
 let upstreamStatus = 200;
 let upstreamHeaders: Array<[string, string]> = [['content-type', 'application/json']];
 /** Per-hop scripted responses, for redirect tests. Consumed in order. */
@@ -150,6 +161,7 @@ let upstreamDelayMs = 0;
 /** Destroy the upstream body after N pieces, to model a mid-stream death. */
 let upstreamFailAfter: number | null = null;
 let upstreamThrows = false;
+let openBody: Readable | undefined;
 
 mock.module('../secrets/relay-transport', () => ({
   RELAY_CONNECT_TIMEOUT_MS: 10_000,
@@ -179,8 +191,8 @@ mock.module('../secrets/relay-transport', () => ({
       }
       call.body = Buffer.concat(parts);
     }
-    const out = new Readable({ read() {} });
-    void (async () => {
+    const out = openBody ?? new Readable({ read() {} });
+    if (!openBody) void (async () => {
       let written = 0;
       for (const piece of upstreamBody) {
         if (upstreamDelayMs) await new Promise((r) => setTimeout(r, upstreamDelayMs));
@@ -214,7 +226,9 @@ mock.module('../secrets/relay-transport', () => ({
 }));
 
 const { projectsApp } = await import('../projects/lib/app');
+(await import('../projects/routes/secret-rate-limit')).registerSecretRateLimitRoutes();
 (await import('../projects/routes/secret-relay')).registerSecretRelayRoutes();
+(await import('../projects/routes/secret-broker')).registerSecretBrokerRoutes();
 
 function buildApp() {
   const app = new Hono<{
@@ -250,7 +264,7 @@ function meta(overrides: Partial<SecretRelayMeta> = {}): SecretRelayMeta {
 }
 
 function relay(
-  init: { meta?: SecretRelayMeta | string | null; body?: BodyInit | null; headers?: Record<string, string> } = {},
+  init: { meta?: SecretRelayMeta | string | null; body?: BodyInit | null; headers?: Record<string, string>; projectId?: string } = {},
 ) {
   const headers: Record<string, string> = {
     'content-type': 'application/octet-stream',
@@ -259,7 +273,7 @@ function relay(
   };
   const m = init.meta === undefined ? meta() : init.meta;
   if (m !== null) headers[RELAY_META_HEADER] = typeof m === 'string' ? m : encodeRelayMeta(m);
-  return buildApp().request(`/v1/projects/${PROJECT_ID}/secrets/PRIMARY/relay`, {
+  return buildApp().request(`/v1/projects/${init.projectId ?? PROJECT_ID}/secrets/PRIMARY/relay`, {
     method: 'POST',
     headers,
     ...(init.body != null ? { body: init.body } : {}),
@@ -267,6 +281,7 @@ function relay(
 }
 
 beforeEach(() => {
+  resetRateLimiters();
   authType = 'pat';
   tokenProjectId = PROJECT_ID;
   sessionId = SESSION_ID;
@@ -277,13 +292,120 @@ beforeEach(() => {
   sandboxRow = null;
   audits.length = 0;
   upstreamCalls = [];
+  brokered.length = 0;
   upstreamStatus = 200;
   upstreamHeaders = [['content-type', 'application/json']];
   upstreamBody = ['{"ok":true}'];
   upstreamDelayMs = 0;
   upstreamFailAfter = null;
   upstreamThrows = false;
+  openBody = undefined;
   upstreamScript = [];
+});
+
+describe('workspace egress admission', () => {
+  const rate = config.KORTIX_SECRET_EGRESS_REQS_PER_MIN;
+  const inFlight = config.KORTIX_SECRET_EGRESS_MAX_IN_FLIGHT;
+  afterEach(() => {
+    config.KORTIX_SECRET_EGRESS_REQS_PER_MIN = rate;
+    config.KORTIX_SECRET_EGRESS_MAX_IN_FLIGHT = inFlight;
+  });
+
+  test('a streamed response holds its slot through completion, cancellation, or error', async () => {
+    const projectId = crypto.randomUUID();
+    tokenProjectId = projectId;
+    config.KORTIX_SECRET_EGRESS_REQS_PER_MIN = 10;
+    config.KORTIX_SECRET_EGRESS_MAX_IN_FLIGHT = 1;
+    for (const ending of ['complete', 'cancel', 'error']) {
+      const source = new Readable({ read() {} });
+      openBody = source;
+      const first = await relay({ projectId });
+      expect({ ending, status: first.status }).toEqual({ ending, status: 200 });
+      try {
+        const denied = await relay({ projectId });
+        expect(denied.status).toBe(429);
+        expect(denied.headers.get('retry-after')).toBe('1');
+        expect(await denied.json()).toMatchObject({ code: 'workspace_secret_egress_limit', retry_after_seconds: 1 });
+      } finally {
+        if (ending === 'complete') {
+          source.push(null);
+          await first.text();
+        } else if (ending === 'cancel') {
+          const closed = new Promise<void>((resolve) => source.once('close', resolve));
+          await first.body?.cancel();
+          await closed;
+        } else {
+          source.destroy(new Error('synthetic upstream reset'));
+          await expect(first.text()).rejects.toThrow();
+        }
+      }
+      openBody = undefined;
+    }
+    expect(upstreamCalls).toHaveLength(3);
+    upstreamThrows = true;
+    expect((await relay({ projectId })).status).toBe(502);
+    upstreamThrows = false;
+    const next = await relay({ projectId });
+    expect(next.status).toBe(200);
+    await next.text();
+  });
+
+  test('broker and streaming relay share the same workspace token', async () => {
+    const projectId = crypto.randomUUID();
+    tokenProjectId = projectId;
+    config.KORTIX_SECRET_EGRESS_REQS_PER_MIN = 1;
+    const broker = await buildApp().request(`/v1/projects/${projectId}/secrets/PRIMARY/broker`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'https://api.example.com/v1/search', method: 'GET' }),
+    });
+    expect(broker.status).toBe(200);
+    expect(brokered.map((request) => request.method)).toEqual(['GET']);
+    const denied = await relay({ projectId, meta: meta({ method: 'POST' }) });
+    expect(denied.status).toBe(429);
+    expect(await denied.json()).toMatchObject({ code: 'workspace_secret_egress_limit' });
+    expect(upstreamCalls).toHaveLength(0);
+    const probe = await relay({ projectId, meta: null, headers: { [RELAY_PROBE_HEADER]: '1' } });
+    expect(probe.status).toBe(204);
+  });
+
+  test('only authorized relay traffic spends the workspace budget, regardless of upstream method', async () => {
+    const projectId = crypto.randomUUID();
+    tokenProjectId = projectId;
+    config.KORTIX_SECRET_EGRESS_REQS_PER_MIN = 2;
+    const grant = agentGrant;
+    agentGrant = null;
+    expect((await relay({ projectId })).status).toBe(403);
+    agentGrant = { ...grant, env: [] };
+    expect((await relay({ projectId })).status).toBe(403);
+    agentGrant = grant;
+    expect((await relay({ projectId, meta: meta({ url: 'https://other.example.com/v1/messages' }) })).status).toBe(403);
+    expect(upstreamCalls).toHaveLength(0);
+
+    const get = meta({ method: 'GET' });
+    const readPost = meta({ method: 'POST', url: 'https://api.example.com/v1/search' });
+    for (const requestMeta of [get, readPost]) {
+      const response = await relay({ projectId, meta: requestMeta });
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+    for (const requestMeta of [get, readPost]) {
+      const denied = await relay({ projectId, meta: requestMeta });
+      expect(denied.status).toBe(429);
+      expect(denied.headers.get(RELAY_STATUS_HEADER)).toBeNull();
+      expect(denied.headers.get(RELAY_ERROR_HEADER)).toBe('workspace_secret_egress_limit');
+      const body = await denied.json();
+      expect(body.code).toBe('workspace_secret_egress_limit');
+      expect(body.retry_after_seconds).toBeGreaterThan(0);
+      expect(denied.headers.get('retry-after')).toBe(String(body.retry_after_seconds));
+      expect(audits.at(-1)).toMatchObject({ action: 'secret.broker.failed', outcome: 'denied', httpStatus: 429 });
+    }
+    expect(upstreamCalls.map((call) => call.method)).toEqual(['GET', 'POST']);
+    tokenProjectId = ACCOUNT_ID;
+    const other = await relay({ projectId: ACCOUNT_ID });
+    expect(other.status).toBe(200);
+    await other.text();
+    expect(upstreamCalls).toHaveLength(3);
+  });
 });
 
 describe('the capability probe', () => {

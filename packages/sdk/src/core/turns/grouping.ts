@@ -150,7 +150,7 @@ export function groupMessagesIntoTurns<M extends MessageWithPartsLike>(
   if (leadingParentless.length > 0) {
     const first = turns[0] ?? partialTurns[0];
     if (first) {
-      first.assistantMessages.unshift(...leadingParentless);
+      first.assistantMessages = leadingParentless.concat(first.assistantMessages);
     } else {
       const [opening, ...rest] = leadingParentless;
       turns.push({ userMessage: opening, assistantMessages: rest });

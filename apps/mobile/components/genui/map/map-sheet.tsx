@@ -23,7 +23,7 @@ import { useColorScheme } from 'nativewind';
 
 import { HEADER_BUTTON_PT, HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
-import { GlassButtons, LIQUID_GLASS_AVAILABLE } from '@/components/kortix/liquid-glass';
+import * as liquidGlass from '@/components/kortix/liquid-glass';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
@@ -240,12 +240,23 @@ const CONTROL_GAP = 8;
 const CARD_MAX = 320;
 const CARD_GAP = 12;
 
+const { GlassButtons } = liquidGlass;
+const useGlass = () =>
+  typeof liquidGlass.useLiquidGlassAvailable === 'function'
+    ? liquidGlass.useLiquidGlassAvailable()
+    : liquidGlass.LIQUID_GLASS_AVAILABLE;
+const MapGlassGroup: typeof liquidGlass.GlassGroup =
+  typeof liquidGlass.GlassGroup === 'function'
+    ? liquidGlass.GlassGroup
+    : ({ style, children }) => <View style={style}>{children}</View>;
+
 /** A floating map control: a Liquid Glass circle on iOS 26 (the button inside the glass), an opaque circle elsewhere. */
 function MapControl({ icon, label, onPress }: { icon: AppIcon; label: string; onPress: () => void }) {
+  const glassy = useGlass();
   return (
-    <GlassButtons>
+    <GlassButtons radius={HEADER_BUTTON_PT / 2}>
       <Button
-        variant={LIQUID_GLASS_AVAILABLE ? 'ghost' : 'secondary'}
+        variant={glassy ? 'ghost' : 'secondary'}
         size={HEADER_BUTTON_SIZE}
         className="rounded-full"
         accessibilityLabel={label}
@@ -357,11 +368,13 @@ export function MapSheet({ title, data, onClose }: { title: string; data: MapShe
         )}
         <View
           pointerEvents="box-none"
-          className="absolute inset-x-0 flex-row justify-between"
+          className="absolute inset-x-0"
           style={{ top: controlsTop, paddingLeft: Math.max(insets.left, EDGE), paddingRight: Math.max(insets.right, EDGE) }}
         >
-          <MapControl icon={CaretLeftIcon} label={backLabel} onPress={back} />
-          <MapControl icon={XIcon} label={t('genui.closeMap', 'Close map')} onPress={onClose} />
+          <MapGlassGroup spacing={12} style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+            <MapControl icon={CaretLeftIcon} label={backLabel} onPress={back} />
+            <MapControl icon={XIcon} label={t('genui.closeMap', 'Close map')} onPress={onClose} />
+          </MapGlassGroup>
         </View>
       </View>
     </Modal>

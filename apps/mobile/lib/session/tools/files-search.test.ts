@@ -10,6 +10,7 @@ import {
   grepTrigger,
   listTrigger,
   readBodyKind,
+  readFileText,
   readLoaded,
   searchBodyKind,
 } from './files-search';
@@ -124,7 +125,7 @@ describe('ReadTool', () => {
   });
 
   test('body: file content → code; directory entries → list; stale → waiting; error → fallback', () => {
-    expect(readBodyKind({ parsed: { type: 'file', content: 'x' }, isStalePending: false, output: '' })).toBe('code');
+    expect(readBodyKind({ parsed: { type: 'file', content: 'x' }, isStalePending: false, output: '', text: 'x' })).toBe('code');
     expect(readBodyKind({ parsed: { type: 'directory', entries: ['a/', 'b'] }, isStalePending: false, output: '' })).toBe(
       'directory',
     );
@@ -132,5 +133,19 @@ describe('ReadTool', () => {
     expect(readBodyKind({ parsed: null, isStalePending: false, output: 'Error: ENOENT' })).toBe('error');
     expect(readBodyKind({ parsed: { type: 'file', content: '' }, isStalePending: false, output: 'ok' })).toBeNull();
     expect(SEARCH_TEXT.waitingForFileContent).toBe('Waiting for file content...');
+  });
+});
+
+describe('readFileText', () => {
+  test('a file returned as plain text is the file', () => {
+    expect(readFileText(null, '# Skill\nUse it.', 'completed')).toBe('# Skill\nUse it.');
+    expect(readBodyKind({ parsed: null, isStalePending: false, output: 'x', text: 'x', ext: 'md' })).toBe('markdown');
+    expect(readBodyKind({ parsed: null, isStalePending: false, output: 'x', text: 'x', ext: 'ts' })).toBe('code');
+  });
+
+  test('an error, an unfinished read and a directory are not file text', () => {
+    expect(readFileText(null, 'Error: ENOENT', 'completed')).toBe('');
+    expect(readFileText(null, 'partial', 'running')).toBe('');
+    expect(readFileText({ type: 'directory', entries: ['a/'] }, 'x', 'completed')).toBe('');
   });
 });

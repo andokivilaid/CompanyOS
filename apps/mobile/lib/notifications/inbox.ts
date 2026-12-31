@@ -2,7 +2,7 @@
  * inbox — the rules of the Notifications page (components/notifications/
  * InboxPage.tsx) and the push switches of Settings → Notifications
  * (app/(settings)/notifications.tsx), KRTX-1742: the words for each kind, a
- * row's title, detail line and spoken label, and where a row opens.
+ * row's title and spoken label, and where a row opens.
  *
  * Pure: no React, React Native, or expo imports (unit-tested under bun test).
  */
@@ -55,20 +55,14 @@ export function inboxRowTitle(row: InboxNotification): string {
   return row.session_id || !row.trigger_slug ? UNTITLED_SESSION_LABEL : row.trigger_slug;
 }
 
-/** The muted line under the title: the kind, then the project ("Question · Website"). */
-export function inboxRowDetail(row: InboxNotification): string {
-  const kind = kindLabel(row.kind);
-  return row.project_name ? `${kind} · ${row.project_name}` : kind;
-}
-
-/** The row's spoken label: "Question, Fix the login page, Website, 5 minutes ago, unread". */
-export function inboxRowLabel(row: InboxNotification, now: number): string {
+/** The row's spoken label, `unread` when any update about it is: "Question, Fix the login page, Website, 5 minutes ago, unread". */
+export function inboxRowLabel(row: InboxNotification, now: number, unread = !row.read): string {
   return [
     kindLabel(row.kind),
     inboxRowTitle(row),
     row.project_name,
     spokenRelative(Date.parse(row.created_at), now),
-    row.read ? null : 'unread',
+    unread ? 'unread' : null,
   ]
     .filter(Boolean)
     .join(', ');

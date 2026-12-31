@@ -29,6 +29,7 @@ extraMetadata:
   # DSN of the production web app. A DSN is public; the web bundle carries it too.
   kortixDesktopSentryDsn: https://6f4NMwjEPjvrsJ6Dbvba8fgr@s2871734.eu-central-1a.betterstackdata.com/1
 beforePack: scripts/require-crash-dsn.js
+afterPack: scripts/mac-minimum-version.js
 
 files:
   - src/**/*
@@ -55,7 +56,8 @@ protocols:
 mac:
   category: public.app-category.productivity
   icon: build/icon.icns
-  minimumSystemVersion: "10.15"
+  # The oldest macOS Electron 45 starts on. scripts/mac-minimum-version.js holds the same floor.
+  minimumSystemVersion: "13.0"
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist

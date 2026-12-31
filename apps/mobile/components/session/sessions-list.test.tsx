@@ -22,6 +22,7 @@ const fakes: Record<string, Record<string, unknown>> = {
     View: host('View'),
     ScrollView: host('ScrollView'),
     Pressable: host('Pressable'),
+    StyleSheet: { hairlineWidth: 0.5 },
     RefreshControl: Empty,
     FlatList: (props: any) => {
       list = props;
@@ -37,6 +38,7 @@ const fakes: Record<string, Record<string, unknown>> = {
   '@/components/kortix/settings-list': {
     SettingsGroup: host('Group'),
     SettingsGroupItem: host('GroupItem'),
+    SettingsNoSeparator: host('NoSeparator'),
     SettingsRow: (props: any) =>
       React.createElement('Row', {
         label: props.label,
@@ -46,6 +48,14 @@ const fakes: Record<string, Record<string, unknown>> = {
         namedActions: props.namedActions,
         onNamedAction: props.onNamedAction,
       }),
+  },
+  '@/components/kortix/collapsible-large-header': {
+    CollapsibleLargeHeader: ({ rightActions }: any) => React.createElement('Header', null, rightActions),
+    CollapsibleLargeTitle: host('LargeTitle'),
+    useCollapsibleHeaderScroll: () => ({ scrollY: { value: 0 }, onScroll: () => {}, headerInset: 0 }),
+  },
+  '@/components/session/SessionsFilterDropdown': {
+    SessionsFilterDropdown: (props: any) => React.createElement('FilterDropdown', props),
   },
   '@/components/kortix/page-content': { PageContent: host('Content') },
   '@/components/kortix/pinned-bar': { PinnedBar: Empty, usePinnedBarInset: () => 0 },
@@ -72,7 +82,13 @@ const fakes: Record<string, Record<string, unknown>> = {
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
   nativewind: { useColorScheme: () => ({ colorScheme: 'light' }) },
   '@/lib/utils/index': { cn: (...classes: unknown[]) => classes.filter(Boolean).join(' ') },
-  '@/lib/utils/theme': { THEME: { light: { background: 'bg', mutedForeground: 'muted' }, dark: { background: 'bg', mutedForeground: 'muted' } } },
+  '@/lib/utils/theme': {
+    THEME: {
+      light: { background: 'bg', secondary: 'sec', border: 'bdr', mutedForeground: 'muted' },
+      dark: { background: 'bg', secondary: 'sec', border: 'bdr', mutedForeground: 'muted' },
+    },
+    withAlpha: (color: string) => color,
+  },
   '@/lib/haptics': { haptics: { tap: () => haptic.count++, selection: () => haptic.count++ } },
   'react-i18next': {
     useTranslation: () => ({
@@ -229,18 +245,24 @@ describe('Sessions page list', () => {
   });
 
   // KRTX-5918: the drawer leaves Slack-started sessions out, so All must not.
-  test('All asks for every session, a Slack-started one shows; the Automated chip narrows the list', async () => {
+  // Scope (All / Mine / Shared / Automated) lives inside the header Filter dropdown (no top tablist).
+  test('All asks for every session, a Slack-started one shows; Filter dropdown switches scope to Automated and back', async () => {
     paged = pagedOf([{ ...session('slack-chat', Date.now()), metadata: { source: 'slack' } }]);
     await render(React.createElement(Page.ProjectSessionsPage));
     expect(pagedOptions.parent).toBe('root');
     expect(pagedOptions.startedBy).toBeUndefined();
     expect(tree.root.findAll((node: any) => node.type === 'Row' && node.props.label === 'slack-chat')).toHaveLength(1);
-    const chip = (label: string) =>
-      tree.root.findAll((node: any) => node.type === 'Button' && textOf(node) === label);
-    await act(async () => chip('Automated')[0].props.onPress());
+    // Horizontal scope tablist was removed from the page chrome.
+    expect(tree.root.findAll((node: any) => node.props?.accessibilityRole === 'tablist')).toHaveLength(0);
+    const dropdown = () => tree.root.find((node: any) => node.type === 'FilterDropdown');
+    expect(dropdown().props.scope).toBe('all');
+    await act(async () => dropdown().props.onSelectScope('automated'));
     expect(pagedOptions).toMatchObject({ parent: 'root', startedBy: 'automated' });
-    await act(async () => chip('All')[0].props.onPress());
+    expect(dropdown().props.scope).toBe('automated');
+    expect(dropdown().props.active).toBe(true);
+    await act(async () => dropdown().props.onSelectScope('all'));
     expect(pagedOptions.startedBy).toBeUndefined();
+    expect(dropdown().props.scope).toBe('all');
   });
 
   test('iOS native menu: the row keeps its actions for VoiceOver as named actions', async () => {
@@ -331,6 +353,17 @@ describe('Sessions page past page one', () => {
     await render(React.createElement(Page.ProjectSessionsPage));
     expect(byLabel('No sessions yet')).toHaveLength(1);
     expect(buttons('Show older sessions')).toHaveLength(0);
+  });
+
+  test('Show older sessions disables and ignores taps while the next page is fetching', async () => {
+    let fetched = 0;
+    paged = { ...pagedOf([]), hasNextPage: true, isFetchingNextPage: true, fetchNextPage: async () => void fetched++ };
+    await render(React.createElement(Page.ProjectSessionsPage));
+    const showOlder = buttons('Show older sessions');
+    expect(showOlder).toHaveLength(1);
+    expect(showOlder[0].props.disabled).toBe(true);
+    await act(async () => showOlder[0].props.onPress());
+    expect(fetched).toBe(0);
   });
 });
 

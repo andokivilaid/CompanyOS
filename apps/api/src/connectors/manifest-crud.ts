@@ -182,6 +182,10 @@ export async function upsertConnectorInManifest(
   draft: ConnectorDraft,
   options: ConnectorWriteOptions = {},
 ): Promise<CrudResult> {
+  // HTTP drafts are untrusted at runtime, even though internal callers are typed.
+  if (typeof draft.slug !== 'string' || !draft.slug.trim()) {
+    return { ok: false, error: 'slug must be a non-empty string', status: 400 };
+  }
   // Slack is a first-class channel connector — reserve its namespace so a new
   // Composio/OpenAPI app can't take the `slack` name (and shadow the built-in
   // Slack CLI). Connect Slack in the Channels tab; it appears as a connector

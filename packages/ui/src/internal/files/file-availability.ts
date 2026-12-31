@@ -26,9 +26,8 @@
  * verdict has normally landed; `probeNow` covers the case where it has not.
  */
 
-import { readRuntimeTextFile } from '@kortix/sdk/react';
-
 import { readRuntimeFileWithRetry } from './runtime-file-read';
+import { readFile } from './runtime-files';
 import { resolveRuntimePath } from './use-oc-file-open';
 
 export type FileAvailability = 'unknown' | 'available' | 'missing';
@@ -49,7 +48,7 @@ export interface ProbeDeps {
 
 const defaultDeps: ProbeDeps = {
   resolve: resolveRuntimePath,
-  read: (path) => readRuntimeFileWithRetry(path, () => readRuntimeTextFile(path)),
+  read: (path) => readRuntimeFileWithRetry(path, () => readFile(path)),
 };
 
 const verdicts = new Map<string, Exclude<FileAvailability, 'unknown'>>();

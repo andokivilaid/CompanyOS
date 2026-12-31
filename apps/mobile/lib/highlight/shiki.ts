@@ -57,32 +57,84 @@ type Loaded<T> = Promise<{ default: T }>;
 type GrammarModule = Loaded<LanguageRegistration[]>;
 
 /**
+ * Deduplicated languages that reuse a canonical base grammar to cut bundled
+ * `@shikijs/langs` weight in Metro. `LANGUAGE_LOADERS` keeps all 48 keys (1:1
+ * with `HIGHLIGHT_LANGS`), while runtime highlighting resolves straight to the
+ * canonical grammar so Shiki compiles each base grammar once and never collides
+ * with embedded languages (`html`'s `javascript`, `ruby`'s `cpp`/`xml`, etc.).
+ */
+export const DEDUPED_GRAMMAR_BASE: Partial<Record<HighlightLang, HighlightLang>> = {
+  javascript: 'tsx',
+  jsx: 'tsx',
+  typescript: 'tsx',
+  cpp: 'c',
+  mdx: 'markdown',
+  scss: 'css',
+  less: 'css',
+  vue: 'html',
+  svelte: 'html',
+  astro: 'html',
+  xml: 'html',
+  jsonc: 'json',
+  terraform: 'hcl',
+  dotenv: 'bash',
+  ini: 'bash',
+};
+
+function resolveGrammarLang(lang: HighlightLang): HighlightLang {
+  return DEDUPED_GRAMMAR_BASE[lang] ?? lang;
+}
+
+/**
+ * Reuse a canonical grammar module under an aliased language id so direct
+ * callers of `LANGUAGE_LOADERS[lang]()` (e.g. `reference-child.ts`) can load
+ * and tokenize by `lang` without bundling a duplicate grammar.
+ */
+async function aliasGrammar(loader: () => GrammarModule, lang: HighlightLang): GrammarModule {
+  const mod = await loader();
+  const regs = mod.default;
+  const primary = regs[regs.length - 1];
+  return {
+    default: [...regs.slice(0, -1), { ...primary, name: lang, aliases: undefined }],
+  };
+}
+
+const loadJson: () => GrammarModule = () => import('shiki/langs/json.mjs');
+const loadHtml: () => GrammarModule = () => import('shiki/langs/html.mjs');
+const loadCss: () => GrammarModule = () => import('shiki/langs/css.mjs');
+const loadTsx: () => GrammarModule = () => import('shiki/langs/tsx.mjs');
+const loadMarkdown: () => GrammarModule = () => import('shiki/langs/markdown.mjs');
+const loadC: () => GrammarModule = () => import('shiki/langs/c.mjs');
+const loadBash: () => GrammarModule = () => import('shiki/langs/bash.mjs');
+const loadHcl: () => GrammarModule = () => import('shiki/langs/hcl.mjs');
+
+/**
  * One loader per bundled grammar. Metro needs each `import()` to be a string
  * literal, so this cannot be generated from `HIGHLIGHT_LANGS`; the test pins
  * that the two lists match.
  */
 export const LANGUAGE_LOADERS: Record<HighlightLang, () => GrammarModule> = {
-  json: () => import('shiki/langs/json.mjs'),
-  jsonc: () => import('shiki/langs/jsonc.mjs'),
+  json: loadJson,
+  jsonc: () => aliasGrammar(loadJson, 'jsonc'),
   yaml: () => import('shiki/langs/yaml.mjs'),
   toml: () => import('shiki/langs/toml.mjs'),
-  ini: () => import('shiki/langs/ini.mjs'),
-  dotenv: () => import('shiki/langs/dotenv.mjs'),
-  xml: () => import('shiki/langs/xml.mjs'),
+  ini: () => aliasGrammar(loadBash, 'ini'),
+  dotenv: () => aliasGrammar(loadBash, 'dotenv'),
+  xml: () => aliasGrammar(loadHtml, 'xml'),
   diff: () => import('shiki/langs/diff.mjs'),
-  html: () => import('shiki/langs/html.mjs'),
-  css: () => import('shiki/langs/css.mjs'),
-  scss: () => import('shiki/langs/scss.mjs'),
-  less: () => import('shiki/langs/less.mjs'),
-  javascript: () => import('shiki/langs/javascript.mjs'),
-  typescript: () => import('shiki/langs/typescript.mjs'),
-  jsx: () => import('shiki/langs/jsx.mjs'),
-  tsx: () => import('shiki/langs/tsx.mjs'),
-  vue: () => import('shiki/langs/vue.mjs'),
-  svelte: () => import('shiki/langs/svelte.mjs'),
-  astro: () => import('shiki/langs/astro.mjs'),
-  markdown: () => import('shiki/langs/markdown.mjs'),
-  mdx: () => import('shiki/langs/mdx.mjs'),
+  html: loadHtml,
+  css: loadCss,
+  scss: () => aliasGrammar(loadCss, 'scss'),
+  less: () => aliasGrammar(loadCss, 'less'),
+  javascript: () => aliasGrammar(loadTsx, 'javascript'),
+  typescript: () => aliasGrammar(loadTsx, 'typescript'),
+  jsx: () => aliasGrammar(loadTsx, 'jsx'),
+  tsx: loadTsx,
+  vue: () => aliasGrammar(loadHtml, 'vue'),
+  svelte: () => aliasGrammar(loadHtml, 'svelte'),
+  astro: () => aliasGrammar(loadHtml, 'astro'),
+  markdown: loadMarkdown,
+  mdx: () => aliasGrammar(loadMarkdown, 'mdx'),
   python: () => import('shiki/langs/python.mjs'),
   ruby: () => import('shiki/langs/ruby.mjs'),
   go: () => import('shiki/langs/go.mjs'),
@@ -90,8 +142,8 @@ export const LANGUAGE_LOADERS: Record<HighlightLang, () => GrammarModule> = {
   java: () => import('shiki/langs/java.mjs'),
   kotlin: () => import('shiki/langs/kotlin.mjs'),
   swift: () => import('shiki/langs/swift.mjs'),
-  c: () => import('shiki/langs/c.mjs'),
-  cpp: () => import('shiki/langs/cpp.mjs'),
+  c: loadC,
+  cpp: () => aliasGrammar(loadC, 'cpp'),
   csharp: () => import('shiki/langs/csharp.mjs'),
   php: () => import('shiki/langs/php.mjs'),
   sql: () => import('shiki/langs/sql.mjs'),
@@ -99,26 +151,41 @@ export const LANGUAGE_LOADERS: Record<HighlightLang, () => GrammarModule> = {
   r: () => import('shiki/langs/r.mjs'),
   dart: () => import('shiki/langs/dart.mjs'),
   elixir: () => import('shiki/langs/elixir.mjs'),
-  bash: () => import('shiki/langs/bash.mjs'),
+  bash: loadBash,
   powershell: () => import('shiki/langs/powershell.mjs'),
   dockerfile: () => import('shiki/langs/dockerfile.mjs'),
   nginx: () => import('shiki/langs/nginx.mjs'),
   makefile: () => import('shiki/langs/makefile.mjs'),
-  hcl: () => import('shiki/langs/hcl.mjs'),
-  terraform: () => import('shiki/langs/terraform.mjs'),
+  hcl: loadHcl,
+  terraform: () => aliasGrammar(loadHcl, 'terraform'),
   graphql: () => import('shiki/langs/graphql.mjs'),
   prisma: () => import('shiki/langs/prisma.mjs'),
   proto: () => import('shiki/langs/proto.mjs'),
   mermaid: () => import('shiki/langs/mermaid.mjs'),
 };
 
+function isAndroidRuntime(): boolean {
+  try {
+    // Loaded lazily so pure unit tests (Bun) and standalone Hermes checks can
+    // import this module without mocking `react-native`.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { Platform } = require('react-native') as { Platform?: { OS?: string } };
+    return Platform?.OS === 'android';
+  } catch {
+    return false;
+  }
+}
+
+const IS_ANDROID = isAndroidRuntime();
+
 /**
  * Code longer than this renders plain. Web clamps at 50,000 characters on
  * Oniguruma; the JavaScript engine on Hermes is slower and runs on the JS
- * thread, so the ceiling is lower. `scripts/hermes-highlight-check/run.sh`
- * prints the measured Hermes cost of a block just under this ceiling.
+ * thread, so the ceiling is lower (10,000 on Android, 20,000 on iOS).
+ * `scripts/hermes-highlight-check/run.sh` prints the measured Hermes cost of a
+ * block just under this ceiling.
  */
-export const MAX_HIGHLIGHT_LENGTH = 20_000;
+export const MAX_HIGHLIGHT_LENGTH = IS_ANDROID ? 10_000 : 20_000;
 
 /** A single line longer than this is left unhighlighted (minified code). */
 const MAX_LINE_LENGTH = 2_000;
@@ -187,14 +254,16 @@ export function ensureHighlighter(options?: HighlighterOptions): Promise<Highlig
 export function ensureLanguage(language: string): Promise<boolean> {
   const lang = normalizeLanguage(language);
   if (PLAIN_LANGS.has(lang)) return Promise.resolve(true);
-  if (!isHighlightLang(lang) || failedLangs.has(lang)) return Promise.resolve(false);
-  if (loadedLangs.has(lang) && highlighter) return Promise.resolve(true);
-  const pending = langPromises.get(lang);
+  if (!isHighlightLang(lang)) return Promise.resolve(false);
+  const grammarLang = resolveGrammarLang(lang);
+  if (failedLangs.has(grammarLang)) return Promise.resolve(false);
+  if (loadedLangs.has(grammarLang) && highlighter) return Promise.resolve(true);
+  const pending = langPromises.get(grammarLang);
   if (pending) return pending;
 
   const promise = ensureHighlighter()
     .then(async (core) => {
-      const grammar = await LANGUAGE_LOADERS[lang]();
+      const grammar = await LANGUAGE_LOADERS[grammarLang]();
       await core.loadLanguage(grammar.default);
       // Compile the grammar now, outside any real line's time budget: shiki
       // builds the Grammar object (compiling every pattern to a RegExp)
@@ -204,21 +273,21 @@ export function ensureLanguage(language: string): Promise<boolean> {
       // colour and the truncated run lands in the token cache — on a phone,
       // the first visible block. A one-character line absorbs both.
       core.codeToTokensBase('x', {
-        lang,
+        lang: grammarLang,
         theme: codeThemeFor('light'),
         tokenizeMaxLineLength: MAX_LINE_LENGTH,
       });
-      loadedLangs.add(lang);
+      loadedLangs.add(grammarLang);
       return true;
     })
     .catch(() => {
-      failedLangs.add(lang);
+      failedLangs.add(grammarLang);
       return false;
     })
     .finally(() => {
-      langPromises.delete(lang);
+      langPromises.delete(grammarLang);
     });
-  langPromises.set(lang, promise);
+  langPromises.set(grammarLang, promise);
   return promise;
 }
 
@@ -236,7 +305,7 @@ export function plainTokens(code: string, scheme: CodeScheme): CodeLine[] {
 export function isPlainOnly(code: string, language: string): boolean {
   const lang = normalizeLanguage(language);
   if (PLAIN_LANGS.has(lang)) return true;
-  if (!isHighlightLang(lang) || failedLangs.has(lang)) return true;
+  if (!isHighlightLang(lang) || failedLangs.has(resolveGrammarLang(lang))) return true;
   return code.length > MAX_HIGHLIGHT_LENGTH;
 }
 
@@ -284,7 +353,7 @@ function toCodeLines(raw: ThemedToken[][], fallback: string): CodeLine[] {
 export function peekTokens(code: string, language: string, scheme: CodeScheme): CodeLine[] | null {
   const lang = normalizeLanguage(language);
   if (isPlainOnly(code, lang)) return plainTokens(code, scheme);
-  return readCache(cacheKey(code, lang, scheme)) ?? null;
+  return readCache(cacheKey(code, resolveGrammarLang(lang as HighlightLang), scheme)) ?? null;
 }
 
 /**
@@ -305,15 +374,16 @@ export function highlightToTokens(
 ): CodeLine[] | null {
   const lang = normalizeLanguage(language);
   if (isPlainOnly(code, lang)) return plainTokens(code, scheme);
-  const key = cacheKey(code, lang, scheme);
+  const grammarLang = resolveGrammarLang(lang as HighlightLang);
+  const key = cacheKey(code, grammarLang, scheme);
   const cached = readCache(key);
   if (cached) return cached;
-  if (!highlighter || !loadedLangs.has(lang as HighlightLang)) return null;
+  if (!highlighter || !loadedLangs.has(grammarLang)) return null;
 
   let lines: CodeLine[];
   try {
     const raw = highlighter.codeToTokensBase(code, {
-      lang,
+      lang: grammarLang,
       theme: codeThemeFor(scheme),
       tokenizeMaxLineLength: MAX_LINE_LENGTH,
       // Shiki's 500 ms default per line leaves the rest of a slow line base-
@@ -334,14 +404,16 @@ export function highlightToTokens(
  * Code at or under this length may tokenize synchronously during render
  * (a few milliseconds on Hermes). Longer code goes through
  * `highlightToTokensAsync`, which never holds the JS thread for a whole block.
+ * Android uses a smaller threshold and shorter async slices to avoid JS-thread
+ * frame stalls while scrolling or streaming.
  */
-export const SYNC_HIGHLIGHT_LENGTH = 2_000;
+export const SYNC_HIGHLIGHT_LENGTH = IS_ANDROID ? 300 : 2_000;
 
 /** Longest stretch one async slice may hold the JS thread, in milliseconds. */
-const SLICE_BUDGET_MS = 8;
+const SLICE_BUDGET_MS = IS_ANDROID ? 4 : 8;
 
 /** Lines tokenized between budget checks. */
-const LINES_PER_STEP = 8;
+const LINES_PER_STEP = IS_ANDROID ? 4 : 8;
 
 const yieldToEventLoop = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -360,14 +432,15 @@ export function highlightToTokensAsync(
 ): Promise<CodeLine[]> {
   const lang = normalizeLanguage(language);
   if (isPlainOnly(code, lang)) return Promise.resolve(plainTokens(code, scheme));
-  const key = cacheKey(code, lang, scheme);
+  const grammarLang = resolveGrammarLang(lang as HighlightLang);
+  const key = cacheKey(code, grammarLang, scheme);
   const cached = readCache(key);
   if (cached) return Promise.resolve(cached);
   const inflight = pendingAsync.get(key);
   if (inflight) return inflight;
 
   const run = (async (): Promise<CodeLine[]> => {
-    const ready = await ensureLanguage(lang);
+    const ready = await ensureLanguage(grammarLang);
     const core = highlighter;
     if (!ready || !core || isPlainOnly(code, lang)) return plainTokens(code, scheme);
 
@@ -383,7 +456,7 @@ export function highlightToTokensAsync(
         do {
           const end = Math.min(source.length, index + LINES_PER_STEP);
           const raw = core.codeToTokensBase(source.slice(index, end).join('\n'), {
-            lang,
+            lang: grammarLang,
             theme,
             grammarState: state,
             tokenizeMaxLineLength: MAX_LINE_LENGTH,

@@ -45,3 +45,11 @@ export function turnStoppedBy(
   if (stopper?.kind !== 'member' || !viewerId || stopper.user_id === viewerId) return null;
   return participantName(stopper) || null;
 }
+
+/**
+ * Whether a stop settlement did not confirm the turn stopped (`failed` or
+ * `timed-out`): both must roll back optimistic stop state and alert the user.
+ */
+export function stopSettlementFailed(settlement: { status: string } | null | undefined): boolean {
+  return settlement?.status === 'failed' || settlement?.status === 'timed-out';
+}

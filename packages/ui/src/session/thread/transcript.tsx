@@ -59,6 +59,7 @@ import {
 import { AnimatePresence, m } from 'motion/react';
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AfterFirstPromptContext } from './after-first-prompt';
+import { TranscriptPlanContext } from './plan-surface';
 import { type TranscriptAuthor, TranscriptRowsContext } from './transcript-rows';
 import { messageWorkerIds, WorkerStatusRows } from './show-work';
 import { TypingIndicator } from './typing-indicator';
@@ -2742,6 +2743,7 @@ function SessionTurnImpl(props: SessionTurnProps) {
   const locale = useLocale();
   const afterFirstPrompt = useContext(AfterFirstPromptContext);
   const rows = useContext(TranscriptRowsContext);
+  const HostedPlan = useContext(TranscriptPlanContext);
   const [connectProviderOpen, setConnectProviderOpen] = useState(false);
   // `?? 'normal'` — legacy persisted preferences predate this key (same rule
   // as every `panelMode` read site).
@@ -3132,6 +3134,9 @@ function SessionTurnImpl(props: SessionTurnProps) {
         ))}
       </GenuiTelemetryContext.Provider>
       </RunWorkFoldContext.Provider>
+      {/* The plan ends the response: the work and its live line stand over it. A report turn draws none
+          of its own, so a plan written there stands here too. */}
+      {HostedPlan && (props.ownsPlan || runTurns?.some((member) => member.plan)) ? <HostedPlan sessionId={sessionId} /> : null}
       <TurnFooter {...props} sources={sources} errorPlaced model={model} errors={errors} answered={answered} status={status} retry={retry} meta={meta} tHardcodedUi={tHardcodedUi} connectProviderOpen={connectProviderOpen} onConnectProviderOpenChange={setConnectProviderOpen} />
     </div>
   );

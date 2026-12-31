@@ -12,7 +12,7 @@ import { actorOf } from '../../iam/actor';
 import { callerKortixSessionId } from '../../middleware/caller-session';
 import { auth, errors, json, lenientBody } from '../../openapi';
 import { closeChangeRequest, getCrById, isHeldChangeRequest, reopenChangeRequest, serializeChangeRequest } from '../change-requests';
-import { actsAsPerson, heldChangeOf, isPersonSuggestion, mergeHeldChange, personSuggests } from '../held-changes';
+import { actsAsPerson, heldChangeOf, heldMergeRunsOn, isPersonSuggestion, mergeHeldChange, personSuggests } from '../held-changes';
 import { mayAcceptSuggestion } from '../../iam/path-access';
 import { assertProjectCapability, loadProjectForUser } from '../lib/access';
 import { projectsApp } from '../lib/app';
@@ -23,6 +23,9 @@ import { viewHeldRecordHides, viewHistoryHides } from '../lib/workspace-git-acce
 import { normalizeString } from '../lib/serializers';
 import { readJsonObject } from '../../shared/http-body';
 import { workspaceIdParam } from '../../shared/route-params';
+import { failureNames } from '../../shared/error-cause';
+import { logger } from '../../lib/logger';
+import { RequestDeadlineHTTPException, beforeRequestDeadline, claimRequestAnswer } from '../../middleware/request-deadline';
 import { DISMISS_REASONS, dismissalOf, parseDismissInput } from '../change-request-dismissal';
 
 export function registerChangeRequestActionsRoutes(): void {
@@ -38,6 +41,8 @@ export function registerChangeRequestActionsRoutes(): void {
       'x-kortix-exposure': 'agent',
       tags: ['change-requests'],
       summary: 'Merge a change request',
+      description:
+        'A merge of a held config change that runs past the request deadline (25 s) answers 409 `CR_HELD_MERGE_BUSY`, as a second merge does, and runs on. Read the request: `merging` is there until it ended; `status` is then `merged`, or `open` and it can merge again.',
       ...auth,
       request: {
         params: z.object({ workspaceId: z.string(), crId: z.string() }),
@@ -180,11 +185,14 @@ export function registerChangeRequestActionsRoutes(): void {
       // agent or a skill the request's diff or record leaves out for them. Null, with no query, outside view mode.
       const viewHides = await viewHistoryHides(loaded.actor, loaded.row);
       const recordHides = await viewHeldRecordHides(loaded.actor, loaded.row);
-      const merged = held
+      // From here the handler answers for a held merge, not the deadline: a merge that outlasts the request runs on, so
+      // its caller hears that. A request the deadline answered already starts none.
+      if (held && !claimRequestAnswer(c)) throw new RequestDeadlineHTTPException();
+      const merging = held
         ? // `applyConfigChange` with the held files and base, as this person, within their agent and skill scope:
           // a held path it hides answers 404, as the diff leaves it out (held-changes.ts). In view mode a held path
           // the diff leaves out for the person's level answers 403 (`viewHistoryHides`, M1).
-          await mergeHeldChange({
+          mergeHeldChange({
             actor: await actorOf(c, loaded.row.accountId),
             authType: c.get('authType') as string | undefined,
             project: loaded.row,
@@ -197,7 +205,7 @@ export function registerChangeRequestActionsRoutes(): void {
             recordHides,
             ...(typeof body.expected_revision === 'number' ? { expectedRevision: body.expected_revision } : {}),
           })
-        : await mergeChangeRequest({
+        : mergeChangeRequest({
             caller: {
               actor: await actorOf(c, loaded.row.accountId),
               authType: c.get('authType') as string | undefined,
@@ -219,6 +227,16 @@ export function registerChangeRequestActionsRoutes(): void {
             // A conflict, a refused path or a finding names only what the caller's diff names.
             ...(viewHides ? { hideAt: changeRequestHideAt(loaded, viewHides) } : {}),
           });
+      const inTime = held ? await beforeRequestDeadline(c, merging) : await merging;
+      if (!inTime) {
+        // No caller hears how it ends: the request does (`merging`, `status`), and the log says why it did not land.
+        const failed = (code: string) => logger.warn('[held-changes] a held change merge that outlasted its request did not land', { projectId, crId: cr.crId, code });
+        void merging.then(
+          (late) => (late.ok ? undefined : failed(late.code)),
+          (error: unknown) => failed(failureNames(error)),
+        );
+      }
+      const merged = inTime ?? heldMergeRunsOn(cr);
       if (!merged.ok) {
         if (merged.rethrow) throw merged.rethrow;
         // Header inline, never `c.header(...)` first — same race as the

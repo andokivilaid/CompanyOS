@@ -284,6 +284,7 @@ function crOutcomeLine(cr: ChangeRequest): string | null {
   }
   if (cr.status !== 'open') return null;
   if (isChecking(cr)) return `Not merged yet. It is still being checked: run kortix cr show ${cr.number} again.`;
+  if (cr.merging) return `Not merged yet. Its merge is still running: run kortix cr show ${cr.number} again.`;
   // A held config change (a config volume workspace) says why in its record, not in `auto_merge`.
   const heldConfig = heldConfigReason(cr.metadata);
   if (heldConfig) return `Waits for a person to review and merge it. ${terminalText(heldConfig)}`;

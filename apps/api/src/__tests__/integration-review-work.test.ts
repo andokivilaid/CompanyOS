@@ -475,7 +475,7 @@ describe('revision-bound review', () => {
   });
 
   const setFlag = (on: boolean) =>
-    db.update(projects).set({ metadata: on ? { experimental: { review_outcome: true } } : {} }).where(eq(projects.projectId, projectId));
+    db.update(projects).set({ metadata: { experimental: { review_outcome: on } } }).where(eq(projects.projectId, projectId));
 
   test('the same files still in review are refused as a second review', async () => {
     const files = [{ path: 'one.md', ref: 'a'.repeat(40) }];

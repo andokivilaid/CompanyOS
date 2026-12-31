@@ -86,6 +86,11 @@ const optInt = (def: number) =>
       return Number.isNaN(n) ? def : n;
     });
 
+/** An optional positive decimal integer; reject a malformed operator override at boot. */
+const optPositiveInt = (def: number) =>
+  z.string().regex(/^\d+$/, 'Must be a positive integer').default(String(def))
+    .transform(Number).pipe(z.int().positive());
+
 /** Optional boolean. optBoolFalse accepts the common truthy spellings
  * (case-insensitive) so a "1" / "yes" / "on" from a k8s env or secret bundle
  * isn't silently dropped. optBoolTrue keeps its original 'anything but false'
@@ -369,6 +374,12 @@ const envSchema = z.object({
    * models run on an internal host (Ollama, vLLM).
    */
   KORTIX_LLM_CUSTOM_PROVIDER_ALLOW_HOSTS: optStr,
+
+  // Per workspace, per API replica. Broker and relay share egress budgets,
+  // not the secret-management write budget. Unset uses the defaults below.
+  KORTIX_PROJECT_SECRET_WRITES_PER_HOUR: optPositiveInt(100),
+  KORTIX_SECRET_EGRESS_REQS_PER_MIN: optPositiveInt(600),
+  KORTIX_SECRET_EGRESS_MAX_IN_FLIGHT: optPositiveInt(32),
 
   // ── Streaming secret relay (POST /v1/projects/:id/secrets/:id/relay) ──────
   //
@@ -1789,6 +1800,9 @@ export const config = {
   KORTIX_LLM_CUSTOM_PROVIDER_ALLOW_HOSTS: env.KORTIX_LLM_CUSTOM_PROVIDER_ALLOW_HOSTS.split(',')
     .map((host) => host.trim())
     .filter(Boolean),
+  KORTIX_PROJECT_SECRET_WRITES_PER_HOUR: env.KORTIX_PROJECT_SECRET_WRITES_PER_HOUR,
+  KORTIX_SECRET_EGRESS_REQS_PER_MIN: env.KORTIX_SECRET_EGRESS_REQS_PER_MIN,
+  KORTIX_SECRET_EGRESS_MAX_IN_FLIGHT: env.KORTIX_SECRET_EGRESS_MAX_IN_FLIGHT,
   KORTIX_SECRET_RELAY_STREAM_ENABLED: env.KORTIX_SECRET_RELAY_STREAM_ENABLED,
   KORTIX_RELAY_MAX_REQUEST_BYTES: env.KORTIX_RELAY_MAX_REQUEST_BYTES,
   KORTIX_RELAY_MAX_RESPONSE_BYTES: env.KORTIX_RELAY_MAX_RESPONSE_BYTES,

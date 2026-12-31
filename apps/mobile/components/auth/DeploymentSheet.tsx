@@ -9,10 +9,11 @@
  */
 
 import * as React from 'react';
-import { View } from 'react-native';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { KortixBottomSheetModal, type SheetRef } from '@/components/kortix/sheet';
+import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { SheetTextInput } from '@/components/kortix/SheetInput';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -25,6 +26,7 @@ import { openLink } from '@/lib/utils/open-link';
 
 export const DeploymentSheet = React.forwardRef<SheetRef>(function DeploymentSheet(_props, ref) {
   const sheetRef = React.useRef<BottomSheetModal>(null);
+  const insets = useSafeAreaInsets();
   const initial = activeDeployment ? new URL(activeDeployment.origin).host : '';
   const [address, setAddress] = React.useState(initial);
   const [error, setError] = React.useState<string | null>(null);
@@ -87,12 +89,16 @@ export const DeploymentSheet = React.forwardRef<SheetRef>(function DeploymentShe
           <Icon as={BookOpenIcon} size={20} className="text-foreground" />
         </Button>
       }
-      snapPoints={['100%']}
-      enableDynamicSizing={false}
       enablePanDownToClose
       keyboardBehavior="interactive"
       keyboardBlurBehavior="restore">
-      <View className="gap-3 px-5 pb-6">
+      <SheetScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{
+          paddingHorizontal: 20,
+          paddingBottom: Math.max(insets.bottom, 24),
+          gap: 12,
+        }}>
         <SheetTextInput
           value={address}
           onChangeText={(value) => {
@@ -131,7 +137,7 @@ export const DeploymentSheet = React.forwardRef<SheetRef>(function DeploymentShe
             <Text>{pending === 'cloud' ? 'Switching…' : 'Use Kortix Cloud'}</Text>
           </Button>
         ) : null}
-      </View>
+      </SheetScrollView>
     </KortixBottomSheetModal>
   );
 });

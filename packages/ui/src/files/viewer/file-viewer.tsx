@@ -140,7 +140,7 @@ export function FileViewer({
 
   return (
     <div className={cn('flex h-full min-h-0 min-w-0 flex-col', className)}>
-      <div className={cn(SESSION_BAR_CLASS, 'gap-1 px-2.5')}>
+      <div data-viewer-bar="" className={cn(SESSION_BAR_CLASS, 'gap-1 px-2.5')}>
         <DetailSidebarToggle className="ml-1" />
         {/* Same actions in the same place for every file — they never move.
             Text is the one kind whose content a clipboard can hold, so `Copy`

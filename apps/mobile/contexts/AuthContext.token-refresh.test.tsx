@@ -84,6 +84,7 @@ for (const name of [
   'current-account-store:useCurrentAccountStore',
   'last-project-store:useLastProjectStore',
   'selected-project-store:useSelectedProjectStore',
+  'inbox-view-store:useInboxViewStore',
   'session-filter-store:useSessionFilterStore',
   'session-tree-store:useSessionTreeStore',
 ]) {

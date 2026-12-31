@@ -3,11 +3,15 @@
  * with one capped list inside. The question's options (`QuestionPrompt`) and
  * the @/#// suggestions (`SuggestionCard`) draw it, so the floating lists
  * never drift from the composer (`components/kortix/composer.tsx`).
+ *
+ * On iOS 26 Liquid Glass, outer placement classes (`cardClassName`, e.g.
+ * `mx-4 mb-2`) wrap the `LiquidGlass` `ComposerCard` (`radius={24}`,
+ * `interactive={false}`) so the glass stays inset to the composer's edges.
  */
 import * as React from 'react';
-import { ScrollView } from 'react-native';
+import { ScrollView, View } from 'react-native';
 
-import { ComposerCard } from './composer-card';
+import { ComposerCard, useComposerCardGlass } from './composer-card';
 
 /** About five option rows, then the list scrolls. */
 const POPOVER_MAX_HEIGHT = 260;
@@ -36,6 +40,16 @@ export function ComposerPopover({
   children,
   ...props
 }: React.ComponentProps<typeof ScrollView> & { cardClassName?: string; children: React.ReactNode }) {
+  const glass = useComposerCardGlass();
+  if (glass) {
+    return (
+      <View className={cardClassName ? `${cardClassName} rounded-3xl` : 'rounded-3xl'}>
+        <ComposerCard className="overflow-hidden">
+          <ComposerList {...props}>{children}</ComposerList>
+        </ComposerCard>
+      </View>
+    );
+  }
   return (
     <ComposerCard className={cardClassName}>
       <ComposerList {...props}>{children}</ComposerList>

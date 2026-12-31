@@ -232,3 +232,6 @@ e22365a0b44a9acc7efbbfa7757fe70893b6d35f:apps/api/src/connectors/kortix-agent/ko
 832e9225b8ce2467bd0792cf7cf89534abf670cb:apps/api/src/llm-gateway/credentials/google-plan.test.ts:generic-api-key:193
 832e9225b8ce2467bd0792cf7cf89534abf670cb:apps/api/src/llm-gateway/credentials/google-plan.test.ts:generic-api-key:195
 832e9225b8ce2467bd0792cf7cf89534abf670cb:apps/api/src/llm-gateway/credentials/google-plan.test.ts:generic-api-key:223
+
+# #14713: the LinkedIn logo icon export in the mobile icon list, no secret.
+e64096742e1a323e394eda31001c18d5e0b409d5:apps/mobile/lib/icons/index.ts:linkedin-client-secret:138

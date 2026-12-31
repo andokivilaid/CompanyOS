@@ -55,7 +55,7 @@ describe('CircuitBreakers', () => {
 
   test('request and credential errors never trip it', () => {
     for (const status of [400, 401, 403, 404, 413, 422]) expect(tripsBreaker(status)).toBe(false);
-    for (const status of [undefined, 408, 409, 425, 429, 500, 502, 503, 504]) expect(tripsBreaker(status)).toBe(true);
+    for (const status of [undefined, 408, 409, 424, 425, 429, 500, 502, 503, 504]) expect(tripsBreaker(status)).toBe(true);
   });
 
   test('the public snapshot leaves out circuits of a caller-owned (BYOK) key', () => {

@@ -555,10 +555,44 @@ channels (the mutable `desktop-<channel>-latest` prereleases) opt out so they
 never cross-update to a prod installer. macOS additionally requires the build to be **signed +
 notarized** — CI signs when the cert secrets are present.
 
+The app needs **macOS 13** or later (`mac.minimumSystemVersion`), the oldest system
+Electron 45 starts on. `latest-mac.yml` carries the same floor
+(`scripts/mac-minimum-version.js`), so a Mac on an older system is offered no update
+and keeps the version it has. Raise both when an Electron major drops another macOS.
+
 > End-to-end note: a true download→install→relaunch can only be exercised
 > against two signed, published releases. To test the *check* locally, build a
 > packaged app (`pnpm build:mac`) — it will reach GitHub and either find a newer
 > release or report "up to date".
+
+## Read a crash report
+
+A page whose process dies shows "Kortix stopped unexpectedly". The app sends one line to the
+error tracker and to `crashes.log` in its data folder:
+
+```
+desktop renderer: crashed (exit 5), JS heap 5% full, at Electron Framework+971f058 < Electron Framework+b38120c
+```
+
+The addresses say which engine code stopped, the crash first, then its callers. On Windows only
+the crash itself has an address. `JS heap` is a hint only: a page can fill its memory between two
+readings and still say 0%.
+
+The addresses come out of a crash dump (`src/native-crash.js`). A dump holds memory of the process
+and never leaves the computer. A crash of the main window's page deletes every dump at once. A
+crash of any other process leaves its dump in `Crashpad` in the data folder until the next page
+crash or the next start.
+
+To get the function names, take the Electron version from `pnpm-lock.yaml` at the release tag, and
+the system from the report's `platform` and `arch` tags. For a Mac with Apple silicon:
+
+```bash
+gh release download v45.8.2 --repo electron/electron --pattern 'electron-v45.8.2-darwin-arm64-symbols.zip'
+unzip -j electron-v45.8.2-darwin-arm64-symbols.zip '*/Electron Framework.sym'
+node scripts/name-crash.js 'Electron Framework.sym' '<the report message>'
+```
+
+`v8::Utils::ReportOOMFailure` in the list means the page ran out of JavaScript memory.
 
 ## Parity with the Tauri shell
 

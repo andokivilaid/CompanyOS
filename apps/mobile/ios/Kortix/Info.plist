@@ -21,7 +21,7 @@
 	<key>CFBundlePackageType</key>
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.6.156</string>
+	<string>1.7.13</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleURLTypes</key>
@@ -65,6 +65,8 @@
 	<string>Expo Dev Launcher uses the local network to discover and connect to development servers running on your computer.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Kortix uses the microphone when you dictate a message and when you record a video to attach to a conversation.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Kortix adds an image or a video to your photo library when you tap Download.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Kortix needs access to your photo library so you can select and share images in your saved conversations with the AI Worker. For example, you can attach screenshots, documents, or images for review—all stored in your personalized conversation history.</string>
 	<key>NSUserActivityTypes</key>
@@ -117,6 +119,6 @@
 	<key>UIUserInterfaceStyle</key>
 	<string>Automatic</string>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
-	<false/>
+	<true/>
 </dict>
 </plist>

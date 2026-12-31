@@ -1,8 +1,9 @@
-import { Redirect, Stack, useSegments } from 'expo-router';
+import { Redirect, Stack, useSegments, type Href } from 'expo-router';
 import { useColorScheme } from 'nativewind';
 import { useAuthContext } from '@/contexts';
 import { authRedirect } from '@/lib/auth/mfa';
 import { log } from '@/lib/logger';
+import { useStackMotion } from '@/lib/ui/reduce-motion';
 import { THEME } from '@/lib/utils/theme';
 
 /**
@@ -21,20 +22,23 @@ import { THEME } from '@/lib/utils/theme';
  */
 export default function AuthLayout() {
   const { colorScheme } = useColorScheme();
-  const { isAuthenticated, mfaRequired } = useAuthContext();
+  const stackMotion = useStackMotion();
+  const { isAuthenticated, mfaRequired, passwordRecoveryRequired } = useAuthContext();
   const segments = useSegments();
 
   // CRITICAL: Authenticated users should NEVER be on auth screens. Redirect
-  // them at once: to home, or to `mfa` while the session owes a code.
-  const to = authRedirect({ isAuthenticated, mfaRequired, segments });
+  // them at once: to home, to `mfa` while the session owes a code, or to
+  // `reset-password` while a recovery session has not set a new password.
+  const to = authRedirect({ isAuthenticated, mfaRequired, passwordRecoveryRequired, segments });
   if (to) {
     log.log(`🚫 Auth layout: redirecting to ${to}`);
-    return <Redirect href={to} />;
+    return <Redirect href={to as Href} />;
   }
 
   return (
     <Stack
       screenOptions={{
+        ...stackMotion,
         headerShown: false,
         contentStyle: {
           backgroundColor: colorScheme === 'dark' ? THEME.dark.background : THEME.light.background,
@@ -44,6 +48,7 @@ export default function AuthLayout() {
       <Stack.Screen name="index" />
       <Stack.Screen name="email" />
       <Stack.Screen name="mfa" />
+      <Stack.Screen name="reset-password" />
     </Stack>
   );
 }

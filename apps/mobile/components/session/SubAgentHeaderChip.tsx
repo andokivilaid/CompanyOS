@@ -19,6 +19,7 @@
  */
 import { View } from 'react-native';
 
+import { LiquidGlass, useLiquidGlassAvailable } from '@/components/kortix/liquid-glass';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
@@ -27,6 +28,8 @@ import type { SubAgentRelation } from '@/lib/session/sub-agents';
 
 /** Pill height; also its width when it holds a glyph only. */
 const CHIP_SIZE = 32;
+/** Capsule radius for the 32pt chip. */
+const CHIP_RADIUS = CHIP_SIZE / 2;
 /** 32 + 2 × 6 = 44pt touch target. */
 const CHIP_HIT_SLOP = 6;
 
@@ -38,12 +41,26 @@ interface SubAgentHeaderChipProps {
 }
 
 export function SubAgentHeaderChip({ relation, countInMenu, onPress }: SubAgentHeaderChipProps) {
+  const glassy = Boolean(useLiquidGlassAvailable());
   if (!relation || (countInMenu && relation.type === 'parent')) return null;
 
   const isChild = relation.type === 'child';
   const accessibilityLabel = isChild
     ? `Sub-agent of ${relation.parentTitle}`
     : `${relation.count} sub-agent${relation.count === 1 ? '' : 's'}`;
+
+  const inner = (
+    <View
+      className="flex-row items-center justify-center gap-1"
+      style={{ height: CHIP_SIZE, minWidth: CHIP_SIZE, paddingHorizontal: isChild ? 0 : 10 }}>
+      <Icon as={isChild ? ArrowElbowLeftUpIcon : TreeStructureIcon} size={16} className="text-foreground" />
+      {isChild ? null : (
+        <Text variant="small" className="leading-5">
+          {relation.count}
+        </Text>
+      )}
+    </View>
+  );
 
   return (
     <PressableSurface
@@ -52,21 +69,19 @@ export function SubAgentHeaderChip({ relation, countInMenu, onPress }: SubAgentH
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={isChild ? 'Opens the parent session' : 'Lists the sub-agent sessions'}
-      className="rounded-full bg-background"
+      className={glassy ? 'rounded-full bg-transparent' : 'rounded-full bg-background'}
       style={({ pressed }) => ({
         height: CHIP_SIZE,
         minWidth: CHIP_SIZE,
-        paddingHorizontal: isChild ? 0 : 10,
-        opacity: pressed ? 0.7 : 1,
+        opacity: !glassy && pressed ? 0.7 : 1,
       })}>
-      <View className="flex-1 flex-row items-center justify-center gap-1">
-        <Icon as={isChild ? ArrowElbowLeftUpIcon : TreeStructureIcon} size={16} className="text-foreground" />
-        {isChild ? null : (
-          <Text variant="small" className="leading-5">
-            {relation.count}
-          </Text>
-        )}
-      </View>
+      {glassy ? (
+        <LiquidGlass radius={CHIP_RADIUS} style={{ height: CHIP_SIZE, minWidth: CHIP_SIZE }}>
+          {inner}
+        </LiquidGlass>
+      ) : (
+        inner
+      )}
     </PressableSurface>
   );
 }

@@ -5,6 +5,7 @@ import {
   ArrowSquareOutIcon,
   EyeIcon,
   FolderOpenIcon,
+  HardDrivesIcon,
   LinkSimpleIcon,
   MagnifyingGlassIcon,
   ShareNetworkIcon,
@@ -12,6 +13,7 @@ import {
 import { useContext, useState, type ComponentType, type ReactNode } from 'react';
 
 import { useTranslations } from '../../i18n';
+import { useUiRouter } from '../../providers/ui-provider';
 import { Copy } from '../../icons/copy';
 import { CopyMenuItem } from '../../internal/components/copy-menu-item';
 import { DownloadIcon } from '../../icons/download';
@@ -60,7 +62,8 @@ export function FileMenuRows({
   const mac = isApplePlatform();
   const local = downloadOf(target);
   const relative = relativeFilePath(target.path);
-  const link = target.link;
+  const { link, driveLink } = target;
+  const router = useUiRouter();
   const onError = (error: unknown) => run(() => Promise.reject(error));
   /** A row that copies says "Copied" in its place. */
   const copyRow = (label: string, copy: () => Promise<unknown>, icon = <Copy />) => (
@@ -95,7 +98,13 @@ export function FileMenuRows({
           {t('quickLook')}
         </Item>
       ) : null}
-      {onOpen || shell ? <Separator /> : null}
+      {driveLink ? (
+        <Item onClick={() => router.push(driveLink)}>
+          <HardDrivesIcon />
+          {t('openInDrive')}
+        </Item>
+      ) : null}
+      {onOpen || shell || driveLink ? <Separator /> : null}
       {link ? copyRow(t('copyLink'), () => write(new URL(link, window.location.origin).href), <LinkSimpleIcon />) : null}
       {/* A file saved to this computer: its real place here. Any other: its place on the agent's computer. */}
       {copyRow(t('copyAbsolutePath'), () => (local ? copyDesktopFilePath(local.id) : write(absoluteFilePath(target.path))))}

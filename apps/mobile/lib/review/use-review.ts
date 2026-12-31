@@ -113,6 +113,17 @@ export interface ReviewVerdictInput {
 }
 
 const REVIEW_POLL_MS = 8_000;
+/**
+ * When the project root polls `/review/summary` while nothing waits on the
+ * user, ease off to 30 s (matching `useSessionsNeedingInput`); as soon as
+ * anything is waiting (`needs_you_total > 0`), stay at 8 s.
+ */
+const REVIEW_IDLE_POLL_MS = 30_000;
+
+export function reviewNeedsYouPollInterval(poll: boolean, needsYouTotal: number): number | false {
+  if (!poll) return false;
+  return needsYouTotal > 0 ? REVIEW_POLL_MS : REVIEW_IDLE_POLL_MS;
+}
 
 interface UseReviewItemsOptions {
   /** Session id → title. Names the originating session of a connector approval. */
@@ -181,8 +192,13 @@ const NEEDS_YOU_ITEMS_LIMIT = 200;
  * order need the items; the badge needs only `total` (KRTX-2316).
  */
 export function useReviewNeedsYou(projectId: string | null, { poll }: { poll: boolean }) {
+  const queryClient = useQueryClient();
+  const cachedTotal = projectId
+    ? (queryClient.getQueryData<{ needs_you_total?: number }>(qk.project.reviewSummary(projectId))
+        ?.needs_you_total ?? 0)
+    : 0;
   const summary = useReviewSummary(projectId ?? '', {
-    refetchInterval: poll ? REVIEW_POLL_MS : false,
+    refetchInterval: reviewNeedsYouPollInterval(poll, cachedTotal),
   });
   const total = summary.data?.needs_you_total ?? 0;
   const summaryKey = summary.data ? JSON.stringify(summary.data) : '';

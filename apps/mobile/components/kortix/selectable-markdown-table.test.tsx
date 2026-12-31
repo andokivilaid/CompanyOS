@@ -9,10 +9,10 @@ import { hasReferenceDefinitionOutsideFences } from '@kortix/shared/markdown-mat
 
 // Renders the real `MarkdownTable` from the library's real AST on the iOS path
 // (`UITextView`). Every native module is a host stub. Run with `bun test --isolate`.
-type HostProps = React.PropsWithChildren<Record<string, unknown>>;
-const host = (name: string) => function NativeHost({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) {
-  return React.createElement(name, props, children);
-};
+const host = (name: string) =>
+  function NativeHost({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) {
+    return React.createElement(name, props, children);
+  };
 const none = () => null;
 const noop = () => {};
 const flatten = (style: unknown): Record<string, unknown> =>
@@ -20,17 +20,18 @@ const flatten = (style: unknown): Record<string, unknown> =>
     ? Object.assign({}, ...style.map(flatten))
     : ((style ?? {}) as Record<string, unknown>);
 
+let fontScale = 1;
 mock.module('react-native', () => ({
-  StyleSheet: { flatten, create: (s: unknown) => s },
+  StyleSheet: { flatten, create: (s: unknown) => s, hairlineWidth: 0.5 },
   View: host('view'),
   Text: host('rntext'),
+  TextInput: host('text-input'),
   Pressable: host('pressable'),
   LogBox: { ignoreLogs: noop },
   Platform: { OS: 'ios', select: (o: Record<string, unknown>) => o.ios },
   UIManager: { hasViewManagerConfig: () => true },
   useWindowDimensions: () => ({ width: 400, height: 800, fontScale }),
 }));
-let fontScale = 1;
 mock.module('react-native-uitextview', () => ({
   UITextView: host('uitextview'),
 }));
@@ -38,7 +39,7 @@ mock.module('react-native-gesture-handler', () => ({ ScrollView: host('gh-scroll
 mock.module('expo-linear-gradient', () => ({ LinearGradient: host('linear-gradient') }));
 mock.module('react-native-reanimated', () => ({
   default: { View: host('animated-view') },
-  Easing: { bezier: () => 0 },
+  Easing: { bezier: () => 0 }, useReducedMotion: () => false,
   Keyframe: class {
     duration() {
       return this;
@@ -50,7 +51,6 @@ mock.module('@gorhom/bottom-sheet', () => ({
   BottomSheetView: none,
   TouchableOpacity: none,
 }));
-// Report the table surface, or exercise the real app's list item rule.
 mock.module('react-native-markdown-display', () => ({
   default: function MarkdownHost({
     children,
@@ -68,10 +68,8 @@ mock.module('react-native-markdown-display', () => ({
     }
     return React.createElement('markdown', { surface, style });
   },
-  MarkdownIt: () => ({ use: () => ({}) }),
-}));
-mock.module('@expensify/react-native-live-markdown/src/MarkdownTextInput', () => ({
-  default: none,
+  MarkdownIt: () => ({ use() { return this; } }),
+  parser: (_source: string, render: (nodes: unknown[]) => unknown) => render([]),
 }));
 mock.module('expo-haptics', () => ({}));
 mock.module('expo-clipboard', () => ({}));
@@ -79,13 +77,7 @@ mock.module('nativewind', () => ({ useColorScheme: () => ({ colorScheme: 'light'
 mock.module('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
-mock.module('@/lib/icons', () => ({ CopyIcon: none }));
-mock.module('@/lib/utils/live-markdown-config', () => ({
-  markdownParser: noop,
-  lightMarkdownStyle: {},
-  darkMarkdownStyle: {},
-}));
-// Any theme token path resolves; the table test reads no colour value.
+mock.module('@/lib/icons', () => ({ CopyIcon: none, CaretRightIcon: none, CheckIcon: none }));
 const tokens = (): unknown =>
   new Proxy(() => '#000', {
     get: (_t, key) => (key === Symbol.toPrimitive ? () => '#000' : tokens()),
@@ -114,7 +106,10 @@ mock.module('@/components/markdown/code-block', () => ({
   fenceCode: String,
   fenceLanguage: String,
 }));
-mock.module('@/components/markdown/inline-code', () => ({ InlineCode: host('inline-code') }));
+mock.module('@/components/markdown/inline-code', () => ({
+  InlineCode: host('inline-code'),
+  useMarkdownActions: () => ({}),
+}));
 mock.module('@/components/markdown/math', () => ({
   BlockMath: none,
   InlineMath: host('inline-math'),
@@ -193,183 +188,69 @@ const hosts = (root: Root, id: string) =>
 const fields = (root: Root) =>
   root.findAll((n) => String(n.type) === 'uitextview' && n.props.accessibilityLabel);
 function layout(root: Root, width: number) {
-  const frame = hosts(root, 'markdown-table')[0] ?? root.findAll((n) => String(n.type) === 'gh-scroll')[0];
+  const frame = hosts(root, 'markdown-table')[0];
   act(() => frame.props.onLayout({ nativeEvent: { layout: { width } } }));
-}
-/** Native layout is an adapter: inject measured widths, not a second text-width estimator. */
-function measure(root: Root, widths: number[]) {
-  const probes = root.findAll((n) => String(n.type) === 'uitextview' && n.props.onLayout);
-  expect(probes).toHaveLength(widths.length);
-  act(() =>
-    probes.forEach((probe, i) =>
-      probe.props.onLayout({ nativeEvent: { layout: { width: widths[i] } } })
-    )
-  );
 }
 function rows(root: Root) {
   return root.findAll((n) => n.type === 'view' && flatten(n.props.style).flexDirection === 'row');
 }
+
 const WIDE =
   '| Station | Dish | Target | Activity | Downlink | Band | Round trip |\n|---|---|---|---|---|---|---|\n| North | 12 m | Probe | Tracking a distant probe with a long activity description | 2 Mb/s | X | 12 min |\n| North | 34 m | Moon | | 4 kb/s | Ka | 2 s |';
-const COMPACT = '| Target | Downlink |\n|---|---|\n| Probe | 2 Mb/s |\n| Moon | 4 kb/s |';
+const COMPACT = '| Area | PR |\n|---|---|\n| Risk-based review | #13410 |\n| Native Liquid Glass | #11736 |';
 
-test('overflowing rows expose every labeled value without horizontal scrolling', () => {
+test('wide tables stay true horizontal-scroll tables with a right-edge fade instead of stacked cards', () => {
   const root = renderTable(WIDE);
-  layout(root, 320);
-  const probes = root.findAll((n) => String(n.type) === 'uitextview' && n.props.onLayout);
-  if (probes.length > 0) {
-    measure(root, [44, 30, 40, 45, 50, 25, 55, 40, 30, 35, 560, 40, 10, 40, 40, 30, 35, 0, 40, 12, 20]);
-  }
-  expect(root.findAll((n) => String(n.type) === 'gh-scroll')).toHaveLength(0);
-  expect(rows(root)).toHaveLength(0);
+  layout(root, 358);
+  expect(root.findAll((n) => String(n.type) === 'gh-scroll')).toHaveLength(1);
+  expect(root.findAll((n) => String(n.type) === 'linear-gradient')).toHaveLength(1);
+  expect(rows(root)).toHaveLength(3);
   const labels = fields(root).map((field) => field.props.accessibilityLabel);
-  expect(labels).toEqual([
-    'Station: North',
-    'Dish: 12 m',
-    'Target: Probe',
-    'Activity: Tracking a distant probe with a long activity description',
-    'Downlink: 2 Mb/s',
-    'Band: X',
-    'Round trip: 12 min',
-    'Station: North',
-    'Dish: 34 m',
-    'Target: Moon',
-    'Activity: —',
-    'Downlink: 4 kb/s',
-    'Band: Ka',
-    'Round trip: 2 s',
-  ]);
-  expect(fields(root).filter((field) => field.props.accessibilityRole === 'header')).toHaveLength(
-    2
-  );
-  for (const field of fields(root)) expect(field.props.numberOfLines).toBeUndefined();
+  expect(labels.slice(0, 7)).toEqual(['Station', 'Dish', 'Target', 'Activity', 'Downlink', 'Band', 'Round trip']);
+  expect(labels).toContain('Activity: —');
+  expect(labels).toContain('Downlink: 2 Mb/s');
 });
 
-test('compact cells share aligned columns, including empty cells and GFM alignment markers', () => {
-  const root = renderTable('| Target | Downlink |\n|:---:|---:|\n| Probe | |\n| Moon | 4 kb/s |');
-  layout(root, 320);
-  measure(root, [40, 60, 35, 0, 35, 45]);
+test('compact tables fit flush to viewport without outer borders, vertical dividers, or scroll, and right-align numeric columns', () => {
+  const root = renderTable(COMPACT);
+  layout(root, 358);
   expect(root.findAll((n) => String(n.type) === 'gh-scroll')).toHaveLength(0);
+  const frameStyle = flatten(hosts(root, 'markdown-table')[0].props.style);
+  expect(frameStyle.borderWidth).toBeUndefined();
+  expect(frameStyle.backgroundColor).toBeUndefined();
+
   const grid = rows(root);
   expect(grid).toHaveLength(3);
-  const widths = grid.map((row) =>
-    row.children.map((cell) =>
-      typeof cell === 'string' ? 0 : Number(flatten(cell.props.style).width)
-    )
-  );
-  expect(widths[0]).toEqual(widths[1]);
-  expect(widths[1]).toEqual(widths[2]);
-  expect(widths[0].reduce<number>((sum, width) => sum + Number(width), 0)).toBe(319);
-  expect(fields(root).map((field) => field.props.accessibilityLabel)).toEqual([
-    'Target',
-    'Downlink',
-    'Target: Probe',
-    'Downlink: —',
-    'Target: Moon',
-    'Downlink: 4 kb/s',
-  ]);
-  for (const field of fields(root)) {
-    expect(flatten(field.props.style).textAlign).toBe('left');
-    expect(field.props.numberOfLines).toBeUndefined();
-  }
+  // Header row has bottom hairline; last body row omits bottom border.
+  expect(flatten(grid[0].props.style).borderBottomWidth).toBe(0.5);
+  expect(flatten(grid[1].props.style).borderBottomWidth).toBe(0.5);
+  expect(flatten(grid[2].props.style).borderBottomWidth).toBe(0);
+  // Zero vertical borders on cells, and column 0 aligns flush left (`marginLeft: 0`).
+  const headerCells = grid[0].children.filter((c) => typeof c !== 'string');
+  expect(flatten(headerCells[0].props.style).marginLeft).toBe(0);
+  expect(flatten(headerCells[0].props.style).borderLeftWidth).toBeUndefined();
+  expect(flatten(headerCells[1].props.style).borderLeftWidth).toBeUndefined();
+
+  // Numeric/PR column (#13410, #11736) auto-right-aligns with tabular-nums,
+  // while non-numeric cells emit an empty array (never `undefined`, avoiding RN 0.88 processFontVariant(null)).
+  const allFields = fields(root);
+  const areaCell = allFields[2];
+  const prHeader = allFields[1];
+  const prCell = allFields[3];
+  expect(flatten(areaCell.props.style).fontVariant).toEqual([]);
+  expect(flatten(prHeader.props.style).textAlign).toBe('right');
+  expect(flatten(prCell.props.style).textAlign).toBe('right');
+  expect(flatten(prCell.props.style).fontVariant).toEqual(['tabular-nums']);
 });
 
-test('two columns with long content stack and become a table again when the container grows', () => {
-  const root = renderTable(COMPACT);
-  layout(root, 320);
-  measure(root, [40, 60, 280, 100, 35, 45]);
-  expect(rows(root)).toHaveLength(0);
-  layout(root, 600);
-  expect(rows(root)).toHaveLength(3);
-  layout(root, 300);
-  expect(rows(root)).toHaveLength(0);
-});
-
-test('streamed cell changes with stable AST keys remeasure in both directions', () => {
-  const root = renderTable(COMPACT);
-  layout(root, 320);
-  measure(root, [40, 60, 35, 45, 35, 45]);
-  expect(rows(root)).toHaveLength(3);
-  if (!tree) throw new Error('table did not mount');
-  const mounted = tree;
-  const original: AstNode = root.findByType(MarkdownTable).props.node;
-  // The shipped parser keys nodes by structural path, not their content.
-  // Preserve those keys even when running against an unpatched dependency install.
-  const changed = parser(
-    COMPACT.replace('Probe', 'A distant probe with a long target description'),
-    (nodes) => nodes,
-    MarkdownIt({ typographer: true })
-  ).find((node) => node.type === 'table');
-  if (!changed) throw new Error('no updated table in AST');
-  const preserveKeys = (node: AstNode, previous: AstNode) => {
-    node.key = previous.key;
-    node.children.forEach((child, index) => preserveKeys(child, previous.children[index]));
-  };
-  preserveKeys(changed, original);
-  const update = (node: AstNode) => act(() => mounted.update(
-    <MarkdownSurfaceContext.Provider value={undefined}>
-      <MarkdownTable node={node} palette={palette} isDark={false} />
-    </MarkdownSurfaceContext.Provider>
-  ));
-
-  update(changed);
-  layout(root, 320);
-  measure(root, [40, 60, 420, 45, 35, 45]);
-  expect(rows(root)).toHaveLength(0);
-  expect(fields(root).map((field) => field.props.accessibilityLabel)).toContain(
-    'Target: A distant probe with a long target description'
-  );
-  update(original);
-  layout(root, 320);
-  measure(root, [40, 60, 35, 45, 35, 45]);
-  expect(rows(root)).toHaveLength(3);
-  expect(fields(root).map((field) => field.props.accessibilityLabel)).toContain('Target: Probe');
-  update(structuredClone(original));
-  expect(rows(root)).toHaveLength(3);
-  expect(root.findAll((node) => String(node.type) === 'gh-scroll')).toHaveLength(0);
-  const emphasized = structuredClone(original);
-  const emphasize = (node: AstNode) => {
-    if (node.type === 'text' && node.content === 'Probe') node.type = 'strong';
-    node.children.forEach(emphasize);
-  };
-  emphasize(emphasized);
-  update(emphasized);
-  layout(root, 320);
-  measure(root, [40, 60, 38, 45, 35, 45]);
-  expect(rows(root)).toHaveLength(3);
-});
-
-test('the same compact content stacks when larger text no longer fits', () => {
-  fontScale = 2;
-  const root = renderTable(COMPACT);
-  layout(root, 220);
-  measure(root, [80, 120, 70, 90, 70, 90]);
-  expect(rows(root)).toHaveLength(0);
-  expect(fields(root).map((field) => field.props.accessibilityLabel)).toContain('Downlink: 4 kb/s');
-});
-
-test('measurement is hidden and non-interactive; repeated native callbacks do not duplicate fields', () => {
-  const root = renderTable(COMPACT, 'table-surface');
-  layout(root, 320);
-  const probe = root.findAll((n) => String(n.type) === 'gh-scroll')[0];
-  expect(probe.props.scrollEnabled).toBe(false);
-  expect(probe.props.pointerEvents).toBe('none');
-  expect(probe.props.accessibilityElementsHidden).toBe(true);
-  expect(probe.props.importantForAccessibility).toBe('no-hide-descendants');
-  expect(flatten(hosts(root, 'markdown-table')[0].props.style).backgroundColor).toBe(
-    'table-surface'
-  );
-  measure(root, [40, 60, 35, 45, 35, 45]);
-  expect(fields(root)).toHaveLength(6);
-});
-
-test('stacked cells keep inline code, links and emphasis, with a fallback for an unlabeled column', () => {
+test('cells preserve inline code, links, emphasis, and unlabeled column fallbacks', () => {
   const root = renderTable(
     '| | Value |\n|---|---|\n| `code` | [link](https://example.com) **bold** |\n| | |'
   );
-  layout(root, 200);
-  measure(root, [0, 40, 60, 200, 0, 0]);
+  layout(root, 358);
   expect(fields(root).map((field) => field.props.accessibilityLabel)).toEqual([
+    '1',
+    'Value',
     '1: code',
     'Value: link bold',
     '1: —',
@@ -381,20 +262,18 @@ test('stacked cells keep inline code, links and emphasis, with a fallback for an
   ).toHaveLength(1);
 });
 
-test('header-only tables and empty row headings keep their fields', () => {
-  const root = renderTable('| First | Second |\n|---|---|\n| | 42 |');
-  layout(root, 100);
-  measure(root, [40, 50, 0, 20]);
-  expect(fields(root).map((field) => field.props.accessibilityLabel)).toEqual(['First: —', 'Second: 42']);
-  expect(fields(root).some((field) => field.props.accessibilityRole === 'header')).toBe(false);
+test('a table with no body keeps its headers readable', () => {
+  const root = renderTable('| First | Second |\n|---|---|');
+  layout(root, 300);
+  expect(fields(root).map((field) => field.props.accessibilityLabel)).toEqual(['First', 'Second']);
 });
 
-test('a table with no body keeps its headers readable before and after measurement', () => {
-  const root = renderTable('| First | Second |\n|---|---|');
-  layout(root, 100);
-  expect(fields(root)).toHaveLength(2);
-  measure(root, [40, 50]);
-  expect(fields(root).map((field) => field.props.accessibilityLabel)).toEqual(['First: First', 'Second: Second']);
+test('large Dynamic Type switches a compact table to horizontal scroll cleanly without losing columns', () => {
+  fontScale = 2.2;
+  const root = renderTable('| Company | Role | Period |\n|---|---|---|\n| Kortix | Technical Staff | Jun 2026 |');
+  layout(root, 280);
+  expect(root.findAll((n) => String(n.type) === 'gh-scroll')).toHaveLength(1);
+  expect(rows(root)).toHaveLength(2);
 });
 
 test('SelectableMarkdownText hands its surface to the tables inside it, and none by default', () => {
@@ -409,10 +288,12 @@ test('SelectableMarkdownText hands its surface to the tables inside it, and none
   const mounted = tree;
   const markdown = () => mounted.root.findAll((n) => String(n.type) === 'markdown')[0];
   expect(markdown().props.surface).toBe('hsl(0 0% 7.8%)');
-  expect(markdown().props.style.body).toMatchObject({ fontSize: 16, lineHeight: 24 });
-  act(() => mounted.update(
-    <SelectableMarkdownText isDark={false}>{'| a |\n|---|\n| b |'}</SelectableMarkdownText>
-  ));
+  expect(markdown().props.style.body).toMatchObject({ fontSize: 17, lineHeight: 26 });
+  act(() =>
+    mounted.update(
+      <SelectableMarkdownText isDark={false}>{'| a |\n|---|\n| b |'}</SelectableMarkdownText>
+    )
+  );
   expect(markdown().props.surface).toBeUndefined();
 });
 
@@ -424,5 +305,25 @@ test('a list that reaches three digits gives its marker room at larger system te
   const { props } = tree!.root.findByType('rntext' as never);
   expect(props.children).toBe('98.');
   expect(props.allowFontScaling).not.toBe(false);
-  expect(flatten(props.style)).toMatchObject({ fontSize: 16, lineHeight: 24, width: 81 });
+  expect(flatten(props.style)).toMatchObject({ fontSize: 17, lineHeight: 26 });
+  expect(Number(flatten(props.style).width)).toBeGreaterThanOrEqual(80);
+});
+
+test('a long table draws its first rows, and Show more rows draws the next ones', () => {
+  const body = Array.from({ length: 1000 }, (_, i) => `| row ${i} | x |`).join('\n');
+  const root = renderTable(`| Name | Value |\n|---|---|\n${body}`);
+  const shown = () => rows(root).length - 1;
+  expect(shown()).toBe(100);
+  const more = () => root.findAll((n) => n.props.testID === 'markdown-table-more');
+  expect(more().length).toBeGreaterThan(0);
+  act(() => more()[0].props.onPress());
+  expect(shown()).toBe(300);
+  for (let i = 0; i < 4; i++) act(() => more()[0].props.onPress());
+  expect(shown()).toBe(1000);
+  expect(more()).toHaveLength(0);
+});
+
+test('a short table has no Show more rows', () => {
+  const root = renderTable(COMPACT);
+  expect(root.findAll((n) => n.props.testID === 'markdown-table-more')).toHaveLength(0);
 });

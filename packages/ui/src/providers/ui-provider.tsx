@@ -7,6 +7,8 @@ import type { ProjectSession } from '@kortix/sdk';
 
 import type { AbstractIntlMessages, useTranslations as useIntlTranslations } from 'use-intl';
 
+import { markMouseDrag } from './mouse-drag';
+
 /** What a host passes as `<UiProvider i18n>`. Pass a stable object. */
 export interface UiI18nHost {
   /** The host's translation hook (use-intl's or next-intl's `useTranslations`). Wins over `messages`. */
@@ -230,6 +232,8 @@ export interface UiHostConfig {
   sessionAttachmentMediaPath?: string;
   /** Same-origin media range requests for a session workspace volume. */
   sessionWorkspaceMediaPath?: string;
+  /** Same-origin media range requests for a file in Drive. */
+  driveMediaPath?: string;
   /**
    * The backend serves the hosted app-connector catalog ("Easy connect").
    * False hides that catalog; custom connectors stay. Default: true.
@@ -633,6 +637,7 @@ export function UiHostProvider({
       resolvePreviewUrl,
     ],
   );
+  React.useEffect(markMouseDrag, []);
   return <UiContext.Provider value={value}>{children}</UiContext.Provider>;
 }
 

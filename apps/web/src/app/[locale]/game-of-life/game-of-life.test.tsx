@@ -145,3 +145,29 @@ test('a resize followed by an unmount inside the debounce window cancels the pen
   expect(cleared).toContain(pending[0]);
   expect(fired).not.toContain(pending[0]);
 });
+
+test('a resize after the logo has evolved holds the new logo still again', async () => {
+  const realRequestAnimationFrame = globalThis.requestAnimationFrame;
+  let next: FrameRequestCallback = () => {};
+  Object.defineProperty(globalThis, 'requestAnimationFrame', {
+    value: (callback: FrameRequestCallback) => { next = callback; return ++frames; },
+    configurable: true,
+  });
+  /** Runs one frame and counts its fills: the background and every live cell. */
+  const fillsInNextFrame = () => { fillRect.mockClear(); next(0); return fillRect.mock.calls.length; };
+  try {
+    await act(async () => root.render(<GameOfLife />));
+    images.at(-1)?.load();
+    const logo = fillsInNextFrame();
+    for (let frame = 0; frame < 120; frame++) fillsInNextFrame();
+    expect(fillsInNextFrame()).toBeLessThan(logo);
+
+    win.dispatchEvent(new win.Event('resize'));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    images.at(-1)?.load();
+    expect(fillsInNextFrame()).toBe(logo);
+    expect(fillsInNextFrame()).toBe(logo);
+  } finally {
+    Object.defineProperty(globalThis, 'requestAnimationFrame', { value: realRequestAnimationFrame, configurable: true });
+  }
+});

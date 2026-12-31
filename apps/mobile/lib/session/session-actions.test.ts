@@ -168,33 +168,19 @@ describe('sessionActionRows', () => {
     expect(sessionActionRows({ ...base, canOpenChangeRequest: false }).openChangeRequest.visible).toBe(false);
   });
 
-  test('no changes disables View changes with "No changes"', () => {
-    const rows = sessionActionRows({ ...base, changes: { pending: false, error: false, count: 0 } });
-    expect(rows.viewChanges).toEqual({ visible: true, enabled: false, value: 'No changes' });
+  test('View changes is hidden unless a read found changes', () => {
+    for (const changes of [
+      { pending: false, error: false, count: 0 },
+      { pending: true, error: false, count: 0 },
+      { pending: false, error: true, count: 0 },
+    ]) {
+      expect(sessionActionRows({ ...base, changes }).viewChanges.visible).toBe(false);
+    }
   });
 
-  test('a loading or failed read keeps View changes enabled, with no count', () => {
-    expect(sessionActionRows({ ...base, changes: { pending: true, error: false, count: 0 } }).viewChanges).toEqual({
-      visible: true,
-      enabled: true,
-    });
-    expect(sessionActionRows({ ...base, changes: { pending: false, error: true, count: 0 } }).viewChanges).toEqual({
-      visible: true,
-      enabled: true,
-    });
-  });
-
-  test('busy disables Compact; compacting wins over busy', () => {
-    expect(sessionActionRows({ ...base, busy: true }).compact).toEqual({
-      visible: true,
-      enabled: false,
-      value: 'Working',
-    });
-    expect(sessionActionRows({ ...base, busy: true, compacting: true }).compact).toEqual({
-      visible: true,
-      enabled: false,
-      value: 'Compacting…',
-    });
+  test('Compact is hidden while the agent works or a compaction runs', () => {
+    expect(sessionActionRows({ ...base, busy: true }).compact.visible).toBe(false);
+    expect(sessionActionRows({ ...base, compacting: true }).compact.visible).toBe(false);
   });
 
   test('another session (drawer long press): no work rows', () => {
@@ -304,7 +290,7 @@ describe('subAgentCountFor (KRTX-5564)', () => {
 
 describe('sessionMenuSections', () => {
   const HIDDEN = { visible: false, enabled: false };
-  const noWork: SessionActionRows = { subAgents: HIDDEN, openChangeRequest: HIDDEN, viewChanges: HIDDEN, files: HIDDEN, compact: HIDDEN };
+  const noWork: SessionActionRows = { subAgents: HIDDEN, openChangeRequest: HIDDEN, viewChanges: HIDDEN, find: HIDDEN, files: HIDDEN, compact: HIDDEN };
   const ids = (sections: ReturnType<typeof sessionMenuSections>) => sections.map((s) => s.map((i) => i.id));
 
   test('a drawer row (not the open thread): the session, lifecycle, then Delete alone and red', () => {
@@ -341,6 +327,7 @@ describe('sessionMenuSections', () => {
         subAgents: HIDDEN,
         openChangeRequest: HIDDEN,
         viewChanges: { visible: true, enabled: false, value: 'No changes' },
+        find: { visible: true, enabled: true },
         files: { visible: true, enabled: true },
         compact: { visible: true, enabled: false, value: 'Working' },
       },
@@ -348,11 +335,12 @@ describe('sessionMenuSections', () => {
       canManageLifecycle: true,
       running: false,
     });
-    expect(ids(sections)[1]).toEqual(['view-changes', 'files', 'compact']);
-    expect(sections[1][0]).toMatchObject({ disabled: true, subtitle: 'No changes' });
-    expect(sections[1][1]).toMatchObject({ title: 'Open files', systemImage: 'folder' });
-    expect(sections[1][1].disabled).toBeUndefined();
-    expect(sections[1][2]).toMatchObject({ disabled: true, subtitle: 'Working' });
+    expect(ids(sections)[1]).toEqual(['find', 'view-changes', 'files', 'compact']);
+    expect(sections[1][0]).toMatchObject({ title: 'Find in chat', systemImage: 'magnifyingglass' });
+    expect(sections[1][1]).toMatchObject({ disabled: true, subtitle: 'No changes' });
+    expect(sections[1][2]).toMatchObject({ title: 'Open files', systemImage: 'folder' });
+    expect(sections[1][2].disabled).toBeUndefined();
+    expect(sections[1][3]).toMatchObject({ disabled: true, subtitle: 'Working' });
   });
 
   test('the open thread with sub-agents: one Subagents item first in its work, with the count', () => {

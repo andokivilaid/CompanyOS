@@ -33,7 +33,7 @@ describe('connectStepFromStart', () => {
     ).toEqual({ kind: 'open' });
   });
 
-  test('fails with the server failure message on a failed stage', () => {
+  test('a repository failure is named as one, with the server message for the log', () => {
     const step = connectStepFromStart({
       stage: 'failed',
       retriable: true,
@@ -42,7 +42,7 @@ describe('connectStepFromStart', () => {
     });
     expect(step).toEqual({
       kind: 'fail',
-      failure: { title: 'Session failed to start', message: 'Git authentication failed.' },
+      failure: { issue: 'repository', detail: 'Git authentication failed.' },
     });
   });
 
@@ -56,12 +56,7 @@ describe('connectStepFromStart', () => {
     });
     expect(step).toEqual({
       kind: 'fail',
-      failure: {
-        title: "This session's computer was lost",
-        message:
-          'Its cloud sandbox disappeared on the provider side. Continue the session on a new computer: it starts from the session branch and brings this conversation back. Work that was not committed and pushed stays lost.',
-        lost: true,
-      },
+      failure: { issue: 'lost' },
     });
   });
 
@@ -87,15 +82,15 @@ describe('connectStepFromStart', () => {
 });
 
 describe('connectStepFromRequestError', () => {
-  test('a client error is terminal on the first failure and shows the server message', () => {
+  test('a client error is terminal on the first failure and keeps the server message for the log', () => {
     const message = 'KORTIX_URL points at a loopback address (http://localhost:8008).';
     expect(connectStepFromRequestError(apiError(404, 'Session not found'), 1)).toEqual({
       kind: 'fail',
-      failure: { title: 'Could not start session', message: 'Session not found' },
+      failure: { issue: 'missing', detail: 'Session not found' },
     });
     expect(connectStepFromRequestError(apiError(403, message), 1)).toEqual({
       kind: 'fail',
-      failure: { title: 'Could not start session', message },
+      failure: { issue: 'missing', detail: message },
     });
   });
 
@@ -106,7 +101,7 @@ describe('connectStepFromRequestError', () => {
     }
     expect(connectStepFromRequestError(error, MAX_START_REQUEST_FAILURES)).toEqual({
       kind: 'fail',
-      failure: { title: 'Could not start session', message: 'Service unavailable' },
+      failure: { issue: 'start', detail: 'Service unavailable' },
     });
   });
 
@@ -115,16 +110,12 @@ describe('connectStepFromRequestError', () => {
     expect(connectStepFromRequestError(apiError(429, 'Too many requests'), 1)).toEqual({ kind: 'poll' });
   });
 
-  test('a network failure names the unreachable server and keeps the raw error as detail', () => {
+  test('a network failure reads as offline and keeps the raw error for the log', () => {
     const error = new TypeError('Network request failed');
     expect(connectStepFromRequestError(error, 1)).toEqual({ kind: 'poll' });
     expect(connectStepFromRequestError(error, MAX_START_REQUEST_FAILURES)).toEqual({
       kind: 'fail',
-      failure: {
-        title: 'Could not reach the server',
-        message: 'The app could not connect to the Kortix API. Check the connection and try again.',
-        detail: 'Network request failed',
-      },
+      failure: { issue: 'offline', detail: 'Network request failed' },
     });
   });
 });

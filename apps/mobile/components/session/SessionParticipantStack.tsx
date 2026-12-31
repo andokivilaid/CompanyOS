@@ -13,6 +13,7 @@
 import { Pressable, View } from 'react-native';
 import type { SessionParticipants } from '@kortix/sdk';
 
+import { LiquidGlass, useLiquidGlassAvailable } from '@/components/kortix/liquid-glass';
 import { ParticipantAvatar, PARTICIPANT_AVATAR_SIZE } from '@/components/session/ParticipantAvatar';
 import { Text } from '@/components/ui/text';
 import { participantStack } from '@/lib/session/participants';
@@ -28,6 +29,8 @@ const FACE_OVERLAP = webSpace(1.5) + 2 * RING;
 const RING_RADIUS = 6 + RING;
 /** Pill height, the sub-agent chip's. */
 const STACK_HEIGHT = 32;
+/** Capsule radius for the 32pt participant pill. */
+const STACK_RADIUS = STACK_HEIGHT / 2;
 
 interface SessionParticipantStackProps {
   participants: SessionParticipants | undefined;
@@ -36,6 +39,7 @@ interface SessionParticipantStackProps {
 }
 
 export function SessionParticipantStack({ participants, onPress }: SessionParticipantStackProps) {
+  const glassy = useLiquidGlassAvailable();
   const stack = participantStack(participants, STACK_LIMIT);
   if (!stack) return null;
 
@@ -48,7 +52,11 @@ export function SessionParticipantStack({ participants, onPress }: SessionPartic
           // Web `AvatarGroupCount`: a muted `rounded-sm` tile the height of a face.
           <View
             key="more"
-            className="items-center justify-center bg-muted"
+            className={
+              glassy
+                ? 'items-center justify-center bg-foreground/[0.08] dark:bg-foreground/[0.12]'
+                : 'items-center justify-center bg-muted'
+            }
             // Grows with the count (+97), never narrower than a face.
             style={{ minWidth: PARTICIPANT_AVATAR_SIZE, height: PARTICIPANT_AVATAR_SIZE, paddingHorizontal: 6, borderRadius: 6 }}>
             <Text
@@ -62,6 +70,15 @@ export function SessionParticipantStack({ participants, onPress }: SessionPartic
       : []),
   ];
 
+  const faceRow = faces.map((face, index) => (
+    <View
+      key={face.key}
+      className={glassy ? undefined : 'bg-background'}
+      style={{ padding: RING, borderRadius: RING_RADIUS, marginLeft: index === 0 ? 0 : -FACE_OVERLAP }}>
+      {face}
+    </View>
+  ));
+
   return (
     <Pressable
       onPress={onPress}
@@ -71,16 +88,22 @@ export function SessionParticipantStack({ participants, onPress }: SessionPartic
       accessibilityHint="Shows who can open this session"
       // 32pt pill + 6pt slop each side = a 44pt target, as `ProjectHeaderActions`.
       hitSlop={6}
-      className="flex-row items-center rounded-full bg-background active:opacity-70"
-      style={{ height: STACK_HEIGHT, paddingHorizontal: 4 }}>
-      {faces.map((face, index) => (
-        <View
-          key={face.key}
-          className="bg-background"
-          style={{ padding: RING, borderRadius: RING_RADIUS, marginLeft: index === 0 ? 0 : -FACE_OVERLAP }}>
-          {face}
-        </View>
-      ))}
+      className={
+        glassy
+          ? 'flex-row items-center rounded-full bg-transparent'
+          : 'flex-row items-center rounded-full bg-background active:opacity-70'
+      }
+      style={{ height: STACK_HEIGHT, paddingHorizontal: glassy ? 0 : 4 }}>
+      {glassy ? (
+        <LiquidGlass
+          radius={STACK_RADIUS}
+          interactive={!!onPress}
+          style={{ height: STACK_HEIGHT, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center' }}>
+          {faceRow}
+        </LiquidGlass>
+      ) : (
+        faceRow
+      )}
     </Pressable>
   );
 }

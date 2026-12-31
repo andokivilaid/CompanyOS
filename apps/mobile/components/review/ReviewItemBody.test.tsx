@@ -8,6 +8,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const host = (tag: string) => (props: React.PropsWithChildren<Record<string, unknown>>) =>
   React.createElement(tag, props, props.children);
 mock.module('react-native', () => ({ View: host('view') }));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: host('text') }));
+mock.module('@/lib/utils/theme', () => ({
+  THEME: {
+    light: { foreground: 'fg', mutedForeground: 'muted', muted: 'muted-bg' },
+    dark: { foreground: 'fg-dark', mutedForeground: 'muted-dark', muted: 'muted-bg-dark' },
+  },
+}));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
 mock.module('@/components/ui/icon', () => ({ Icon: host('icon') }));
 mock.module('@/components/kortix/selectable-markdown', () => ({ SelectableMarkdownText: host('markdown') }));

@@ -8,9 +8,9 @@ import type { UpstreamDescriptor } from '../domain';
  * success closes the circuit, failure re-opens it with a doubled cooldown.
  *
  * Only failures that say "this upstream cannot serve now" count: a network
- * error or timeout, 408, 409, 425, 429 and any 5xx. A request error (400, 413,
- * 422) or a credential/permission error (401, 403, 404) belongs to the request
- * or the key owner and never trips it.
+ * error or timeout, 408, 409, 424, 425, 429 and any 5xx. A request error (400,
+ * 413, 422) or a credential/permission error (401, 403, 404) belongs to the
+ * request or the key owner and never trips it.
  *
  * State is per gateway process (in memory). With several gateway tasks each
  * learns on its own; a failing upstream is still skipped after a handful of
@@ -59,7 +59,7 @@ interface Circuit {
 /** Whether a failed attempt with this status says the upstream cannot serve now. */
 export function tripsBreaker(status: number | undefined): boolean {
   if (status === undefined) return true;
-  return status >= 500 || status === 408 || status === 409 || status === 425 || status === 429;
+  return status >= 500 || status === 408 || status === 409 || status === 424 || status === 425 || status === 429;
 }
 
 // A credential with no stored reference (a deployment key, a custom endpoint's

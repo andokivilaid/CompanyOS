@@ -437,6 +437,15 @@ describe('useBotRuns polls while background work runs', () => {
     const config = useBotRuns('p1', 'b1', { live: true }) as unknown as { refetchInterval: (query: unknown) => unknown };
     expect(config.refetchInterval({ state: { data: [run('chat', 'running')], error: null, status: 'success', fetchFailureCount: 0 } })).toBe(5_000);
   });
+
+  test('poll: false pauses the interval even while live or a child run is running, keeping the query enabled', () => {
+    const config = useBotRuns('p1', 'b1', { live: true, poll: false }) as unknown as {
+      enabled: boolean;
+      refetchInterval: (query: unknown) => unknown;
+    };
+    expect(config.enabled).toBe(true);
+    expect(config.refetchInterval({ state: { data: [run('child', 'running')], error: null, status: 'success', fetchFailureCount: 0 } })).toBe(false);
+  });
 });
 
 describe('bot iMessage', () => {
@@ -605,6 +614,15 @@ describe('Bots v1 (Bots = Agents)', () => {
     expect((useBot('P1', 'B1') as any).refetchInterval).toBe(15_000);
     // Polls only while the tab is in front.
     expect((useBots('P1') as any).refetchIntervalInBackground).not.toBe(true);
+    // poll: false pauses the interval while keeping the query key and cached data intact.
+    const pausedBots = useBots('P1', { poll: false }) as any;
+    expect(pausedBots.enabled).toBe(true);
+    expect(pausedBots.queryKey).toEqual(qk.project.botList('P1', false));
+    expect(pausedBots.refetchInterval).toBe(false);
+    const pausedNeedsYou = useNeedsYou('P1', { poll: false }) as any;
+    expect(pausedNeedsYou.enabled).toBe(true);
+    expect(pausedNeedsYou.queryKey).toEqual(qk.project.needsYou('P1'));
+    expect(pausedNeedsYou.refetchInterval).toBe(false);
   });
 
   test('useMarkBotRead stops a list read in flight before its patch, and reads the lists again when it settles', async () => {

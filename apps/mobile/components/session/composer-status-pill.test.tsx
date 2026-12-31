@@ -56,6 +56,7 @@ let reachability: { reachable: boolean; downSince: number | null; checked: boole
 };
 
 mock.module('react-native', () => reactNative);
+mock.module('@/lib/ui/reduce-motion', () => ({ useReduceMotion: () => false }));
 // The pills import the real `@/lib/utils/theme`, whose graph goes through
 // expo-router's react-navigation barrel — the barrel needs a `Platform`, and
 // the real react-native entry is unparsable for bun. Mock the barrel with
@@ -181,7 +182,7 @@ describe('SandboxHealthPill chrome', () => {
     const label = instances(root, (node) => node.props.variant === 'muted' && node.props.numberOfLines === 1);
     expect(label).toHaveLength(1);
     expect(label[0].props.className).toBe('shrink');
-    expect(label[0].children[0]).toBe("Can't reach computer");
+    expect(label[0].children[0]).toBe('sessionIssue.dropped.title');
     const elapsed = label[0].children[1] as ReactTestInstance;
     expect(elapsed.props.className).toBe('opacity-60');
     expect(elapsed.children[0]).toBe(' · 53s');
@@ -195,7 +196,7 @@ describe('SandboxHealthPill chrome', () => {
       expect(pill.children).toHaveLength(2);
       expect((pill.children[0] as ReactTestInstance).props.size).toBe(14);
     }
-    expect(pillText(pills[0])).toBe('Health');
+    expect(pillText(pills[0])).toBe('sessionIssue.actions.tryAgain');
   });
 
   for (const label of ['Waking computer', 'Connecting']) {

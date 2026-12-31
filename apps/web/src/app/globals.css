@@ -1286,6 +1286,10 @@ html[data-desktop-titlebar='overlay'] [data-side='left'] .kx-titlebar-row {
 html[data-desktop-titlebar='overlay'] [data-side='right'] [data-sidebar='header'] {
   padding-right: var(--kx-titlebar-controls-width);
 }
+/* `.kx-titlebar-trail`: the last row of a full-window layer, up to the right edge. */
+html[data-desktop-titlebar='overlay']:not([data-desktop-fullscreen='true']) .kx-titlebar-trail {
+  padding-right: var(--kx-titlebar-controls-width);
+}
 
 /* The window's one Back (root layout, `DesktopBackButton`). The desktop shell
    has no browser toolbar, so any screen without an in-page exit is a dead end

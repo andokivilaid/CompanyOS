@@ -12,6 +12,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { View } from 'react-native';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { ArrowUpRightIcon } from '@/lib/icons';
@@ -54,9 +55,12 @@ export function AgentFailure({ sentence, raw, toolName }: { sentence: string; ra
   const detail = raw?.trim();
   return (
     <View style={{ gap: webSpace(1) }}>
-      <Text style={[TURN_TYPE.sm, { color: palette.foreground }]}>{sentence}</Text>
+      <MarkdownText selectable style={[TURN_TYPE.sm, { fontFamily: 'Roobert-Regular', color: palette.foreground }]}>
+        {sentence}
+      </MarkdownText>
       {detail ? (
-        <Button variant="ghost" size="sm" className="self-start" accessibilityState={{ expanded: open }} onPress={() => setOpen((value) => !value)}>
+        // The label starts on the sentence's edge; the press area keeps its padding.
+        <Button variant="ghost" size="sm" className="-ml-3.5 self-start" accessibilityState={{ expanded: open }} onPress={() => setOpen((value) => !value)}>
           <Text>Details</Text>
         </Button>
       ) : null}
@@ -96,9 +100,9 @@ export function AgentRow({
     body ??
     (text?.trim() ? (
       <AgentRowBody>
-        <Text selectable style={[TURN_TYPE.sm, { color: palette.foreground }]}>
+        <MarkdownText selectable style={[TURN_TYPE.sm, { fontFamily: 'Roobert-Regular', color: palette.foreground }]}>
           {text}
-        </Text>
+        </MarkdownText>
       </AgentRowBody>
     ) : undefined);
   return (

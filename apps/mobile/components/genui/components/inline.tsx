@@ -5,12 +5,15 @@ import { useTranslation } from 'react-i18next';
 import type { GenuiComponentProps } from '@kortix/sdk/genui/react';
 
 import { MarkdownImage, type MarkdownImageLook } from '@/components/markdown/markdown-image';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { GALLERY_PAGE_HEIGHT } from '@/components/kortix/paged-gallery';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { ArrowUpRightIcon, CheckCircleIcon, InfoIcon, WarningIcon } from '@/lib/icons';
 import { TYPE } from '@/lib/markdown/markdown-layout';
+import { THEME } from '@/lib/utils/theme';
+import { useTone } from '@/lib/utils/tone';
 
 import { openGenuiLink } from './open-link';
 
@@ -44,6 +47,7 @@ export function GenuiBadge({ props }: GenuiComponentProps) {
 }
 
 export function GenuiCallout({ props }: GenuiComponentProps) {
+  const theme = THEME[useTone()];
   const callout = CALLOUT[props.tone as keyof typeof CALLOUT] ?? CALLOUT.info;
   return (
     <View className={`flex-row gap-2.5 rounded-xl px-3.5 py-2.5 ${callout.well}`}>
@@ -52,11 +56,13 @@ export function GenuiCallout({ props }: GenuiComponentProps) {
       <View className="flex-1">
         {/* Web sets the title at 550; mobile ships static Roobert faces, so Medium (500) is the nearest. */}
         {props.title ? (
-          <Text style={TYPE.sm} className="font-medium">
+          <MarkdownText selectable style={[TYPE.sm, { fontFamily: 'Roobert-Medium', color: theme.foreground }]}>
             {props.title}
-          </Text>
+          </MarkdownText>
         ) : null}
-        <Text style={TYPE.sm}>{props.body}</Text>
+        <MarkdownText selectable style={[TYPE.sm, { fontFamily: 'Roobert-Regular', color: theme.foreground }]}>
+          {props.body}
+        </MarkdownText>
       </View>
     </View>
   );
@@ -85,6 +91,7 @@ const FIGURE_HEIGHT = 84;
  */
 export function GenuiImage({ props }: GenuiComponentProps) {
   const { t } = useTranslation();
+  const theme = THEME[useTone()];
   const page = useContext(GenuiImageGridContext) === 'page';
   // An image with text is a figure: the picture beside the sentences that say what to look for in it.
   if (props.text && !page) {
@@ -94,9 +101,9 @@ export function GenuiImage({ props }: GenuiComponentProps) {
         <View style={{ width: FIGURE_WIDTH, height: FIGURE_HEIGHT }} className="overflow-hidden rounded-lg bg-secondary">
           <GenuiImageView src={props.src} alt={props.alt} fixedHeight={FIGURE_HEIGHT} look={{ bare: true, resizeMode: 'cover', compact: true }} />
         </View>
-        <Text style={TYPE.sm} className="flex-1">
+        <MarkdownText selectable style={[TYPE.sm, { flex: 1, fontFamily: 'Roobert-Regular', color: theme.foreground }]}>
           {props.text}
-        </Text>
+        </MarkdownText>
       </View>
     );
   }

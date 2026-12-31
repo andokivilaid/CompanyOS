@@ -8,10 +8,15 @@ import { useTranslation } from 'react-i18next';
 
 import { PagedGallery } from '@/components/kortix/paged-gallery';
 import type { MarkdownImageLook } from '@/components/markdown/markdown-image';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Icon } from '@/components/ui/icon';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Text } from '@/components/ui/text';
 import { StarIcon } from '@/lib/icons';
+import mobileType from '@/lib/ui/type-scale.json';
+import { MONO_FONT_FAMILY } from '@/lib/utils/mono-font';
+import { THEME } from '@/lib/utils/theme';
+import { useTone } from '@/lib/utils/tone';
 
 import { FoldToggle, useFold } from './fold';
 import { cardBadgePlacement } from './card-badges';
@@ -51,26 +56,53 @@ export function GenuiStack({ props, renderChild }: GenuiComponentProps) {
   return <View className="gap-3">{children.map(renderChild)}</View>;
 }
 
+const CARD_TITLE_STYLE = { fontFamily: 'Roobert-Medium', ...mobileType.body } as const;
+const CARD_SM_MEDIUM_STYLE = { fontFamily: 'Roobert-Medium', fontSize: 14, lineHeight: 20 } as const;
+const CARD_MUTED_STYLE = { fontFamily: 'Roobert-Regular', fontSize: 14, lineHeight: 20 } as const;
+const CARD_XS_STYLE = { fontFamily: 'Roobert-Regular', fontSize: 12, lineHeight: 16 } as const;
+const CARD_XS_MONO_STYLE = { fontFamily: MONO_FONT_FAMILY, fontSize: 12, lineHeight: 16 } as const;
+
 /** ★ 4.7 (33,899) · price, as web's CardRating: the rating in ink, the review count muted, the price after a separator. */
-function CardRating({ rating, reviews, price }: { rating: unknown; reviews: unknown; price: unknown }) {
+function CardRating({ rating, reviews, price, onPress }: { rating: unknown; reviews: unknown; price: unknown; onPress?: () => void }) {
   const { i18n } = useTranslation();
+  const theme = THEME[useTone()];
   if (typeof rating !== 'number' && !price) return null;
+  const suppress = Boolean(onPress);
   return (
     <View className="flex-row flex-wrap items-center gap-x-1.5">
       {typeof rating === 'number' ? (
         <View className="flex-row items-center gap-1">
           <Icon as={StarIcon} size={13} weight="fill" className="text-foreground" />
-          <Text variant="small" className="leading-5 tabular-nums">
+          <MarkdownText
+            selectable
+            onPress={onPress}
+            suppressHighlighting={suppress}
+            style={[CARD_SM_MEDIUM_STYLE, { fontVariant: ['tabular-nums'], color: theme.foreground }]}
+          >
             {rating.toLocaleString(i18n.language, { maximumFractionDigits: 1 })}
-          </Text>
-          {typeof reviews === 'number' ? <Text variant="muted" className="tabular-nums">{`(${reviews.toLocaleString(i18n.language)})`}</Text> : null}
+          </MarkdownText>
+          {typeof reviews === 'number' ? (
+            <MarkdownText
+              selectable
+              onPress={onPress}
+              suppressHighlighting={suppress}
+              style={[CARD_MUTED_STYLE, { fontVariant: ['tabular-nums'], color: theme.mutedForeground }]}
+            >
+              {`(${reviews.toLocaleString(i18n.language)})`}
+            </MarkdownText>
+          ) : null}
         </View>
       ) : null}
       {typeof rating === 'number' && price ? <Text variant="muted">·</Text> : null}
       {price ? (
-        <Text variant="small" className="leading-5">
+        <MarkdownText
+          selectable
+          onPress={onPress}
+          suppressHighlighting={suppress}
+          style={[CARD_SM_MEDIUM_STYLE, { color: theme.foreground }]}
+        >
           {String(price)}
-        </Text>
+        </MarkdownText>
       ) : null}
     </View>
   );
@@ -95,11 +127,13 @@ function ListBadge({ badge }: { badge: GenuiNode }) {
  * the full width (`cardBadgePlacement`); then rating, location line, and the description. `estimatedWidth` is the
  * column's width before it is measured, so the first frame already places the badges.
  */
-function CardText({ props, estimatedWidth }: { props: GenuiNode['props']; estimatedWidth: number }) {
+function CardText({ props, estimatedWidth, onPress }: { props: GenuiNode['props']; estimatedWidth: number; onPress?: () => void }) {
   const { fontScale } = useWindowDimensions();
+  const theme = THEME[useTone()];
   const [measured, setMeasured] = useState(0);
   const badges = kids(props.badges);
   const title = String(props.title);
+  const suppress = Boolean(onPress);
   const placement = cardBadgePlacement({
     width: measured || estimatedWidth,
     title,
@@ -107,7 +141,20 @@ function CardText({ props, estimatedWidth }: { props: GenuiNode['props']; estima
     fontScale,
   });
   const pills = badges.map((badge) => <ListBadge key={badge.id} badge={badge} />);
-  const titleText = <Text className={`font-medium ${placement === 'beside' ? 'flex-1' : ''} ${props.href ? 'underline' : ''}`}>{title}</Text>;
+  const titleText = (
+    <MarkdownText
+      selectable
+      onPress={onPress}
+      suppressHighlighting={suppress}
+      style={[
+        CARD_TITLE_STYLE,
+        { color: theme.foreground, textDecorationLine: props.href ? 'underline' : 'none' },
+        placement === 'beside' && { flex: 1 },
+      ]}
+    >
+      {title}
+    </MarkdownText>
+  );
   return (
     <View className="flex-1 gap-1" onLayout={(e) => setMeasured(Math.round(e.nativeEvent.layout.width))}>
       {badges.length > 0 && placement === 'above' ? (
@@ -121,10 +168,28 @@ function CardText({ props, estimatedWidth }: { props: GenuiNode['props']; estima
           {badges.length > 0 ? <View className="max-w-[45%] shrink flex-row flex-wrap justify-end gap-1.5">{pills}</View> : null}
         </View>
       )}
-      <CardRating rating={props.rating} reviews={props.reviews} price={props.price} />
+      <CardRating rating={props.rating} reviews={props.reviews} price={props.price} onPress={onPress} />
       {/* Web's list subtitle: text-xs, muted. */}
-      {props.subtitle ? <Text className="text-xs leading-4 text-muted-foreground">{String(props.subtitle)}</Text> : null}
-      {props.body ? <Text variant="small" className="leading-5">{String(props.body)}</Text> : null}
+      {props.subtitle ? (
+        <MarkdownText
+          selectable
+          onPress={onPress}
+          suppressHighlighting={suppress}
+          style={[CARD_XS_STYLE, { color: theme.mutedForeground }]}
+        >
+          {String(props.subtitle)}
+        </MarkdownText>
+      ) : null}
+      {props.body ? (
+        <MarkdownText
+          selectable
+          onPress={onPress}
+          suppressHighlighting={suppress}
+          style={[CARD_SM_MEDIUM_STYLE, { color: theme.foreground }]}
+        >
+          {String(props.body)}
+        </MarkdownText>
+      ) : null}
     </View>
   );
 }
@@ -193,7 +258,7 @@ function GenuiCardList({ cards, layout }: { cards: GenuiNode[]; layout?: 'list' 
                     />
                   </View>
                 ) : null}
-                <CardText props={props} estimatedWidth={listWidth - 2 * CARD_PAD_X - (image ? THUMB + CARD_ROW_GAP : 0)} />
+                <CardText props={props} estimatedWidth={listWidth - 2 * CARD_PAD_X - (image ? THUMB + CARD_ROW_GAP : 0)} onPress={open(props.href)} />
               </Pressable>
             </View>
           );
@@ -228,7 +293,7 @@ function GenuiCardList({ cards, layout }: { cards: GenuiNode[]; layout?: 'list' 
                         />
                       </View>
                     ) : null}
-                    <CardText props={props} estimatedWidth={columnWidth} />
+                    <CardText props={props} estimatedWidth={columnWidth} onPress={open(props.href)} />
                   </Pressable>
                 );
               })}
@@ -257,11 +322,14 @@ const CARD_IMAGE_HEIGHT = 160;
 
 export function GenuiCard({ props }: GenuiComponentProps) {
   const { fontScale, width: windowWidth } = useWindowDimensions();
+  const theme = THEME[useTone()];
   const [textWidth, setTextWidth] = useState(0);
   const badges = kids(props.badges);
   const [failed, setFailed] = useState<string | null>(null);
   const image = Boolean(props.image) && failed !== String(props.image);
   const subtitle = props.subtitle ? String(props.subtitle) : '';
+  const onLinkPress = props.href ? () => openGenuiLink(props.href) : undefined;
+  const suppress = Boolean(props.href);
   // The mono subtitle sits top right when it fits beside the title, as on web; a long one ("Colaba, South Mumbai")
   // takes its own line under the title instead of squeezing it (the badge rule, `cardBadgePlacement`).
   const subtitleBeside =
@@ -288,17 +356,56 @@ export function GenuiCard({ props }: GenuiComponentProps) {
       <View className={`gap-1 ${image ? 'px-2.5' : ''}`} onLayout={(e) => setTextWidth(Math.round(e.nativeEvent.layout.width))}>
         {subtitleBeside ? (
           <View className="flex-row items-baseline justify-between gap-3">
-            <Text className={`flex-1 font-medium ${props.href ? 'underline' : ''}`}>{props.title}</Text>
-            {subtitle ? <Text className="max-w-[45%] shrink text-right font-mono text-xs text-foreground">{subtitle}</Text> : null}
+            <MarkdownText
+              selectable
+              onPress={onLinkPress}
+              suppressHighlighting={suppress}
+              style={[CARD_TITLE_STYLE, { flex: 1, color: theme.foreground, textDecorationLine: props.href ? 'underline' : 'none' }]}
+            >
+              {props.title}
+            </MarkdownText>
+            {subtitle ? (
+              <MarkdownText
+                selectable
+                onPress={onLinkPress}
+                suppressHighlighting={suppress}
+                style={[CARD_XS_MONO_STYLE, { maxWidth: '45%', flexShrink: 1, textAlign: 'right', color: theme.foreground }]}
+              >
+                {subtitle}
+              </MarkdownText>
+            ) : null}
           </View>
         ) : (
           <>
-            <Text className={`font-medium ${props.href ? 'underline' : ''}`}>{props.title}</Text>
-            <Text className="font-mono text-xs text-foreground">{subtitle}</Text>
+            <MarkdownText
+              selectable
+              onPress={onLinkPress}
+              suppressHighlighting={suppress}
+              style={[CARD_TITLE_STYLE, { color: theme.foreground, textDecorationLine: props.href ? 'underline' : 'none' }]}
+            >
+              {props.title}
+            </MarkdownText>
+            <MarkdownText
+              selectable
+              onPress={onLinkPress}
+              suppressHighlighting={suppress}
+              style={[CARD_XS_MONO_STYLE, { color: theme.foreground }]}
+            >
+              {subtitle}
+            </MarkdownText>
           </>
         )}
-        <CardRating rating={props.rating} reviews={props.reviews} price={props.price} />
-        {props.body ? <Text variant="muted">{props.body}</Text> : null}
+        <CardRating rating={props.rating} reviews={props.reviews} price={props.price} onPress={onLinkPress} />
+        {props.body ? (
+          <MarkdownText
+            selectable
+            onPress={onLinkPress}
+            suppressHighlighting={suppress}
+            style={[CARD_MUTED_STYLE, { color: theme.mutedForeground }]}
+          >
+            {props.body}
+          </MarkdownText>
+        ) : null}
         {/* Without an image the pills sit under the body, on the secondary well instead of the surface. */}
         {badges.length > 0 && !image ? <View className="flex-row flex-wrap gap-1.5 pt-1.5">{pills('bg-secondary')}</View> : null}
       </View>

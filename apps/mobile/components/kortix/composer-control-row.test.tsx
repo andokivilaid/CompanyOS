@@ -19,11 +19,17 @@ const buttons: Array<Record<string, unknown>> = [];
 let tree: ReactTestRenderer | undefined;
 
 mock.module('react-native', () => ({
+  AccessibilityInfo: {
+    isReduceTransparencyEnabled: () => Promise.resolve(false),
+    addEventListener: () => ({ remove: () => {} }),
+  },
   Platform: { OS: 'android', select: (o: Record<string, unknown>) => o.android ?? o.default },
   View: host('view'),
   TextInput: host('text-input'),
   StyleSheet: { create: (s: unknown) => s, flatten: (s: unknown) => s },
   useWindowDimensions: () => ({ width: 400, height: 800, fontScale: 1 }),
+  Pressable: (props: Record<string, unknown>) => React.createElement('Pressable', props),
+  Keyboard: { metrics: () => undefined, addListener: () => ({ remove: () => {} }), dismiss: () => {} },
 }));
 mock.module('expo', () => ({ requireOptionalNativeModule: () => null }));
 mock.module('expo-router', () => ({
@@ -42,17 +48,26 @@ mock.module('nativewind', () => ({ useColorScheme: () => ({ colorScheme: 'light'
 const entering = { duration: () => entering, easing: () => entering, build: () => ({}) } as never;
 mock.module('react-native-reanimated', () => ({
   default: { View: host('animated-view') },
-  Easing: { out: (f: unknown) => f, quad: (f: unknown) => f },
+  Easing: { out: (f: unknown) => f, quad: (f: unknown) => f, bezier: () => (t: number) => t },
   FadeIn: entering,
   FadeOut: entering,
   LayoutAnimationConfig: ({ children }: HostProps) => children,
+  interpolate: (v: number, [a, b]: number[], [from, to]: number[]) => from + ((v - a) / (b - a)) * (to - from),
+  useAnimatedStyle: (f: () => unknown) => f(),
+  useSharedValue: (value: unknown) => React.useRef({ value }).current,
+  useDerivedValue: (f: () => unknown) => ({ value: f() }),
+  withSpring: (to: number) => to,
+  withTiming: (to: number) => to,
 }));
 mock.module('@/lib/icons', () => ({
   ArrowUpIcon: host('icon-arrow-up'),
+  ArrowsInSimpleIcon: host('icon-arrows-in'),
+  ArrowsOutSimpleIcon: host('icon-arrows-out'),
   CaretDownIcon: host('icon-caret-down'),
   CheckIcon: host('icon-check'),
   MicrophoneIcon: host('icon-microphone'),
   PlusIcon: host('icon-plus'),
+  TrashIcon: host('icon-trash'),
   XIcon: host('icon-x'),
 }));
 // The seam under test: what the row hands each `Button`.
@@ -113,13 +128,14 @@ describe('composer control row', () => {
   test('the draft and placeholder share the conversation type in a growing multiline field', () => {
     render({ value: '', placeholder: 'Ask anything', onChangeText: () => {}, onSubmit: () => {} });
     const { props } = tree!.root.findByType('text-input' as never);
-    const { fontSize, lineHeight, paddingTop, paddingBottom, minHeight, maxHeight } = props.style;
+    const { fontSize, lineHeight, paddingTop, paddingBottom, height, maxHeight } = props.style;
     expect(props.placeholder).toBe('Ask anything');
     expect(props.multiline).toBe(true);
     expect(props.allowFontScaling).not.toBe(false);
-    expect({ fontSize, lineHeight }).toEqual({ fontSize: 16, lineHeight: 24 });
-    expect(minHeight).toBeGreaterThanOrEqual(lineHeight + paddingTop + paddingBottom);
-    expect(maxHeight).toBeGreaterThan(minHeight);
+    expect({ fontSize, lineHeight }).toEqual({ fontSize: 17, lineHeight: 23 });
+    // An empty field rests at one line; the measured height grows up to the cap.
+    expect(height).toBe(lineHeight + paddingTop + paddingBottom);
+    expect(maxHeight).toBeGreaterThan(height);
   });
 
   test('idle row: attach, chip and send, each icon control icon-md + rounded-full + hitSlop 4', () => {
@@ -222,5 +238,70 @@ describe('composer control row', () => {
   test('no kept recording, no recovery row', () => {
     render({ value: '', onChangeText: () => {}, onSubmit: () => {} });
     expect(buttons.some((b) => b.accessibilityLabel === 'Transcribe recording again')).toBe(false);
+  });
+
+  test('attachControl replaces the plain + button while keeping the send button intact', () => {
+    render({
+      value: '',
+      onChangeText: () => {},
+      onSubmit: () => {},
+      onAttach: () => {},
+      attachControl: React.createElement('custom-attach-menu'),
+    });
+    expect(tree!.root.findAll((n) => (n.type as string) === 'custom-attach-menu')).toHaveLength(1);
+    expect(buttons.some((b) => b.accessibilityLabel === 'Add photos or files')).toBe(false);
+    expect(buttons.some((b) => b.accessibilityLabel === 'Send')).toBe(true);
+  });
+});
+
+describe('pill and card', () => {
+  const AttachMenu = host('attach-menu') as React.FC<Record<string, unknown>>;
+  const props = {
+    collapsible: true,
+    value: '',
+    onChangeText: () => {},
+    onSubmit: () => {},
+    attachControl: React.createElement(AttachMenu),
+    chip: { label: 'Agent', variant: 'ghost' as const },
+  };
+  const field = () => tree!.root.findByType('text-input' as never);
+  const menu = () => tree!.root.findByType('attach-menu' as never);
+  const chipHidden = () =>
+    tree!.root.findAll((n) => (n.type as string) === 'animated-view' && n.props.accessibilityElementsHidden === true).length > 0;
+
+  test('one text field stays mounted while the pill opens and folds', () => {
+    render(props);
+    const before = field();
+    expect(before.props.placeholder).toBe('Ask anything');
+    expect(chipHidden()).toBe(true);
+    act(() => before.props.onFocus());
+    expect(field()).toBe(before);
+    expect(chipHidden()).toBe(false);
+    act(() => before.props.onBlur());
+    expect(field()).toBe(before);
+    expect(chipHidden()).toBe(true);
+  });
+
+  test('the attach menu knows how far the add button is from the corner of the input', () => {
+    render(props);
+    expect(menu().props.menuInset).toBe(4);
+    act(() => field().props.onFocus());
+    expect(menu().props.menuInset).toBe(8);
+  });
+
+  test('an open menu holds the card open through a blur, and lets it fold when it closes', () => {
+    render(props);
+    act(() => field().props.onFocus());
+    act(() => menu().props.onMenuOpenChange(true));
+    act(() => field().props.onBlur());
+    expect(chipHidden()).toBe(false);
+    act(() => menu().props.onMenuOpenChange(false));
+    expect(chipHidden()).toBe(true);
+  });
+
+  test('a menu opened from the pill leaves the pill folded', () => {
+    render(props);
+    act(() => menu().props.onMenuOpenChange(true));
+    expect(chipHidden()).toBe(true);
   });
 });

@@ -16,7 +16,7 @@
 // `window.__TAURI__` bridge shape (see preload.js) so the web app's desktop
 // bridge (apps/web/src/lib/desktop.ts) runs UNCHANGED.
 
-const { app, BrowserWindow, Menu, Notification, ShareMenu, dialog, shell, ipcMain, nativeImage, nativeTheme, safeStorage, clipboard, globalShortcut, powerMonitor, session } = require('electron');
+const { app, BrowserWindow, Menu, Notification, ShareMenu, dialog, shell, ipcMain, nativeImage, nativeTheme, safeStorage, clipboard, ClipboardItem, crashReporter, globalShortcut, powerMonitor, session } = require('electron');
 const path = require('node:path');
 
 // Name comes from the bundle (productName): "Kortix" for prod, "Kortix Dev" for
@@ -66,7 +66,7 @@ const { buildFrontendMenu } = require('./frontend-menu');
 const { FILE_MENU_IDS, buildAppMenuTemplate, fileMenuState } = require('./app-menu');
 const { createNativeFiles } = require('./native-files');
 const { createNativeNotifications } = require('./native-notifications');
-const { copyFileToClipboard } = require('./clipboard-file');
+const { copyFileToClipboard, copyText } = require('./clipboard-file');
 const { installSendTo, sendToFiles, sendToShortcut } = require('./send-to');
 const { placeAfter, startUrl } = require('./last-place');
 const { EMPTY, appPath, dockMenuTemplate, jumpListTasks, normalizeActivity, workMenuItems } = require('./shell-activity');
@@ -78,6 +78,7 @@ const { isConfiguredAppUrl, isTrustedAppSender } = require('./native-sender');
 const { isAppPath, isPreviewHost, isStripeHostedPage } = require('./nav-rules');
 const { rendererGoneDetail, rendererGoneNeedsRecovery, watchHeapUse } = require('./renderer-recovery');
 const { ignoreClosedOutput, setupCrashTelemetry } = require('./crash-telemetry');
+const { takeNativeCrash } = require('./native-crash');
 const { NAVIGATION_SHORTCUTS, historyTarget } = require('./navigation');
 const {
   DESKTOP_CHROME_CSS,
@@ -100,6 +101,13 @@ const reportCrash = setupCrashTelemetry({
   channel: kortixUpdateChannel,
   dsn: process.env.KORTIX_DESKTOP_SENTRY_DSN || kortixDesktopSentryDsn,
 });
+// Dumps stay on this computer. A page crash reads its address out of its dump and deletes them
+// all; a crash of any other process leaves one until then, or until the next start.
+const crashDumps = app.getPath('crashDumps');
+if (reportCrash) {
+  takeNativeCrash(crashDumps, null);
+  crashReporter.start({ uploadToServer: false });
+}
 
 /* ─── Config ──────────────────────────────────────────────────────────── */
 
@@ -362,13 +370,7 @@ const nativeFiles = createNativeFiles({
       .getFileIcon(filePath, { size: 'normal' })
       .catch(() => nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'tray', 'tray.png'))),
   popupShare: (filePath, window) => new ShareMenu({ filePaths: [filePath] }).popup({ window }),
-  copyFile: (filePath) =>
-    copyFileToClipboard(filePath, {
-      platform: process.platform,
-      clipboard,
-      env: process.env,
-      run: require('node:util').promisify(require('node:child_process').execFile),
-    }),
+  copyFile: (filePath) => copyFileToClipboard(filePath, { platform: process.platform, clipboard, ClipboardItem }),
   getWindow: frontWindow,
 });
 
@@ -810,7 +812,9 @@ function createMainWindow(restored = restoredWindowState()) {
   // Go menu state follows every committed navigation, including the App
   // Router's same-document ones.
   const contentsId = mainWindow.webContents.id;
+  let pageProcess = null; // a dead page has no process id any more
   mainWindow.webContents.on('did-navigate', (_event, url) => {
+    pageProcess = mainWindow.webContents.getOSProcessId();
     desktopTabsActive = false;
     refreshNavigationMenu();
     setOpenFile(contentsId, null);
@@ -848,7 +852,7 @@ function createMainWindow(restored = restoredWindowState()) {
     // A page that cannot render must not be the page the next launch opens.
     lastPlace = null;
     schedulePersist();
-    reportCrash?.('renderer', rendererGoneDetail(details, takeHeapUse()));
+    reportCrash?.('renderer', rendererGoneDetail(details, takeHeapUse(), takeNativeCrash(crashDumps, pageProcess)));
     if (!mainWindow || mainWindow.isDestroyed()) return;
     void dialog
       .showMessageBox(mainWindow, {
@@ -1074,6 +1078,8 @@ function writeBasicAuthStore(store) {
   }
 }
 
+// ponytail: Electron 46 removes the synchronous safeStorage calls. The async ones stay
+// pending on Linux while a locked keyring waits for its password, which would hang the sign-in: give them a timeout.
 function canRememberBasicCredential() {
   try {
     return safeStorage.isEncryptionAvailable();
@@ -1319,7 +1325,7 @@ function buildMenu() {
       home: () => navigateWindow('home'),
       copyUrl: () => {
         const url = copyableUrl(frontWindow()?.webContents.getURL() || '');
-        if (url) clipboard.writeText(url);
+        if (url) copyText(clipboard, url);
       },
       keepOnTop: (on, window) => {
         const win = window ?? frontWindow();

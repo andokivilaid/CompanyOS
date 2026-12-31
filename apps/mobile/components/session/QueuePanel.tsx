@@ -28,6 +28,8 @@ interface QueuePanelProps {
   actionsOf: (prompt: SessionPrompt) => SessionPromptActions;
   onRemove: (id: string) => Promise<void>;
   onSendNow: (id: string) => Promise<void>;
+  /** Optional: stops the active turn and sends this queued prompt immediately. */
+  onStopAndSend?: (id: string) => Promise<void>;
 }
 
 const rowText = (row: SessionPrompt) =>
@@ -44,6 +46,7 @@ const QueueMessageRow = memo(function QueueMessageRow({
   busy,
   disabled,
   onSendNow,
+  onStopAndSend,
   onRemove,
 }: {
   row: SessionPrompt;
@@ -54,12 +57,17 @@ const QueueMessageRow = memo(function QueueMessageRow({
   busy: boolean;
   disabled: boolean;
   onSendNow: (promptId: string) => void;
+  onStopAndSend?: (promptId: string) => void;
   onRemove: (promptId: string) => void;
 }) {
   const caption = queueRowCaption(row);
-  const sendLabel = queueRowSendLabel(row);
+  const useStopAndSend = Boolean(onStopAndSend) && row.state !== 'failed';
+  const sendLabel = useStopAndSend ? 'Stop & send now' : queueRowSendLabel(row);
   const text = rowText(row);
-  const handleSendNow = useCallback(() => onSendNow(row.prompt_id), [onSendNow, row.prompt_id]);
+  const handlePrimary = useCallback(
+    () => (useStopAndSend ? onStopAndSend?.(row.prompt_id) : onSendNow(row.prompt_id)),
+    [useStopAndSend, onStopAndSend, onSendNow, row.prompt_id],
+  );
   const handleRemove = useCallback(() => onRemove(row.prompt_id), [onRemove, row.prompt_id]);
   return (
     <View
@@ -73,7 +81,8 @@ const QueueMessageRow = memo(function QueueMessageRow({
         {caption && (
           <Text
             variant="muted"
-            numberOfLines={2}
+            // Why a message was not sent reads whole.
+            numberOfLines={row.state === 'failed' ? undefined : 2}
             className={row.state === 'failed' ? 'text-xs text-destructive' : 'text-xs'}>
             {caption}
           </Text>
@@ -83,12 +92,18 @@ const QueueMessageRow = memo(function QueueMessageRow({
         <Button
           variant="secondary"
           size="sm"
-          className="h-9 rounded-full"
+          className="rounded-full"
           hitSlop={COMPOSER_CONTROL_HIT_SLOP}
           disabled={disabled}
           accessibilityLabel={`${sendLabel}: ${text}`}
-          accessibilityHint={row.state === 'failed' ? undefined : 'Sends this message next'}
-          onPress={handleSendNow}>
+          accessibilityHint={
+            row.state === 'failed'
+              ? undefined
+              : useStopAndSend
+                ? 'Stops the running reply and sends this message now'
+                : 'Sends this message next'
+          }
+          onPress={handlePrimary}>
           <Text>{sendLabel}</Text>
         </Button>
       )}
@@ -114,6 +129,7 @@ export function QueuePanel({
   actionsOf,
   onRemove,
   onSendNow,
+  onStopAndSend,
 }: QueuePanelProps) {
   const [expanded, setExpanded] = useState(false);
   // One action at a time: a second tap before the first settles does nothing.
@@ -134,6 +150,12 @@ export function QueuePanel({
   }, []);
 
   const handleSendNow = useCallback((promptId: string) => void act(promptId, onSendNow), [act, onSendNow]);
+  const handleStopAndSend = useCallback(
+    (promptId: string) => {
+      if (onStopAndSend) void act(promptId, onStopAndSend);
+    },
+    [act, onStopAndSend],
+  );
   const handleRemove = useCallback((promptId: string) => void act(promptId, onRemove), [act, onRemove]);
 
   const renderMessage = useCallback(
@@ -147,10 +169,11 @@ export function QueuePanel({
         busy={pendingId === item.prompt_id}
         disabled={pendingId !== null}
         onSendNow={handleSendNow}
+        onStopAndSend={onStopAndSend ? handleStopAndSend : undefined}
         onRemove={handleRemove}
       />
     ),
-    [messages.length, senderOf, actionsOf, pendingId, handleSendNow, handleRemove],
+    [messages.length, senderOf, actionsOf, pendingId, handleSendNow, onStopAndSend, handleStopAndSend, handleRemove],
   );
 
   const failed = messages.filter((row) => row.state === 'failed');
@@ -163,11 +186,12 @@ export function QueuePanel({
     <View>
       <Button
         variant="ghost"
+        size="lg"
         onPress={() => setExpanded((open) => !open)}
         accessibilityState={{ expanded }}
         accessibilityLabel={expanded ? label : `${label}. ${preview}`}
         accessibilityHint={expanded ? 'Hides the queued messages' : 'Shows the queued messages'}
-        className="h-11 w-full justify-start gap-2 rounded-2xl px-2">
+        className="w-full justify-start rounded-2xl px-2">
         <Icon
           as={failed.length ? WarningCircleIcon : ClockIcon}
           size={16}
@@ -197,7 +221,7 @@ export function QueuePanel({
           keyboardShouldPersistTaps="handled"
         />
       )}
-      <Separator className="mx-2 mt-1" />
+      <Separator className="mx-2 mt-1 w-auto" />
     </View>
   );
 }

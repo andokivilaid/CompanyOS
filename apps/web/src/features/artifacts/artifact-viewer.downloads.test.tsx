@@ -43,12 +43,12 @@ mock.module('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) })
 mock.module('next/link', () => ({ default: ({ children }: PropsWithChildren) => <a>{children}</a> }));
 mock.module('next/dynamic', () => ({
   default: () =>
-    function Editor({ onExport }: { onExport?: (api: DeckExportApi | null) => void }) {
+    function Editor({ onExport, open }: { open?: boolean; onExport?: (api: DeckExportApi | null) => void }) {
       useEffect(() => onExport?.(deck), [onExport]);
-      return null;
+      return open === undefined ? null : <span data-chat={String(open)} />;
     },
 }));
-mock.module('./ask-agent-sheet', () => ({ AskAgentSheet: () => null }));
+mock.module('./ask-agent-sheet', () => ({ AskAgentSheet: ({ open }: { open: boolean }) => <span data-chat={String(open)} /> }));
 mock.module('./artifact-folder-tree', () => ({ ArtifactFolderPath: () => null }));
 const uiArtifacts = { ...(await import('@kortix/ui/artifacts')) };
 mock.module('@kortix/ui/artifacts', () => ({
@@ -138,6 +138,17 @@ const pick = (label: string) => click(named('[role="menuitem"]', label));
 const file = fixture('file', 'Pitch.pptx', ['Pitch.pptx', 'Pitch.pdf'], 'slides');
 const doc = fixture('doc', 'index.md', ['index.md', 'media/a.png'], 'doc');
 const slides = fixture('html', 'index.html', ['index.html'], 'slides');
+
+test('Ask Agent mounts on demand and stays mounted to follow turns after close', async () => {
+  await open({ ...doc, can_edit: true });
+  expect(document.querySelector('[data-chat]')).toBeNull();
+  await click(named('button', labels.docPage.chat));
+  const chat = document.querySelector('[data-chat]');
+  expect(chat?.getAttribute('data-chat')).toBe('true');
+  await click(named('button', labels.docPage.chat));
+  expect(document.querySelector('[data-chat]')).toBe(chat);
+  expect(chat?.getAttribute('data-chat')).toBe('false');
+});
 
 test('the header menu of a file lists each download, and each row saves its own file', async () => {
   await open(file);

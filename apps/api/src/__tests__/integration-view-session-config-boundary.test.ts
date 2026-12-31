@@ -190,6 +190,38 @@ describe('view mode: a session config write configures the agents its paths name
     expect([fx.fileAtHead(w, 'skills/shared/SKILL.md'), fx.fileAtHead(w, 'agents/b.yaml')]).toEqual([skillFile('shared'), agentFile('b', '[shared]')]);
   });
 
+  test('an undo is decided as the save it undoes: revert of its own shared-skill save saves directly; a seed grant, a Block rule and a version with another agent\'s file do not', async () => {
+    const revert = (w: Workspace, token: string, version: string) => call({ ...w, token }, 'POST', `/v1/projects/${w.projectId}/config/versions/${version}/revert`, {});
+    const edit = [{ path: 'skills/shared/SKILL.md', content: skillFile('shared', 'edited') }];
+    const w = await workspace(true);
+    const s = await fx.agentSession(w, w.owner, LIST, 'worker', VIEW_SESSION);
+    expect((await push(w, s.bearer.token, edit)).status).toBe(200);
+    const undone = await revert(w, s.bearer.token, fx.headOf(w));
+    expect([undone.status, undone.body.status], JSON.stringify(undone.body)).toEqual([200, 'applied']);
+    expect(fx.fileAtHead(w, 'skills/shared/SKILL.md')).toBe(skillFile('shared'));
+    expect(await fx.requestsOf(w)).toEqual([]);
+
+    // A person's version that also changed b's file: the share covers the skill alone.
+    const worker = { type: 'service_account' as const, id: await ensureAgentServiceAccount({ accountId: w.accountId, projectId: w.projectId, agentName: 'worker' }) };
+    await storeGrant(w, 'config', '/Config/agents/b.yaml', worker, 'write');
+    expect((await push(w, w.token, [...edit, { path: 'agents/b.yaml', content: `${agentFile('b', '[shared]')}# edited\n` }])).status).toBe(200);
+    const mixed = await revert(w, s.bearer.token, fx.headOf(w));
+    expect(heldOf(mixed), JSON.stringify(mixed.body)).toEqual([202, 'held', 'agent_boundary']);
+    expect(fx.fileAtHead(w, 'skills/shared/SKILL.md')).toBe(skillFile('shared', 'edited'));
+
+    const seeded = await workspace(true, {}, { sharedSource: 'seed' });
+    const t = await fx.agentSession(seeded, seeded.owner, LIST, 'worker', VIEW_SESSION);
+    expect((await push(seeded, seeded.token, edit)).status).toBe(200);
+    expect(heldOf(await revert(seeded, t.bearer.token, fx.headOf(seeded)))).toEqual([202, 'held', 'agent_boundary']);
+
+    const blocked = await workspace(true);
+    await personRule(blocked, '@agents.b', 'block');
+    const u = await fx.agentSession(blocked, blocked.owner, LIST, 'worker', VIEW_SESSION);
+    expect((await push(blocked, blocked.token, edit)).status).toBe(200);
+    expect((await revert(blocked, u.bearer.token, fx.headOf(blocked))).status).toBe(403);
+    expect(fx.fileAtHead(blocked, 'skills/shared/SKILL.md')).toBe(skillFile('shared', 'edited'));
+  });
+
   test('a script in a shared skill stays every agent\'s: held for a person, the share covers Markdown only', async () => {
     const w = await workspace(true);
     const s = await fx.agentSession(w, w.owner, LIST, 'worker', VIEW_SESSION);

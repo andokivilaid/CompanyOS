@@ -25,7 +25,7 @@ import { getDiffStats } from '@/lib/session/diff-utils';
 import {
   isStalePending,
   isToolRunning,
-  toolDisplayName,
+  failedCallName,
   toolDurationMs,
 } from '@/lib/session/activity';
 import { disclosureKey } from '@/lib/session/disclosure-store';
@@ -212,7 +212,7 @@ function ToolPartRendererImpl({
     (toolKind(call.name) === 'task' && Boolean(getChildSessionId(call))) ||
     (call.name === 'workflow' && parseWorkflowRun(partMetadata(call)) !== null);
   if (partStatus(call) === 'error' && !drawsOwnError) {
-    const { display, server } = toolDisplayName(call.name);
+    const { display, server } = failedCallName(call.name, partInput(call));
     return (
       <RowAmbient running={false} stale={false} turnLive={turnLive} outcome={outcome} durationMs={durationMs}>
           <BasicTool

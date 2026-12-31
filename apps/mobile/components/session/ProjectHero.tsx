@@ -24,10 +24,11 @@
  * it is not a feature to discover by accident.
  */
 import * as React from 'react';
-import { Keyboard, Pressable, useWindowDimensions } from 'react-native';
+import { Keyboard, Platform, Pressable, useWindowDimensions } from 'react-native';
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
 import Reanimated, { interpolate, useAnimatedStyle } from 'react-native-reanimated';
 
+import { KortixLogo } from '@/components/kortix/KortixLogo';
 import { MetalKortixLogo } from '@/components/kortix/MetalKortixLogo';
 import type { SheetRef } from '@/components/kortix/sheet';
 import { LogoPaletteSheet } from '@/components/session/LogoPaletteSheet';
@@ -41,12 +42,38 @@ import { useLogoPaletteStore } from '@/stores/logo-palette-store';
 /** How long the symbol must be held before the colour sheet opens. */
 const LOGO_SHEET_HOLD_MS = 5_000;
 
+function AndroidProjectHero() {
+  const tone = useTone();
+  const { width } = useWindowDimensions();
+  const { progress } = useReanimatedKeyboardAnimation();
+  const scaleStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: interpolate(progress.value, [0, 1], [1, HERO_KEYBOARD_SCALE]) }],
+  }));
+
+  return (
+    <Reanimated.View
+      style={scaleStyle}
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel="Kortix">
+      <Pressable onPress={Keyboard.dismiss}>
+        <KortixLogo size={heroLogoSize(width)} color={tone} />
+      </Pressable>
+    </Reanimated.View>
+  );
+}
+
 /**
  * Memoized, with no props: a parent re-render (a keystroke in a composer, a
  * streamed delta) never reaches the shader. It still updates on its own
  * inputs: theme, window width, keyboard, and the palette store.
  */
 export const ProjectHero = React.memo(function ProjectHero() {
+  if (Platform.OS === 'android') return <AndroidProjectHero />;
+  return <IosProjectHero />;
+});
+
+function IosProjectHero() {
   const tone = useTone();
   const { width } = useWindowDimensions();
   const { progress } = useReanimatedKeyboardAnimation();
@@ -95,4 +122,4 @@ export const ProjectHero = React.memo(function ProjectHero() {
       <LogoPaletteSheet ref={sheetRef} />
     </>
   );
-});
+}

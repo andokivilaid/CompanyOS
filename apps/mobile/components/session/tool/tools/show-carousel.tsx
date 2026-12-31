@@ -159,7 +159,12 @@ export function ShowCarousel({
                     accessibilityLabel={getShowCarouselItemAriaLabel(item, i, count, label)}
                     accessibilityState={{ selected: active }}
                   >
-                    <Text style={[label.startsWith(':') && { fontVariant: ['tabular-nums'] }, !active && { color: palette.mutedForeground }]}>
+                    <Text
+                      style={[
+                        { fontVariant: label.startsWith(':') ? ['tabular-nums'] : [] },
+                        !active && { color: palette.mutedForeground },
+                      ]}
+                    >
                       {label}
                     </Text>
                   </Button>

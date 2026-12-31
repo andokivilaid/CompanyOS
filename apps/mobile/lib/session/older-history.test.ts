@@ -24,4 +24,11 @@ describe('olderHistoryControl', () => {
       disabled: true,
     });
   });
+
+  test('a failed page stays on offer as a retry', () => {
+    expect(olderHistoryControl({ hasOlder: false, olderFailed: true, isLoadingOlder: false, turnCount: 40 })).toEqual({
+      label: 'Could not load. Try again',
+      disabled: false,
+    });
+  });
 });

@@ -101,10 +101,10 @@ describe('turnErrorCard routing (web TurnErrorDisplay)', () => {
 
 describe('compaction copy (web turn/compaction-card.tsx)', () => {
   test('labels', () => {
-    expect(COMPACTION_LABEL_LOADING).toBe('Compacting context…');
-    expect(COMPACTION_LABEL_DONE).toBe('Context automatically compacted');
-    expect(compactionFailedLabel({ isAbort: true, error: 'x' })).toBe('Compaction stopped');
-    expect(compactionFailedLabel({ error: 'boom' })).toBe('Compaction failed');
-    expect(compactionFailedLabel({})).toBe('Compaction incomplete');
+    expect(COMPACTION_LABEL_LOADING).toBe('Summarizing earlier messages…');
+    expect(COMPACTION_LABEL_DONE).toBe('Earlier messages summarized');
+    expect(compactionFailedLabel({ isAbort: true, error: 'x' })).toBe('Summary stopped');
+    expect(compactionFailedLabel({ error: 'boom' })).toBe("Couldn't summarize earlier messages");
+    expect(compactionFailedLabel({})).toBe('Summary not finished');
   });
 });

@@ -18,6 +18,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { DisclosureContent } from '@/components/session/chain-of-thought';
 import { webSpace } from '@/lib/session/user-message';
@@ -52,9 +53,9 @@ export function OutputBlock({
         {markdown ? (
           <ToolMarkdown content={text} />
         ) : (
-          <Text variant="muted" selectable style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.muted80 }]}>
+          <MarkdownText selectable style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.muted80 }]}>
             {text}
-          </Text>
+          </MarkdownText>
         )}
       </ToolScroll>
     </View>
@@ -124,18 +125,32 @@ export function FoldedSection({
 
 export function ToolField({ label, value, mono = false }: { label: string; value: ReactNode; mono?: boolean }) {
   const palette = useTurnPalette();
+  const isPrimitive = typeof value === 'string' || typeof value === 'number';
   return (
     <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: webSpace(2) }}>
       <Text variant="muted" style={[TURN_TYPE.xs, { flexShrink: 0, color: palette.muted60 }]}>
         {label}
       </Text>
-      <Text
-        variant="muted"
-        numberOfLines={1}
-        style={[TURN_TYPE.xs, { flexShrink: 1, color: palette.foreground80 }, mono && { fontFamily: monoFont }]}
-      >
-        {value}
-      </Text>
+      {isPrimitive ? (
+        <MarkdownText
+          selectable
+          numberOfLines={1}
+          style={[
+            TURN_TYPE.xs,
+            { flexShrink: 1, fontFamily: mono ? monoFont : 'Roobert-Regular', color: palette.foreground80 },
+          ]}
+        >
+          {value}
+        </MarkdownText>
+      ) : (
+        <Text
+          variant="muted"
+          numberOfLines={1}
+          style={[TURN_TYPE.xs, { flexShrink: 1, color: palette.foreground80 }, mono && { fontFamily: monoFont }]}
+        >
+          {value}
+        </Text>
+      )}
     </View>
   );
 }
@@ -154,7 +169,8 @@ function MonoBlock({
   maxLines?: number;
 }) {
   return (
-    <Text
+    <MarkdownText
+      selectable
       numberOfLines={maxLines}
       style={{
         fontSize: 11,
@@ -164,7 +180,7 @@ function MonoBlock({
       }}
     >
       {children}
-    </Text>
+    </MarkdownText>
   );
 }
 

@@ -20,10 +20,18 @@ export const OLDER_PAGE_SIZE = 100;
  */
 export const OLDER_HOLD_POSITION_MS = 600;
 
+/** A followed thread past this many messages drops its oldest ones from memory. */
+export const THREAD_TRIM_MESSAGES = 1_500;
+
+/** What stays of it: many screens above the end, and quick to lay out. */
+export const THREAD_KEEP_MESSAGES = 400;
+
 export interface OlderHistoryInput {
   /** The sync controller holds a cursor to an older page. */
   hasOlder: boolean;
   isLoadingOlder: boolean;
+  /** The last read of an older page failed: the same press tries it again. */
+  olderFailed?: boolean;
   /** Turns the thread shows now. */
   turnCount: number;
 }
@@ -35,7 +43,8 @@ export interface OlderHistoryControl {
 
 /** The control to render, or `null` when there is nothing older to load. */
 export function olderHistoryControl(input: OlderHistoryInput): OlderHistoryControl | null {
-  if (!input.hasOlder || input.turnCount === 0) return null;
+  if (!(input.hasOlder || input.olderFailed) || input.turnCount === 0) return null;
   if (input.isLoadingOlder) return { label: 'Loading earlier messages…', disabled: true };
+  if (input.olderFailed) return { label: 'Could not load. Try again', disabled: false };
   return { label: `Show ${OLDER_PAGE_SIZE} earlier messages`, disabled: false };
 }

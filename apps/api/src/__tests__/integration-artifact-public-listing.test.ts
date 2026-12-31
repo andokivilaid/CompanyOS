@@ -9,7 +9,7 @@
  * Storage is faked at the volumes module; routes, grants and the DB are real.
  */
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { accountMembers, accounts, artifacts, projectMembers, projects } from '@kortix/db';
+import { accountMembers, accounts, artifacts, projectMembers, projectSessions, projects } from '@kortix/db';
 import { eq, sql } from 'drizzle-orm';
 import * as realVolumes from '../drives/volumes';
 import { config } from '../config';
@@ -47,7 +47,7 @@ async function req(as: string, method: string, path: string, body?: unknown) {
     headers: { Authorization: `Bearer ${keys[as]}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
-  const json: { artifacts: Array<{ artifact_id: string }>; folder_id: string } = await res.json();
+  const json: { artifacts: Array<{ artifact_id: string; created_by_session_title: string | null }>; folder_id: string } = await res.json();
   return { status: res.status, body: json };
 }
 
@@ -133,5 +133,22 @@ describe('a public link is not a listing', () => {
     expect(await memberLists('?scope=pinned')).toContain(ids.publicOnly);
     expect((await req(MEMBER, 'DELETE', `/artifacts/${ids.publicOnly}/pin`)).status).toBe(200);
     expect(await memberLists()).not.toContain(ids.publicOnly);
+  });
+});
+
+describe('the title of the session that made an artifact', () => {
+  test('its owner reads it; a member who may not open that private session lists the artifact without the title', async () => {
+    const sessionId = crypto.randomUUID();
+    await db.insert(projectSessions).values({
+      sessionId, accountId: ACCOUNT, projectId: PROJECT, branchName: sessionId, baseRef: 'main', createdBy: OWNER,
+      visibility: 'private', metadata: { name: 'Hero variants' },
+    });
+    await db.update(artifacts).set({ createdBySessionId: sessionId }).where(eq(artifacts.artifactId, ids.workspace));
+    const title = async (as: string, id: string) =>
+      (await req(as, 'GET', '/artifacts')).body.artifacts.find((a) => a.artifact_id === id)?.created_by_session_title;
+    expect(await title(OWNER, ids.workspace)).toBe('Hero variants');
+    expect(await title(MEMBER, ids.workspace)).toBeNull();
+    // No session made this one.
+    expect(await title(OWNER, ids.direct)).toBeNull();
   });
 });

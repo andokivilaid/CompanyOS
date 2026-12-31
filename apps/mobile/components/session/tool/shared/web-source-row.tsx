@@ -24,7 +24,7 @@ import { useToolNavigation } from './navigation';
 /** Web `FaviconAvatar size="xs"`. */
 export function FaviconAvatar({ value, size = TURN_SPACE.icon }: { value: string; size?: number }) {
   const palette = useTurnPalette();
-  const [failed, setFailed] = useState(false);
+  const [state, setState] = useState<'loading' | 'shown' | 'failed'>('loading');
   const favicon = safeHttpUrl(value) ? wsFavicon(value) : null;
   return (
     <View
@@ -39,17 +39,18 @@ export function FaviconAvatar({ value, size = TURN_SPACE.icon }: { value: string
         flexShrink: 0,
       }}
     >
-      {favicon && !failed ? (
+      {favicon && state !== 'failed' ? (
         <Image
           source={{ uri: favicon }}
-          style={{ width: size, height: size }}
+          style={{ position: 'absolute', width: size, height: size }}
           cachePolicy="memory-disk"
           recyclingKey={favicon}
-          onError={() => setFailed(true)}
+          onLoad={() => setState('shown')}
+          onError={() => setState('failed')}
         />
-      ) : (
-        <GlobeIcon size={Math.round(size * 0.75)} color={palette.muted50} />
-      )}
+      ) : null}
+      {/* The globe holds the slot until the site's own icon is there, so a slow or missing one is never a gap. */}
+      {state !== 'shown' ? <GlobeIcon size={Math.round(size * 0.75)} color={palette.muted50} /> : null}
     </View>
   );
 }

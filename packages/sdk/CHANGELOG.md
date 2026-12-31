@@ -5,6 +5,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed (a failed Agents list is read once per poll)
+- A `useBots` reader that mounts on a list that failed less than 15 s ago waits for the poll. Before, it read again at
+  once, so a component drawn only beside the error restarted the read each time it failed.
+
 ### Added (a session's chat, terminal and browser as an Agent page tab)
 - `BotTabKind` takes `'session'`, `'terminal'` and `'browser'`. The tab's `ref` is the session id. An older API answers
   `400` to `setBotTabs` with one of them. A `switch` over the kinds needs a default.

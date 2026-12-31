@@ -4,7 +4,7 @@ import { useNotificationInbox } from '@kortix/sdk/react';
 import { Button } from '@kortix/ui/button';
 import Hint from '@kortix/ui/hint';
 import { BellMark } from '@kortix/ui/internal/notifications/notification-bell';
-import { tabUnreadCount } from '@kortix/ui/internal/notifications/notification-rows';
+import { inboxNeedsYou } from '@kortix/shared/notification-inbox';
 import { InboxLink } from './inbox-link';
 
 import { useAuth } from '@/features/providers/auth-provider';
@@ -22,7 +22,7 @@ export function InboxButton() {
   const inbox = useNotificationInbox({ userId: user?.id });
   if (!user) return null;
   const count = inbox.unreadCount;
-  const needsYou = tabUnreadCount(inbox.data?.notifications ?? [], 'needs') > 0;
+  const needsYou = inboxNeedsYou(inbox.data?.notifications ?? []);
   return (
     <Hint side="bottom" label={t('inbox.title')}>
       <Button asChild variant="ghost" size="icon" className="relative shrink-0">

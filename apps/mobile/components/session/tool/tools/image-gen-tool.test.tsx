@@ -51,6 +51,7 @@ mock.module('react-i18next', () => ({
       (EN[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name])),
   }),
 }));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: Text }));
 mock.module('@/components/ui/text', () => ({ Text }));
 mock.module('@/components/ui/button', () => ({ Button: host('button') }));
 mock.module('@/components/kortix/text-shimmer', () => ({ TextShimmer: Text }));
@@ -298,13 +299,16 @@ describe('ImageGenTool', () => {
     expect(tree?.root.findAll((node) => node.type === 'button')).toHaveLength(0);
   });
 
-  test('clicking a tile opens full screen', async () => {
-    opened.length = 0;
+  test('clicking a tile opens full screen on it, with the grid\'s other images to swipe to', async () => {
+    const { useToolFilePreviewStore } = await import('@/stores/tool-file-preview-store');
     const output = batch([[FOX, '1024x1024', 'a fox'], ['/workspace/output/images/b.png', '1024x1024', 'b owl']], [], 'codex/gpt-image-2');
     await render(call({ status: 'completed', input: { action: 'generate', prompts: ['a fox', 'b owl'] }, output }), false);
     const tap = tiles()[1]!.findAll((node) => (node.type as string) === 'pressable')[0]!;
     await act(async () => (tap.props.onPress as () => void)());
-    expect(opened).toEqual([['/workspace/output/images/b.png', undefined, { text: 'b owl', model: 'codex/gpt-image-2' }]]);
+    const { path, caption, gallery } = useToolFilePreviewStore.getState();
+    expect(path).toBe('/workspace/output/images/b.png');
+    expect(caption).toEqual({ text: 'b owl', model: 'codex/gpt-image-2' });
+    expect(gallery?.map((item) => [item.path, item.caption?.text])).toEqual([[FOX, 'a fox'], ['/workspace/output/images/b.png', 'b owl']]);
   });
 
   test('the busy line wraps in a narrow tile, and only the first tile is announced', async () => {
@@ -432,6 +436,18 @@ describe('ImageGenTool', () => {
     await act(async () => (retry[0]!.props.onPress as () => void)());
     expect(texts()).not.toContain('Image unavailable');
     expect(tree?.root.findAll((node) => node.type === 'image')).toHaveLength(1);
+  });
+
+  test('an image from the web that does not load says so and can be asked for again', async () => {
+    await render(call({ status: 'completed', output: JSON.stringify({ url: 'https://example.com/fox.png' }) }), false);
+    const images = () => tree?.root.findAll((node) => node.type === 'image') ?? [];
+    expect(images()).toHaveLength(1);
+    await act(async () => (images()[0]!.props.onError as () => void)());
+    expect(texts()).toContain('Image unavailable');
+    expect(texts()).not.toContain('Loading image');
+    const retry = tree?.root.findAll((node) => node.type === 'button') ?? [];
+    await act(async () => (retry[0]!.props.onPress as () => void)());
+    expect(images()).toHaveLength(1);
   });
 });
 

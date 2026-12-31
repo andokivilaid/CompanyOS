@@ -30,6 +30,7 @@ const translate = (_key: string, options: string | Record<string, unknown>) =>
     ? options
     : String(options.defaultValue).replace(/{{(\w+)}}/g, (_m, name: string) => String(options[name]));
 mock.module('react-i18next', () => ({ useTranslation: () => ({ t: translate, i18n: { language: 'en' } }) }));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: host('text') }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
 mock.module('@/components/ui/separator', () => ({ Separator: host('separator') }));
 // `layout.tsx` pulls in gesture handler and the markdown stack; the chart needs only its `kids`.
@@ -48,12 +49,15 @@ mock.module('@/components/kortix/sheet', () => ({
 let GenuiChart: typeof import('./charts').GenuiChart;
 let GenuiPending: typeof import('./pending').GenuiPending;
 let parseGenui: typeof import('@kortix/sdk/genui').parseGenui;
+let THEME: typeof import('@/lib/utils/theme').THEME;
+let withAlpha: typeof import('@/lib/utils/theme').withAlpha;
 
 beforeAll(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   ({ GenuiChart } = await import('./charts'));
   ({ GenuiPending } = await import('./pending'));
   ({ parseGenui } = await import('@kortix/sdk/genui'));
+  ({ THEME, withAlpha } = await import('@/lib/utils/theme'));
 });
 
 let tree: ReactTestRenderer | undefined;
@@ -273,7 +277,12 @@ d = Series("C", [3])
 e = Series("D", [4])`);
     layOut(root, 300);
     const fills = all(root, 'svg-path').map((n) => n.props.fill).filter(Boolean);
-    expect(fills).toEqual(['hsla(30.1, 100%, 44.1%, 1)', 'hsla(23.8, 100%, 29.6%, 1)', 'hsla(0, 0%, 12.2%, 1)', 'hsla(47, 100%, 59.4%, 1)']);
+    expect(fills).toEqual([
+      'hsla(30.1, 100%, 44.1%, 1)',
+      'hsla(23.8, 100%, 29.6%, 1)',
+      withAlpha(THEME.light.foreground, 1),
+      'hsla(47, 100%, 59.4%, 1)',
+    ]);
   });
 
   test('an all-zero chart shows no made-up axis max', () => {

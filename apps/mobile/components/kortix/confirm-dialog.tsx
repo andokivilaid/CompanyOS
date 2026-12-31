@@ -103,9 +103,9 @@ export function useConfirmDialog(options?: { portalHost?: string }): {
   ) : (
     <AlertDialog open={open} onOpenChange={setOpen}>
       {/* pt-5 under the title's 28pt line box reads as the same 24pt as pb-6;
-          gap-6 parts the text from the buttons, gap-3 parts the buttons. */}
+          gap-6 parts the text from the buttons. */}
       <AlertDialogContent
-        className="gap-6 rounded-3xl pb-6 pt-5"
+        className="gap-6 rounded-[28px] pb-6 pt-5"
         portalHost={options?.portalHost ?? OVERLAY_PORTAL_HOST}>
         <AlertDialogHeader>
           <AlertDialogTitle>{request?.title ?? ''}</AlertDialogTitle>
@@ -113,7 +113,7 @@ export function useConfirmDialog(options?: { portalHost?: string }): {
             <AlertDialogDescription>{request.description}</AlertDialogDescription>
           ) : null}
         </AlertDialogHeader>
-        <AlertDialogFooter className="gap-3">
+        <AlertDialogFooter>
           {/* A plain Button, not AlertDialogCancel asChild: the primitive's
               outline classes merged over `secondary` and drew a bordered
               white pill. */}

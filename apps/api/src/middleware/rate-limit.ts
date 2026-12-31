@@ -7,6 +7,7 @@ import { recordAuditEvent } from '../shared/audit';
 import { RATE_LIMIT_EXCEEDED_ACTION } from '../shared/rate-limit-audit';
 import { TokenBucketRateLimiter, type RateLimitPolicy, type RateLimitResult } from '../shared/rate-limit';
 import { workspaceIdParam } from '../shared/route-params';
+import { matchedEndpointRoute } from './endpoint-route';
 
 interface AuditContext {
   accountId?: string | null;
@@ -230,9 +231,17 @@ export function createProjectSecretWriteRateLimitMiddleware() {
   return async (c: Context, next: Next) => {
     const method = c.req.method.toUpperCase();
     if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
+    // These POSTs transport an upstream request; they do not manage secrets.
+    // Match the registered endpoint, not a suffix supplied by the caller.
+    if (method === 'POST') {
+      const route = matchedEndpointRoute(c);
+      if (route?.endsWith('/secrets/:identifier/broker') || route?.endsWith('/secrets/:identifier/relay')) {
+        return next();
+      }
+    }
     const projectId = workspaceIdParam(c) || 'unknown';
     const result = projectSecretWriteLimiter.check(projectId, {
-      limit: positiveInt((config as any).KORTIX_PROJECT_SECRET_WRITES_PER_HOUR, 100),
+      limit: config.KORTIX_PROJECT_SECRET_WRITES_PER_HOUR,
       windowMs: 60 * 60_000,
     });
     setHeaders(c, result);

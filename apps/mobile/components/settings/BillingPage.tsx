@@ -20,16 +20,13 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { AppState, Platform, RefreshControl, View } from 'react-native';
+import { AppState, Platform, View } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import { IN_APP_BROWSER_OPTIONS } from '@/lib/utils/link-target';
 import { useQueryClient } from '@tanstack/react-query';
-import { useColorScheme } from 'nativewind';
 import {
-  WarningCircleIcon as AlertCircle,
   ArrowUpRightIcon as ArrowUpRight,
   CaretRightIcon as ChevronRight,
-  ArrowCounterClockwiseIcon as RotateCcw,
 } from '@/lib/icons';
 import { formatUsdAsCredits } from '@kortix/shared';
 
@@ -40,6 +37,7 @@ import {
   SettingsRow,
 } from '@/components/kortix/settings-list';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { AppRefreshControl } from '@/components/kortix/refresh-control';
 import { useToast } from '@/components/kortix/toast-provider';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -53,7 +51,6 @@ import { canShowExternalPurchase } from '@/lib/billing/store-policy';
 import { getWebBillingUrl, getWebCreditsExplainedUrl } from '@/lib/billing/web-links';
 import { haptics } from '@/lib/haptics';
 import { log } from '@/lib/logger';
-import { THEME } from '@/lib/utils/theme';
 
 interface BillingPageProps {
   visible: boolean;
@@ -76,7 +73,6 @@ export function BillingPage({ visible, accountId, onChangePlan }: BillingPagePro
   const { t } = useLanguage();
   const { user } = useAuthContext();
   const toast = useToast();
-  const { colorScheme } = useColorScheme();
   const queryClient = useQueryClient();
   const { account, isLoading: isLoadingAccount } = useActiveAccount();
   const targetAccountId = accountId ?? account?.account_id ?? undefined;
@@ -145,23 +141,21 @@ export function BillingPage({ visible, accountId, onChangePlan }: BillingPagePro
     return (
       <View className="flex-1 bg-background">
         <SettingsHeader title={title} />
-        <SettingsPage>
-          <SettingsGroup>
-            <SettingsRow
-              icon={AlertCircle}
-              label={t('billing.error', 'Failed to load billing information')}
-              destructive
-            />
-            <SettingsRow
-              icon={RotateCcw}
-              label={t('common.retry', 'Try again')}
-              onPress={() => {
-                haptics.tap();
-                void refetch();
-              }}
-            />
-          </SettingsGroup>
-        </SettingsPage>
+        <View className="flex-1 items-center justify-center gap-4 px-6">
+          <Text variant="muted" className="text-center">
+            {t('billing.loadError', 'Could not load billing information.')}
+          </Text>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            onPress={() => {
+              haptics.tap();
+              void refetch();
+            }}>
+            <Text>{t('common.retry', 'Try again')}</Text>
+          </Button>
+        </View>
       </View>
     );
   }
@@ -217,13 +211,7 @@ export function BillingPage({ visible, accountId, onChangePlan }: BillingPagePro
     <View className="flex-1 bg-background">
       <SettingsHeader title={title} />
       <SettingsPage
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={refresh}
-            tintColor={colorScheme === 'dark' ? THEME.dark.foreground : THEME.light.foreground}
-          />
-        }
+        refreshControl={<AppRefreshControl refreshing={refreshing} onRefresh={refresh} />}
         header={
           <View className="items-center gap-1 pb-2 pt-4">
             <Text variant="muted">{t('billing.availableCredits', 'Available credits')}</Text>

@@ -23,7 +23,8 @@
     "continue": "Continue",
     "loadMore": "Load More",
     "previous": "Previous",
-    "next": "Next"
+    "next": "Next",
+    "openLinkFailed": "Could not open the link"
   },
   "auth": {
     "signIn": "Sign in",
@@ -139,11 +140,17 @@
     "signOutFailed": "Unable to sign out. Check your connection and try again.",
     "signingOut": "Signing out…",
     "ssoRequired": "Your organization requires single sign-on. Continue with SSO instead.",
+    "newPassword": "New password",
+    "newPasswordPlaceholder": "New password (8+ characters)",
+    "updatePassword": "Update password",
+    "updatingPassword": "Updating password…",
+    "passwordUpdated": "Password updated",
+    "passwordUpdateFailed": "Could not update your password. Try again.",
     "mfa": {
-      "title": "Verify it’s you",
+      "title": "Two-factor authentication",
       "enterCode": "Enter the 6-digit code from your authenticator app.",
       "codeLabel": "6-digit code",
-      "verify": "Verify",
+      "paste": "Paste code",
       "verifying": "Verifying…",
       "invalidCode": "That code didn’t work. Check your authenticator app and try again.",
       "verifyFailed": "Could not verify the code. Check your connection and try again."
@@ -607,7 +614,40 @@
     "darkDescription": "Always use dark theme",
     "systemDescription": "Follow device settings",
     "lightMode": "Light Mode",
-    "darkMode": "Dark Mode"
+    "darkMode": "Dark Mode",
+    "accentTitle": "Accent color",
+    "accent": {
+      "default": "Default",
+      "blue": "Blue",
+      "cyan": "Cyan",
+      "green": "Green",
+      "yellow": "Yellow",
+      "orange": "Orange",
+      "pink": "Pink",
+      "purple": "Purple"
+    }
+  },
+  "sidebar": {
+    "closeMenu": "Close menu",
+    "files": "Files",
+    "review": "Review",
+    "reviewPending": "Review, {{count}} pending",
+    "goals": "Goals",
+    "explore": "Explore",
+    "triggers": "Triggers",
+    "sessions": "Sessions",
+    "shared": "Shared",
+    "automated": "Automated",
+    "newSession": "New session",
+    "search": "Search",
+    "account": "Account",
+    "accountPlan": "Account, {{plan}} plan",
+    "loadErrorTitle": "Couldn't load sessions",
+    "loadErrorSubtitle": "Kortix didn't respond. Your sessions are safe.",
+    "tryAgain": "Try again",
+    "noSessions": "No sessions yet",
+    "showMore": "Show more",
+    "loading": "Loading…"
   },
   "language": {
     "title": "Language",
@@ -1165,6 +1205,7 @@
     "personalPreferences": "Personal preferences",
     "sounds": "Sounds",
     "richAnswers": "Rich answers",
+    "reduceAnimation": "Reduce animation",
     "workspace": "Workspace",
     "help": "Help",
     "docs": "Docs",
@@ -1183,6 +1224,7 @@
     "currentPlan": "Current plan",
     "includes": "{{plan}} includes",
     "askOwner": "Ask a workspace owner or admin to upgrade",
+    "loadError": "Could not load your plan.",
     "contactSales": "Contact sales",
     "upgradeTo": "Upgrade to {{plan}}",
     "switchTo": "Switch to {{plan}}",
@@ -1251,6 +1293,11 @@
     "unavailable": "This content could not be displayed.",
     "website": "Website"
   },
+  "appUpdate": {
+    "installing": "Installing update…",
+    "ready": "Update downloaded",
+    "restart": "Restart"
+  },
   "updateRequired": {
     "title": "Update required",
     "body": "This version of Kortix is no longer supported. Update the app to continue.",
@@ -1288,7 +1335,6 @@
     "backToWorkspaces": "Back to workspaces"
   },
   "approvals": {
-    "changeRequestAsk": "Approve this change?",
     "waitingManagers": "Anyone who manages this workspace can approve or deny it.",
     "waitingTitle": "Waiting on approval",
     "waitingWho": "The person who started this session or anyone who manages this workspace can approve or deny it."
@@ -1316,14 +1362,14 @@
     "details": "Image details"
   },
   "sessionImage": {
-    "title": "Preparing the sandbox image",
+    "title": "Getting your workspace ready",
     "states": {
-      "resolving": "Choosing the image for this session.",
-      "serving_last_ready": "Starting from the last ready image. The new one builds in the background.",
-      "waiting_for_build": "The first image for this workspace is building. The session starts when it is ready.",
-      "building": "Building the first image for this workspace. This happens once and takes a few minutes.",
-      "copying_to_region": "Copying the image to this session's region.",
-      "waiting_for_provider": "The image is finishing. The session starts when it is ready."
+      "resolving": "Setting things up.",
+      "serving_last_ready": "Almost there.",
+      "waiting_for_build": "The first time takes a few minutes. After that it's quick.",
+      "building": "The first time takes a few minutes. After that it's quick.",
+      "copying_to_region": "Almost there.",
+      "waiting_for_provider": "Finishing up."
     }
   },
   "workspace": {
@@ -1343,6 +1389,7 @@
     "loadFailed": "Couldn't load workspaces",
     "loadFailedBody": "Check your connection and try again.",
     "loadOneFailed": "Couldn't load this workspace",
+    "notFound": "Workspace not found.",
     "emptyTitle": "No workspaces yet",
     "noMatches": "No matches for \"{{query}}\"",
     "noMatchesBody": "Try a different search term",
@@ -1388,6 +1435,10 @@
       "serverBody": "Try again, or open another workspace.",
       "signInAgain": "Sign in again"
     },
+    "deletingOn": "Deleting on {{date}}",
+    "setupRequired": "Paid, no repository yet",
+    "restore": "Restore",
+    "setUp": "Set up",
     "restoreFailed": "Couldn't restore this workspace",
     "setUpFailed": "Couldn't set up this workspace",
     "heardFrom": {
@@ -1450,7 +1501,9 @@
     "askAgentLoadError": "Couldn't attach “{{title}}”. Tap it to try again, or remove it.",
     "askAgentLoading": "“{{title}}” is still attaching. Send again in a moment.",
     "download": "Download",
-    "fileNoPreview": "Download the file to open it on this device."
+    "fileNoPreview": "Download the file to open it on this device.",
+    "open": "Open",
+    "close": "Close"
   },
   "library": {
     "title": "Library",
@@ -1465,15 +1518,44 @@
       "sheet": "Sheets",
       "page": "Pages",
       "canvas": "Canvases",
-      "app": "Apps"
+      "app": "Apps",
+      "appSingular": "App"
     },
     "empty": "Nothing in your library yet",
     "emptyFiltered": "Nothing matches",
     "loadError": "Could not load your library.",
     "openAppError": "Could not open this app",
-    "clearFilter": "Shows everything again"
+    "clearFilter": "Shows everything again",
+    "urlCopied": "URL copied",
+    "copyUrl": "Copy URL",
+    "allTypes": "All types",
+    "view": {
+      "grid": "Grid",
+      "list": "List"
+    },
+    "filter": "Filter",
+    "sortBy": "Sort by",
+    "sort": {
+      "updated": "Last updated",
+      "name": "Name",
+      "created": "Created"
+    },
+    "viewSection": "View",
+    "sortSection": "Sort",
+    "options": "Library options"
   },
   "review": {
+    "session": {
+      "title": "Change requests",
+      "button": {
+        "needs_you": "Change requests, {{count}} waiting for you",
+        "checking": "Change requests, checking",
+        "open": "Change requests, waiting for review",
+        "changes_requested": "Change requests, changes requested",
+        "applied": "Change requests, applied",
+        "closed": "Change requests, closed"
+      }
+    },
     "risk": {
       "level": {
         "none": "No risk",
@@ -1707,5 +1789,98 @@
       "answerInThread": "Answer",
       "answerFailed": "Couldn't send the answer. Try again."
     }
+  },
+  "findInChat": {
+    "title": "Find in chat",
+    "position": "{{index}} of {{total}}",
+    "none": "No results",
+    "next": "Next match",
+    "previous": "Previous match",
+    "close": "Close search"
+  },
+  "sessionIssue": {
+    "offline": {
+      "title": "Can't connect right now",
+      "message": "Check your internet connection, then try again."
+    },
+    "start": {
+      "title": "This session couldn't open",
+      "message": "Something went wrong on our side."
+    },
+    "slow": {
+      "title": "Taking longer than usual",
+      "message": "Your session is still getting ready."
+    },
+    "stopped": {
+      "title": "This session is paused",
+      "message": "Your conversation is safe. Resume it to keep going."
+    },
+    "lost": {
+      "title": "This session needs a fresh start",
+      "message": "Your conversation is safe. File changes that weren't saved may be missing."
+    },
+    "repository": {
+      "title": "Can't open your workspace files",
+      "message": "Kortix couldn't reach your code repository. Check its connection in the workspace settings, then try again."
+    },
+    "missing": {
+      "title": "This session isn't available",
+      "message": "It may have been deleted, or it's no longer shared with you."
+    },
+    "signedOut": {
+      "title": "You've been signed out",
+      "message": "Reconnect to keep chatting."
+    },
+    "dropped": {
+      "title": "Connection lost",
+      "message": "We lost touch with this session. Try again to reconnect."
+    },
+    "actions": {
+      "tryAgain": "Try again",
+      "resume": "Resume",
+      "continue": "Continue session",
+      "reconnect": "Reconnect",
+      "restart": "Restart session",
+      "back": "Back to workspace",
+      "wait": "One moment…"
+    },
+    "askToRestart": "Ask the session's owner or a workspace manager to restart it.",
+    "messagesFailed": "Couldn't load your messages",
+    "messagesSlow": "Still loading your messages"
+  },
+  "turnProblem": {
+    "busy": {
+      "title": "The model is busy right now",
+      "message": "Wait a moment, then send your message again."
+    },
+    "account": {
+      "title": "This model needs to be reconnected",
+      "message": "Check its connection in the workspace settings, or pick another model."
+    },
+    "tooLong": {
+      "title": "This session is too long for the model",
+      "message": "Start a new session, or pick another model."
+    },
+    "cutOff": {
+      "title": "The answer was cut off",
+      "message": "It got too long for one reply. Ask for the rest, or for one part at a time."
+    },
+    "blocked": {
+      "title": "The model declined to answer",
+      "message": "Its safety filter stopped the reply. Rephrase your message, or pick another model."
+    },
+    "connection": {
+      "title": "The connection dropped",
+      "message": "Send your message again to continue."
+    },
+    "model": {
+      "title": "This model isn't available",
+      "message": "Pick another model, then send your message again."
+    },
+    "other": {
+      "title": "Something went wrong",
+      "message": "Send your message again to continue."
+    },
+    "details": "Details"
   }
 }

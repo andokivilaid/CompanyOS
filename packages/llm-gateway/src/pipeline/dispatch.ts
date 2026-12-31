@@ -191,9 +191,10 @@ export const MAX_FALLBACK_MODELS = 8;
 // 4xx statuses that mean "this upstream will not serve you now" rather than
 // "the request is wrong": the model is unavailable (404 — OpenAI's
 // `model_not_found`, Anthropic's `not_found_error`), the key or endpoint is
-// limited (402, 403, 429). A `transient` fallback chain moves past these, every
-// 5xx, and every failure without an HTTP status (network, timeout).
-const LIMIT_STATUSES = new Set([402, 403, 404, 429]);
+// limited (402, 403, 429), or an upstream dependency failed (424). A
+// `transient` fallback chain moves past these, every 5xx, and every failure
+// without an HTTP status (network, timeout).
+const LIMIT_STATUSES = new Set([402, 403, 404, 424, 429]);
 
 // Cross-region inference profile prefixes to try, best first, for the
 // endpoint's region. `global.` serves every commercial region and may route a

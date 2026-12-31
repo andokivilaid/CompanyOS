@@ -20,8 +20,9 @@
  */
 
 import { useState } from 'react';
-import { Text as RNText, View } from 'react-native';
+import { View } from 'react-native';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { CheckCircleIcon, ProhibitIcon, WarningIcon } from '@/lib/icons';
 import type { OutputSection } from '@/lib/session/tool-output-parsers';
@@ -61,9 +62,9 @@ function WarningSection({ section }: { section: Extract<OutputSection, { type: '
       <View style={{ marginTop: webSpace(0.5) }}>
         <WarningIcon size={TURN_SPACE.icon} color={palette.warning} />
       </View>
-      <Text variant="muted" selectable style={[mono, { flex: 1, color: palette.warning }]}>
+      <MarkdownText selectable style={[mono, { flex: 1, color: palette.warning }]}>
         {section.text}
-      </Text>
+      </MarkdownText>
     </View>
   );
 }
@@ -87,9 +88,9 @@ function ErrorSection({ section }: { section: Extract<OutputSection, { type: 'er
             {section.errorType}
           </Text>
         ) : null}
-        <Text variant="muted" selectable style={[mono, { color: palette.mutedForeground }]}>
+        <MarkdownText selectable style={[mono, { color: palette.mutedForeground }]}>
           {section.summary}
-        </Text>
+        </MarkdownText>
       </View>
     </View>
   );
@@ -125,18 +126,16 @@ function TracebackSection({ section, showTrace, setShowTrace }: { section: Extra
       {showTrace ? (
         <View style={{ marginTop: webSpace(1), overflow: 'hidden' }}>
           <ToolScroll maxHeight={webSpace(64)}>
-            <Text
-              variant="muted"
+            <MarkdownText
               selectable
               style={[mono, { padding: webSpace(2.5), color: palette.muted60 }]}
             >
               {section.lines.map((line, li) => (
-                <RNText key={li} style={/^\s+File "/.test(line) ? { color: palette.muted80 } : undefined}>
-                  {line}
-                  {'\n'}
-                </RNText>
+                <MarkdownText key={li} style={/^\s+File "/.test(line) ? { color: palette.muted80 } : undefined}>
+                  {`${line}\n`}
+                </MarkdownText>
               ))}
-            </Text>
+            </MarkdownText>
           </ToolScroll>
         </View>
       ) : null}
@@ -152,9 +151,9 @@ function InstallSection({ section }: { section: Extract<OutputSection, { type: '
       style={[SECTION_BOX, { alignItems: 'center', borderColor: palette.successBorder, backgroundColor: palette.successBg }]}
     >
       <CheckCircleIcon size={TURN_SPACE.statusIcon} color={palette.success} />
-      <Text variant="muted" selectable style={[TURN_TYPE.xs, { flex: 1, fontFamily: monoFont, color: palette.success }]}>
+      <MarkdownText selectable style={[TURN_TYPE.xs, { flex: 1, fontFamily: monoFont, color: palette.success }]}>
         {section.text}
-      </Text>
+      </MarkdownText>
     </View>
   );
 }
@@ -167,9 +166,9 @@ function InfoSection({ section }: { section: Extract<OutputSection, { type: 'inf
       style={{ flexDirection: 'row', alignItems: 'center', gap: webSpace(2), paddingHorizontal: webSpace(2.5), paddingVertical: webSpace(1) }}
     >
       <View style={{ width: webSpace(1), height: webSpace(1), borderRadius: webSpace(1), backgroundColor: palette.muted30 }} />
-      <Text variant="muted" selectable style={[TURN_TYPE.xs, { flex: 1, fontFamily: monoFont, color: palette.mutedForeground }]}>
+      <MarkdownText selectable style={[TURN_TYPE.xs, { flex: 1, fontFamily: monoFont, color: palette.mutedForeground }]}>
         {section.text}
-      </Text>
+      </MarkdownText>
     </View>
   );
 }
@@ -178,13 +177,12 @@ function PlainSection({ section }: { section: Extract<OutputSection, { type: 'pl
   const palette = useTurnPalette();
   const mono = [TURN_TYPE.xsRelaxed, { fontFamily: monoFont }];
   return (
-    <Text
-      variant="muted"
+    <MarkdownText
       selectable
       style={[mono, { paddingHorizontal: webSpace(2.5), paddingVertical: webSpace(1), color: palette.foreground70 }]}
     >
       {section.text}
-    </Text>
+    </MarkdownText>
   );
 }
 

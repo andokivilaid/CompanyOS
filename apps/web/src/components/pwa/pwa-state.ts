@@ -52,10 +52,11 @@ export function offersInstallCard(coarsePointer: boolean): boolean {
  * (`/stories`, `/stories/<slug>`, with or without a locale prefix). They are
  * ad landing pages, and the card would cover the story's bottom and its last
  * frame's buttons. The root layout drops Safari's App Store banner there too
- * (`itunes: null` in the stories' metadata).
+ * (`itunes: null` in the stories' metadata). `/download` too: it offers the
+ * App Store and Google Play, and the card covered them on a phone.
  */
 export function hidesInstallPrompts(pathname: string): boolean {
-  return /^\/(?:[a-z]{2}\/)?stories(?:\/|$)/.test(pathname);
+  return /^\/(?:[a-z]{2}\/)?(?:stories(?:\/|$)|download\/?$)/.test(pathname);
 }
 
 /** Dismissed state. Storage can throw (Safari private mode): absent, not blocked. */

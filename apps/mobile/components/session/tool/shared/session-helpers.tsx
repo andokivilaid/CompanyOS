@@ -19,6 +19,7 @@ import { useEffect, useState } from 'react';
 import { formatUsdAsCredits } from '@kortix/shared';
 import { View } from 'react-native';
 import { PressableSurface } from '@/components/kortix/pressable-surface';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { ArrowSquareOutIcon, ChatCircleIcon } from '@/lib/icons';
 import {
@@ -192,10 +193,17 @@ export function InlineSessionMessagesList({ messages }: { messages: ParsedSessio
               ) : null}
             </View>
             <View style={{ paddingHorizontal: webSpace(2.5), paddingVertical: webSpace(1.5) }}>
-              <Text variant="muted" selectable style={[TURN_TYPE.xsRelaxed, { color: palette.foreground90 }]}>
+              <MarkdownText
+                selectable
+                style={[TURN_TYPE.xsRelaxed, { fontFamily: 'Roobert-Regular', color: palette.foreground90 }]}
+              >
                 {msg.content.slice(0, 800)}
-                {msg.content.length > 800 ? <Text variant="muted" style={{ color: palette.muted50 }}> …truncated</Text> : null}
-              </Text>
+                {msg.content.length > 800 ? (
+                  <MarkdownText style={[TURN_TYPE.xsRelaxed, { fontFamily: 'Roobert-Regular', color: palette.muted50 }]}>
+                    {' …truncated'}
+                  </MarkdownText>
+                ) : null}
+              </MarkdownText>
               {msg.tools ? (
                 <View style={{ marginTop: webSpace(1), flexDirection: 'row', flexWrap: 'wrap', gap: webSpace(1) }}>
                   {msg.tools.split(',').map((t, i) => {

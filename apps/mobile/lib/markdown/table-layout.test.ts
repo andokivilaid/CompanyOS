@@ -4,9 +4,12 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
 import {
+  computeMobileTableLayout,
   fitColumnWidths,
   nodeText,
   TABLE_CELL_PADDING_X,
+  TABLE_COLUMN_GAP,
+  tableColumnCount,
   tableColumnWidths,
   tableSections,
   type TableAstNode,
@@ -87,5 +90,37 @@ describe('fitted column widths', () => {
 
   test('before the viewport is measured the natural widths are used', () => {
     expect(fitColumnWidths([44, 60], 0)).toEqual([44, 60]);
+  });
+});
+
+describe('tableColumnCount', () => {
+  test('a million rows count without a RangeError', () => {
+    const rows = Array.from({ length: 1_000_000 }, () => [] as TableAstNode[]);
+    rows[5] = [{ type: 'td' }, { type: 'td' }, { type: 'td' }] as TableAstNode[];
+    expect(tableColumnCount([{ isHeader: false, rows }])).toBe(3);
+  });
+  test('no rows, no columns', () => {
+    expect(tableColumnCount([])).toBe(0);
+  });
+});
+
+describe('short columns', () => {
+  const cell = (type: string, text: string): TableAstNode => ({ type, children: [{ type: 'text', content: text }] });
+  const row = (type: string, texts: string[]) => texts.map((text) => cell(type, text));
+
+  test('a one-word header and a value with its unit keep one line each', () => {
+    const sections = [
+      { isHeader: true, rows: [row('th', ['Metric', 'Before', 'After', 'Change'])] },
+      {
+        isHeader: false,
+        rows: [row('td', ['p99 claim latency', '820 ms', '38 ms', '−95%']), row('td', ['Duplicate runs / day', '17', '0', '−100%'])],
+      },
+    ];
+    const layout = computeMobileTableLayout(sections, 4, 380);
+    expect(layout.scrollable).toBe(false);
+    expect(layout.colWidths.reduce((a, b) => a + b, 0)).toBe(380 - 3 * TABLE_COLUMN_GAP);
+    // Measured with Roobert SemiBold 15.5: `Change` 55.9, `820 ms` with tabular digits 55.
+    expect(layout.colWidths[3]).toBeGreaterThan(56);
+    expect(layout.colWidths[1]).toBeGreaterThan(55);
   });
 });

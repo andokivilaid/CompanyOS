@@ -11,6 +11,7 @@ import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { configureKortix } from '@kortix/sdk';
+import { useBootStore } from '@/stores/boot-store';
 
 import en from '../../locales/en.json';
 
@@ -19,6 +20,8 @@ const host = (name: string) => ({ children, ...props }: HostProps) => React.crea
 
 const platform = { OS: 'ios' };
 const opened: string[] = [];
+const openedViaLinking: string[] = [];
+let linkingShouldFail = false;
 const constants: { nativeAppVersion: string | null; expoConfig: { version: string } | null } = {
   nativeAppVersion: '1.5.0',
   expoConfig: { version: '1.5.0' },
@@ -26,8 +29,21 @@ const constants: { nativeAppVersion: string | null; expoConfig: { version: strin
 
 mock.module('react-native', () => ({
   View: host('view'),
+  ScrollView: host('scroll'),
   Platform: platform,
+  Linking: {
+    openURL: async (url: string) => {
+      if (linkingShouldFail) throw new Error('cannot open');
+      openedViaLinking.push(url);
+    },
+  },
   StyleSheet: { absoluteFill: {}, flatten: (s: unknown) => s, create: (s: unknown) => s },
+}));
+mock.module('react-native-safe-area-context', () => ({
+  SafeAreaInsetsContext: React.createContext({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+mock.module('@/components/kortix/full-window-overlay', () => ({
+  FullWindowOverlay: host('full-window-overlay'),
 }));
 mock.module('expo-constants', () => ({ default: constants }));
 mock.module('react-i18next', () => ({
@@ -53,11 +69,14 @@ beforeAll(async () => {
 let answer: () => Promise<Response>;
 let requests: Array<{ url: string; authorization: string | null }>;
 beforeEach(() => {
+  useBootStore.setState({ splashHidden: true });
   requests = [];
   constants.nativeAppVersion = '1.5.0';
   constants.expoConfig = { version: '1.5.0' };
   platform.OS = 'ios';
   opened.length = 0;
+  openedViaLinking.length = 0;
+  linkingShouldFail = false;
   configureKortix({
     backendUrl: 'http://backend.test/v1',
     getToken: async () => null,
@@ -105,7 +124,7 @@ describe('UpdateRequiredGate', () => {
     expect(requests).toEqual([{ url: 'http://backend.test/v1/clients/mobile', authorization: null }]);
   });
 
-  test('the Update button opens the store URL of the running platform', async () => {
+  test('the Update button opens the store URL in the store app via Linking, falling back to openLink', async () => {
     answer = async () =>
       policy({
         minimum_version: '1.6.0',
@@ -114,6 +133,14 @@ describe('UpdateRequiredGate', () => {
       });
     platform.OS = 'android';
     const t = await render();
+    expect(t.root.findAllByType('full-window-overlay' as never)).toHaveLength(1);
+    await act(async () => {
+      t.root.findByType('button' as never).props.onPress();
+    });
+    expect(openedViaLinking).toEqual(['https://apps.example.test/android']);
+    expect(opened).toEqual([]);
+
+    linkingShouldFail = true;
     await act(async () => {
       t.root.findByType('button' as never).props.onPress();
     });

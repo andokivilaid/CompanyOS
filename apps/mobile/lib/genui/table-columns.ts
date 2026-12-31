@@ -1,12 +1,14 @@
-/** Roobert's average advance at 14pt: a digit is wider than a letter. And a table cell's side padding (px-3, both sides). */
-const LETTER = 7.2;
-const DIGIT = 8.4;
-const PADDING = 24;
+import { TYPE } from '@/lib/markdown/markdown-layout';
+import { textLineWidth } from '@/lib/markdown/table-layout';
+
+/** A table cell's side padding (px-3, both sides), and room for sub-point rounding: an exact fit still wraps. */
+const PADDING = 24 + 2;
 /** How many lines a text cell may take before the table reads better as records. Two columns leave room for more. */
 const TEXT_LINES = 2;
 const TEXT_LINES_PAIR = 4;
 
-const measure = (text: string) => text.length * LETTER + (text.match(/\d/g)?.length ?? 0) * (DIGIT - LETTER);
+/** At the cell's own size. An average advance gave `Produce` less than it needs, and its last letter wrapped. */
+const measure = (text: string) => textLineWidth(text, TYPE.sm.fontSize);
 const longestWord = (text: string) => Math.max(0, ...text.split(/\s+/).map(measure));
 
 /**

@@ -39,15 +39,23 @@ const SEPARATOR_LINE = /^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
 // indentation, blockquote markers, and list markers before the label, and a
 // label of up to 999 characters that may contain escapes and line breaks.
 // Each prefix repetition starts with a non-space token and the label
-// alternatives are disjoint, so matching stays linear. A definition inside a
+// alternatives are disjoint, so matching stays linear. `[^1]:` is a footnote,
+// drawn as its own block. A definition inside a
 // fence or display math is code the message shows, not a target, so the guard
 // below tests fence-free runs only (`hasReferenceDefinitionOutsideFences`).
 const REFERENCE_DEFINITION =
-  /^[ \t]*(?:(?:>|[*+-]|\d{1,9}[.)])[ \t]*)*\[(?:[^\]\\]|\\[\s\S]){1,999}\]:/m;
+  /^[ \t]*(?:(?:>|[*+-]|\d{1,9}[.)])[ \t]*)*\[(?!\^)(?:[^\]\\]|\\[\s\S]){1,999}\]:/m;
 // Mirrors the two guards in `hasReferenceDefinitionOutsideFences` so we track
 // reference-definition eligibility incrementally in `ScanState` and skip full
 // rescans on every 48 ms streaming tick unless a newly scanned line can flip it.
 const HTML_TAG_HINT = /<[!/?A-Za-z]/;
+/**
+ * A message with a reference definition is kept whole only up to this size.
+ * Past it, it splits like any other: its `[text][label]` links outside the
+ * definition's block show as text, and a 1 MB reply is not parsed whole on
+ * every streaming tick.
+ */
+export const REFERENCE_WHOLE_MAX_CHARS = 64_000;
 const CONTAINER_LINE = /^ {0,3}(?:>|[*+-](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/;
 
 interface LinePrefix {
@@ -279,7 +287,8 @@ function scanBlocks(text: string, cache: PrefixCache<ScanState> | null): Markdow
   const saveAt = lastLineStart > lineStart ? lastLineStart : -1;
   while (lineStart <= text.length) {
     if (cache && lineStart === saveAt) {
-      if (!hasRefDef && refCheckNeeded) {
+      // Past the limit the answer changes nothing: a longer text never stays whole.
+      if (!hasRefDef && refCheckNeeded && lineStart <= REFERENCE_WHOLE_MAX_CHARS) {
         hasRefDef = hasReferenceDefinitionOutsideFences(text.slice(0, lineStart), REFERENCE_DEFINITION);
         refCheckNeeded = false;
       }
@@ -360,10 +369,10 @@ function scanBlocks(text: string, cache: PrefixCache<ScanState> | null): Markdow
   // also renders its rule lines with the markdown hr style, not as separators.
   // A definition inside a fence or display math is code the message shows, not
   // a target, so it does not keep the text whole.
-  if (!hasRefDef && refCheckNeeded) {
+  if (!hasRefDef && refCheckNeeded && text.length <= REFERENCE_WHOLE_MAX_CHARS) {
     hasRefDef = hasReferenceDefinitionOutsideFences(text, REFERENCE_DEFINITION);
   }
-  if (hasRefDef) {
+  if (hasRefDef && text.length <= REFERENCE_WHOLE_MAX_CHARS) {
     return { blocks: [text], endsInOpenFence };
   }
   return { blocks, endsInOpenFence };

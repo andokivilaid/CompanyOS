@@ -27,6 +27,7 @@ import { projectKeys, useConnectors } from '@/lib/projects/hooks';
 import { projectConnectorSearchWebUrl, projectConnectorWebUrl } from '@/lib/projects/web-project-links';
 import { projectModelsWebUrl } from '@/lib/session/connect-model';
 import { openBrowserUntilClosed } from '@/lib/utils/open-browser';
+import { BUTTON_LABEL_MAX_FONT_SCALE } from '@/lib/ui/font-scale';
 
 import { kids } from './layout';
 
@@ -78,13 +79,14 @@ function Row({ app, connector, detail, connected, children }: { app: App; connec
     <View className="min-h-14 flex-row items-center gap-3 py-2">
       <AppMark app={app} connector={connector} />
       <View className="min-w-0 flex-1">
-        <Text numberOfLines={1} className="font-medium">{app.name}</Text>
+        <Text numberOfLines={2} className="font-medium">{app.name}</Text>
         {line ? <Text variant="muted">{line}</Text> : null}
       </View>
       {connected ? (
         <View className="flex-row items-center gap-1.5">
           <Icon as={CheckIcon} size={16} className="text-kortix-green" />
-          <Text variant="muted">{t('genui.connected', { defaultValue: 'Connected' })}</Text>
+          {/* Sized like the button it stands in for, so it never pushes the app's name out. */}
+          <Text variant="muted" maxFontSizeMultiplier={BUTTON_LABEL_MAX_FONT_SCALE.sm}>{t('genui.connected', { defaultValue: 'Connected' })}</Text>
         </View>
       ) : (
         children

@@ -121,10 +121,10 @@ export function turnErrorSuggestion(
 
 // ─── Compaction copy ─────────────────────────────────────────────────────────
 
-export const COMPACTION_LABEL_LOADING = 'Compacting context…';
-export const COMPACTION_LABEL_DONE = 'Context automatically compacted';
+export const COMPACTION_LABEL_LOADING = 'Summarizing earlier messages…';
+export const COMPACTION_LABEL_DONE = 'Earlier messages summarized';
 
 export function compactionFailedLabel({ error, isAbort }: { error?: string | null; isAbort?: boolean }): string {
-  if (isAbort) return 'Compaction stopped';
-  return error ? 'Compaction failed' : 'Compaction incomplete';
+  if (isAbort) return 'Summary stopped';
+  return error ? "Couldn't summarize earlier messages" : 'Summary not finished';
 }

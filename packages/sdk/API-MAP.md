@@ -325,7 +325,7 @@ Event list + CSV/JSONL export + outbound SIEM webhook CRUD, gated server-side on
 | op | REST |
 |---|---|
 | list events (cursor-paginated) | `GET /v1/accounts/:id/audit` |
-| export (CSV/JSONL) | `GET /v1/accounts/:id/audit/export` |
+| export (CSV/JSONL) | `GET /v1/accounts/:id/audit/export` (one page: `exportAccountAudit`; every page as one file: root `downloadCompleteAccountAudit`) |
 | webhooks CRUD | `GET/POST /v1/accounts/:id/audit/webhooks`, `PATCH/DELETE .../:webhookId` |
 
 ### 19. Native push and presence (per user)  ✅ (client + facade)

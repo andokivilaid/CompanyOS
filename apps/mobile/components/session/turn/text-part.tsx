@@ -2,12 +2,17 @@ import React, { useMemo } from 'react';
 import { View } from 'react-native';
 import { detectLocalhostUrls } from '@kortix/sdk';
 import { SelectableMarkdownText } from '@/components/kortix/selectable-markdown';
+import { TableBleedContext } from '@/components/markdown/markdown-table';
 import { SandboxPreviewCard } from '@/components/session/SandboxPreviewCard';
 import { assistantSegments } from '@/lib/markdown/setup-links';
 import { holdBackTableHeader, useStreamingCadence } from '@/lib/markdown/stream-pacer';
 import { SetupLinkCard } from './setup-link-card';
+import { FindUnit } from '@/components/session/find-in-chat';
+import { answerFindKey } from '@/lib/session/find-in-chat';
 
 const EMPTY_DETECTED_URLS: ReturnType<typeof detectLocalhostUrls> = [];
+/** The transcript's `px-4`: a wide table scrolls through it to the screen's edge. */
+const MESSAGE_MARGIN = 16;
 const LOCALHOST_HINT = /localhost|127\.0\.0\.1|0\.0\.0\.0/i;
 
 /**
@@ -64,9 +69,13 @@ export const TextPartBlock = React.memo(function TextPartBlock({
             {segment.type === 'setup' ? (
               <SetupLinkCard kind={segment.kind} token={segment.token} href={segment.href} label={segment.label} />
             ) : (
-              <SelectableMarkdownText isDark={isDark} isStreaming={streaming} remoteImages="load">
-                {segment.text}
-              </SelectableMarkdownText>
+              <FindUnit id={revealKey ? answerFindKey(revealKey, index) : null}>
+              <TableBleedContext.Provider value={MESSAGE_MARGIN}>
+                <SelectableMarkdownText isDark={isDark} isStreaming={streaming} remoteImages="load">
+                  {segment.text}
+                </SelectableMarkdownText>
+              </TableBleedContext.Provider>
+              </FindUnit>
             )}
           </View>
         );

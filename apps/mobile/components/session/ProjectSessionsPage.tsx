@@ -70,36 +70,49 @@
  * lib/session/session-list (unit-tested).
  */
 
-import { HEADER_BUTTON_SIZE, HEADER_ICON_SIZE } from '@/components/kortix/header-button';
 import * as React from 'react';
-import { FlatList, RefreshControl, ScrollView, View, type ListRenderItem } from 'react-native';
+import {
+  FlatList,
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+  type ListRenderItem,
+  type TextInputInstance,
+  type ViewProps,
+} from 'react-native';
+import {
+  createAnimatedComponent,
+  useAnimatedStyle,
+  type AnimatedProps,
+  type FlatListPropsWithLayout,
+} from 'react-native-reanimated';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColorScheme } from 'nativewind';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { directSubsessions } from '@kortix/sdk';
 import { useSessionsNeedingInput } from '@kortix/sdk/react';
-import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { SheetScrollView } from '@/components/kortix/sheet-parts';
-import { ArchiveIcon, FunnelIcon as Funnel, NavigationArrowIcon, PlusIcon, XIcon } from '@/lib/icons';
-import { BUTTON_LABEL_MAX_FONT_SCALE } from '@/lib/ui/font-scale';
+import { PlusIcon, XIcon } from '@/lib/icons';
 
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
 import { PixelDeadFlower } from '@/components/kortix/PixelDeadFlower';
-import { PageContent } from '@/components/kortix/page-content';
-import { PageHeader } from '@/components/kortix/page-header';
+import { AppRefreshControl } from '@/components/kortix/refresh-control';
+import {
+  CollapsibleLargeHeader,
+  CollapsibleLargeTitle,
+  useCollapsibleHeaderScroll,
+} from '@/components/kortix/collapsible-large-header';
 import { PinnedBar, usePinnedBarInset } from '@/components/kortix/pinned-bar';
 import { SearchListHeader } from '@/components/kortix/search-list-header';
 import { BottomSearchBar, useBottomSearchInset, usesBottomSearch } from '@/components/kortix/bottom-search-bar';
-import { SettingsGroup, SettingsGroupItem, SettingsRow } from '@/components/kortix/settings-list';
-import { KortixBottomSheetModal } from '@/components/kortix/sheet';
+import { SettingsGroupItem, SettingsNoSeparator, SettingsRow } from '@/components/kortix/settings-list';
 import { useCoveringRoute, useProjectDrawerOpen, useProjectRoute } from '@/components/session/ProjectRoutes';
 import { SessionStatusMark } from '@/components/session/SessionStatusMark';
+import { SessionsFilterDropdown } from '@/components/session/SessionsFilterDropdown';
 import {
-  CONNECTOR_STROKE,
   SubsessionCountBadge,
   SubsessionTree,
   SubsessionTreeMemory,
@@ -119,6 +132,7 @@ import {
   searchQueryParam,
   sessionsPageFilter,
   sessionsPageRows,
+  type SessionScope,
 } from '@/lib/session/session-tree';
 import { useAuthContext } from '@/contexts';
 import { useDebouncedValue } from '@/lib/ui/use-debounced-value';
@@ -128,7 +142,6 @@ import { useReviewNeedsYou } from '@/lib/review/use-review';
 import type { ProjectSession } from '@/lib/projects/projects-client';
 import type { SessionStarter } from '@/lib/session/session-tree';
 import {
-  SESSION_STATUS_FILTERS,
   showSubsessionCountBadge,
   filterSessionsByStatus,
   groupSessionsByActivity,
@@ -141,7 +154,7 @@ import {
   spokenRelative,
   type SessionStatusFilter,
 } from '@/lib/session/session-list';
-import { THEME } from '@/lib/utils/theme';
+import { THEME, withAlpha } from '@/lib/utils/theme';
 import { EMPTY_SESSION_FILTER, useSessionFilterStore } from '@/stores/session-filter-store';
 
 /** Relative times ("5m") re-render on this interval so they do not freeze. */
@@ -162,16 +175,32 @@ const SEARCH_DEBOUNCE_MS = 250;
 
 /** Space between two groups: the settings screens' 18pt. */
 const GROUP_GAP = 18;
+const LIST_STYLE = { flex: 1 } as const;
+
+const AnimatedSessionFlatList = (
+  typeof createAnimatedComponent === 'function'
+    ? createAnimatedComponent(FlatList) ?? FlatList
+    : FlatList
+) as unknown as React.ComponentType<FlatListPropsWithLayout<SessionListItem>>;
+
+const AnimatedOverlayView = (
+  typeof createAnimatedComponent === 'function'
+    ? createAnimatedComponent(View) ?? View
+    : View
+) as unknown as React.ComponentType<AnimatedProps<ViewProps>>;
 
 // ── Row ──────────────────────────────────────────────────────────────────────
 
 interface SessionRowProps {
   session: ProjectSession;
   now: number;
+  isDark: boolean;
   /** A sub-agent session (spawned by another session in this group, COR-162):
-   *  a short connector elbow joins the status mark, indenting the label past the
-   *  usual leading slot — the row's own tile stays full width. */
+   *  indented under its parent with a continuous curved connector touching both
+   *  the parent ring's bottom edge and this child ring's left edge. */
   nested?: boolean;
+  /** True when another sibling child (or "Show more") follows below this child row. */
+  trunkBelow?: boolean;
   /** What waits on the user in this session: review-inbox items, open agent
    *  questions, approvals (`needsYouBySession`). > 0 marks it `needs-you`. */
   needsYouCount: number;
@@ -189,25 +218,38 @@ interface SessionRowProps {
 }
 
 /**
- * Sub-session tree geometry, from the tile's left edge. The trunk runs down
- * the centre of the row's status mark: `SettingsRow` `px-4` (16) + half the
- * 20pt slot (10). Each sub-session title starts on the row's label edge:
- * `px-4` + the 20pt leading slot + its `mr-3` (12). A nested row's leading
- * adds the 12pt elbow and its `gap-1.5` (6) before the mark to both.
+ * Exact `SettingsRow` + `SessionStatusMark` geometry:
+ * - `SettingsRow` leading padding (`ROW_PAD_START`) = 22pt, leading slot = 20pt.
+ * - Parent status ring center X = 22 + 10 = 32pt; ring radius = 7pt (14pt ring).
+ * - Child status ring shifts right by `CHILD_RING_INDENT` (22pt) so its center
+ *   is at 54pt and its left edge sits at 54 - 7 = 47pt.
+ * - A 1.5pt connector stroke (matching `RingGlyph`'s 1.5pt border) runs from
+ *   the parent ring's bottom edge (`50% + 7pt`) straight down along `x = 32pt`
+ *   and curves smoothly (`borderBottomLeftRadius: 10`) into the child ring's
+ *   exact left edge (`x = 47pt`, `y = 50%`).
  */
-const NESTED_LEAD = 12 + 6;
-const TRUNK_X_TOP_LEVEL = 16 + 10;
-const TEXT_X_TOP_LEVEL = 16 + 20 + 12;
+const RING_RADIUS = 7;
+const TREE_STROKE = 1.5;
+const PARENT_TRUNK_X = 22 + 10;
+const CHILD_RING_INDENT = 22;
+const CHILD_RING_LEFT_X = PARENT_TRUNK_X + CHILD_RING_INDENT - RING_RADIUS;
+const TRUNK_LEFT = PARENT_TRUNK_X - TREE_STROKE / 2;
+const ELBOW_WIDTH = CHILD_RING_LEFT_X - TRUNK_LEFT + 0.5;
+const TRUNK_X_TOP_LEVEL = PARENT_TRUNK_X;
+const TEXT_X_TOP_LEVEL = 22 + 20 + 19;
 
 /**
  * One `SettingsRow`: status mark · title · time (· sub-session count). No
- * chevron: the time holds the right edge. The session's sub-sessions follow
- * under it in the same tile (`SubsessionTree`), always.
+ * chevron: the time holds the right edge. When expanded with child sessions,
+ * parent and children share a distinct secondary tinted container joined by a
+ * continuous curved connector between their status rings.
  */
 const SessionRow = React.memo(function SessionRow({
   session,
   now,
+  isDark,
   nested = false,
+  trunkBelow = false,
   needsYouCount,
   needsYouWaitingOn,
   starter,
@@ -241,24 +283,21 @@ const SessionRow = React.memo(function SessionRow({
     .filter(Boolean)
     .join(', ');
 
+  const palette = isDark ? THEME.dark : THEME.light;
+  const connectorColor = React.useMemo(
+    () =>
+      typeof withAlpha === 'function' && palette.mutedForeground?.startsWith('hsl(')
+        ? withAlpha(palette.mutedForeground, isDark ? 0.42 : 0.36)
+        : palette.border,
+    [isDark, palette.border, palette.mutedForeground],
+  );
+  const showingChildren = Boolean(expanded && childRows && childCount > 0);
+
   const settingsRow = (
     <SettingsRow
       leading={
         nested ? (
-          <View className="flex-row items-center gap-1.5">
-            {/* Each row is its own tile, so no trunk can join the tiles: a
-                short elbow in the connector stroke (`SubsessionTree`) marks
-                the sub-agent instead of an icon. */}
-            <View
-              className="rounded-bl-md border-border"
-              style={{
-                width: 12,
-                height: 10,
-                marginTop: -10,
-                borderLeftWidth: CONNECTOR_STROKE,
-                borderBottomWidth: CONNECTOR_STROKE,
-              }}
-            />
+          <View style={{ paddingLeft: CHILD_RING_INDENT }}>
             <SessionStatusMark status={status} waitingOn={needsYouWaitingOn} />
           </View>
         ) : (
@@ -306,26 +345,110 @@ const SessionRow = React.memo(function SessionRow({
     ) : (
       settingsRow
     );
-  if (subsessionCount === 0 && !(expanded && childRows)) return row;
+
+  // Nested child row: wraps the row with the vertical trunk (when siblings
+  // follow) and the curved elbow touching the left edge of this child's ring.
+  if (nested) {
+    return (
+      <View style={{ position: 'relative' }}>
+        {row}
+        {trunkBelow ? (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              left: TRUNK_LEFT,
+              borderLeftWidth: TREE_STROKE,
+              borderColor: connectorColor,
+            }}
+          />
+        ) : null}
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 0,
+            bottom: '50%',
+            marginBottom: -TREE_STROKE / 2,
+            left: TRUNK_LEFT,
+            width: ELBOW_WIDTH,
+            borderLeftWidth: TREE_STROKE,
+            borderBottomWidth: TREE_STROKE,
+            borderBottomLeftRadius: 10,
+            borderColor: connectorColor,
+          }}
+        />
+        {subsessionCount > 0 ? (
+          <View className="pb-2">
+            <SubsessionTree
+              parentId={session.session_id}
+              subsessions={subsessions}
+              parentTitle={title}
+              activeRuntimeId={null}
+              trunkX={TRUNK_X_TOP_LEVEL + CHILD_RING_INDENT}
+              textX={TEXT_X_TOP_LEVEL + CHILD_RING_INDENT}
+              now={now}
+              onPressSubsession={openSubsession}
+            />
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
+  if (subsessionCount === 0 && !showingChildren) return row;
+
   return (
-    <View>
-      {row}
-      {expanded ? childRows : null}
+    <View
+      style={
+        showingChildren
+          ? {
+              backgroundColor: palette.secondary,
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderColor: palette.border,
+            }
+          : undefined
+      }>
+      <View style={{ position: 'relative' }}>
+        {row}
+        {showingChildren ? (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: '50%',
+              marginTop: RING_RADIUS,
+              bottom: 0,
+              left: TRUNK_LEFT,
+              borderLeftWidth: TREE_STROKE,
+              borderColor: connectorColor,
+            }}
+          />
+        ) : null}
+      </View>
+      {showingChildren ? (
+        <SettingsNoSeparator>
+          <View style={{ paddingBottom: 4 }}>{childRows}</View>
+        </SettingsNoSeparator>
+      ) : null}
       {/* No thread is open while this page shows (useCoveringRoute), so no
           sub-session row is highlighted. */}
       {subsessionCount > 0 ? (
-      <View className="pb-2">
-        <SubsessionTree
-          parentId={session.session_id}
-          subsessions={subsessions}
-          parentTitle={title}
-          activeRuntimeId={null}
-          trunkX={TRUNK_X_TOP_LEVEL + (nested ? NESTED_LEAD : 0)}
-          textX={TEXT_X_TOP_LEVEL + (nested ? NESTED_LEAD : 0)}
-          now={now}
-          onPressSubsession={openSubsession}
-        />
-      </View>
+        <View className="pb-2">
+          <SubsessionTree
+            parentId={session.session_id}
+            subsessions={subsessions}
+            parentTitle={title}
+            activeRuntimeId={null}
+            trunkX={TRUNK_X_TOP_LEVEL}
+            textX={TEXT_X_TOP_LEVEL}
+            now={now}
+            onPressSubsession={openSubsession}
+          />
+        </View>
       ) : null}
     </View>
   );
@@ -390,6 +513,20 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
   const { t } = useTranslation();
+  const headerScroll = useCollapsibleHeaderScroll();
+  const scrollY = headerScroll?.scrollY;
+  const headerOnScroll = headerScroll?.onScroll;
+  const headerInset = headerScroll?.headerInset ?? 0;
+  // Seeded with large title (~48pt) so rows never overlap before the single
+  // `onLayout` measurement settles.
+  const [topChromeHeight, setTopChromeHeight] = React.useState(48);
+  const onTopChromeLayout = React.useCallback((e: LayoutChangeEvent) => {
+    const next = Math.ceil(e.nativeEvent.layout.height);
+    setTopChromeHeight((prev) => (prev === next ? prev : next));
+  }, []);
+  const topChromeStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -(scrollY ? scrollY.value : 0) }],
+  }));
 
   // Poll for provisioning rows only while this page is on top.
   // KRTX-639: the server searches and filters. Top-level sessions, a page (50)
@@ -399,6 +536,8 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
   const viewerId = useAuthContext().user?.id ?? null;
   const storedFilter =
     useSessionFilterStore((state) => state.byProject[projectId]) ?? EMPTY_SESSION_FILTER;
+  const searchFocusNonce = useSessionFilterStore((state) => state.searchFocusNonce);
+  const topSearchInputRef = React.useRef<TextInputInstance>(null);
   const query = storedFilter.query;
   const debouncedQuery = useDebouncedValue(query, SEARCH_DEBOUNCE_MS);
   const serverQuery = searchQueryParam(debouncedQuery);
@@ -438,22 +577,32 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
   );
   const hasSessions = allSessions.length > 0;
   const statusFilterActive = statusFilter.size > 0;
-  // Statuses or Archived, the sheet's two choices: the funnel fills and the chip shows.
-  const sheetFilterActive = statusFilterActive || archived;
-  const filterActive = query.trim().length > 0 || sheetFilterActive || storedFilter.scope !== 'all';
-  // The chip's text: Archived, then the picked statuses.
-  const sheetFilterSummary = [
+  const scopeActive = storedFilter.scope !== 'all';
+  const scopeLabel = scopeActive
+    ? (SESSION_SCOPES.find((item) => item.value === storedFilter.scope)?.label ?? null)
+    : null;
+  // Scope (non-All), Statuses, or Archived — the dropdown's grouped controls:
+  // when any is active, the funnel fills and the summary chip shows.
+  const dropdownFilterActive = scopeActive || statusFilterActive || archived;
+  const filterActive = query.trim().length > 0 || dropdownFilterActive;
+  const dropdownFilterSummary = [
+    scopeLabel,
     archived ? t('sessions.archivedView') : null,
     statusFilterActive ? sessionStatusFilterSummary(statusFilter) : null,
   ]
     .filter(Boolean)
-    .join(', ');
+    .join(' · ');
 
   const setQuery = React.useCallback(
     (text: string) => useSessionFilterStore.getState().setQuery(projectId, text),
     [projectId]
   );
-  const filterSheetRef = React.useRef<BottomSheetModal>(null);
+  const selectScope = React.useCallback(
+    (scope: SessionScope) => {
+      useSessionFilterStore.getState().setScope(projectId, scope);
+    },
+    [projectId]
+  );
   const toggleStatusFilter = React.useCallback(
     (status: SessionStatusFilter) => {
       haptics.selection();
@@ -465,7 +614,7 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
     haptics.selection();
     useSessionFilterStore.getState().toggleArchived(projectId);
   }, [projectId]);
-  // The page's one Reset: search, statuses, scope and Archived together (chip, sheet, no-match state).
+  // The page's one Reset: search, statuses, scope and Archived together.
   const resetFilters = React.useCallback(() => {
     haptics.tap();
     useSessionFilterStore.getState().resetProject(projectId);
@@ -548,19 +697,21 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
   );
   // A child row of an expanded parent (`SessionChildren`).
   const renderChild = React.useCallback(
-    (child: ProjectSession) => (
+    (child: ProjectSession, trunkBelow: boolean) => (
       <SessionRow
         key={child.session_id}
         session={child}
         now={now}
+        isDark={isDark}
         nested
+        trunkBelow={trunkBelow}
         needsYouCount={needsYou.get(child.session_id)?.count ?? 0}
         needsYouWaitingOn={needsYou.get(child.session_id)?.waitingOn}
         onOpen={openSession}
         onActions={openSessionActions}
       />
     ),
-    [now, needsYou, openSession, openSessionActions]
+    [now, isDark, needsYou, openSession, openSessionActions]
   );
   const renderItem = React.useCallback<ListRenderItem<SessionListItem>>(
     ({ item }) => {
@@ -581,6 +732,7 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
             <SessionRow
               session={session}
               now={now}
+              isDark={isDark}
               needsYouCount={needsYou.get(session.session_id)?.count ?? 0}
               needsYouWaitingOn={needsYou.get(session.session_id)?.waitingOn}
               starter={showStarter ? starterOf(session) : undefined}
@@ -592,6 +744,7 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
                     projectId={projectId}
                     parent={session}
                     q={session.search_match === 'child' ? serverQuery : undefined}
+                    moreInset={CHILD_RING_INDENT}
                     showLoader={showLoaders}
                     renderChild={renderChild}
                   />
@@ -606,6 +759,7 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
     },
     [
       now,
+      isDark,
       needsYou,
       showStarter,
       starterOf,
@@ -632,6 +786,27 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
     haptics.tap();
     newSession();
   }, [newSession]);
+  const listContentContainerStyle = React.useMemo(
+    () => ({
+      flexGrow: 1,
+      paddingHorizontal: 16,
+      paddingTop: headerInset + topChromeHeight + 4,
+      // The list scrolls under the pinned New session button; its last
+      // row rests above it.
+      paddingBottom: listBottomInset,
+    }),
+    [headerInset, topChromeHeight, listBottomInset],
+  );
+  const refreshControl = React.useMemo(
+    () => (
+      <AppRefreshControl
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        progressViewOffset={headerInset}
+      />
+    ),
+    [refreshing, onRefresh, headerInset],
+  );
 
   // loading / error / empty / more / rows — shared with the project drawer
   // (lib/session/session-pages) so a failed fetch, or a first load paused
@@ -664,97 +839,68 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
   // verdict.
   const moreBehindStatusFilter = noRowYet || (statusFilterActive && filtered.length === 0 && hasNextPage);
 
+  // Imperatively focus the top SearchListHeader (Android / non-bottom-search)
+  // when opened from the sidebar's Search row once the drawer finishes closing.
+  const searchFocusReady = isFocused && !isDrawerOpen && !loading;
+  const lastTopFocusNonce = React.useRef(searchFocusNonce);
+  const pendingTopFocus = React.useRef(autoFocusSearch || searchFocusNonce > 0);
+  React.useEffect(() => {
+    if (searchFocusNonce !== lastTopFocusNonce.current) {
+      lastTopFocusNonce.current = searchFocusNonce;
+      if (searchFocusNonce > 0) pendingTopFocus.current = true;
+    }
+  }, [searchFocusNonce]);
+  React.useEffect(() => {
+    if (bottomSearch || !searchFocusReady || !pendingTopFocus.current) return;
+    const timer = setTimeout(() => {
+      topSearchInputRef.current?.focus();
+      pendingTopFocus.current = false;
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [bottomSearch, searchFocusReady, searchFocusNonce]);
+
   return (
     <View className="flex-1 bg-background">
-      <PageHeader
+      <CollapsibleLargeHeader
         title="Sessions"
+        scrollY={scrollY}
         onOpenDrawer={openDrawer}
         rightActions={
-          <Button
-            variant="ghost"
-            size={HEADER_BUTTON_SIZE}
-            className="rounded-full"
-            onPress={() => {
-              haptics.tap();
-              filterSheetRef.current?.present();
-            }}
-            accessibilityLabel="Filter sessions"
-            accessibilityHint="Opens the session status filter">
-            <Icon
-              as={Funnel}
-              size={HEADER_ICON_SIZE}
-              className={sheetFilterActive ? 'text-primary' : 'text-foreground'}
-              weight={sheetFilterActive ? 'fill' : undefined}
-            />
-          </Button>
+          <SessionsFilterDropdown
+            scope={storedFilter.scope}
+            statuses={statusFilter}
+            archived={archived}
+            active={dropdownFilterActive}
+            onSelectScope={selectScope}
+            onToggleStatus={toggleStatusFilter}
+            onToggleArchived={toggleArchived}
+            onReset={resetFilters}
+          />
         }
       />
 
-      <PageContent>
-        {loading ? (
+      {loading ? (
+        <View className="flex-1" style={{ paddingTop: headerInset }}>
+          <CollapsibleLargeTitle title="Sessions" scrollY={scrollY} />
           <View className="flex-1 items-center justify-center" style={{ paddingBottom: insets.bottom }}>
             {showLoaders ? <KortixLoader /> : null}
           </View>
-        ) : (
-          <>
-            {!bottomSearch && (hasSessions || filterActive || noRowYet) ? (
-              <SearchListHeader
-                value={query}
-                onChangeText={setQuery}
-                placeholder="Search sessions"
-                inputProps={{
-                  accessibilityLabel: 'Search sessions',
-                  autoFocus: autoFocusSearch,
-                  returnKeyType: 'search',
-                }}
-              />
-            ) : null}
-            {/* Scrolls sideways when large text makes the chips wider than the screen. */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              className="grow-0"
-              contentContainerClassName="gap-2 px-4 pb-2"
-              accessibilityRole="tablist">
-              {SESSION_SCOPES.map(({ value, label }) => (
-                <Button
-                  key={value}
-                  variant={storedFilter.scope === value ? 'secondary' : 'ghost'}
-                  size="sm"
-                  className="rounded-full"
-                  onPress={() => {
-                    haptics.selection();
-                    useSessionFilterStore.getState().setScope(projectId, value);
-                  }}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: storedFilter.scope === value }}>
-                  <Text maxFontSizeMultiplier={BUTTON_LABEL_MAX_FONT_SCALE.sm}>{label}</Text>
-                </Button>
-              ))}
-            </ScrollView>
-            {sheetFilterActive ? (
-              // The active status filter and the Archived view, visible
-              // without opening the sheet. Tap = Reset (search, statuses,
-              // scope and Archived).
-              <View className="flex-row px-4 pb-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="rounded-full"
-                  onPress={resetFilters}
-                  accessibilityLabel={`Filtered by ${sheetFilterSummary}. Reset`}
-                  accessibilityHint="Shows every session again">
-                  <Text>{sheetFilterSummary}</Text>
-                  <Icon as={XIcon} size={14} className="text-muted-foreground" />
-                </Button>
-              </View>
-            ) : null}
-            {/* Expanded sub-session trees survive virtualisation. */}
-            <SubsessionTreeMemory>
-            <FlatList
+        </View>
+      ) : (
+        <View className="flex-1">
+          {/* Expanded sub-session trees survive virtualisation. */}
+          <SubsessionTreeMemory>
+            <AnimatedSessionFlatList
               data={listItems}
               keyExtractor={sessionListItemKey}
               renderItem={renderItem}
+              onScroll={headerOnScroll}
+              scrollEventThrottle={16}
+              windowSize={5}
+              maxToRenderPerBatch={6}
+              initialNumToRender={10}
+              updateCellsBatchingPeriod={50}
+              overScrollMode="never"
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
               showsVerticalScrollIndicator={false}
@@ -767,15 +913,8 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
                   </View>
                 ) : undefined
               }
-              style={{ flex: 1 }}
-              contentContainerStyle={{
-                flexGrow: 1,
-                paddingHorizontal: 16,
-                paddingTop: 4,
-                // The list scrolls under the pinned New session button; its last
-                // row rests above it.
-                paddingBottom: listBottomInset,
-              }}
+              style={LIST_STYLE}
+              contentContainerStyle={listContentContainerStyle}
               ListEmptyComponent={
                 projectEmpty ? (
                   // The project has no sessions at all: the drawer's wilted
@@ -804,7 +943,15 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
                       </Text>
                     )}
                     {moreBehindStatusFilter ? (
-                      <Button variant="secondary" size="sm" className="rounded-full" onPress={() => void fetchNextPage()}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="rounded-full"
+                        disabled={isFetchingNextPage}
+                        onPress={() => {
+                          if (isFetchingNextPage) return;
+                          void fetchNextPage();
+                        }}>
                         <Text>Show older sessions</Text>
                       </Button>
                     ) : null}
@@ -816,18 +963,52 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
                   </View>
                 )
               }
-              refreshControl={
-                <RefreshControl
-                  refreshing={refreshing}
-                  onRefresh={onRefresh}
-                  tintColor={isDark ? THEME.dark.mutedForeground : THEME.light.mutedForeground}
-                />
-              }
+              refreshControl={refreshControl}
             />
-            </SubsessionTreeMemory>
-          </>
-        )}
-      </PageContent>
+          </SubsessionTreeMemory>
+
+          {/* In-flow large title + search/active filter summary locked 1:1 to `scrollY`
+              via UI-thread `translateY` so they scroll under the floating header
+              without layout thrash. */}
+          <AnimatedOverlayView
+            pointerEvents="box-none"
+            onLayout={onTopChromeLayout}
+            style={[{ position: 'absolute', top: headerInset, left: 0, right: 0, zIndex: 10 }, topChromeStyle]}>
+            <View pointerEvents="none">
+              <CollapsibleLargeTitle title="Sessions" scrollY={scrollY} />
+            </View>
+            {!bottomSearch && (hasSessions || filterActive || noRowYet) ? (
+              <SearchListHeader
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Search sessions"
+                inputRef={topSearchInputRef}
+                inputProps={{
+                  accessibilityLabel: 'Search sessions',
+                  autoFocus: autoFocusSearch,
+                  returnKeyType: 'search',
+                }}
+              />
+            ) : null}
+            {dropdownFilterActive ? (
+              // Active scope, status, or Archived filter, visible without
+              // opening the dropdown. Tap = Reset all filters.
+              <View className="flex-row px-4 pb-2" pointerEvents="box-none">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="rounded-full"
+                  onPress={resetFilters}
+                  accessibilityLabel={`Filtered by ${dropdownFilterSummary}. Reset`}
+                  accessibilityHint="Shows every session again">
+                  <Text>{dropdownFilterSummary}</Text>
+                  <Icon as={XIcon} size={14} className="text-muted-foreground" />
+                </Button>
+              </View>
+            ) : null}
+          </AnimatedOverlayView>
+        </View>
+      )}
 
       {/* The project drawer's pinned bar (`PinnedBar`), its New session button at
           the bottom right. Hidden while the page loads. */}
@@ -839,6 +1020,8 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
           searchLabel="Search sessions"
           searchEnabled={hasSessions || filterActive || noRowYet}
           autoFocusOnMount={autoFocusSearch}
+          focusTrigger={searchFocusNonce}
+          focusReady={searchFocusReady}
           // The bar's own haptic stands in for `handleNewSession`'s.
           action={{ label: 'New session', icon: PlusIcon, onPress: newSession }}
           background={pageBackground}
@@ -849,52 +1032,11 @@ export function ProjectSessionsPage({ autoFocusSearch = false }: ProjectSessions
           background={pageBackground}
           className="justify-end px-5">
           <Button size="lg" className="rounded-full" onPress={handleNewSession}>
-            {/* Web's New session glyph, flipped horizontally: tip up-right (the drawer's). */}
-            <Icon as={NavigationArrowIcon} size={20} style={{ transform: [{ scaleX: -1 }] }} />
+            <Icon as={PlusIcon} size={20} className="text-primary-foreground" />
             <Text>New session</Text>
           </Button>
         </PinnedBar>
       )}
-
-      {/* Filter: which statuses show in the timeline. Empty selection = every
-          status. A basic group of toggleable rows — no date range or sort,
-          unlike web's fuller filter panel — then, 18pt below (the settings
-          screens' gap), Archived: the viewer's archived sessions instead of
-          the list (KRTX-2418). */}
-      <KortixBottomSheetModal ref={filterSheetRef} title="Filter sessions" enableDynamicSizing enablePanDownToClose>
-        <SheetScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: Math.max(insets.bottom, 16) + 8 }}>
-          <View style={{ gap: GROUP_GAP }}>
-            <SettingsGroup>
-              {SESSION_STATUS_FILTERS.map((status) => (
-                <SettingsRow
-                  key={status}
-                  leading={<SessionStatusMark status={status} />}
-                  label={sessionStatusLabel(status)}
-                  checked={statusFilter.has(status)}
-                  right={null}
-                  onPress={() => toggleStatusFilter(status)}
-                />
-              ))}
-            </SettingsGroup>
-            <SettingsGroup>
-              <SettingsRow
-                icon={ArchiveIcon}
-                label={t('sessions.archivedView')}
-                checked={archived}
-                right={null}
-                onPress={toggleArchived}
-              />
-            </SettingsGroup>
-          </View>
-          {sheetFilterActive ? (
-            <Button variant="secondary" size="lg" className="mt-4 rounded-full" onPress={resetFilters}>
-              <Text>Reset</Text>
-            </Button>
-          ) : null}
-        </SheetScrollView>
-      </KortixBottomSheetModal>
     </View>
   );
 }

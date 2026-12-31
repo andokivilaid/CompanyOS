@@ -1,6 +1,6 @@
 'use client';
 
-import { driveDisplayLabel } from '../../files/drives/drive-display-label';
+import { driveDisplayLabel, driveLocationLabel, driveMountHint } from '../../files/drives/drive-display-label';
 import type { AgentMount, DriveEntry, FolderLevel } from '@kortix/sdk';
 import { useAgentMounts, useProjectMounts } from '@kortix/sdk/react';
 import { CaretRightIcon, FoldersIcon, FolderSimpleIcon, PlusIcon, XIcon } from '@phosphor-icons/react';
@@ -64,6 +64,7 @@ export function AgentDrivesSection({
   ownRow?: ReactNode;
 }) {
   const t = useTranslations('agentMounts');
+  const tDrive = useTranslations('drives');
   const tRow = useTranslations('agentSettings.nav.rows');
   const drive = useProjectDrive(projectId);
   const driveId = drive.data?.driveId ?? null;
@@ -173,7 +174,7 @@ export function AgentDrivesSection({
               {t('mount')}
             </Button>
           ) : null}
-          {agentName ? null : <ManageButton href={(id) => uiRoutes().drive(id)} label={t('openFiles')} />}
+          {agentName ? null : <ManageButton href={(id) => uiRoutes().drive(id)} label={tDrive('openDrive')} />}
         </>
       }
     >
@@ -192,6 +193,7 @@ const principalOf = (agentName: string | undefined) =>
 
 function MountRow({ driveId, agentName, mount }: { driveId: string; agentName?: string; mount: AgentMount }) {
   const t = useTranslations('agentMounts');
+  const tDrive = useTranslations('drives');
   const share = useShareFolder();
   const unshare = useUnshareFolder();
   const access = useFolderAccess(driveId, mount.path, !!mount.grantId);
@@ -217,7 +219,7 @@ function MountRow({ driveId, agentName, mount }: { driveId: string; agentName?: 
 
   const who = mount.via === 'agent' ? t('whoAgent') : t('whoProject');
   const segments = mount.path.split('/').filter(Boolean);
-  const name = segments.at(-1) ?? t('pickerRoot');
+  const name = driveDisplayLabel(mount.path, tDrive) ?? segments.at(-1) ?? tDrive('allFiles');
   const parent = `/${segments.slice(0, -1).join('/')}`;
   return (
     <li className="flex items-center gap-3 px-4 py-3">
@@ -325,7 +327,7 @@ function FolderPicker({
         <ModalBody className="space-y-3">
           <nav aria-label={t('pickerPath')} className="flex min-w-0 flex-wrap items-center gap-1 text-sm">
             <button type="button" className="text-muted-foreground hover:text-foreground rounded-md" onClick={() => setPath('/')}>
-              {t('pickerRoot')}
+              {tDrive('allFiles')}
             </button>
             {crumbs.map((name, i) => (
               <span key={i} className="flex items-center gap-1">
@@ -346,11 +348,16 @@ function FolderPicker({
                 <li className="flex min-h-10 items-center px-4 py-2">
                   <Skeleton className="h-4 w-40 rounded-md" />
                 </li>
+              ) : folder.isError && !folder.data ? (
+                <li>
+                  <ErrorState size="sm" title={tDrive('loadError')} action={<Button variant="outline" onClick={() => void folder.refetch()}>{tDrive('retry')}</Button>} />
+                </li>
               ) : dirs.length === 0 ? (
                 <li className="text-muted-foreground px-4 py-3 text-sm">{t('pickerEmpty')}</li>
               ) : (
                 dirs.map((entry: DriveEntry) => {
                   const next = entry.path.startsWith('/') ? entry.path : `/${entry.path}`;
+                  const hint = path === '/' ? driveMountHint(next) : null;
                   return (
                     <li key={next}>
                       <button
@@ -360,6 +367,7 @@ function FolderPicker({
                       >
                         <FolderSimpleIcon aria-hidden className="text-muted-foreground size-4 shrink-0" />
                         <span className="text-foreground min-w-0 flex-1 truncate">{driveDisplayLabel(next, tDrive) ?? entry.name}</span>
+                        {hint ? <span className="text-muted-foreground shrink-0 font-mono text-xs">{hint}</span> : null}
                         {mounted.has(next) ? <span className="text-muted-foreground text-xs">{t('alreadyMounted')}</span> : null}
                         <CaretRightIcon aria-hidden className="text-muted-foreground size-3.5 shrink-0" />
                       </button>
@@ -381,7 +389,7 @@ function FolderPicker({
             </SelectContent>
           </Select>
           <Button onClick={() => void mount()} disabled={path === '/' || share.isPending} aria-busy={share.isPending}>
-            {path === '/' ? t('pickerChoose') : t('pickerMount', { path })}
+            {path === '/' ? t('pickerChoose') : t('pickerMount', { path: driveLocationLabel(path, tDrive) })}
           </Button>
         </ModalFooter>
       </ModalContent>

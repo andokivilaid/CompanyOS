@@ -100,7 +100,7 @@ export function EntityAvatar({
   className,
 }: EntityAvatarProps) {
   const sizes = SIZE_MAP[size];
-  const initial = (label?.trim()?.charAt(0) || '?').toUpperCase();
+  const initial = ([...(label?.trim() ?? '')][0] ?? '?').toUpperCase();
   const chalk = chalkColors(`${label?.trim()}` || initial);
   const resolvedGlyph = resolveGlyph(glyph);
   // An Enterprise brand icon fills the whole tile, edge to edge.

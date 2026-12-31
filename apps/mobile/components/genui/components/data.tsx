@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { GenuiComponentProps } from '@kortix/sdk/genui/react';
 import { cellLink, checklistKey, numericColumns, RANKED_ITEMS_SHOWN, statTone, TABLE_ROWS_SHOWN } from '@kortix/shared/genui-layout';
 
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Icon } from '@/components/ui/icon';
 import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
@@ -12,7 +13,10 @@ import { Text } from '@/components/ui/text';
 import { CheckCircleIcon, CircleIcon, MinusIcon, TrendDownIcon, TrendUpIcon } from '@/lib/icons';
 import { haptics } from '@/lib/haptics';
 import { TYPE } from '@/lib/markdown/markdown-layout';
+import mobileType from '@/lib/ui/type-scale.json';
 import { phoneColumns } from '@/lib/genui/table-columns';
+import { THEME } from '@/lib/utils/theme';
+import { useTone } from '@/lib/utils/tone';
 
 import { FoldToggle, useFold } from './fold';
 import { GenuiImageView } from './inline';
@@ -23,7 +27,16 @@ import { openGenuiLink } from './open-link';
 // open bugs is a down arrow in green. The delta's text repeats it, so color is never the only carrier.
 const TREND_ICON = { up: TrendUpIcon, down: TrendDownIcon, flat: MinusIcon } as const;
 const TONE_TEXT = { good: 'text-kortix-green', bad: 'text-kortix-red', neutral: 'text-muted-foreground' } as const;
-const CELL = 'px-3 py-2';
+const CELL_PAD = { paddingHorizontal: 12, paddingVertical: 8 } as const;
+const BODY_STYLE = { fontFamily: 'Roobert-Regular', ...mobileType.body } as const;
+const BODY_MEDIUM_STYLE = { fontFamily: 'Roobert-Medium', ...mobileType.body } as const;
+const SM_STYLE = { fontFamily: 'Roobert-Regular', ...TYPE.sm } as const;
+const SM_MEDIUM_STYLE = { fontFamily: 'Roobert-Medium', ...TYPE.sm } as const;
+const LARGE_MEDIUM_STYLE = { fontFamily: 'Roobert-Medium', fontSize: 17, lineHeight: 22, letterSpacing: -0.25 } as const;
+const LARGE_SEMIBOLD_STYLE = { fontFamily: 'Roobert-SemiBold', fontSize: 17, lineHeight: 22, letterSpacing: -0.25 } as const;
+const H4_MEDIUM_STYLE = { fontFamily: 'Roobert-Medium', fontSize: 20, lineHeight: 28, letterSpacing: -0.5 } as const;
+const RANK_FIRST_TITLE_STYLE = { fontFamily: 'Roobert-Medium', fontSize: 18, lineHeight: 24 } as const;
+const RANK_TITLE_STYLE = { fontFamily: 'Roobert-Medium', fontSize: 16, lineHeight: 20 } as const;
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? (value as string[]) : []);
 
@@ -32,24 +45,40 @@ const InStatRow = createContext(false);
 
 export function GenuiStat({ props }: GenuiComponentProps) {
   const inRow = useContext(InStatRow);
+  const scheme = useTone();
+  const theme = THEME[scheme];
   const { trend, tone } = statTone(props);
+  const deltaColor =
+    tone === 'good' ? THEME.accent[scheme].green : tone === 'bad' ? THEME.accent[scheme].red : theme.mutedForeground;
   return (
     <View className={inRow ? 'flex-1 gap-0.5 px-4 py-3' : 'gap-0.5 rounded-2xl bg-card px-4 py-3'}>
-      <Text variant="muted">{props.label}</Text>
+      <MarkdownText selectable style={[SM_STYLE, { color: theme.mutedForeground }]}>
+        {props.label}
+      </MarkdownText>
       {/* Wraps: at a large text size in a half-width cell a long value and its unit break onto two lines, never past the card. */}
       <View className="flex-row flex-wrap items-baseline gap-x-1">
         {/* `large` / `h4` for the size; medium, as on web: the number is not a heading. */}
-        <Text variant={inRow ? 'large' : 'h4'} className="shrink font-medium tabular-nums">
+        <MarkdownText
+          selectable
+          style={[
+            inRow ? LARGE_MEDIUM_STYLE : H4_MEDIUM_STYLE,
+            { flexShrink: 1, fontVariant: ['tabular-nums'], color: theme.foreground },
+          ]}
+        >
           {props.value}
-        </Text>
-        {props.unit ? <Text variant="muted">{props.unit}</Text> : null}
+        </MarkdownText>
+        {props.unit ? (
+          <MarkdownText selectable style={[SM_STYLE, { color: theme.mutedForeground }]}>
+            {props.unit}
+          </MarkdownText>
+        ) : null}
       </View>
       {props.delta ? (
         <View className="flex-row items-center gap-1">
           {trend ? <Icon as={TREND_ICON[trend]} size={14} className={TONE_TEXT[tone]} /> : null}
-          <Text variant="small" className={`leading-5 tabular-nums ${TONE_TEXT[tone]}`}>
+          <MarkdownText selectable style={[SM_MEDIUM_STYLE, { fontVariant: ['tabular-nums'], color: deltaColor }]}>
             {props.delta}
-          </Text>
+          </MarkdownText>
         </View>
       ) : null}
     </View>
@@ -111,6 +140,7 @@ function fieldWidth(column: string, cells: unknown[], fontScale: number): '33.33
  * field is still read with its header.
  */
 export function GenuiTable({ props }: GenuiComponentProps) {
+  const theme = THEME[useTone()];
   const columns = props.columns as string[];
   const rows = props.rows as unknown[][];
   const screen = useWindowDimensions();
@@ -125,21 +155,34 @@ export function GenuiTable({ props }: GenuiComponentProps) {
   // 14/20 like a markdown table (markdown-table.tsx), through the token rather than a text-sm class.
   const cellStyle = (c: number) => ({ width: aligned?.[c], ...TYPE.sm });
   const widths = columns.map((column, c) => fieldWidth(column, rows.map((row) => row[c]), screen.fontScale));
-  const align = (c: number) => (numeric[c] ? 'text-right' : '');
   const body = rows.slice(0, fold.shown).map((row, r) => (
     <Fragment key={r}>
       {r > 0 ? <Separator /> : null}
       {aligned ? (
         <View className="flex-row">
           {columns.map((_, c) => (
-            <Text key={c} style={cellStyle(c)} className={`${CELL} ${numeric[c] ? 'text-right tabular-nums' : ''}`}>
+            <MarkdownText
+              key={c}
+              selectable
+              style={[
+                cellStyle(c),
+                CELL_PAD,
+                SM_STYLE,
+                { color: theme.foreground },
+                numeric[c]
+                  ? { textAlign: 'right', fontVariant: ['tabular-nums'] }
+                  : { fontVariant: [] },
+              ]}
+            >
               {cellText(row[c])}
-            </Text>
+            </MarkdownText>
           ))}
         </View>
       ) : (
         <View className="gap-2 px-4 py-3">
-          <Text className="font-medium">{cellText(row[0])}</Text>
+          <MarkdownText selectable style={[BODY_MEDIUM_STYLE, { color: theme.foreground }]}>
+            {cellText(row[0])}
+          </MarkdownText>
           <View className="-mr-3 flex-row flex-wrap gap-y-2">
             {columns.slice(1).map((column, i) => (
               <View key={i} style={{ width: widths[i + 1] }} className="gap-0.5 pr-3">
@@ -149,9 +192,13 @@ export function GenuiTable({ props }: GenuiComponentProps) {
                     {column}
                   </Text>
                 ) : null}
-                <Text style={TYPE.sm} accessibilityLabel={columns.length > 2 ? undefined : `${column}: ${text[r]![i + 1]}`} className={numeric[i + 1] ? 'tabular-nums' : undefined}>
+                <MarkdownText
+                  selectable
+                  accessibilityLabel={columns.length > 2 ? undefined : `${column}: ${text[r]![i + 1]}`}
+                  style={[SM_STYLE, { color: theme.foreground, fontVariant: numeric[i + 1] ? ['tabular-nums'] : [] }]}
+                >
                   {cellText(row[i + 1])}
-                </Text>
+                </MarkdownText>
               </View>
             ))}
           </View>
@@ -168,9 +215,19 @@ export function GenuiTable({ props }: GenuiComponentProps) {
       {aligned ? (
         <View className="flex-row bg-secondary">
           {columns.map((column, c) => (
-            <Text key={c} style={cellStyle(c)} variant="small" className={`${CELL} leading-5 ${align(c)}`}>
+            <MarkdownText
+              key={c}
+              selectable
+              style={[
+                cellStyle(c),
+                CELL_PAD,
+                SM_MEDIUM_STYLE,
+                { color: theme.foreground },
+                numeric[c] && { textAlign: 'right' },
+              ]}
+            >
               {column}
-            </Text>
+            </MarkdownText>
           ))}
         </View>
       ) : null}
@@ -182,9 +239,9 @@ export function GenuiTable({ props }: GenuiComponentProps) {
   return (
     <View className="gap-2">
       {props.caption ? (
-        <Text style={TYPE.sm} className="font-medium">
+        <MarkdownText selectable style={[SM_MEDIUM_STYLE, { color: theme.foreground }]}>
           {props.caption}
-        </Text>
+        </MarkdownText>
       ) : null}
       {table}
       <FoldToggle fold={fold} />
@@ -259,17 +316,18 @@ function CompareColumns({ props }: { props: GenuiComponentProps['props'] }) {
 
 /** One option's pros in ink and cons muted; the sign carries which is which. */
 function CompareNotes({ item }: { item: ReturnType<typeof kids>[number] }) {
+  const theme = THEME[useTone()];
   return (
     <>
       {strings(item.props.pros).map((pro, i) => (
-        <Text key={`+${i}`} style={TYPE.sm}>
-          + {pro}
-        </Text>
+        <MarkdownText key={`+${i}`} selectable style={[SM_STYLE, { color: theme.foreground }]}>
+          {`+ ${pro}`}
+        </MarkdownText>
       ))}
       {strings(item.props.cons).map((con, i) => (
-        <Text key={`-${i}`} variant="muted" style={TYPE.sm}>
-          − {con}
-        </Text>
+        <MarkdownText key={`-${i}`} selectable style={[SM_STYLE, { color: theme.mutedForeground }]}>
+          {`− ${con}`}
+        </MarkdownText>
       ))}
     </>
   );
@@ -277,6 +335,7 @@ function CompareNotes({ item }: { item: ReturnType<typeof kids>[number] }) {
 
 export function GenuiCompare({ props }: GenuiComponentProps) {
   const { t } = useTranslation();
+  const theme = THEME[useTone()];
   const { fontScale } = useWindowDimensions();
   const specs = strings(props.specs);
   // At a large text size three columns hold about one word each, so the options stack.
@@ -290,22 +349,24 @@ export function GenuiCompare({ props }: GenuiComponentProps) {
         <View key={item.id} className={`gap-2 rounded-2xl px-4 py-3 ${pick ? 'bg-secondary' : 'bg-card'}`}>
           <View className="flex-row items-center justify-between gap-3">
             {/* The tint marks the pick; screen readers hear it named, since a tint alone reaches none. */}
-            <Text
-              variant="large"
-              className="shrink"
+            <MarkdownText
+              selectable
+              style={[LARGE_SEMIBOLD_STYLE, { flexShrink: 1, color: theme.foreground }]}
               accessibilityLabel={pick ? `${String(item.props.name)}, ${t('genui.pick', 'Pick')}` : undefined}
             >
               {String(item.props.name)}
-            </Text>
+            </MarkdownText>
           </View>
           {/* Keyed by position: a model may repeat a spec label or a note. */}
           {/* The label takes at most 45% and wraps; the value takes the rest, right-aligned, so neither pushes the other off the card. */}
           {specs.map((spec, i) => (
             <View key={i} className="flex-row justify-between gap-3">
-              <Text variant="muted" className="max-w-[45%] shrink">
+              <MarkdownText selectable style={[SM_STYLE, { maxWidth: '45%', flexShrink: 1, color: theme.mutedForeground }]}>
                 {spec}
-              </Text>
-              <Text className="flex-1 text-right">{strings(item.props.values)[i] ?? '—'}</Text>
+              </MarkdownText>
+              <MarkdownText selectable style={[BODY_STYLE, { flex: 1, textAlign: 'right', color: theme.foreground }]}>
+                {strings(item.props.values)[i] ?? '—'}
+              </MarkdownText>
             </View>
           ))}
           <CompareNotes item={item} />
@@ -318,6 +379,7 @@ export function GenuiCompare({ props }: GenuiComponentProps) {
 
 /** A ranked list, as on web: one row per item, best first, its rank in a mono lane. #1 takes the larger title. */
 export function GenuiRankedList({ props }: GenuiComponentProps) {
+  const theme = THEME[useTone()];
   const items = kids(props.items);
   const fold = useFold(items.length, RANKED_ITEMS_SHOWN);
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
@@ -326,6 +388,7 @@ export function GenuiRankedList({ props }: GenuiComponentProps) {
     <View className="gap-2">
       {items.slice(0, fold.shown).map((item, index) => {
         const href = item.props.href;
+        const onLinkPress = href ? () => openGenuiLink(href) : undefined;
         const first = index === 0;
         // A photo that fails leaves the row: the title says it all, and an empty box says nothing.
         const image = item.props.image && !failed.has(String(item.props.image)) ? String(item.props.image) : null;
@@ -344,16 +407,36 @@ export function GenuiRankedList({ props }: GenuiComponentProps) {
               </View>
             ) : null}
             <View className="flex-1 gap-0.5">
-              <Text className={`font-medium ${first ? 'text-lg leading-6' : 'leading-5'} ${href ? 'underline' : ''}`}>
+              <MarkdownText
+                selectable
+                onPress={onLinkPress}
+                suppressHighlighting={Boolean(href)}
+                style={[
+                  first ? RANK_FIRST_TITLE_STYLE : RANK_TITLE_STYLE,
+                  { color: theme.foreground, textDecorationLine: href ? 'underline' : 'none' },
+                ]}
+              >
                 {String(item.props.title)}
-              </Text>
+              </MarkdownText>
               {/* The meta is its own line under the title, as a price or spec line: a side column squeezes a sentence. */}
               {item.props.meta ? (
-                <Text variant="small" className="font-medium tabular-nums leading-5 text-foreground">
+                <MarkdownText
+                  selectable
+                  onPress={onLinkPress}
+                  suppressHighlighting={Boolean(href)}
+                  style={[SM_MEDIUM_STYLE, { fontVariant: ['tabular-nums'], color: theme.foreground }]}
+                >
                   {String(item.props.meta)}
-                </Text>
+                </MarkdownText>
               ) : null}
-              <Text variant="muted">{String(item.props.reason)}</Text>
+              <MarkdownText
+                selectable
+                onPress={onLinkPress}
+                suppressHighlighting={Boolean(href)}
+                style={[SM_STYLE, { color: theme.mutedForeground }]}
+              >
+                {String(item.props.reason)}
+              </MarkdownText>
             </View>
           </View>
         );
@@ -381,6 +464,7 @@ export function GenuiRankedList({ props }: GenuiComponentProps) {
  * so a half-written URL never loads.
  */
 export function GenuiSteps({ props }: GenuiComponentProps) {
+  const theme = THEME[useTone()];
   const steps = kids(props.steps);
   // Keyed by URL, not by step: a step whose URL changes gets a fresh try.
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
@@ -418,17 +502,26 @@ export function GenuiSteps({ props }: GenuiComponentProps) {
             <View className={['flex-1 gap-0.5', last ? '' : 'pb-4', photos ? '' : 'pt-1'].filter(Boolean).join(' ')}>
               {/* Beside a photo the row is narrow: the time or cost goes under the title instead of breaking both. */}
               <View className={photos ? 'gap-0.5' : 'flex-row items-baseline justify-between gap-3'}>
-                <Text className="shrink font-medium">{String(step.props.title)}</Text>
+                <MarkdownText selectable style={[BODY_MEDIUM_STYLE, { flexShrink: 1, color: theme.foreground }]}>
+                  {String(step.props.title)}
+                </MarkdownText>
                 {step.props.meta ? (
-                  <Text variant="muted" className={photos ? 'tabular-nums' : 'max-w-[35%] text-right tabular-nums'}>
+                  <MarkdownText
+                    selectable
+                    style={[
+                      SM_STYLE,
+                      photos ? null : { maxWidth: '35%', textAlign: 'right' },
+                      { fontVariant: ['tabular-nums'], color: theme.mutedForeground },
+                    ]}
+                  >
                     {String(step.props.meta)}
-                  </Text>
+                  </MarkdownText>
                 ) : null}
               </View>
               {step.props.text ? (
-                <Text variant="small" className="leading-5">
+                <MarkdownText selectable style={[SM_MEDIUM_STYLE, { color: theme.foreground }]}>
                   {String(step.props.text)}
-                </Text>
+                </MarkdownText>
               ) : null}
             </View>
           </View>
@@ -441,6 +534,7 @@ export function GenuiSteps({ props }: GenuiComponentProps) {
 /** Things to tick off, with a "3/9 ready" count and a bar. Ticks stay on this device (AsyncStorage): no request. */
 export function GenuiChecklist({ node, props, streaming }: GenuiComponentProps) {
   const { t } = useTranslation();
+  const theme = THEME[useTone()];
   const items = strings(props.items);
   const [done, setDone] = useState<ReadonlySet<number>>(new Set());
   const total = items.length;
@@ -470,7 +564,9 @@ export function GenuiChecklist({ node, props, streaming }: GenuiComponentProps) 
   return (
     <View className="gap-3 rounded-2xl bg-card px-4 py-3">
       <View className="flex-row items-baseline justify-between gap-3">
-        <Text className="shrink font-medium">{String(props.title)}</Text>
+        <MarkdownText selectable style={[BODY_MEDIUM_STYLE, { flexShrink: 1, color: theme.foreground }]}>
+          {String(props.title)}
+        </MarkdownText>
         <Text variant="muted" className="tabular-nums">
           {t('genui.checklistReady', { defaultValue: '{{done}}/{{total}} ready', done: done.size, total: items.length })}
         </Text>
@@ -489,7 +585,21 @@ export function GenuiChecklist({ node, props, streaming }: GenuiComponentProps) 
               onPress={() => toggle(index)}
             >
               {checked ? <Icon as={CheckCircleIcon} size={20} weight="fill" /> : <Icon as={CircleIcon} size={20} className="text-muted-foreground" />}
-              <Text className={`shrink ${checked ? 'text-muted-foreground line-through' : ''}`}>{item}</Text>
+              <MarkdownText
+                selectable
+                onPress={() => toggle(index)}
+                suppressHighlighting
+                style={[
+                  BODY_STYLE,
+                  {
+                    flexShrink: 1,
+                    color: checked ? theme.mutedForeground : theme.foreground,
+                    textDecorationLine: checked ? 'line-through' : 'none',
+                  },
+                ]}
+              >
+                {item}
+              </MarkdownText>
             </Pressable>
           );
         })}

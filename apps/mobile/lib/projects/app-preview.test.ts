@@ -7,6 +7,8 @@ import {
   allowPreviewNavigation,
   appPreviewState,
   createPreviewSlots,
+  isBlankSnapshot,
+  rawCapturePixels,
 } from './app-preview';
 
 const running = {
@@ -158,5 +160,91 @@ describe('PREVIEW_CONTENT_JS', () => {
   });
   test('a page still loading is checked on load', () => {
     expect(check({ text: 'Drawn by a script' }, 'loading')).toEqual(['content']);
+  });
+});
+
+test('rawCapturePixels reads the pixels after the size header', () => {
+  const blank = `2:1|${btoa(String.fromCharCode(255, 255, 255, 255, 255, 255, 255, 255))}`;
+  const page = `2:1|${btoa(String.fromCharCode(255, 255, 255, 255, 0, 0, 0, 255))}`;
+  expect([...rawCapturePixels(page)]).toEqual([255, 255, 255, 255, 0, 0, 0, 255]);
+  expect(isBlankSnapshot(rawCapturePixels(blank))).toBe(true);
+  expect(isBlankSnapshot(rawCapturePixels(page))).toBe(false);
+});
+
+describe('isBlankSnapshot', () => {
+  test('treats empty, missing, single-pixel, and flat buffers as blank', () => {
+    expect(isBlankSnapshot(null)).toBe(true);
+    expect(isBlankSnapshot(undefined)).toBe(true);
+    expect(isBlankSnapshot(new Uint8Array(0))).toBe(true);
+    expect(isBlankSnapshot(new Uint8Array([255, 255, 255, 255]))).toBe(true);
+    expect(isBlankSnapshot(new Uint8Array([255, 255, 255, 255, 255, 255, 255, 255]))).toBe(true);
+  });
+
+  test('detects non-blank pixels in small and large strided buffers', () => {
+    expect(isBlankSnapshot(new Uint8Array([255, 255, 255, 255, 0, 0, 0, 255]))).toBe(false);
+
+    // 1024x640 RGBA buffer (~2.6M bytes) — flat is blank, drawn block is non-blank.
+    const large = new Uint8Array(1024 * 640 * 4);
+    large.fill(255);
+    expect(isBlankSnapshot(large)).toBe(true);
+
+    // Paint a small drawn band near the center.
+    const bandStart = 1024 * 320 * 4;
+    for (let i = 0; i < 4000; i += 4) {
+      large[bandStart + i] = 12;
+      large[bandStart + i + 1] = 34;
+      large[bandStart + i + 2] = 56;
+    }
+    expect(isBlankSnapshot(large)).toBe(false);
+
+    // Paint only the last pixel in a large buffer.
+    large.fill(255);
+    large[large.length - 4] = 0;
+    expect(isBlankSnapshot(large)).toBe(false);
+  });
+});
+
+describe('PREVIEW_CONTENT_JS: the whole page is in view first', () => {
+  /** A page whose zoom follows the viewport rule from the `obeys`th rule on. */
+  function run(obeys: number, metas: { content: string }[] = []) {
+    const posted: string[] = [];
+    const rules: string[] = [];
+    const view = { width: 200, scale: 1 };
+    const element = (entry: { content: string }) => ({
+      setAttribute: (_: string, value: string) => {
+        entry.content = value;
+        rules.push(value);
+        if (rules.length < obeys) return;
+        view.scale = Number(/initial-scale=([\d.]+)/.exec(value)?.[1]);
+        view.width = 200 / view.scale;
+      },
+    });
+    const document = {
+      readyState: 'complete',
+      body: { innerText: 'text', querySelector: () => null },
+      head: { appendChild: () => metas.push({ content: '' }) },
+      querySelectorAll: () => metas.map(element),
+      createElement: () => element({ content: '' }),
+    };
+    const window = { visualViewport: view, ReactNativeWebView: { postMessage: (m: string) => posted.push(m) } };
+    new Function('document', 'window', 'setTimeout', PREVIEW_CONTENT_JS)(document, window, (fn: () => void) => fn());
+    return { posted, rules, view };
+  }
+
+  test('a page at full size is zoomed out before it is reported', () => {
+    const { posted, rules, view } = run(1, [{ content: 'width=device-width, initial-scale=1' }]);
+    expect(rules).toHaveLength(1);
+    expect(view.width).toBeGreaterThan(PREVIEW_VIEWPORT_WIDTH * 0.95);
+    expect(posted).toEqual(['content']);
+  });
+
+  test('a page with no viewport tag gets one', () => {
+    expect(run(1).view.width).toBeGreaterThan(PREVIEW_VIEWPORT_WIDTH * 0.95);
+  });
+
+  test('a page that never zooms is still reported, once', () => {
+    const { posted, rules } = run(Infinity, [{ content: '' }]);
+    expect(rules).toHaveLength(5);
+    expect(posted).toEqual(['content']);
   });
 });

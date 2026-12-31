@@ -49,6 +49,7 @@ export const PROJECT_PAGE_ROUTE = 'page';
  */
 export const SUB_PAGE_IDS = [
   'page:settings',
+  'page:goals',
   'page:schedules',
   'page:secrets-nav',
   'page:members',
@@ -72,7 +73,7 @@ export type ProjectDrawerRoute =
   | typeof PROJECT_NEEDS_YOU_ROUTE;
 
 /** A tab-store page the drawer opens: shown in the view route, not a route of its own. */
-export type DrawerPageId = 'page:review' | 'page:apps' | `page:agent:${string}`;
+export type DrawerPageId = 'page:review' | 'page:apps' | 'page:goals' | `page:agent:${string}`;
 
 /**
  * The drawer opens `route`. `stack` is the project stack's route names,
@@ -114,6 +115,15 @@ export function subPageOpenMove(
 ): 'push' | 'none' {
   if (top === null) return 'none';
   return top.name === PROJECT_PAGE_ROUTE && top.pageId === pageId ? 'none' : 'push';
+}
+
+/**
+ * The routes that are open, bottom first. A stack's `routes` also holds, after
+ * `index`, the screens built ahead of their tap (`preload`): they are not open.
+ * Read a stack through this, never `state.routes`.
+ */
+export function openRoutes<R>(state: { routes: readonly R[]; index?: number }): readonly R[] {
+  return state.routes.slice(0, (state.index ?? state.routes.length - 1) + 1);
 }
 
 /** Return to project home (New session): pop a covering route, if any. */

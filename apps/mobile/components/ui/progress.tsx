@@ -8,6 +8,7 @@ import Animated, {
   useDerivedValue,
   withSpring,
 } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 
 function Progress({
   className,
@@ -39,7 +40,7 @@ type IndicatorProps = {
 function WebIndicator({ value, className }: IndicatorProps) {
   return (
     <View
-      className={cn('bg-primary h-full w-full flex-1 transition-all', className)}
+      className={cn('bg-primary h-full w-full flex-1 transition-all motion-reduce:transition-none', className)}
       style={{ transform: `translateX(-${100 - (value ?? 0)}%)` }}>
       <ProgressPrimitive.Indicator className={cn('h-full w-full', className)} />
     </View>
@@ -47,16 +48,15 @@ function WebIndicator({ value, className }: IndicatorProps) {
 }
 
 function NativeIndicator({ value, className }: IndicatorProps) {
+  const reduceMotion = useReduceMotion();
   const progress = useDerivedValue(() => value ?? 0);
 
   const indicator = useAnimatedStyle(() => {
+    const width = `${interpolate(progress.value, [0, 100], [1, 100], Extrapolation.CLAMP)}%` as const;
     return {
-      width: withSpring(
-        `${interpolate(progress.value, [0, 100], [1, 100], Extrapolation.CLAMP)}%`,
-        { overshootClamping: true }
-      ),
+      width: reduceMotion ? width : withSpring(width, { overshootClamping: true }),
     };
-  }, [value]);
+  });
 
   return (
     <ProgressPrimitive.Indicator asChild>

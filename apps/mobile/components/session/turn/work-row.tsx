@@ -1,23 +1,12 @@
 /**
- * The "Worked for 2m 14s" row over a settled turn's work (KRTX-2113).
- *
- * Same shape as web `packages/ui/src/session/turn/turn-work-accordion.tsx`:
- * the label (`text-sm text-muted-foreground/70`), a trailing caret
- * (`size-3.5 text-muted-foreground/40`).
- *
- * A turn's own row never expands its work inline: without `open` it is a
- * button that opens the activity sheet with the turn's steps (`SessionTurn`
- * → `showWork`), and the caret always points right. Only an agent run's row
- * (`label`, KRTX-4732) still folds in place, because it folds other turns'
- * reports, not steps: with `open`, a full-width hairline under the opened row
- * marks where the work starts. Instant, no fold animation.
+ * Settled turn's work row (`Worked 42s ›`): the shared `LedgerLine`. Tapping opens the activity sheet.
  */
 
 import { Pressable, StyleSheet } from 'react-native';
 import { workedForLabel } from '@kortix/sdk';
-import { Text } from '@/components/ui/text';
 import { CaretDownIcon, CaretRightIcon } from '@/lib/icons';
-import { TURN_SPACE, TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
+import { TURN_SPACE, useTurnPalette } from '@/components/session/tool/shared/styles';
+import { LedgerLine } from './ledger-line';
 
 export function WorkRow({
   label,
@@ -25,7 +14,7 @@ export function WorkRow({
   open,
   onPress,
 }: {
-  /** The row's words in place of "Worked for …": an agent run's (`sessionLogAgentRunLabel`, KRTX-4732). */
+  /** The row's words in place of "Worked …": an agent run's (`sessionLogAgentRunLabel`, KRTX-4732). */
   label?: string;
   /** `turnDurationMs(turn)`; `null` reads "Worked". */
   durationMs: number | null;
@@ -34,32 +23,29 @@ export function WorkRow({
   onPress: () => void;
 }) {
   const palette = useTurnPalette();
-  const Caret = open ? CaretDownIcon : CaretRightIcon;
+  const text = (label ?? workedForLabel(durationMs)).replace(/^Worked\s+for\s+/, 'Worked ');
 
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={text}
       accessibilityState={open === undefined ? undefined : { expanded: open }}
       accessibilityHint={open === undefined ? 'Opens the activity' : undefined}
-      hitSlop={{ top: 6 }}
+      hitSlop={WORK_ROW_HIT_SLOP}
       onPress={onPress}
-      style={{
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: TURN_SPACE.gap2,
-        ...(open && {
+      className="active:opacity-60"
+      style={
+        open && {
           paddingBottom: TURN_SPACE.gap2,
           borderBottomWidth: StyleSheet.hairlineWidth,
           borderBottomColor: palette.border,
-        }),
-      }}
+        }
+      }
     >
-      <Text variant="muted" numberOfLines={1} style={[TURN_TYPE.sm, TABULAR, { flexShrink: 1, color: palette.muted70 }]}>
-        {label ?? workedForLabel(durationMs)}
-      </Text>
-      <Caret size={TURN_SPACE.caret} color={palette.muted40} />
+      <LedgerLine caret={open ? CaretDownIcon : CaretRightIcon} text={text} />
     </Pressable>
   );
 }
 
-const TABULAR = { fontVariant: ['tabular-nums' as const] };
+/** Expands the 20pt summary row to a >=44pt vertical touch target. */
+const WORK_ROW_HIT_SLOP = { top: 12, bottom: 12 } as const;

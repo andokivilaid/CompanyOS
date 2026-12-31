@@ -10,7 +10,7 @@ import { log } from '@/lib/logger';
 import { CODE_BLOCK } from '@/lib/markdown/markdown-layout';
 import { MOTION } from '@/lib/utils/theme';
 
-/** Spread to the 44pt minimum touch target around the 32pt visible button. */
+/** Spread to the 44pt minimum touch target around the visible button. */
 const HIT_SLOP = (44 - CODE_BLOCK.copyButtonSize) / 2;
 
 /**

@@ -76,6 +76,12 @@ mock.module('@/components/kortix/pinned-bar', () => ({
   PinnedBar: Pass,
   usePinnedBarInset: () => 0,
 }));
+mock.module('@/components/kortix/liquid-glass', () => ({
+  GlassButtons: Pass,
+  GlassGroup: Pass,
+  useLiquidGlassAvailable: () => false,
+}));
+mock.module('@/components/kortix/toast-provider', () => ({ useToast: () => ({ error: () => undefined }) }));
 mock.module('@/components/ui/text', () => ({ Text: Pass }));
 mock.module('@/components/ui/icon', () => ({ Icon: Empty }));
 mock.module('@/components/ui/input', () => ({ Input }));

@@ -7,20 +7,12 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { blobToFileContent, readSessionDriveBlob, sessionDriveFileFor } from '../../internal/files/session-drive-files';
 import { listVolumeFolder, ownerVolumeForRead, readVolumeBlob } from '../../internal/files/session-workspace-volume';
-import { type FileOwner, fileOwnerScope } from '../../internal/stores/file-preview-store';
+import { type FileOwner, fileOwnerScope, sessionBlobKey, sessionFilesKey } from '../../internal/stores/file-preview-store';
 import type { FileSource } from '../viewer/file-source';
 import { useMediaStream } from './hooks/use-media-stream';
 import { keepBlobIfUnchanged } from './hooks/blob-identity';
 
-/** The query key prefix of every read of `owner`'s files, text and bytes. */
-export function sessionFilesKey({ projectId, sessionId }: FileOwner): readonly unknown[] {
-  return ['session-file', projectId, sessionId];
-}
-
-/** The query key of `owner`'s bytes at `path`. */
-export function sessionBlobKey(owner: FileOwner, path: string | null): readonly unknown[] {
-  return [...sessionFilesKey(owner), 'blob', path];
-}
+export { sessionBlobKey, sessionFilesKey };
 
 /** No owner: `useSessionFileSource` still runs (hooks run every render) but a null path never reads. */
 export const NO_OWNER: FileOwner = { projectId: '', sessionId: '' };

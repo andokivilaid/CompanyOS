@@ -9,10 +9,14 @@ import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Button } from '@/components/ui/button';
 import { Separator } from '@/components/ui/separator';
 import { Text } from '@/components/ui/text';
 import { telLink, type MapPlace, type PlaceAction } from '@/lib/genui/map-geo';
+import mobileType from '@/lib/ui/type-scale.json';
+import { THEME } from '@/lib/utils/theme';
+import { useTone } from '@/lib/utils/tone';
 
 import { GenuiImageView } from '../components/inline';
 import { openPlaceAction } from '../components/open-link';
@@ -31,8 +35,10 @@ export function placeFacts(place: Pick<MapPlace, 'value' | 'kind'>): string {
  */
 export function PlaceRow({ place, onSelect, compact = false }: { place: MapPlace; onSelect?: () => void; compact?: boolean }) {
   const { t } = useTranslation();
+  const theme = THEME[useTone()];
   const facts = placeFacts(place);
   const image = safeUrl(place.image);
+  const suppress = Boolean(onSelect);
   const actions = 1 + (safeUrl(place.href) ? 1 : 0) + (telLink(place.phone) ? 1 : 0);
   const action = (kind: PlaceAction, label: string) => (
     <Button
@@ -63,18 +69,36 @@ export function PlaceRow({ place, onSelect, compact = false }: { place: MapPlace
           </View>
         ) : null}
         <View className="min-w-0 flex-1 gap-0.5">
-          <Text className="font-medium" numberOfLines={compact ? 1 : undefined}>
+          <MarkdownText
+            selectable
+            onPress={onSelect}
+            suppressHighlighting={suppress}
+            numberOfLines={compact ? 1 : undefined}
+            style={{ fontFamily: 'Roobert-Medium', ...mobileType.body, color: theme.foreground }}
+          >
             {place.label}
-          </Text>
+          </MarkdownText>
           {facts ? (
-            <Text variant="small" className="leading-5" numberOfLines={1} style={{ fontVariant: ['tabular-nums'] }}>
+            <MarkdownText
+              selectable
+              onPress={onSelect}
+              suppressHighlighting={suppress}
+              numberOfLines={1}
+              style={{ fontFamily: 'Roobert-Medium', fontSize: 14, lineHeight: 20, fontVariant: ['tabular-nums'], color: theme.foreground }}
+            >
               {facts}
-            </Text>
+            </MarkdownText>
           ) : null}
           {place.description ? (
-            <Text variant="muted" numberOfLines={compact ? 2 : undefined}>
+            <MarkdownText
+              selectable
+              onPress={onSelect}
+              suppressHighlighting={suppress}
+              numberOfLines={compact ? 2 : undefined}
+              style={{ fontFamily: 'Roobert-Regular', fontSize: 14, lineHeight: 20, color: theme.mutedForeground }}
+            >
               {place.description}
-            </Text>
+            </MarkdownText>
           ) : null}
         </View>
       </Pressable>

@@ -318,4 +318,17 @@ describe('deriveShownPages', () => {
       ])
     ).toEqual([]);
   });
+
+  test('a picture or a video shown by its link is a file, not a page', () => {
+    const messages = [
+      msg('assistant', [
+        tool('show', { items: JSON.stringify([{ url: 'https://example.com/a/hero.png?v=2' }, { url: 'https://example.com/clip.mp4' }, { url: 'https://example.com/docs' }]) }),
+      ]),
+    ];
+    expect(deriveShownPages(messages).map((page) => page.url)).toEqual(['https://example.com/docs']);
+    expect(deriveSessionFiles(messages)).toMatchObject([
+      { name: 'hero.png', kind: 'image', path: '', uri: 'https://example.com/a/hero.png?v=2', shown: true },
+      { name: 'clip.mp4', kind: 'video', path: '', uri: 'https://example.com/clip.mp4', shown: true },
+    ]);
+  });
 });

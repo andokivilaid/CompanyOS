@@ -36,8 +36,10 @@ import { Popover, PopoverAnchor, PopoverContent } from '../../primitives/popover
 import { ViewerDownloadButton } from '../renderers/shared/viewer-download-button';
 import { downloadFile, readFileAsBlob } from '../../internal/files/runtime-files';
 import { FileContextMenu } from '../actions/file-menu';
+import { OpenInDrive } from '../actions/open-in-drive';
 import { downloadTarget, type FileTarget } from '../actions/file-operations';
 import { Copy } from '../../icons/copy';
+import { SidebarGlyph } from '../../icons/sidebar-toggle';
 import { SolidCheckIcon } from '../../internal/icons/solid-check-icon';
 import { usePublicShareLink } from '../../internal/share/use-public-share-link';
 import {
@@ -107,14 +109,15 @@ export function fileShareInput(
 /**
  * The folders above a file, as the pill shows them: `/workspace/src/pages/Home.tsx`
  * → `['src', 'pages']`. The sandbox root is implied, so it is never shown.
+ * `label` names a folder that shows another name than its stored one.
  */
-export function pathCrumbs(path: string | undefined): string[] {
+export function pathCrumbs(path: string | undefined, label?: (path: string) => string | undefined): string[] {
   if (!path) return [];
   const parts = path
     .replace(/^\/workspace(?=\/|$)/, '')
     .split('/')
     .filter(Boolean);
-  return parts.slice(0, -1);
+  return parts.slice(0, -1).map((part, i) => label?.(`/${parts.slice(0, i + 1).join('/')}`) ?? part);
 }
 
 /**
@@ -126,6 +129,7 @@ export function pathCrumbs(path: string | undefined): string[] {
 export function ViewerPathPill({
   icon,
   path,
+  pathLabel,
   fileName,
   nameRef,
   target,
@@ -134,6 +138,8 @@ export function ViewerPathPill({
 }: {
   icon: React.ReactNode;
   path?: string;
+  /** The name a folder shows in place of its stored one, as the host's own breadcrumb does. */
+  pathLabel?: (path: string) => string | undefined;
   fileName: string;
   /** The name element, for a host that measures whether it is still readable. */
   nameRef?: React.Ref<HTMLSpanElement>;
@@ -143,17 +149,21 @@ export function ViewerPathPill({
   children?: React.ReactNode;
   className?: string;
 }) {
-  const crumbs = pathCrumbs(path);
+  const crumbs = pathCrumbs(path, pathLabel);
+  // The window over the page names the file in its own bar.
+  const named = !!useOverPage();
   const name = (
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
         {crumbs.length > 0 && (
           <span className="text-muted-foreground min-w-0 shrink-[3] truncate">
-            {crumbs.join(' / ')} /
+            {crumbs.join(' / ')}{named ? null : ' /'}
           </span>
         )}
-        <span ref={nameRef} className="text-foreground min-w-0 truncate font-medium">
-          {fileName}
-        </span>
+        {named ? null : (
+          <span ref={nameRef} className="text-foreground min-w-0 truncate font-medium">
+            {fileName}
+          </span>
+        )}
       </span>
   );
   const pill = (
@@ -166,7 +176,12 @@ export function ViewerPathPill({
       ) : (
         name
       )}
-      {children && <ButtonGroup className="shrink-0">{children}</ButtonGroup>}
+      {children && (
+        <ButtonGroup className="shrink-0">
+          {children}
+          <OpenInDrive href={target?.driveLink} variant="ghost" className={PILL_ICON_BUTTON} />
+        </ButtonGroup>
+      )}
     </span>
   );
   return target ? <FileContextMenu target={target} everyRow>{pill}</FileContextMenu> : pill;
@@ -573,7 +588,7 @@ export function RefreshButton({
  *
  * Absent on mobile, where the drawer never reads `isExpanded` and the control
  * would be dead weight. Self-gating so every toolbar can mount it the same way.
- * In the window over the page (`FileOverPage`) the bigger place is the right panel.
+ * In the window over the page (`FileOverPage`), whose bar holds full screen, it moves the file to the page's right panel.
  */
 export function PanelWidthButton({
   isMobile,
@@ -590,7 +605,6 @@ export function PanelWidthButton({
 
   if ((isMobile && !overPage) || inTab) return null;
 
-  const minimize = isExpanded && !overPage;
   const label = overPage ? tMedia('openInPanel') : isExpanded ? 'Exit full screen' : 'Full screen';
 
   return (
@@ -602,7 +616,7 @@ export function PanelWidthButton({
         aria-label={label}
         className="shrink-0 active:scale-[0.96]"
       >
-        {minimize ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+        {overPage ? <SidebarGlyph mirrored className="size-3.5" /> : isExpanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
       </Button>
     </Hint>
   );

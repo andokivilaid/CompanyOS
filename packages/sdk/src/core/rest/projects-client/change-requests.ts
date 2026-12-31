@@ -76,6 +76,11 @@ export interface ChangeRequest {
    *  Absent in a list, on every other request, when the config volume does
    *  not answer, and on older servers. */
   held_merge?: { can_merge: boolean; conflicts: string[] };
+  /** `true` while a merge of an open held config change runs, also after
+   *  {@link mergeChangeRequest} threw `CR_HELD_MERGE_BUSY`. Absent once it
+   *  ended (the request is `merged`, or open and can merge again), on every
+   *  other request, and on older servers. */
+  merging?: true;
   /** The commit that undid this request's merge on its base branch. The
    *  request keeps `status: 'merged'`. Absent when it was not reverted, and
    *  on older servers. */
@@ -687,7 +692,9 @@ export async function listConfigSuggestions(
  *   (`expected_revision`); `revision` is the one it is at. Read it, then
  *   accept with that revision.
  * - `MERGE_CONFLICT` (409): another write changed `conflicts` since it was held. Reject it.
- * - `CR_HELD_MERGE_BUSY` (409): another person is accepting it right now.
+ * - `CR_HELD_MERGE_BUSY` (409): an accept of it runs right now, another
+ *   person's or this one past the API's 25-second limit. Read the request
+ *   until `merging` is gone.
  * - `CR_HELD_FILES_GONE` (409): it is closed; its files are gone.
  * - `CR_HELD_BASE_UNAVAILABLE` (409): the version it is based on is not served now. Reject it.
  */

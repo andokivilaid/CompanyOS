@@ -25,6 +25,7 @@ import {
   CaretRightIcon as ChevronRight,
   GlobeIcon as Globe,
   LifebuoyIcon as LifeBuoy,
+  ReduceMotionIcon as Motion,
   SignOutIcon as LogOut,
   SpeakerHighIcon as Volume2,
   SquaresFourIcon as SquaresFour,
@@ -37,6 +38,7 @@ import { Switch } from '@/components/kortix/switch';
 import { PendingConfirmDialog } from '@/components/kortix/pending-confirm-dialog';
 import { Text } from '@/components/ui/text';
 import { KortixLogo } from '@/components/kortix/KortixLogo';
+import * as SettingsList from '@/components/kortix/settings-list';
 import {
   AppearanceRow,
   SettingsGroup,
@@ -57,6 +59,7 @@ import { haptics } from '@/lib/haptics';
 import { openLink } from '@/lib/utils/open-link';
 import { LANGUAGE_PICKER_ENABLED } from '@/lib/utils/locale-config';
 import { useGenuiStore } from '@/stores/genui-store';
+import { useMotionStore } from '@/stores/motion-store';
 import type { AccountSettingsPage } from '@/components/settings/settings-sheet-context';
 
 export interface AccountPageProps {
@@ -97,6 +100,9 @@ export function AccountPage({
   // Rich answers: render generative UI blocks as UI, or as their markdown.
   const genuiEnabled = useGenuiStore((s) => s.enabled);
   const setGenuiEnabled = useGenuiStore((s) => s.setEnabled);
+
+  const reduceAnimation = useMotionStore((s) => s.reduceAnimation);
+  const setReduceAnimation = useMotionStore((s) => s.setReduceAnimation);
 
   const { data: deletionStatus } = useAccountDeletionStatus({ enabled: !!user });
   // Hidden when the backend endpoint is unsupported (web parity).
@@ -192,6 +198,7 @@ export function AccountPage({
             them are the grouping. */}
         <SettingsGroup>
           <AppearanceRow />
+          {SettingsList.AccentTintRow ? <SettingsList.AccentTintRow /> : null}
           <SettingsRow icon={Volume2} label={t('account.sounds', 'Sounds')} onPress={() => go('sounds')} />
           <SettingsRow
             icon={SquaresFour}
@@ -201,6 +208,17 @@ export function AccountPage({
                 checked={genuiEnabled}
                 onCheckedChange={setGenuiEnabled}
                 accessibilityLabel={t('account.richAnswers', 'Rich answers')}
+              />
+            }
+          />
+          <SettingsRow
+            icon={Motion}
+            label={t('account.reduceAnimation', 'Reduce animation')}
+            right={
+              <Switch
+                checked={reduceAnimation}
+                onCheckedChange={setReduceAnimation}
+                accessibilityLabel={t('account.reduceAnimation', 'Reduce animation')}
               />
             }
           />
@@ -266,6 +284,7 @@ export function AccountPage({
         saving={profile.isSavingName}
         onSave={profile.saveName}
         avatarUrl={profile.avatarUrl}
+        email={profile.email}
         uploading={profile.isUploadingPhoto}
         onChangePhoto={profile.changePhoto}
       />
@@ -322,17 +341,17 @@ function ProfileTile({
           <ProfilePicture imageUrl={avatarUrl} size={11.5} fallbackText={name} email={email} />
         </View>
         <View className="min-w-0 flex-1">
-          <Text className="text-[18px] leading-6" numberOfLines={1}>
+          <Text variant="large" numberOfLines={1}>
             {name}
           </Text>
           {email ? (
-            <Text variant="muted" className="text-[15px] leading-5" numberOfLines={1}>
+            <Text variant="muted" numberOfLines={1}>
               {email}
             </Text>
           ) : null}
         </View>
         <View className="ml-2.5">
-          <Icon as={ChevronRight} size={14} className="text-muted-foreground/70" />
+          <Icon as={ChevronRight} size={16} className="text-muted-foreground" />
         </View>
       </View>
     </Pressable>

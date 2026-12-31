@@ -3964,15 +3964,9 @@
     },
     "inbox": {
       "title": "Inbox",
-      "description": "Updates about the sessions, triggers, and artifacts that concern you, from every workspace.",
       "unreadLabel": "Inbox: {count} unread",
       "unreadCount": "{count} unread",
       "markAllRead": "Mark all as read",
-      "tabAll": "All",
-      "tabNeedsYou": "Needs you",
-      "tabDone": "Done",
-      "emptyNeedsYou": "Nothing needs you right now",
-      "emptyNeedsYouDescription": "Questions, permission requests and failures show up in this tab.",
       "empty": "Notifications will show up here",
       "emptyDescription": "Kortix notifies you when a session finishes, needs your answer or fails.",
       "loadError": "Could not load notifications",
@@ -3983,7 +3977,50 @@
       "turnOn": "Turn on",
       "dismiss": "Dismiss",
       "settings": "Notification settings",
-      "emailOptIn": "Email is off for most kinds until you turn it on."
+      "outcomes": "{count, plural, one {# artifact} other {# artifacts}}",
+      "showAll": "Show all {count}",
+      "showLess": "Show less",
+      "showOlder": "Show older",
+      "noMatch": "Nothing matches",
+      "noMatchDescription": "No update matches these filters.",
+      "clearFilters": "Clear filters",
+      "filter": {
+        "title": "Filter and sort",
+        "active": "{count, plural, one {# filter on} other {# filters on}}",
+        "status": "Status",
+        "types": "Type",
+        "state": "Read state",
+        "projects": "Workspace",
+        "sort": "Sort by",
+        "group": "Group by",
+        "statusOption": {
+          "needs_you": "Needs you",
+          "updates": "Updates"
+        },
+        "typesOption": {
+          "question": "Question",
+          "permission": "Permission request",
+          "review": "Waiting for review",
+          "finished": "Finished",
+          "failed": "Failed",
+          "shared": "Shared with you",
+          "recovered": "Working again"
+        },
+        "stateOption": {
+          "unread": "Unread",
+          "read": "Read"
+        },
+        "sortOption": {
+          "newest": "Newest first",
+          "oldest": "Oldest first",
+          "unread": "Unread first"
+        },
+        "groupOption": {
+          "status": "Status",
+          "workspace": "Workspace",
+          "none": "No grouping"
+        }
+      }
     },
     "arrival": {
       "inProject": "{kind} in {project}",
@@ -4312,71 +4349,9 @@
   "signup": {
     "home": "Kortix home",
     "signIn": "Sign in",
-    "continue": "Continue",
-    "progress": "Step {current} of {total}",
-    "skipIntro": "Skip to sign up",
-    "team": {
-      "title": "Where does your team work?",
-      "description": "Kortix is the open-source CompanyOS. Pick one to see how it fits.",
-      "email": "Email",
-      "solo": "Just me for now",
-      "teams": "Microsoft Teams"
-    },
-    "alone": {
-      "title": "Today, everyone uses AI alone",
-      "description": "Separate chats, context pasted in again and again, and results stuck in one person's tab."
-    },
-    "together": {
-      "title": "A workspace for people and agents",
-      "description": "Work together in the Kortix workspace. Your team shares agents, skills and company memory, from the web, Slack or the CLI.",
-      "channel": "Your team asks agents right in {channel}. Each thread is a session in your shared Kortix workspace."
-    },
-    "memory": {
-      "title": "A framework underneath. A repo you own.",
-      "description": "kortix.yaml declares your agents, tools and triggers. Extend the pi agents with skills, build on @kortix/sdk and @kortix/ui, and keep every change in git."
-    },
-    "tools": {
-      "title": "Agents work in the apps you already use",
-      "description": "3,000+ apps in a click, plus MCP, OpenAPI, Postman, GraphQL and raw HTTP.",
-      "channel": "Add Kortix to {channel}, invite the bot, mention it with a task."
-    },
-    "work": {
-      "title": "Agents deliver finished work",
-      "description": "Each session runs on its own isolated cloud computer. Session work reaches main through a change request a person approves."
-    },
     "finish": {
       "title": "Create your account",
       "description": "Start a 7-day free trial with 500 credits. A card is required."
-    },
-    "art": {
-      "workspace": "Your workspace",
-      "chat": "New chat",
-      "pasted": "Here is the pipeline again",
-      "sessions": "Sessions",
-      "agents": "Agents",
-      "skills": "Skills",
-      "memory": "Memory",
-      "launch": "Launch plan",
-      "slackAsk": "@Kortix draft the announcement",
-      "toolsTitle": "New leads",
-      "toolsAsk": "Follow up with this week's new leads",
-      "apps": "3,000+ apps",
-      "changeTitle": "Weekly pipeline report",
-      "changeMeta": "Change request opened by an agent",
-      "review": "Ready for review",
-      "approve": "Approve",
-      "aloneReply": "Sure. Paste last week's numbers too so I can compare.",
-      "launchReply": "The plan is ready: three phases, owners and dates.",
-      "toolGmail": "Found 12 new leads",
-      "toolHubspot": "Updated 12 contacts",
-      "toolSlack": "Posted a summary to #sales",
-      "toolsDone": "I drafted a follow-up for each lead.",
-      "working": "Working on it…",
-      "openInKortix": "Open in Kortix",
-      "changeLeads": "Follow-ups for 12 new leads",
-      "mailToAgent": "to agent@acme.kortix.email",
-      "teamsPosts": "Posts",
-      "teamsFiles": "Files"
     }
   },
   "workspaceOnboarding": {
@@ -9367,7 +9342,7 @@
     },
     "featuresFilesComponentsFileContentRenderer": {
       "line195JsxTextFileNotFound": "File not found",
-      "line201JsxTextThisFileDoesNotExistOrMayHave": "This file does not exist or may have been deleted.",
+      "line201JsxTextThisFileDoesNotExistOrMayHave": "It may have been moved or deleted, or you don’t have access to it.",
       "line554JsxTextViewOnly": "View only",
       "line586JsxAttrTitleSaveS": "Save (⌘S)",
       "line600JsxAttrTitleDiscardChanges": "Discard changes",
@@ -15552,7 +15527,6 @@
       "text8654b486889c": "Reconciles transactions, flags exceptions, holds for sign-off.",
       "text865837414ad3": "One git repo that is the company.",
       "text865e89de78d9": "Upload",
-      "text866956901fd1": "All files",
       "text866f4db9c935": "Credit activity will show up here.",
       "text86771dc859f8": "What did this session change?",
       "text86781ce4c5b4": "{value0} follows the default model again",
@@ -22793,6 +22767,7 @@
     "filterMenu": {
       "since": "Since",
       "today": "Today",
+      "yesterday": "Yesterday",
       "week": "Last week",
       "month": "Last month",
       "older": "Older",
@@ -24403,7 +24378,7 @@
     "newCompanyDrive": "New company drive",
     "noCompanyDrives": "No company drives yet.",
     "noAgentDrives": "Each agent gets its own drive the first time it runs in this workspace.",
-    "loadError": "Couldn't load Files",
+    "loadError": "Couldn't load Drive",
     "retry": "Try again",
     "selectDrive": "Choose a drive",
     "files": "Files",
@@ -24530,9 +24505,8 @@
     "versionDeleted": "{count, plural, one {# file deleted} other {# files deleted}}",
     "sessionChipLabel": "{count, plural, one {# folder} other {# folders}}",
     "sessionChipTitle": "Files in this session",
-    "sessionCanUse": "This session can use",
     "readOnly": "Read only",
-    "openDrive": "Open Files",
+    "openDrive": "Open Drive",
     "unavailableTitle": "Files is off for this workspace",
     "unavailableDescription": "A workspace manager can turn it on in Settings → Feature flags.",
     "grantAdminOnly": "Only a workspace owner or admin can change this.",
@@ -24670,7 +24644,9 @@
     "manageFolderAccess": "Manage access",
     "viewFolderAccess": "See access",
     "myDrive": "My files",
-    "workspaceFolder": "Workspace",
+    "projectFiles": "Project files",
+    "sessionFiles": "Session files",
+    "folderUnavailable": "“{name}” isn’t in Drive, or you don’t have access. Showing the closest folder you can open.",
     "namedFolder": "{name} (folder)",
     "memory": {
       "title": "Memory",
@@ -24688,7 +24664,7 @@
     "badgeEveryone": "Everyone",
     "badgePeople": "{count, plural, one {# person} other {# people}}",
     "noTeamFolders": "No team folders yet.",
-    "sessionFilesName": "Files",
+    "sessionFilesName": "Drive",
     "sessionFilesHint": "Folders it can open",
     "sessionFilesDescription": "The Drive folders this session mounts, and where the agent sees them. Share a folder in Drive to add it; stop sharing to take it away.",
     "readWrite": "Read & write",
@@ -28010,7 +27986,7 @@
     "reviewVersion": "Version {number}",
     "reviewFolderName": "{agent}, {date}",
     "reviewNoSession": "No session",
-    "reviewEmpty": "Outputs an agent submits for review show here.",
+    "reviewEmpty": "What your agents make shows here.",
     "reviewLoadFailed": "Could not load the outputs for review.",
     "keepInArtifacts": "Keep in Artifacts",
     "keptInArtifacts": "Kept in Artifacts",
@@ -29323,14 +29299,13 @@
     "unmount": "Remove",
     "unmountLabel": "Remove {path}",
     "unmountTitle": "Remove {path}?",
-    "unmountDescription": "New sessions of {agent} stop mounting this folder, and running ones lose it now. The files stay in Files.",
+    "unmountDescription": "New sessions of {agent} stop mounting this folder, and running ones lose it now. The files stay in Drive.",
     "skipped": "Over the limit of {slots} folders, so sessions cannot open: {list}",
     "emptyTitle": "No shared folders yet",
     "emptyDescription": "No shared folders yet.",
     "pickerTitle": "Add a folder",
-    "pickerDescription": "Pick a folder in Files. Sessions of {agent} see it under /drives.",
+    "pickerDescription": "Pick a folder in Drive. Sessions of {agent} see it under /drives.",
     "pickerPath": "Folder path",
-    "pickerRoot": "Files",
     "pickerEmpty": "No folders here.",
     "pickerChoose": "Choose a folder",
     "pickerMount": "Add {path}",
@@ -29341,16 +29316,15 @@
     "retry": "Try again",
     "title": "Shared folders",
     "projectLead": "Everyone here and every new session can open these.",
-    "unmountProjectDescription": "Everyone in the workspace and its sessions lose this shared access now. The files stay in Files.",
+    "unmountProjectDescription": "Everyone in the workspace and its sessions lose this shared access now. The files stay in Drive.",
     "pickerProjectDescription": "Everyone in the workspace and every new session gets access to it.",
     "agentTitle": "Folders it can open",
-    "agentLead": "Folders from Files that {name} can open while it works.",
+    "agentLead": "Folders from Drive that {name} can open while it works.",
     "canView": "Can view",
     "canEdit": "Can edit",
     "whoAgent": "Only this agent",
     "whoProject": "Everyone in this workspace",
-    "sessionPath": "In its sessions: {path}",
-    "openFiles": "Open Files"
+    "sessionPath": "In its sessions: {path}"
   },
   "projectAdmin": {
     "tools": "Tools",
@@ -31746,7 +31720,9 @@
       },
       "open": "Open task {title}, {status}",
       "planning": "Planning the steps…",
-      "earlierSteps": "{count, plural, one {# earlier step} other {# earlier steps}}"
+      "earlierSteps": "{count, plural, one {# earlier step} other {# earlier steps}}",
+      "showMore": "Show {count} more",
+      "showLess": "Show less"
     },
     "sections": {
       "label": "{name} sections"
@@ -31766,6 +31742,20 @@
         "files": "Files",
         "keys": "Keys"
       }
+    },
+    "made": {
+      "search": "Search artifacts and files",
+      "previous": "Previous artifact",
+      "next": "Next artifact",
+      "showToolbar": "Show toolbar",
+      "hideToolbar": "Hide toolbar",
+      "fullScreen": "Full screen",
+      "exitFullScreen": "Exit full screen",
+      "chat": "Chat",
+      "images": "Images",
+      "noMatch": "Nothing matches.",
+      "artifacts": "{count, plural, one {# artifact} other {# artifacts}}",
+      "files": "{count, plural, one {# file} other {# files}}"
     }
   },
   "botTasks": {
@@ -32643,7 +32633,6 @@
     "pickerTitle": "Choose your files",
     "pickerSessionDescription": "This session sees only what you pick. Memory always stays.",
     "pickerAgentDescription": "Sessions you start with {agent} see only what you pick. Memory always stays.",
-    "pickerRoot": "Your files",
     "pickerPath": "Folder path",
     "pickerEmpty": "This folder is empty",
     "pickerLoadError": "Could not load your files",
@@ -32793,6 +32782,7 @@
     "open": "Open",
     "openInNewWindow": "Open in new window",
     "openInDefaultApp": "Open in default app",
+    "openInDrive": "Open in Drive",
     "quickLook": "Quick Look",
     "copyLink": "Copy link",
     "copyAbsolutePath": "Absolute path",
@@ -32835,5 +32825,18 @@
       "next": "Next match",
       "close": "Close"
     }
+  },
+  "downloadPage": {
+    "title": "Download Kortix.",
+    "titleFor": "Kortix for {platform}.",
+    "desktopLine": "With your files and your terminal.",
+    "phoneLine": "Start a session anywhere, pick it up later.",
+    "downloadFor": "Download for {platform}",
+    "openAppStore": "Open the App Store",
+    "openGooglePlay": "Open Google Play",
+    "everywhereElse": "Everywhere else",
+    "terminalSupport": "Kortix for your terminal. macOS and Linux, WSL on Windows.",
+    "shotAlt": "The Kortix desktop app on macOS: a session that reviewed a sales pipeline, with the page it made open beside the chat.",
+    "chromeExtension": "Chrome extension"
   }
 }

@@ -3,6 +3,8 @@
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '../primitives/resizable';
 import { SessionOutcomesBridge } from '../session/outcomes/session-outcomes-bridge';
 import { SessionPanelProvider } from '../session/panel/session-panel-provider';
+import { SessionPanelPending } from '../session/panel/session-panel-pending';
+import { useOptionalSessionPanel } from '../internal/stores/session-panel-context';
 import { ProviderPoolDraftBoundary } from '../session/overrides/provider-pool-draft-context';
 import { PanelHeaderSwitcher } from '../session/panel/session-panel-header';
 import { SessionWallpaperLayerContext } from '../session/panel/session-wallpaper-layer';
@@ -288,7 +290,7 @@ function useSessionPanelBody({
   if (!active) return null;
 
   const panelBody = (
-    <Suspense fallback={null}>
+    <Suspense fallback={<SessionPanelBodyPending />}>
       <div className="relative h-full w-full">
         {terminalActivated && (
           <div className={cn('absolute inset-0', !showTerminal && 'hidden')}>
@@ -317,6 +319,14 @@ function useSessionPanelBody({
   );
 
   return panelBody;
+}
+
+function SessionPanelBodyPending() {
+  const panel = useOptionalSessionPanel();
+  const isSidePanelOpen = useKortixComputerStore((s) => s.isSidePanelOpen);
+  // The phone's cards sit in a modal with its own close: no second one there.
+  const onClose = panel?.terminalOpen ? panel.closeTerminal : isSidePanelOpen ? panel?.closeDetail : undefined;
+  return <SessionPanelPending preview={panel?.detail?.key.startsWith('app:')} onClose={onClose} />;
 }
 
 // The provider wraps BOTH panels. It has to: the docked cards column renders

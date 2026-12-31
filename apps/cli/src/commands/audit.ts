@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import { downloadAccountAudit, type AuditActivity, type AuditEvent, type AuditEventList } from '@kortix/sdk';
+import { downloadCompleteAccountAudit, type AuditActivity, type AuditEvent, type AuditEventList, type ListAuditFilter } from '@kortix/sdk';
 import { splitHelp } from '../command-argv.ts';
 import {
   emitJson,
@@ -434,57 +434,18 @@ export async function runAudit(argv: string[]): Promise<number> {
         if ('error' in built) return fail(built.error);
         const format = (f.format || 'csv').toLowerCase();
         if (format !== 'csv' && format !== 'jsonl') return fail('--format must be csv or jsonl.');
-        const { search } = built;
-        let cursor = f.cursor ?? undefined;
-        const chunks: string[] = [];
-        let firstPage = true;
-        for (;;) {
-          const page = await downloadAccountAudit(
-            ctx.accountId,
-            {
-              format,
-              action: search.get('action') ?? undefined,
-              actor: search.get('actor') ?? undefined,
-              project_id: search.get('project_id') ?? undefined,
-              session_id: search.get('session_id') ?? undefined,
-              actor_type: search.get('actor_type') as
-                | 'human'
-                | 'agent'
-                | 'service_account'
-                | 'system'
-                | 'anonymous'
-                | undefined,
-              source: search.get('source') ?? undefined,
-              credential_kind: search.get('credential_kind') ?? undefined,
-              phase: search.get('phase') ?? undefined,
-              outcome: search.get('outcome') as
-                | 'success'
-                | 'failure'
-                | 'denied'
-                | 'pending'
-                | undefined,
-              request_id: search.get('request_id') ?? undefined,
-              correlation_id: search.get('correlation_id') ?? undefined,
-              resource_type: search.get('resource_type') ?? undefined,
-              since: search.get('since') ?? undefined,
-              until: search.get('until') ?? undefined,
-              q: search.get('q') ?? undefined,
-              cursor,
-              limit: f.limit ? Number(f.limit) : undefined,
-            },
-            { backendUrl: ctx.auth.api_base, accessToken: ctx.auth.token },
-          );
-          let chunk = await page.blob.text();
-          if (format === 'csv' && !firstPage) chunk = chunk.replace(/^[^\r\n]*(?:\r?\n|$)/, '');
-          if (chunk) chunks.push(chunk.replace(/\s+$/, ''));
-          firstPage = false;
-          if (page.complete) break;
-          if (!page.nextCursor || page.nextCursor === cursor) {
-            throw new Error('audit export returned an invalid continuation cursor');
-          }
-          cursor = page.nextCursor;
-        }
-        const text = chunks.filter(Boolean).join('\n');
+        const { blob } = await downloadCompleteAccountAudit(
+          ctx.accountId,
+          {
+            format,
+            // `buildAuditQuery` sets the wire keys of the filter and nothing else.
+            ...(Object.fromEntries(built.search) as ListAuditFilter),
+            cursor: f.cursor,
+            limit: f.limit ? Number(f.limit) : undefined,
+          },
+          { backendUrl: ctx.auth.api_base, accessToken: ctx.auth.token },
+        );
+        const text = await blob.text();
         if (f.out) {
           writeFileSync(f.out, text);
           const lines = text.split('\n').filter(Boolean).length;

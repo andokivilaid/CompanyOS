@@ -242,6 +242,8 @@ export function ApprovalsScreen({
           // Not the suggestion the person read: nothing merged; the re-read
           // above reads it again when it is opened.
           if (isSuggestionReviewStale(error)) throw new Error(staleApproveText(error));
+          // The server runs a merge of it on: it can still land.
+          if (verb === 'approve' && code === 'CR_HELD_MERGE_BUSY') return 'This change is still merging. Refresh to see when it lands.';
           throw new Error(
             code === 'MERGE_CONFLICT'
               ? 'Merge conflict. Resolve it in Review or the web app.'

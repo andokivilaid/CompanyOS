@@ -167,6 +167,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         icons={icons}
         toastOptions={{
           style: skin.toast,
+          ...(skin.backgroundComponent ? { backgroundComponent: skin.backgroundComponent } : null),
           toastContentStyle: skin.toastContent,
           titleStyle: skin.title,
           descriptionStyle: skin.description,

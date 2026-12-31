@@ -47,6 +47,8 @@ import { useSharedImage } from '../runtime/hooks/use-shared-image';
 import { sessionDriveMountPath } from '../../internal/files/session-drive-files';
 import { useWorkspaceVolumeSource } from '../../internal/files/session-workspace-volume';
 import { useFileContent } from '../runtime/hooks/use-file-content';
+import { workspaceFileSource } from '../runtime/file-source';
+import { MediaLoadFailed } from '../viewer/media-load-failed';
 import { NO_OWNER, useSessionFileSource } from '../runtime/session-file-source';
 import { useFilePreview } from '../../internal/stores/file-preview-store';
 import type { FileSource } from '../viewer/file-source';
@@ -350,6 +352,7 @@ export function ShowContentRenderer({
   const path = inputPath ?? '';
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tImageGen = useTranslations('imageGen');
+  const tHardcodedUi = useTranslations('hardcodedUi');
   const arCSS = showAspectRatioToCSS(aspectRatio);
 
   // ── Height presets — fill the panel vs. the compact inline card ──
@@ -475,10 +478,19 @@ export function ShowContentRenderer({
   const onMediaError = mediaStream.active ? mediaStream.onError : undefined;
   const blobUrl = mediaStream.active ? mediaStream.url : isImage && !isHeic ? sharedImage.url : binary.blobUrl;
   const blobLoading = mediaStream.active
-    ? !mediaStream.url
+    ? !mediaStream.url && !mediaStream.error
     : isImage && !isHeic
       ? sharedImage.loading
       : binary.isLoading;
+  const mediaFailure = mediaStream.active && mediaStream.error ? (
+    <div className={mediaH}>
+      <MediaLoadFailed
+        target={{ path, name: fileName, source: owner ? ownerSource : workspaceFileSource, driveLink: mediaStream.driveLink }}
+        error={mediaStream.error}
+        onRetry={mediaStream.retry}
+      />
+    </div>
+  ) : null;
   const blobError = mediaStream.active ? null : isImage && !isHeic ? sharedImage.error : binary.error;
 
   const { url: heicImageUrl, isConverting: heicConverting } = useHeicBlob(
@@ -543,7 +555,7 @@ export function ShowContentRenderer({
 
   // Error fallback for FileContentRenderer (used for generic 'file' type)
   const fileErrorFallback = useCallback(
-    (_error: string, fp: string) => {
+    (error: string, fp: string) => {
       const name = fp.split('/').pop() || fp;
       return (
         <div className="flex h-full items-center gap-4 px-5 py-5">
@@ -553,11 +565,17 @@ export function ShowContentRenderer({
           <div className="min-w-0 flex-1">
             <div className="text-foreground truncate text-sm font-medium">{title || name}</div>
             <div className="text-muted-foreground mt-0.5 truncate font-mono text-xs">{path}</div>
+            {/* Why it did not open: a file that is gone (or not theirs to see) and a refused folder read apart. */}
+            <p className="text-muted-foreground mt-1 text-xs text-pretty">
+              {/not found/i.test(error)
+                ? tHardcodedUi.raw('featuresFilesComponentsFileContentRenderer.line201JsxTextThisFileDoesNotExistOrMayHave')
+                : error}
+            </p>
           </div>
         </div>
       );
     },
-    [title, path],
+    [title, path, tHardcodedUi],
   );
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -723,6 +741,7 @@ export function ShowContentRenderer({
   // Uses `framed()` to supply the toolbar actions header (refresh, full screen,
   // open in panel) — same as image and the no-toolbar renderers.
   // ═════════════════════════════════════════════════════════════════════════
+  if (mediaFailure) return framed(mediaFailure);
   if (isVideo && path) {
     if (blobLoading) return <RendererFallback className={mediaH} />;
     if (blobError) return <LoadError message={blobError} />;

@@ -13,6 +13,7 @@ import { FIELD_SEP } from './commits';
 import { authGitPush } from './commit-writer';
 import {
   ensureMirrorAccess,
+  GitOperationError,
   existingProjectMirrorPath,
   hostFromRepoUrl,
   invalidateProjectMirror,
@@ -311,7 +312,17 @@ export async function deleteRemoteSessionBranch(
       gitAuthToken: access.token,
       gitAuthHeaders: access.headers,
     };
-    if (!(await resolveRemoteBranchTip(authenticated, branch))) return false;
+    try {
+      if (!(await resolveRemoteBranchTip(authenticated, branch))) return false;
+    } catch (error) {
+      // A present credential can still be rejected. Git then asks for a new
+      // username, which background GC cannot supply. Keep cleanup pending;
+      // never mistake the failed read for an absent (already deleted) branch.
+      if (error instanceof GitOperationError && error.kind === 'failed' &&
+        /^https?:\/\//i.test(access.repoUrl) &&
+        /fatal: could not read Username for '[^'\n]+': terminal prompts disabled/.test(error.stderr)) return null;
+      throw error;
+    }
 
     // Deleting a ref needs no objects. Never clone the complete history for GC.
     const repoPath = await makeSessionBranchRepo(project.projectId);

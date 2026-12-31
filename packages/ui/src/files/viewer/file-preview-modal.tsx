@@ -85,6 +85,8 @@ export interface FilePreviewModalProps extends FilePreviewState {
    *  Omit for a fixed set of files with no history to browse (a change's
    *  outputs): the History control does not render. */
   HistoryContent?: ComponentType<{ filePath: string; onClose: () => void }>;
+  /** The name a folder above the file shows in place of its stored one. */
+  pathLabel?: (path: string) => string | undefined;
   /** Renders the file-type icon (kept as a prop so this module stays decoupled). */
   renderFileIcon: (fileName: string) => ReactNode;
   /** Optional chip shown next to the filename (e.g. git status). */
@@ -93,6 +95,8 @@ export interface FilePreviewModalProps extends FilePreviewState {
   extraActions?: ReactNode;
   /** Public share context. Omit for non-session file surfaces. */
   shareContext?: { projectId: string; sessionId: string };
+  /** The file in the Drive page (`useDriveLink`), for a file of a session's Drive mount. */
+  driveLink?: string | null;
   /** History button tooltip. */
   historyLabel?: string;
   /** Where this file sits in the list ("2 of 5"), shown beside previous / next. */
@@ -184,11 +188,13 @@ export function FilePreviewModal({
   onNext: nextPreview,
   onPrev: prevPreview,
   source,
+  pathLabel,
   HistoryContent,
   renderFileIcon,
   statusSlot,
   extraActions,
   shareContext,
+  driveLink,
   historyLabel = "History",
   positionLabel,
   embedded = false,
@@ -259,7 +265,7 @@ export function FilePreviewModal({
 
   const target: FileTarget | null =
     isOpen && selectedFilePath && !listed
-      ? { path: selectedFilePath, name: fileName, source, link: shareContext ? sessionFileLink(shareContext, selectedFilePath) : null }
+      ? { path: selectedFilePath, name: fileName, source, link: shareContext ? sessionFileLink(shareContext, selectedFilePath) : null, driveLink }
       : null;
   useOpenFile(target, embedded ? () => setExpanded((on) => !on) : undefined);
 
@@ -454,6 +460,7 @@ export function FilePreviewModal({
             )
           }
           path={selectedFilePath ?? undefined}
+          pathLabel={pathLabel}
           fileName={fileName}
           nameRef={nameRef}
           target={target ?? undefined}

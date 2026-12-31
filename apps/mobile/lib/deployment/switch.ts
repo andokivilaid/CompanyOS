@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Updates from 'expo-updates';
-import { DevSettings } from 'react-native';
+import { DevSettings, Keyboard } from 'react-native';
 
 import { supabase, SUPABASE_AUTH_STORAGE_KEY } from '@/api/supabase';
 import { clearStoredSession } from '@/lib/auth/session-storage';
@@ -12,6 +12,9 @@ import { unregisterPushOnSignOut } from '@/lib/notifications/registration';
 
 import type { Deployment } from './deployment';
 import { saveDeployment } from './store';
+
+/** Longer than the keyboard's own close. */
+const SETTLE_MS = 350;
 
 /**
  * Point the app at another deployment (null = the build's Kortix). Deletes
@@ -36,6 +39,10 @@ export async function switchDeployment(deployment: Deployment | null): Promise<b
   }
   await clearStoredSession(SUPABASE_AUTH_STORAGE_KEY);
   saveDeployment(deployment);
+  // React Native crashes on iOS when a reload lands on a view command that is
+  // still queued (a focus, a blur, a scroll). Let the open field close first.
+  Keyboard.dismiss();
+  await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
   try {
     if (__DEV__) DevSettings.reload();
     else await Updates.reloadAsync();

@@ -1432,55 +1432,51 @@ function CreditsTab({ account }: { account: AdminAccount }) {
   const isValid = Number.isFinite(parsed) && parsed > 0;
   const amountUsd = creditsToDollars(parsed);
   const amountLabel = `${formatCredits(amountUsd, locale)} ${tI18nComplete.raw('textbe379a30f1aa')}`;
+  const adjusted = { value0: amountLabel, value1: accountLabelFor(account) };
+
+  /** Reports one adjustment's outcome; the amount clears only once it lands. */
+  async function settle(write: Promise<unknown>, done: string, detail: string, failed: string) {
+    try {
+      await write;
+      successToast(done, { description: detail });
+      setAmount('');
+    } catch (error) {
+      errorToast(failed, {
+        description: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  }
 
   async function handleGrant() {
     if (!isValid) {
       errorToast(tI18nComplete.raw('texta9e82cd23e9d'));
       return;
     }
-    try {
-      await grant.mutateAsync({
+    await settle(
+      grant.mutateAsync({
         accountId: account.accountId,
         amount: amountUsd,
         description: description.trim() || 'Admin credit adjustment',
         isExpiring,
-      });
-      successToast(tI18nComplete.raw('text0268c03cd74c'), {
-        description: tI18nComplete('text24dab51514a1', {
-          value0: amountLabel,
-          value1: accountLabelFor(account),
-        }),
-      });
-      setAmount('');
-    } catch (error) {
-      errorToast(tI18nComplete.raw('text9538346557b5'), {
-        description: error instanceof Error ? error.message : 'Unknown error',
-      });
-    }
+      }),
+      tI18nComplete.raw('text0268c03cd74c'),
+      tI18nComplete('text24dab51514a1', adjusted),
+      tI18nComplete.raw('text9538346557b5'),
+    );
   }
 
   async function handleDebit() {
     if (!isValid) return;
-    try {
-      await debit.mutateAsync({
+    await settle(
+      debit.mutateAsync({
         accountId: account.accountId,
         amount: amountUsd,
         description: description.trim() || 'Admin debit',
-      });
-      successToast(tI18nComplete.raw('text3efd6742a383'), {
-        description: tI18nComplete('text1836d8d61ae9', {
-          value0: amountLabel,
-          value1: accountLabelFor(account),
-        }),
-      });
-      setAmount('');
-    } catch (error) {
-      errorToast(tI18nComplete.raw('text16cf9ca5c085'), {
-        description: error instanceof Error ? error.message : 'Unknown error',
-      });
-    } finally {
-      setConfirmDebit(false);
-    }
+      }),
+      tI18nComplete.raw('text3efd6742a383'),
+      tI18nComplete('text1836d8d61ae9', adjusted),
+      tI18nComplete.raw('text16cf9ca5c085'),
+    ).finally(() => setConfirmDebit(false));
   }
 
   return (

@@ -30,6 +30,18 @@ const fakes: Record<string, Record<string, unknown>> = {
       return null;
     },
   },
+  '@/components/markdown/markdown-text': {
+    MarkdownText: ({ children }: any) => {
+      texts.push(String(children));
+      return null;
+    },
+  },
+  '@/lib/utils/theme': {
+    THEME: {
+      light: { foreground: 'fg', mutedForeground: 'muted', muted: 'muted-bg' },
+      dark: { foreground: 'fg-dark', mutedForeground: 'muted-dark', muted: 'muted-bg-dark' },
+    },
+  },
   '@/components/ui/text': {
     Text: ({ children }: any) => {
       texts.push(String(children));

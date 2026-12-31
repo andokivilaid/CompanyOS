@@ -19,6 +19,8 @@ let m: {
   QueryClient: typeof import('@tanstack/react-query').QueryClient;
   QueryClientProvider: typeof import('@tanstack/react-query').QueryClientProvider;
   UiProvider: typeof import('../../providers/ui-provider').UiProvider;
+  BrowserLanding: typeof import('../../browser/browser-landing').BrowserLanding;
+  workspaceAppsKey: typeof import('@kortix/sdk/react').workspaceAppsKey;
   SessionPanelContext: typeof import('./session-panel-provider').SessionPanelContext;
   SessionBootGate: typeof import('./session-panel-provider').SessionBootGate;
   SessionDetailPanel: typeof import('./session-detail-panel').SessionDetailPanel;
@@ -51,6 +53,8 @@ beforeAll(async () => {
     QueryClient: query.QueryClient,
     QueryClientProvider: query.QueryClientProvider,
     UiProvider: (await import('../../providers/ui-provider')).UiProvider,
+    BrowserLanding: (await import('../../browser/browser-landing')).BrowserLanding,
+    workspaceAppsKey: (await import('@kortix/sdk/react')).workspaceAppsKey,
     SessionPanelContext: provider.SessionPanelContext,
     SessionBootGate: provider.SessionBootGate,
     SessionDetailPanel: (await import('./session-detail-panel')).SessionDetailPanel,
@@ -125,10 +129,9 @@ function panelValue(overrides: Partial<SessionPanelValue>): SessionPanelValue {
 
 const client = () => new m.QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-async function render(value: SessionPanelValue, node: ReactNode) {
+async function render(value: SessionPanelValue, node: ReactNode, queryClient = client()) {
   const host = document.createElement('div');
   document.body.appendChild(host);
-  const queryClient = client();
   const tree = (v: SessionPanelValue) => (
     <m.QueryClientProvider client={queryClient}>
       <m.UiProvider>
@@ -150,6 +153,65 @@ const button = (host: HTMLElement, label: string) =>
   Array.from(host.querySelectorAll('button')).find(
     (b) => b.getAttribute('aria-label') === label || b.textContent?.trim() === label,
   );
+
+describe('Preview landing', () => {
+  test('a recent port is usable before the Apps inventory finishes', async () => {
+    const queryClient = client();
+    const apps = Promise.withResolvers<[]>();
+    const pending = queryClient.fetchQuery({
+      queryKey: m.workspaceAppsKey('preview-project'),
+      queryFn: () => apps.promise,
+    });
+    const opened: string[] = [];
+    const url = 'http://localhost:3000/dashboard';
+    try {
+      const { host } = await render(panelValue({}), (
+        <m.BrowserLanding
+          projectId="preview-project"
+          recents={[{ url, visitedAt: Date.now() }]}
+          onOpen={(value) => opened.push(value)}
+          empty={<p>No previews</p>}
+        />
+      ), queryClient);
+      expect(host.textContent).toContain('Loading apps…');
+      expect(host.textContent).not.toContain('No previews');
+      const recent = host.querySelector('button');
+      expect(recent?.textContent).toContain('localhost:3000/dashboard');
+      await m.act(async () => recent?.click());
+      expect(opened).toEqual([url]);
+    } finally {
+      await m.act(async () => {
+        apps.resolve([]);
+        await pending;
+      });
+      queryClient.clear();
+    }
+  });
+
+  test('an inventory failure is not an empty Preview', async () => {
+    const queryClient = client();
+    const queryKey = m.workspaceAppsKey('preview-project');
+    await queryClient.fetchQuery({
+      queryKey,
+      queryFn: () => { throw Object.assign(new Error('Unavailable'), { status: 404 }); },
+    }).catch(() => undefined);
+    try {
+      const { host } = await render(panelValue({}), (
+        <m.BrowserLanding
+          projectId="preview-project"
+          recents={[]}
+          onOpen={noop}
+          empty={<p>No previews</p>}
+        />
+      ), queryClient);
+      expect(host.querySelector('[role="status"]')?.textContent).toBe('Could not load Apps');
+      expect(host.textContent).not.toContain('No previews');
+      expect(button(host, 'Try again')?.disabled).toBe(false);
+    } finally {
+      queryClient.clear();
+    }
+  });
+});
 
 describe('tool cards while the session boots', () => {
   test('no card open: the panel shows the wake status, never a blank panel', async () => {
@@ -196,7 +258,7 @@ describe('tool cards while the session boots', () => {
     expect(closed).toBe(1);
   });
 
-  test('Files on All files: tabs, New and View options drawn disabled', async () => {
+  test('Files on Session files: tabs, New and View options drawn disabled', async () => {
     const { host } = await render(
       panelValue({ booting: true }),
       <m.SessionFilesBooting mode="files">
@@ -204,7 +266,7 @@ describe('tool cards while the session boots', () => {
       </m.SessionFilesBooting>,
     );
     const tabs = Array.from(host.querySelectorAll('[role="tab"]'));
-    expect(tabs.map((t) => t.textContent)).toEqual(['All files', 'Changes']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Session files', 'Changes']);
     expect(tabs.every((t) => (t as HTMLButtonElement).disabled)).toBe(true);
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     expect(button(host, 'New')?.disabled).toBe(true);
@@ -236,7 +298,7 @@ describe('tool cards while the session boots', () => {
     );
     const { host, rerender } = await render(panelValue({ booting: true }), body);
     const tabs = Array.from(host.querySelectorAll('[role="tab"]'));
-    expect(tabs.map((t) => t.textContent)).toEqual(['All files', 'Changes']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Session files', 'Changes']);
     expect(tabs.every((t) => (t as HTMLButtonElement).disabled)).toBe(true);
     expect(tabs[1].getAttribute('aria-selected')).toBe('true');
     expect(button(host, 'New')).toBeUndefined();

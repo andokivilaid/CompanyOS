@@ -22,6 +22,8 @@ import {
 	applyLogDelta,
 	applySessionLogEvent,
 	applySessionLogPage,
+	dropSessionLogBefore,
+	trimSessionLogThread,
 	type SessionLogEventInput,
 	type SessionLogState,
 } from "../../core/session-log/store";
@@ -295,6 +297,10 @@ interface SyncState {
 	applySessionLogPage: (sessionId: string, page: SessionLogPage, beforeSeq?: number, options?: { box?: boolean }) => void;
 	/** Apply one `log.*` frame to session `sessionId`'s log, creating it when absent. */
 	applySessionLogEvent: (sessionId: string, event: SessionLogEventInput) => void;
+	/** Forget a thread's messages below `seq` and offer its older pages again. */
+	dropSessionLogBefore: (sessionId: string, threadId: string, seq: number) => void;
+	/** Keep a thread's newest `keep` messages in memory; its older pages are offered again. */
+	trimSessionLogThread: (sessionId: string, threadId: string, keep: number) => void;
 	/** Forget session `sessionId`'s log: its v1 hooks read the v1 store again. */
 	dropSessionLog: (sessionId: string) => void;
 	upsertMessage: (sessionID: string, message: Message) => void;
@@ -2546,6 +2552,20 @@ export const useSyncStore = create<SyncState>()((set, get) => ({
 		}),
 
 	applySessionLogEvent: (sessionId, event) => applySessionLogFrame(sessionId, event),
+
+	dropSessionLogBefore: (sessionId, threadId, seq) =>
+		set((s) => {
+			const current = s.sessionLogs[sessionId];
+			const next = current && dropSessionLogBefore(current, threadId, seq);
+			return !next || next === current ? s : { sessionLogs: { ...s.sessionLogs, [sessionId]: next } };
+		}),
+
+	trimSessionLogThread: (sessionId, threadId, keep) =>
+		set((s) => {
+			const current = s.sessionLogs[sessionId];
+			const next = current && trimSessionLogThread(current, threadId, keep);
+			return !next || next === current ? s : { sessionLogs: { ...s.sessionLogs, [sessionId]: next } };
+		}),
 
 	dropSessionLog: (sessionId) =>
 		set((s) => {

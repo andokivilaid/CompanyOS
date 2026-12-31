@@ -35,9 +35,12 @@
  * `sessionLogTurnSegments`. The rows live beside this file: turn/* and tool/*.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ReplyMediaContext } from '@/lib/files/reply-media';
+import type { MediaItem } from '@/lib/files/media-items';
 import { View } from 'react-native';
 import { LoopMotionContext } from '@/components/kortix/text-shimmer';
+import { Text } from '@/components/ui/text';
 import { useColorScheme } from 'nativewind';
 import type { AvatarPerson } from '@/lib/session/participants';
 import {
@@ -65,6 +68,7 @@ import {
   compactionTurnView,
   imageDigestsDrawnByImageGen,
   imagePathsDrawnByImageGen,
+  mediaShownInTurn,
   inlineContentItems,
   isOpenTextBlock,
   liveTextBlockId,
@@ -109,8 +113,8 @@ import { TurnStoppedBy } from './turn/turn-stopped-by';
 import { SessionChangeRequests } from './SessionChangeRequests';
 import { UserMessage, type SessionSourceAuthor, type UserMessageUploadStatus } from './turn/user-message';
 import { WorkRow } from './turn/work-row';
-import { useWorkFoldOpen } from '@/lib/session/work-fold-open';
-import { workSheetSteps } from '@/lib/session/activity-sheet';
+import { burstView } from '@/lib/session/activity';
+import { runWorkSheetSteps, workSheetSteps } from '@/lib/session/activity-sheet';
 import { useActivitySheetStore } from '@/lib/session/activity-sheet-store';
 
 /** Web turn root `space-y-2.5`. */
@@ -120,6 +124,8 @@ const SEGMENT_STACK_GAP = webSpace(3);
 const HIDDEN = { display: 'none' as const };
 /** Web busy slot / answered-question list `space-y-2`. */
 const SMALL_STACK_GAP = webSpace(2);
+/** Centered date/time divider above a turn (12.5pt / 16pt, muted ink). */
+const TURN_TIMESTAMP_STYLE = { fontSize: 12.5, lineHeight: 16 } as const;
 
 /** One stable reference for every burst (`ActivityBurst` memo compares it). */
 const displayPath = (path: string) => toDisplayPath(path);
@@ -197,10 +203,85 @@ interface SessionTurnProps {
    * report and work, inside the run fold; `answer` is its answer and error, under the run row.
    */
   runMember?: 'work' | 'answer';
+  /** Centered date/time divider shown above this turn when a session day or 30m gap opens. */
+  timestampLabel?: string;
+  /** Full spoken date/time for VoiceOver / TalkBack when `timestampLabel` is shown. */
+  timestampA11yLabel?: string;
 }
 
 const EMPTY_QUESTIONS: QuestionRequest[] = Object.freeze([]) as unknown as QuestionRequest[];
 const EMPTY_PERMISSIONS: PermissionRequest[] = Object.freeze([]) as unknown as PermissionRequest[];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const NO_MEDIA: readonly MediaItem[] = [];
+const EMPTY_IMAGE_GEN_RUNS: ReadonlyMap<string, ToolCallBlock[]> = new Map();
+
+function sameImageGenRuns(
+  prev: ReadonlyMap<string, ToolCallBlock[]>,
+  next: ReadonlyMap<string, ToolCallBlock[]>,
+): boolean {
+  if (prev === next) return true;
+  if (prev.size !== next.size) return false;
+  for (const [key, nextList] of next) {
+    const prevList = prev.get(key);
+    if (!prevList || prevList.length !== nextList.length) return false;
+    for (let i = 0; i < nextList.length; i++) {
+      if (prevList[i] !== nextList[i]) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Isolated 1s countdown leaf: `useRetrySecondsLeft` runs a 1s interval, so
+ * keeping it out of `SessionTurnImpl` stops retry ticks from re-rendering the
+ * whole turn.
+ */
+const TurnRetryDisplay = React.memo(function TurnRetryDisplay({
+  message,
+  retryInfo,
+}: {
+  message: string;
+  retryInfo: NonNullable<ReturnType<typeof getRetryInfo>>;
+}) {
+  const retrySecondsLeft = useRetrySecondsLeft(retryInfo);
+  return (
+    <SessionRetryDisplay
+      message={message}
+      attempt={retryInfo.attempt}
+      secondsLeft={retrySecondsLeft}
+      details={retryInfo.details}
+    />
+  );
+});
+
+/**
+ * Isolated busy-status leaf: `useTurnBusyStatus` runs a 1s elapsed/stall clock,
+ * so keeping it in a leaf component prevents 1s ticks from re-rendering the
+ * turn's markdown and tool rows.
+ */
+const TurnBusyIndicator = React.memo(function TurnBusyIndicator({
+  sessionId,
+  blocks,
+  working,
+  hasAssistantContent,
+  retryLabel,
+}: {
+  sessionId?: string;
+  blocks: SessionLogTurn['blocks'];
+  working: boolean;
+  hasAssistantContent: boolean;
+  retryLabel?: string;
+}) {
+  const { statusText, elapsedLabel } = useTurnBusyStatus({ blocks, working, hasAssistantContent });
+  return (
+    <SessionBusyIndicator
+      sessionId={sessionId}
+      statusText={statusText}
+      elapsedLabel={elapsedLabel}
+      retryLabel={retryLabel}
+    />
+  );
+});
 
 function SessionTurnImpl({
   turn,
@@ -235,6 +316,8 @@ function SessionTurnImpl({
   runHosted = false,
   foldStartedWork = false,
   runMember,
+  timestampLabel,
+  timestampA11yLabel,
 }: SessionTurnProps) {
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
@@ -307,30 +390,63 @@ function SessionTurnImpl({
   // Keyed by its content so the context keeps one identity across stream frames.
   const imageGenPathsKey = useMemo(() => [...imagePathsDrawnByImageGen(segments)].join('\n'), [segments]);
   const imageGenPaths = useMemo(
-    () => new Set(imageGenPathsKey ? imageGenPathsKey.split('\n') : []),
+    () => (imageGenPathsKey ? new Set(imageGenPathsKey.split('\n')) : EMPTY_STRING_SET),
     [imageGenPathsKey],
   );
   // R38: the same bytes at another path (a Drive copy) count too, by sha256.
   const imageGenDigestsKey = useMemo(() => [...imageDigestsDrawnByImageGen(segments)].join('\n'), [segments]);
   const imageGenDigests = useMemo(
-    () => new Set(imageGenDigestsKey ? imageGenDigestsKey.split('\n') : []),
+    () => (imageGenDigestsKey ? new Set(imageGenDigestsKey.split('\n')) : EMPTY_STRING_SET),
     [imageGenDigestsKey],
   );
   // R38: consecutive image_gen deliverables draw as one grid at the first call, live and settled.
-  const imageGenRuns = useMemo(
-    () => sessionLogImageGenRuns(segments, { paths: imageGenPaths, digests: imageGenDigests }),
-    [segments, imageGenPaths, imageGenDigests],
-  );
+  // Structurally memoized: returns module-level EMPTY_IMAGE_GEN_RUNS when no
+  // image-gen parts exist and preserves the previous Map when entries match so
+  // ImageGenRunsContext never invalidates every 64ms streaming frame.
+  const prevImageGenRunsRef = useRef<ReadonlyMap<string, ToolCallBlock[]>>(EMPTY_IMAGE_GEN_RUNS);
+  const imageGenRuns = useMemo(() => {
+    const computed = sessionLogImageGenRuns(segments, { paths: imageGenPaths, digests: imageGenDigests });
+    if (computed.size === 0) {
+      prevImageGenRunsRef.current = EMPTY_IMAGE_GEN_RUNS;
+      return EMPTY_IMAGE_GEN_RUNS;
+    }
+    if (sameImageGenRuns(prevImageGenRunsRef.current, computed)) {
+      return prevImageGenRunsRef.current;
+    }
+    prevImageGenRunsRef.current = computed;
+    return computed;
+  }, [segments, imageGenPaths, imageGenDigests]);
+  // What the full view swipes through. Keyed like the paths above: one identity across stream frames.
+  const replyMediaRef = useRef<readonly MediaItem[]>(NO_MEDIA);
+  const replyMedia = useMemo(() => {
+    const next = mediaShownInTurn(segments);
+    const before = replyMediaRef.current;
+    if (next.length !== before.length || next.some((item, i) => item.key !== before[i]!.key)) replyMediaRef.current = next;
+    return replyMediaRef.current;
+  }, [segments]);
   // KRTX-2113: settled, the work folds behind one "Worked for" row; `null` while working.
   // A run member draws no row of its own: the split only says which half it draws.
   const workSplit = useMemo(
     () => turnWorkSplit(segments, working, foldStartedWork),
     [segments, working, foldStartedWork],
   );
+  const hasVisibleBurst = useMemo(
+    () =>
+      working &&
+      segments.some(
+        (seg, i) => seg.kind === 'burst' && !burstView(seg.blocks, true, i === segments.length - 1).hidden,
+      ),
+    [working, segments],
+  );
+  const hasStreamingText = useMemo(
+    () =>
+      working &&
+      (streamingTextId !== undefined ||
+        segments.some((seg) => seg.kind === 'text' && Boolean(seg.block.text.trim())) ||
+        Boolean(inlineItems?.some((item) => item.type === 'text' && Boolean(item.block.text.trim())))),
+    [working, streamingTextId, segments, inlineItems],
+  );
   const durationMs = useMemo(() => (workSplit ? turnDurationMs(turn) : null), [workSplit, turn]);
-  // An agent run's opened row (KRTX-4732), kept outside the turn so a FlatList remount does not close it.
-  // A turn's own "Worked for" row never opens inline: it opens the activity sheet.
-  const [workOpen, toggleWork] = useWorkFoldOpen(turn.id);
   const workSegments = useMemo(() => new Set<TurnSegment>(workSplit?.work ?? []), [workSplit]);
   const openWorkSheet = useCallback(() => {
     if (!workSplit) return;
@@ -340,10 +456,22 @@ function SessionTurnImpl({
       workedForLabel(durationMs),
     );
   }, [workSplit, sessionId, onFileMention, onPermissionReply, durationMs]);
+  const openRunWorkSheet = useCallback(() => {
+    if (!runLabel) return;
+    const steps = runWorkSheetSteps(workSplit?.work, runTurns, runHosted);
+    if (steps.length === 0) return;
+    useActivitySheetStore.getState().showWork(
+      steps,
+      { sessionId, turnLive: false, onOpenFile: onFileMention, toDisplayPath: displayPath, onPermissionReply },
+      runLabel,
+    );
+  }, [runLabel, workSplit, runTurns, runHosted, sessionId, onFileMention, onPermissionReply]);
   // A turn seen live keeps its (now hidden) work mounted, so nothing remounts at settle.
-  // An agent run's fold renders its members' work on the first open.
-  const [workMounted, setWorkMounted] = useState(working || workOpen);
-  if (!workMounted && (working || workOpen)) setWorkMounted(true);
+  const [workWasMounted, setWorkWasMounted] = useState(working);
+  useLayoutEffect(() => {
+    if (!workWasMounted && working) setWorkWasMounted(true);
+  }, [workWasMounted, working]);
+  const workMounted = workWasMounted || working;
 
   // ── Errors, retry, status ──
   const turnError = useMemo(() => turnErrorText(turn), [turn]);
@@ -358,9 +486,6 @@ function SessionTurnImpl({
     () => (working ? getRetryMessage(sessionStatus) : undefined),
     [sessionStatus, working],
   );
-  const retrySecondsLeft = useRetrySecondsLeft(retryInfo);
-  // Throttled status and stall clock for actual work.
-  const { statusText, elapsedLabel } = useTurnBusyStatus({ blocks: turn.blocks, working, hasAssistantContent });
 
   const costInfo = working ? undefined : (turn.cost ?? undefined);
 
@@ -401,11 +526,27 @@ function SessionTurnImpl({
     />
   );
 
+  const timestampDivider =
+    !runMember && timestampLabel ? (
+      <View className="items-center py-2">
+        <Text
+          accessibilityRole="header"
+          accessibilityLabel={timestampA11yLabel ?? timestampLabel}
+          className="font-roobert-medium text-muted-foreground"
+          style={TURN_TIMESTAMP_STYLE}
+          maxFontSizeMultiplier={1.25}
+        >
+          {timestampLabel}
+        </Text>
+      </View>
+    ) : null;
+
   // ── Shell mode: the one shell call is the whole answer ──
   const shellCall = turn.shell;
   if (shellCall) {
     return (
       <View style={{ gap: TURN_STACK_GAP }}>
+        {timestampDivider}
         {userMessage}
         <TurnLiveContext.Provider value={working}>
           <View className="px-4" style={{ gap: webSpace(1) }}>
@@ -537,8 +678,11 @@ function SessionTurnImpl({
        <ImageGenPathsContext.Provider value={imageGenPaths}>
        <ImageGenDigestsContext.Provider value={imageGenDigests}>
        <ImageGenRunsContext.Provider value={imageGenRuns}>
+       <ReplyMediaContext.Provider value={replyMedia}>
         <View style={{ gap: SEGMENT_STACK_GAP }}>
-          {split && !runLabel && !runMember && <WorkRow key="work" durationMs={durationMs} onPress={openWorkSheet} />}
+          {split && !runLabel && !runMember && (
+            <WorkRow key="work" durationMs={durationMs} onPress={openWorkSheet} />
+          )}
           {segments.map((segment) => {
             const isWork = split !== null && workSegments.has(segment);
             if (runMember === 'answer' && isWork) return null;
@@ -556,6 +700,7 @@ function SessionTurnImpl({
             );
           })}
         </View>
+       </ReplyMediaContext.Provider>
        </ImageGenRunsContext.Provider>
        </ImageGenDigestsContext.Provider>
        </ImageGenPathsContext.Provider>
@@ -621,30 +766,26 @@ function SessionTurnImpl({
     }
   }
 
-  // 4. Busy slot — retry display, then the working indicator
+  // 4. Busy slot — retry display, or the quiet fallback line before steps/text start
   if (
     !starting && runMember !== 'work' &&
     showTurnBusyIndicator({
       working: working && !suppressBusyIndicator,
       hasError: !!turnError,
       isRetrying: !!retryInfo,
+      hasVisibleBurst,
+      hasStreamingText,
     })
   ) {
     body.push(
       <View key="busy" style={{ gap: SMALL_STACK_GAP }}>
-        {retryInfo && retryMessage ? (
-          <SessionRetryDisplay
-            message={retryMessage}
-            attempt={retryInfo.attempt}
-            secondsLeft={retrySecondsLeft}
-            details={retryInfo.details}
-          />
-        ) : null}
+        {retryInfo && retryMessage ? <TurnRetryDisplay message={retryMessage} retryInfo={retryInfo} /> : null}
         <LoopMotionContext.Provider value={onScreen}>
-          <SessionBusyIndicator
+          <TurnBusyIndicator
             sessionId={sessionId}
-            statusText={statusText}
-            elapsedLabel={elapsedLabel}
+            blocks={turn.blocks}
+            working={working}
+            hasAssistantContent={hasAssistantContent}
             retryLabel={retryInfo ? BUSY_RETRY_LABEL : undefined}
           />
         </LoopMotionContext.Provider>
@@ -698,7 +839,7 @@ function SessionTurnImpl({
   const runFold = !!runLabel;
   const row = runFold ? (
     <View className="px-4">
-      <WorkRow label={runLabel} durationMs={null} open={workOpen} onPress={toggleWork} />
+      <WorkRow label={runLabel} durationMs={null} onPress={openRunWorkSheet} />
     </View>
   ) : null;
   const member = (part: 'work' | 'answer', turnOfRun: SessionLogTurn) => (
@@ -722,16 +863,17 @@ function SessionTurnImpl({
     />
   );
 
-  // A run hosted on this person's turn (KRTX-5377): the prompt, the run's one row, this turn's
-  // answer, then each report in call order: its notice and steps fold under the row, its answer
-  // stays in view. A report still being answered keeps its notice, its live work and its busy
-  // line in view. The busy line and the one action bar close the run.
+  // A run hosted on this person's turn (KRTX-5377): the prompt, the run's one row (which opens the
+  // activity stepper sheet with the host and settled report steps), this turn's answer, then each
+  // report's answer in call order. A report still being answered keeps its notice, live work and
+  // busy line visible inline. The busy line and the one action bar close the run.
   if (runFold && runHosted) {
     const tail = (node: React.ReactNode) => React.isValidElement(node) && (node.key === 'busy' || node.key === 'actions');
     const own = body.filter((node) => !tail(node));
     const end = body.filter(tail);
     return (
       <View style={{ gap: TURN_STACK_GAP }}>
+        {timestampDivider}
         {userMessage}
         {row}
         {own.length > 0 ? (
@@ -741,10 +883,7 @@ function SessionTurnImpl({
         ) : null}
         {runTurns?.map((report) => (
           <React.Fragment key={report.id}>
-            {/* `display: none` takes no gap: a closed row has no blank rows under it. */}
-            {workMounted || report.live ? (
-              <View style={workOpen || report.live ? RUN_STACK : RUN_STACK_HIDDEN}>{member('work', report)}</View>
-            ) : null}
+            {report.live ? <View style={RUN_STACK}>{member('work', report)}</View> : null}
             {member('answer', report)}
           </React.Fragment>
         ))}
@@ -757,23 +896,16 @@ function SessionTurnImpl({
     );
   }
 
-  // A run left on its own anchor, a report turn with no prompt before it (KRTX-4732): one row,
-  // then every answer of the run. Opened, the row shows each other turn's report and work, then
-  // this turn's own report, then its work. While the turn works, its own report stays in view.
+  // A run left on its own anchor, a report turn with no prompt before it (KRTX-4732): one row
+  // (opening the activity stepper sheet), then every answer of the run. While the turn works, its
+  // own report stays in view.
   const noticeInFold = runFold && !working;
-  const members = runFold ? runTurns?.map((report) => member('work', report)) : null;
   const answers = runFold ? runTurns?.map((report) => member('answer', report)) : null;
 
   return (
     <View style={{ gap: TURN_STACK_GAP }}>
+      {timestampDivider}
       {row}
-      {/* `display: none` takes no gap: a closed run row has no blank rows under it. */}
-      {runFold && workMounted ? (
-        <View style={workOpen ? RUN_STACK : RUN_STACK_HIDDEN}>
-          {members}
-          {noticeInFold ? userMessage : null}
-        </View>
-      ) : null}
       {noticeInFold ? null : userMessage}
       {answers}
       {body.length > 0 ? (
@@ -786,7 +918,6 @@ function SessionTurnImpl({
 }
 
 const RUN_STACK = { gap: TURN_STACK_GAP };
-const RUN_STACK_HIDDEN = { ...RUN_STACK, ...HIDDEN };
 
 /** A working turn shows no sources yet. */
 const NO_SOURCES: readonly TurnSource[] = [];

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { act, createElement } from 'react';
 import { ArtifactFrame } from './artifact-frame';
+import { OverPageProvider } from '../files/viewer/over-page';
 import { pruneFrames } from '../apps/app-preview-pool';
 
 const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean };
@@ -122,6 +123,20 @@ test('changing an immutable frame key publishes and focuses the new claim before
   );
   expect(oldFrame.closest('[data-testid="app-preview-parking"]')).not.toBeNull();
   expect((page.document.activeElement as unknown as Element | null) === newFrame).toBe(true);
+
+  // In a window over the page the same frame leaves the keyboard with the window.
+  (page.document.activeElement as unknown as HTMLElement).blur();
+  const overKey = 'artifact:over-page:current';
+  await act(async () =>
+    root.render(
+      createElement(
+        OverPageProvider,
+        { value: { from: { projectId: 'p', sessionId: 's' }, toPanel: () => {}, working: false } } as Parameters<typeof OverPageProvider>[0],
+        createElement(ArtifactFrame, { ...props, frameKey: overKey, src: 'https://content.example.test/over' }),
+      ),
+    ),
+  );
+  expect((page.document.activeElement as unknown as Element | null) === frameOf(overKey)).toBe(false);
 });
 
 test('a saved revision keeps the loaded document visible until its successor loads', async () => {

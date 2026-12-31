@@ -14,13 +14,22 @@
  * `size` replaces web's `className` size override (`size-4` default).
  */
 
-import { useEffect, useId } from 'react';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withTiming, cancelAnimation } from 'react-native-reanimated';
+import { useContext, useEffect, useId } from 'react';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+  cancelAnimation,
+} from 'react-native-reanimated';
 import Svg, { Circle, Defs, Mask, Path } from 'react-native-svg';
+import { LoopMotionContext, ToolMotionContext } from '@/components/kortix/text-shimmer';
 import { TURN_SPACE, useTurnPalette } from './styles';
 
 export { parseTodos, type TodoItem } from '@/lib/session/tool-output-parsers';
 import type { TodoItem } from '@/lib/session/tool-output-parsers';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 
 export const STATUS_RING = { BOX: 16, CENTER: 8, RADIUS: 6.3, STROKE: 1.5, DASH: 3, GAP: 3.4 } as const;
 export const STATUS_RING_OUTER_RADIUS = STATUS_RING.RADIUS + STATUS_RING.STROKE / 2;
@@ -49,11 +58,21 @@ function KnockoutDisc({ path, transform, color, size, maskId }: { path: string; 
 }
 
 function OrbitRing({ color, size }: { color: string; size: number }) {
+  const reduceMotion = useReduceMotion();
+  const loopMotion = useContext(LoopMotionContext);
+  const toolMotion = useContext(ToolMotionContext);
+  const animate = !reduceMotion && loopMotion && toolMotion;
   const rotation = useSharedValue(0);
   useEffect(() => {
+    if (!animate) {
+      cancelAnimation(rotation);
+      rotation.value = 0;
+      return;
+    }
+    rotation.value = 0;
     rotation.value = withRepeat(withTiming(360, { duration: ORBIT_MS, easing: Easing.linear }), -1, false);
     return () => cancelAnimation(rotation);
-  }, [rotation]);
+  }, [animate, rotation]);
   const style = useAnimatedStyle(() => ({ transform: [{ rotate: `${rotation.value}deg` }] }));
   const circumference = 2 * Math.PI * STATUS_RING.RADIUS;
   return (

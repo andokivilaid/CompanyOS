@@ -15,6 +15,8 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 export interface SharedImageSource {
   uri: string;
   headers?: Record<string, string>;
+  /** Names the bytes in the native image cache, when the address alone does not. */
+  cacheKey?: string;
 }
 
 /** Entries hold the URI only: the Authorization header is the user's, one for every file (`latestHeaders`). */
@@ -46,7 +48,26 @@ export function rememberSharedImage(
 /** Drops every stored source (a sign-out or an account switch: they carry the old Authorization header). */
 export function clearSharedImages(): void {
   sharedImages.clear();
+  tileSources.clear();
   latestHeaders = undefined;
+}
+
+/**
+ * What a gallery tile on screen drew, by file: the full view opens on that
+ * same source, so the picture is there at once. Bounded; the oldest goes first.
+ */
+const tileSources = new Map<string, SharedImageSource>();
+const MAX_TILE_SOURCES = 60;
+
+export function rememberTileSource(owner: string | undefined, path: string, source: SharedImageSource): void {
+  const key = pathKey(owner, path);
+  tileSources.delete(key);
+  tileSources.set(key, source);
+  if (tileSources.size > MAX_TILE_SOURCES) tileSources.delete(tileSources.keys().next().value!);
+}
+
+export function tileSource(owner: string | undefined, path: string): SharedImageSource | undefined {
+  return tileSources.get(pathKey(owner, path));
 }
 
 export interface SharedImage {

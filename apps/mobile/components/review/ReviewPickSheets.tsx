@@ -16,7 +16,7 @@ import { View, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { KortixBottomSheetModal, useSheetHandle, type SheetRef } from '@/components/kortix/sheet';
+import { KortixBottomSheetModal, useCloseThen, useSheetHandle, type SheetRef } from '@/components/kortix/sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { SheetTextInput } from '@/components/kortix/SheetInput';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
@@ -97,10 +97,15 @@ export const DismissReasonSheet = React.forwardRef<
   const insets = useSafeAreaInsets();
   const [reason, setReason] = React.useState<DismissReason | null>(null);
   const [note, setNote] = React.useState('');
-  const reset = React.useCallback(() => {
+  const { deferAfterClose, takeAfterClose } = useCloseThen<{
+    input: { reason?: DismissReason; note?: string } | undefined;
+  }>();
+  const handleDismiss = React.useCallback(() => {
     setReason(null);
     setNote('');
-  }, []);
+    const pending = takeAfterClose();
+    if (pending) onDismissChange(pending.input);
+  }, [takeAfterClose, onDismissChange]);
   return (
     <KortixBottomSheetModal
       ref={modalRef}
@@ -111,7 +116,7 @@ export const DismissReasonSheet = React.forwardRef<
       enablePanDownToClose
       keyboardBehavior="interactive"
       keyboardBlurBehavior="restore"
-      onDismiss={reset}>
+      onDismiss={handleDismiss}>
       <SheetScrollView
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
@@ -142,9 +147,9 @@ export const DismissReasonSheet = React.forwardRef<
             size="lg"
             className="rounded-full"
             onPress={() => {
-              const input = dismissInput(reason, note);
+              // Run `onDismissChange` only after this stacked sheet finishes closing.
+              deferAfterClose({ input: dismissInput(reason, note) });
               modalRef.current?.dismiss();
-              onDismissChange(input);
             }}>
             <Text>{t('review.v2.dismiss.confirm')}</Text>
           </Button>

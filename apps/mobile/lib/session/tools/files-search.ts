@@ -153,16 +153,35 @@ export function readLoaded(status: string, metadata: Record<string, unknown>): s
   return val.filter((p): p is string => typeof p === 'string');
 }
 
+/**
+ * What a completed read shows. The current agent returns the file as plain text;
+ * older sessions wrap it in `<content>` / `<entries>` tags (`parseReadOutput`).
+ * Plain text that is not an error is the file itself.
+ */
+export function readFileText(parsed: ParsedReadOutput | null, output: string, status: string): string {
+  if (parsed) return parsed.type === 'file' ? (parsed.content ?? '') : '';
+  if (status !== 'completed' || isErrorOutput(output)) return '';
+  return output;
+}
+
+const MARKDOWN_EXT: ReadonlySet<string> = new Set(['md', 'mdx', 'markdown']);
+
 export function readBodyKind({
   parsed,
   isStalePending,
   output,
+  text = '',
+  ext = '',
 }: {
   parsed: ParsedReadOutput | null;
   isStalePending: boolean;
   output: string;
-}): 'code' | 'directory' | 'stale' | 'error' | null {
-  if (parsed?.type === 'file' && parsed.content) return 'code';
+  /** The file's text (`readFileText`). */
+  text?: string;
+  /** The file's extension: a markdown file is shown as a document, not as source. */
+  ext?: string;
+}): 'code' | 'markdown' | 'directory' | 'stale' | 'error' | null {
+  if (text.trim()) return MARKDOWN_EXT.has(ext.toLowerCase()) ? 'markdown' : 'code';
   if (parsed?.type === 'directory' && parsed.entries && parsed.entries.length > 0) return 'directory';
   if (isStalePending) return 'stale';
   if (isErrorOutput(output)) return 'error';

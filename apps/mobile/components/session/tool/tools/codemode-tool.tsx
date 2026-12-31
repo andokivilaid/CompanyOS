@@ -12,6 +12,7 @@ import { getToolPrimaryArg } from '@kortix/sdk';
 import { useContext } from 'react';
 import { View } from 'react-native';
 import { TextShimmer } from '@/components/kortix/text-shimmer';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { CheckIcon, FileCodeIcon, MinusIcon, ProhibitIcon, WarningIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
@@ -36,6 +37,7 @@ import {
 } from '../shared/infrastructure';
 import { ToolRegistry } from '../shared/registry';
 import { TURN_SPACE, TURN_TYPE, monoFont, useTurnPalette } from '../shared/styles';
+import { ToolDetailContext } from '../shared/surface';
 import type { ToolProps } from '../shared/types';
 
 const TEXT = {
@@ -145,12 +147,12 @@ function CallList({ calls }: { calls: ScriptCall[] }) {
             ) : null}
           </View>
           {call.error ? (
-            <Text
+            <MarkdownText
               selectable
               style={[TURN_TYPE.xsRelaxed, { paddingLeft: webSpace(5), fontFamily: monoFont, color: palette.mutedForeground }]}
             >
               {call.error}
-            </Text>
+            </MarkdownText>
           ) : null}
         </View>
       ))}
@@ -189,6 +191,9 @@ export function CodemodeTool({ call, defaultOpen, forceOpen, locked }: ToolProps
   const pad = useToolCardPad();
   const indent = useToolIndent();
   const inset = bashPaneInset(pad);
+  // On the sheet the script is one soft block; calls and result are plain text around it.
+  const detail = useContext(ToolDetailContext) !== null;
+  const codeInset = detail ? { padding: TURN_SPACE.cardPad } : inset;
 
   const input = partInput(call);
   const code = typeof input.code === 'string' ? input.code.trim() : '';
@@ -212,7 +217,7 @@ export function CodemodeTool({ call, defaultOpen, forceOpen, locked }: ToolProps
       <View style={indent ? { marginTop: TURN_SPACE.gap1_5, marginLeft: indent } : undefined}>
         <View style={[{ position: 'relative', overflow: 'hidden' }, frame]}>
           {calls.length > 0 ? (
-            <View style={[inset, { borderBottomWidth: 1, borderBottomColor: palette.border60 }]}>
+            <View style={[inset, detail ? null : { borderBottomWidth: 1, borderBottomColor: palette.border60 }]}>
               <CallList calls={calls} />
             </View>
           ) : null}
@@ -220,10 +225,10 @@ export function CodemodeTool({ call, defaultOpen, forceOpen, locked }: ToolProps
             <View style={{ position: 'relative' }}>
               <ToolScroll
                 maxHeight={BASH_PANE.commandMaxHeight}
-                style={{ backgroundColor: palette.muted40Bg }}
+                style={{ backgroundColor: detail ? palette.sheetBlockBg : palette.muted40Bg, borderRadius: detail ? TURN_SPACE.radiusMd : 0 }}
                 showsVerticalScrollIndicator
               >
-                <View style={inset}>
+                <View style={codeInset}>
                   <HighlightedCode code={code} language="javascript" typeStyle={TURN_TYPE.xsRelaxed} color={palette.foreground90} />
                 </View>
               </ToolScroll>
@@ -231,10 +236,10 @@ export function CodemodeTool({ call, defaultOpen, forceOpen, locked }: ToolProps
             </View>
           ) : null}
           {result || status === 'completed' ? (
-            <View style={{ position: 'relative', borderTopWidth: 1, borderTopColor: palette.border60 }}>
+            <View style={[{ position: 'relative' }, detail ? { marginTop: TURN_SPACE.gap2 } : { borderTopWidth: 1, borderTopColor: palette.border60 }]}>
               <ToolScroll maxHeight={BASH_PANE.outputMaxHeight} showsVerticalScrollIndicator>
                 <View style={inset}>
-                  <Text
+                  <MarkdownText
                     selectable
                     style={[
                       TURN_TYPE.xsRelaxed,
@@ -242,7 +247,7 @@ export function CodemodeTool({ call, defaultOpen, forceOpen, locked }: ToolProps
                     ]}
                   >
                     {result || TEXT.noOutput}
-                  </Text>
+                  </MarkdownText>
                 </View>
               </ToolScroll>
               {result ? <ToolCopyButton text={result} /> : null}

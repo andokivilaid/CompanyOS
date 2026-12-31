@@ -26,9 +26,9 @@ import type { SkPicture } from '@shopify/react-native-skia';
 import {
   useDerivedValue,
   useFrameCallback,
-  useReducedMotion,
   useSharedValue,
 } from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 
 import { LoopMotionContext } from '@/components/kortix/text-shimmer';
 import { useTurnPalette } from '@/components/session/tool/shared/styles';
@@ -81,7 +81,21 @@ interface SkiaRuntime {
 let skiaResolved = false;
 let cachedSkia: SkiaRuntime | null = null;
 
+function isAndroidRuntime(): boolean {
+  try {
+    // Loaded via `require` so tests that mock `react-native` without `Platform`
+    // do not fail ESM named-export resolution.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { Platform } = require('react-native') as { Platform?: { OS?: string } };
+    return Platform?.OS === 'android';
+  } catch {
+    return false;
+  }
+}
+
 function resolveSkia(): SkiaRuntime | null {
+  // Never require Skia on Android (excluded from Android autolinking): use `FallbackDotMatrix`.
+  if (isAndroidRuntime()) return null;
   if (skiaResolved) return cachedSkia;
   skiaResolved = true;
   try {
@@ -186,27 +200,34 @@ export function recordDotMatrixPicture(
 ): SkPicture {
   'worklet';
   const recorder = skia.PictureRecorder();
-  const canvas = recorder.beginRecording(skia.XYWHRect(0, 0, geometry.span, geometry.span));
-  const { data, cells } = track;
-  // The table lags one frame behind a glyph change; skip rather than misindex.
-  if (cells === geometry.expectedCells) {
-    const paint = skia.Paint();
-    paint.setAntiAlias(true);
-    paint.setColor(skia.Color(skiaColor));
-    const baseAlpha = paint.getAlphaf();
-    const offset = sampleIndex * cells;
-    const { indices, cx, cy, radius } = geometry;
-    for (let i = 0; i < indices.length; i += 1) {
-      const opacity = data[offset + indices[i]!] ?? 0;
-      if (opacity <= 0) continue;
-      paint.setAlphaf(baseAlpha * opacity);
-      canvas.drawCircle(cx[i]!, cy[i]!, radius, paint);
+  const bounds = skia.XYWHRect(0, 0, geometry.span, geometry.span);
+  try {
+    const canvas = recorder.beginRecording(bounds);
+    const { data, cells } = track;
+    // The table lags one frame behind a glyph change; skip rather than misindex.
+    if (cells === geometry.expectedCells) {
+      const paint = skia.Paint();
+      try {
+        paint.setAntiAlias(true);
+        paint.setColor(skia.Color(skiaColor));
+        const baseAlpha = paint.getAlphaf();
+        const offset = sampleIndex * cells;
+        const { indices, cx, cy, radius } = geometry;
+        for (let i = 0; i < indices.length; i += 1) {
+          const opacity = data[offset + indices[i]!] ?? 0;
+          if (opacity <= 0) continue;
+          paint.setAlphaf(baseAlpha * opacity);
+          canvas.drawCircle(cx[i]!, cy[i]!, radius, paint);
+        }
+      } finally {
+        paint.dispose?.();
+      }
     }
-    paint.dispose?.();
+    return recorder.finishRecordingAsPicture();
+  } finally {
+    bounds.dispose?.();
+    recorder.dispose?.();
   }
-  const picture = recorder.finishRecordingAsPicture();
-  recorder.dispose?.();
-  return picture;
 }
 
 function SkiaDotMatrix({
@@ -306,7 +327,7 @@ function FallbackDotMatrix({
 
 function SessionDotMatrixImpl({ sessionId, size = 14, color, style }: SessionDotMatrixProps) {
   const palette = useTurnPalette();
-  const still = useReducedMotion();
+  const still = useReduceMotion();
   const loopMotion = useContext(LoopMotionContext);
   const looping = !still && loopMotion;
   const entry = useMemo(() => sessionDotMatrixVariant(sessionId), [sessionId]);

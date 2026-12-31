@@ -58,6 +58,7 @@ const ALLOWED: Readonly<Record<string, string>> = {
     'code: a permission prefix placeholder, "e.g. project."',
   'hardcodedUi.i18nComplete.text633dcfcb4a68': 'code: the `project:` key of a YAML sample',
   'hardcodedUi.i18nComplete.textbff69807309f': 'code: the analytics bootstrap script',
+  'drives.projectFiles': 'the folder named `Project` in Drive, which sessions mount at /drives/project',
   'gitSync.warning': 'the folder named `Project` in Files',
   'gitSync.onDescription': 'the folder named `Project` in Files',
   'gitSync.problem.folderTaken': 'the folder named `Project` in Files',

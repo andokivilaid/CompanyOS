@@ -1,8 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
-import { Appearance } from 'react-native';
-import { colorScheme as nativewindColorScheme } from 'nativewind';
+import * as ReactNative from 'react-native';
+import * as NativeWind from 'nativewind';
 import { log } from '@/lib/logger';
+import type { AccentTintId } from '@/lib/ui/accent-tint';
 import {
   DEFAULT_THEME_PREFERENCE,
   parseThemePreference,
@@ -10,8 +11,24 @@ import {
 } from './theme-preference';
 
 const THEME_PREFERENCE_KEY = '@theme_preference';
+const ACCENT_TINT_KEY = '@accent_tint';
+const DEFAULT_ACCENT_TINT: AccentTintId = 'default';
+const VALID_ACCENT_TINTS = new Set<string>([
+  'default',
+  'blue',
+  'cyan',
+  'green',
+  'yellow',
+  'orange',
+  'pink',
+  'purple',
+]);
 
-export type { ThemePreference };
+function parseStoredTint(saved: string | null | undefined): AccentTintId {
+  return saved && VALID_ACCENT_TINTS.has(saved) ? (saved as AccentTintId) : DEFAULT_ACCENT_TINT;
+}
+
+export type { AccentTintId, ThemePreference };
 export type ResolvedTheme = 'light' | 'dark';
 
 interface ThemeState {
@@ -19,18 +36,22 @@ interface ThemeState {
   preference: ThemePreference;
   /** The actual resolved theme based on preference and system setting */
   resolvedTheme: ResolvedTheme;
-  /** Whether theme has been loaded from storage */
+  /** User's selected accent tint */
+  tint: AccentTintId;
+  /** Whether theme and accent tint have been loaded from storage */
   isLoaded: boolean;
-  /** Initialize theme from AsyncStorage */
+  /** Initialize theme and accent tint in parallel from AsyncStorage */
   initialize: () => Promise<void>;
   /** Set theme preference and persist */
   setPreference: (preference: ThemePreference) => Promise<void>;
+  /** Set accent tint and persist */
+  setTint: (tint: AccentTintId) => Promise<void>;
   /** Toggle between light and dark (ignores system) */
   toggle: () => Promise<void>;
 }
 
 function getSystemTheme(): ResolvedTheme {
-  return Appearance.getColorScheme() === 'dark' ? 'dark' : 'light';
+  return ReactNative.Appearance?.getColorScheme?.() === 'dark' ? 'dark' : 'light';
 }
 
 function resolveTheme(preference: ThemePreference): ResolvedTheme {
@@ -43,50 +64,80 @@ function resolveTheme(preference: ThemePreference): ResolvedTheme {
 export const useThemeStore = create<ThemeState>((set, get) => ({
   preference: DEFAULT_THEME_PREFERENCE,
   resolvedTheme: resolveTheme(DEFAULT_THEME_PREFERENCE),
+  tint: DEFAULT_ACCENT_TINT,
   isLoaded: false,
 
   initialize: async () => {
     try {
-      const saved = await AsyncStorage.getItem(THEME_PREFERENCE_KEY);
-      log.log('🌓 Theme store: Loading preference from storage:', saved);
+      let savedPreference: string | null = null;
+      let savedTint: string | null = null;
+      if (typeof AsyncStorage.multiGet === 'function') {
+        const entries = await AsyncStorage.multiGet([THEME_PREFERENCE_KEY, ACCENT_TINT_KEY]);
+        for (const [key, value] of entries) {
+          if (key === THEME_PREFERENCE_KEY) savedPreference = value;
+          else if (key === ACCENT_TINT_KEY) savedTint = value;
+        }
+      } else {
+        [savedPreference, savedTint] = await Promise.all([
+          AsyncStorage.getItem(THEME_PREFERENCE_KEY),
+          AsyncStorage.getItem(ACCENT_TINT_KEY),
+        ]);
+      }
+      log.log('🌓 Theme store: Loading preference from storage:', { savedPreference, savedTint });
 
-      const preference = parseThemePreference(saved);
+      const preference = parseThemePreference(savedPreference);
+      const tint = parseStoredTint(savedTint);
+      // Apply to NativeWind BEFORE reading `Appearance.getColorScheme()` so a
+      // `'system'` preference clears any prior `Appearance.setColorScheme`
+      // override and resolves the true OS color scheme.
+      NativeWind.colorScheme?.set?.(preference);
       const resolvedTheme = resolveTheme(preference);
-      
-      log.log('🌓 Theme store: Initialized with:', { preference, resolvedTheme });
 
-      set({ preference, resolvedTheme, isLoaded: true });
-      // Apply to NativeWind so every `dark:` class / useColorScheme() consumer
-      // follows the persisted preference. This is the app's only theme restore
-      // (called once from the root layout).
-      nativewindColorScheme.set(preference);
+      log.log('🌓 Theme store: Initialized with:', { preference, resolvedTheme, tint });
+
+      set({ preference, resolvedTheme, tint, isLoaded: true });
     } catch (error) {
       log.error('🌓 Theme store: Failed to load preference:', error);
+      NativeWind.colorScheme?.set?.(DEFAULT_THEME_PREFERENCE);
       set({
         preference: DEFAULT_THEME_PREFERENCE,
         resolvedTheme: resolveTheme(DEFAULT_THEME_PREFERENCE),
+        tint: DEFAULT_ACCENT_TINT,
         isLoaded: true,
       });
-      nativewindColorScheme.set(DEFAULT_THEME_PREFERENCE);
     }
   },
 
   setPreference: async (preference: ThemePreference) => {
+    // Apply to NativeWind BEFORE reading `Appearance.getColorScheme()` so
+    // switching from `'light'`/`'dark'` back to `'system'` clears the override
+    // first and never resolves a stale color scheme.
+    NativeWind.colorScheme?.set?.(preference);
     const resolvedTheme = resolveTheme(preference);
 
     log.log('🌓 Theme store: Setting preference:', { preference, resolvedTheme });
 
     set({ preference, resolvedTheme });
-    // The whole app styles via NativeWind (`dark:` classes + useColorScheme),
-    // so applying here is what actually flips the theme live. NativeWind
-    // handles 'system' natively (it tracks OS appearance changes itself).
-    nativewindColorScheme.set(preference);
 
     try {
       await AsyncStorage.setItem(THEME_PREFERENCE_KEY, preference);
       log.log('🌓 Theme store: Preference saved to storage');
     } catch (error) {
       log.error('🌓 Theme store: Failed to save preference:', error);
+    }
+  },
+
+  setTint: async (tint: AccentTintId) => {
+    const next = parseStoredTint(tint);
+    log.log('🎨 Theme store: Setting accent tint:', next);
+
+    set({ tint: next });
+
+    try {
+      await AsyncStorage.setItem(ACCENT_TINT_KEY, next);
+      log.log('🎨 Theme store: Accent tint saved to storage');
+    } catch (error) {
+      log.error('🎨 Theme store: Failed to save accent tint:', error);
     }
   },
 
@@ -98,7 +149,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
 }));
 
 // Listen to system theme changes
-Appearance.addChangeListener(({ colorScheme }) => {
+ReactNative.Appearance?.addChangeListener?.(({ colorScheme }) => {
   const state = useThemeStore.getState();
   if (state.preference === 'system') {
     const resolvedTheme = colorScheme === 'dark' ? 'dark' : 'light';

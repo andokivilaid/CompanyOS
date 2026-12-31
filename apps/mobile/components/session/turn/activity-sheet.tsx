@@ -7,7 +7,8 @@
  * full height, the timeline starting right under the title row. The timeline
  * (`activitySheetEntries`) is one step per row: a small filled dot in a fixed
  * left column, the step's text to its right, and a hairline joining one dot to
- * the next in the gap between them. No icon tiles, no cards. A running step's
+ * the next in the gap between them. No icons, no cards. Every line is Roobert
+ * Medium. A running step's
  * dot is the foreground colour and its text shimmers; with parallel calls
  * only the last running one sweeps, the others hold still. A failed step's dot
  * is destructive and its error is a muted second line. Thinking never shows.
@@ -26,24 +27,29 @@
  */
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
+import { useColorScheme } from 'nativewind';
+
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
-import { Text } from '@/components/ui/text';
-import { KortixBottomSheetModal, useContentSheetBottomInset } from '@/components/kortix/sheet';
+import { CopyContentButton, KortixBottomSheetModal, useContentSheetBottomInset } from '@/components/kortix/sheet';
 import { POP_IN, PUSH_IN, SheetBackButton } from '@/components/kortix/sheet-push';
 import { LoopMotionContext, TextShimmer } from '@/components/kortix/text-shimmer';
 import { CodeBlockFullHeightContext } from '@/components/markdown/code-block';
 import { MarkdownActionsProvider, type MarkdownActions } from '@/components/markdown/inline-code';
+import { MarkdownText } from '@/components/markdown/markdown-text';
+import { getSheetBg } from '@/lib/theme-colors';
 import { usePendingPermissions } from '@/lib/session/session-store';
-import { activitySheetEntries, burstHasPendingPermission, type ActivitySheetEntry } from '@/lib/session/activity-sheet';
+import { activitySheetEntries, burstHasPendingPermission, detailCopyText, type ActivitySheetEntry } from '@/lib/session/activity-sheet';
 import { useActivitySheetStore } from '@/lib/session/activity-sheet-store';
 import { useTabStore } from '@/stores/tab-store';
+import { SessionFileSourceProvider, useSessionFileSource } from '@/components/session/SessionFileScope';
 import { ToolPartRenderer } from '@/components/session/tool/tool-part-renderer';
 import '@/components/session/tool/tools/register';
-import { TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
-import { ToolDetailContext } from '@/components/session/tool/shared/surface';
+import { FONT_MEDIUM, TURN_TYPE, useTurnPalette } from '@/components/session/tool/shared/styles';
+import { ToolDetailFallback } from '@/components/session/tool/shared/detail-fallback';
+import { ToolDetailContext, ToolDetailFallbackContext } from '@/components/session/tool/shared/surface';
 import {
   ConnectorHandoffContext,
   type ConnectorHandoffApi,
@@ -71,8 +77,13 @@ const SHEET = {
   railGap: 12,
 } as const;
 
-/** The dot sits centred on the step's first line. */
-const DOT_TOP = (TURN_TYPE.sheetStep.lineHeight - SHEET.dot) / 2;
+/**
+ * The dot sits centred on the step's first line. iOS's selectable text view puts
+ * the letters 3pt below the middle of the line, so the dot follows them there.
+ */
+const DOT_TOP = (TURN_TYPE.sheetStep.lineHeight - SHEET.dot) / 2 + (Platform.OS === 'ios' ? 3 : 0);
+/** One weight for every line in the timeline. */
+const SHEET_TEXT_FONT = { fontFamily: FONT_MEDIUM } as const;
 
 // ─── Timeline ────────────────────────────────────────────────────────────────
 
@@ -93,22 +104,33 @@ function EntryDot({ entry }: { entry: ActivitySheetEntry }) {
   );
 }
 
-function EntryTitle({ entry }: { entry: ActivitySheetEntry }) {
+function EntryTitle({ entry, onPress }: { entry: ActivitySheetEntry; onPress?: () => void }) {
   const palette = useTurnPalette();
   // A tool step is one label, two lines at most; interim text reads in full.
   const lines = entry.kind === 'tool' ? 2 : undefined;
   if (entry.running) {
     return (
-      <TextShimmer tone="default" style={TURN_TYPE.sheetStep} numberOfLines={lines}>
+      <TextShimmer tone="default" style={[SHEET_TEXT_FONT, TURN_TYPE.sheetStep]} numberOfLines={lines}>
         {entry.title}
       </TextShimmer>
     );
   }
   return (
-    <Text numberOfLines={lines} style={[TURN_TYPE.sheetStep, { color: palette.foreground }]}>
+    <MarkdownText
+      selectable
+      numberOfLines={lines}
+      onPress={onPress}
+      suppressHighlighting
+      style={[SHEET_TEXT_FONT, TURN_TYPE.sheetStep, { color: palette.foreground }]}
+    >
       {entry.title}
-    </Text>
+    </MarkdownText>
   );
+}
+
+function entryLabel({ title, note, failed, error }: ActivitySheetEntry): string {
+  if (failed) return error ? `${title}, failed: ${error}` : `${title}, failed`;
+  return note ? `${title}, ${note}` : title;
 }
 
 function TimelineEntry({
@@ -121,6 +143,7 @@ function TimelineEntry({
   onOpen: (key: string) => void;
 }) {
   const palette = useTurnPalette();
+  const handlePress = entry.openable ? () => onOpen(entry.key) : undefined;
   // The row layout lives on a plain View. NativeWind's css-interop drops a
   // function `style` on `Pressable`, which stacked the marker above the title
   // and ran the rail through the text; press feedback is an `active:` class.
@@ -128,9 +151,10 @@ function TimelineEntry({
     <Pressable
       accessibilityRole={entry.openable ? 'button' : undefined}
       accessibilityHint={entry.openable ? 'Opens the details' : undefined}
-      accessibilityLabel={entry.failed ? `${entry.title}, failed${entry.error ? `: ${entry.error}` : ''}` : undefined}
+      // Always named: iOS reads the selectable text inside as its scroll view ("Vertical scroll bar").
+      accessibilityLabel={entryLabel(entry)}
       disabled={!entry.openable}
-      onPress={() => onOpen(entry.key)}
+      onPress={handlePress}
       className="active:opacity-60"
     >
       <View style={{ flexDirection: 'row', gap: SHEET.textGap, paddingBottom: last ? 0 : SHEET.entryGap }}>
@@ -150,11 +174,27 @@ function TimelineEntry({
           />
         )}
         <View style={{ flex: 1, minWidth: 0 }}>
-          <EntryTitle entry={entry} />
+          <EntryTitle entry={entry} onPress={handlePress} />
+          {entry.note && !entry.failed ? (
+            <MarkdownText
+              numberOfLines={1}
+              onPress={handlePress}
+              suppressHighlighting
+              style={[SHEET_TEXT_FONT, TURN_TYPE.sheetStepNote, { color: palette.mutedForeground }]}
+            >
+              {entry.note}
+            </MarkdownText>
+          ) : null}
           {entry.failed && entry.error ? (
-            <Text numberOfLines={2} style={[TURN_TYPE.sheetStepNote, { color: palette.mutedForeground }]}>
+            <MarkdownText
+              selectable
+              numberOfLines={2}
+              onPress={handlePress}
+              suppressHighlighting
+              style={[SHEET_TEXT_FONT, TURN_TYPE.sheetStepNote, { color: palette.mutedForeground }]}
+            >
               {entry.error}
-            </Text>
+            </MarkdownText>
           ) : null}
         </View>
       </View>
@@ -167,14 +207,16 @@ function TimelineEntry({
 function EntryDetail({ entry, context }: { entry: ActivitySheetEntry; context: ActivityContextValue }) {
   if (entry.block?.type !== 'tool_call') return null;
   return (
-    <ToolDetailContext.Provider value="body">
-      <ToolPartRenderer
-        call={entry.block}
-        sessionId={context.sessionId}
-        turnLive={context.turnLive}
-        onPermissionReply={context.onPermissionReply}
-      />
-    </ToolDetailContext.Provider>
+    <ToolDetailFallbackContext.Provider value={<ToolDetailFallback call={entry.block} />}>
+      <ToolDetailContext.Provider value="body">
+        <ToolPartRenderer
+          call={entry.block}
+          sessionId={context.sessionId}
+          turnLive={context.turnLive}
+          onPermissionReply={context.onPermissionReply}
+        />
+      </ToolDetailContext.Provider>
+    </ToolDetailFallbackContext.Provider>
   );
 }
 
@@ -213,6 +255,9 @@ function ActivitySheetImpl({
   onDismiss,
 }: ActivitySheetProps) {
   const ref = useRef<BottomSheetModal>(null);
+  // Read here, inside the transcript: the sheet's content renders in a portal,
+  // and a file opened without its session's source never shows.
+  const fileSource = useSessionFileSource();
   // A Connect tapped inside this sheet: held until the sheet has dismissed.
   const pendingConnectRef = useRef<ConnectorHandoffRequest | null>(null);
   const handoffValue = useMemo<ConnectorHandoffApi | null>(
@@ -247,7 +292,6 @@ function ActivitySheetImpl({
     if (dismissRequested) ref.current?.dismiss();
   }, [dismissRequested]);
 
-  const close = useCallback(() => ref.current?.dismiss(), []);
   const open = useCallback((key: string) => setSelectedKey(key), []);
   const back = useCallback(() => {
     setReturning(true);
@@ -255,16 +299,15 @@ function ActivitySheetImpl({
   }, []);
 
   // Android back: the first press leaves the detail, the next closes the sheet.
-  useEffect(() => {
-    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (selectedKey) back();
-      else close();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [selectedKey, back, close]);
+  const handleBackPress = useCallback(() => {
+    if (!selectedKey) return false;
+    back();
+    return true;
+  }, [selectedKey, back]);
 
   const selected = selectedKey ? entries.find((entry) => entry.key === selectedKey) : undefined;
+  const copyText = selected?.block?.type === 'tool_call' ? detailCopyText(selected.block) : '';
+  const isDark = useColorScheme().colorScheme === 'dark';
   const lastRunning = entries.map((entry) => entry.running).lastIndexOf(true);
   const contentStyle = {
     paddingHorizontal: SHEET.padX,
@@ -280,8 +323,13 @@ function ActivitySheetImpl({
       enablePanDownToClose
       title={selected ? selected.title : title}
       titleLeading={selected ? <SheetBackButton onPress={back} /> : undefined}
+      titleTrailing={copyText ? <CopyContentButton text={copyText} label="Copy" /> : undefined}
+      // Text to read: the page behind must not show through it (the iOS sheet is glass without a colour).
+      backgroundStyle={{ backgroundColor: getSheetBg(isDark) }}
+      onBackPress={handleBackPress}
       onDismiss={handleDismiss}
     >
+      <SessionFileSourceProvider source={fileSource}>
       <ConnectorHandoffContext.Provider value={handoffValue}>
       <MarkdownActionsProvider value={markdownActions ?? NO_MARKDOWN_ACTIONS}>
         {/* One scrollable child: dynamic sizing needs it. */}
@@ -305,6 +353,7 @@ function ActivitySheetImpl({
         </SheetScrollView>
       </MarkdownActionsProvider>
       </ConnectorHandoffContext.Provider>
+      </SessionFileSourceProvider>
     </KortixBottomSheetModal>
   );
 }

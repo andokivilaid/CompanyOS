@@ -194,7 +194,7 @@ export function surfaceSuggestionRefusal(err: unknown, cr: ChangeRequest): numbe
       line = `#${n} changed since you read it${typeof refusal.revision === 'number' ? ` (now revision ${refusal.revision})` : ''}: review it again with kortix cr diff ${n}, then merge it with the revision it prints.`;
       break;
     case 'CR_HELD_MERGE_BUSY':
-      line = `Another person is accepting #${n} right now, or it is no longer open: see kortix cr show ${n}.`;
+      line = `#${n} is still merging, or it is no longer open: see kortix cr show ${n}.`;
       break;
     case 'CR_HELD_FILES_GONE':
       line = `#${n} is closed and its files are gone: nothing is left to accept.`;

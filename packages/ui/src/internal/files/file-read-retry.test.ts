@@ -276,6 +276,17 @@ describe('a file in a session drive mount', () => {
     expect(shouldRetryFileRead('/drives/bot/Files/a.pdf', UPLOADED_FILE_READ_MAX_RETRIES, missing)).toBe(false);
     expect(fileReadRetryDelayMs(5, '/drives/bot/Files/a.pdf')).toBe(UPLOADED_FILE_READ_RETRY_DELAY_MS);
   });
+  test('a file whose bytes are not there yet waits for the sync too', () => {
+    const empty = new Error('File is empty (0 bytes). It may still be generating — try again in a moment.');
+    expect(shouldRetryFileRead('/drives/bot/Files/a.pdf', 10, empty)).toBe(true);
+    expect(shouldRetryFileRead('/drives/bot/Files/a.pdf', UPLOADED_FILE_READ_MAX_RETRIES, empty)).toBe(false);
+  });
+  test('a Drive that does not answer is reported after the usual retries: only a file on its way waits for the sync', () => {
+    for (const error of [new TypeError('Failed to fetch'), Object.assign(new Error('Drive is unavailable'), { status: 503 })]) {
+      expect(shouldRetryFileRead('/drives/me/plan.md', 2, error)).toBe(true);
+      expect(shouldRetryFileRead('/drives/me/plan.md', 3, error)).toBe(false);
+    }
+  });
   test('a 403 in a drive mount is still final', () => {
     expect(shouldRetryFileRead('/drives/bot/a.pdf', 1, Object.assign(new Error('403 Forbidden'), { status: 403 }))).toBe(false);
   });

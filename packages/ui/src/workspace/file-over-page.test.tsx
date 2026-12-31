@@ -1,4 +1,4 @@
-/** A file or an artifact of a chat over the page: beside its session's chat, with full screen to the right panel. */
+/** A file or an artifact of a chat over the page: beside its session's chat, with everything that session made one click away. */
 import { afterEach, expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
 import { act, type ReactNode } from 'react';
@@ -33,6 +33,8 @@ configureKortix({
   getToken: async () => 'synthetic',
   fetch: async (input) => {
     const url = String(input instanceof Request ? input.url : input);
+    if (/\/p1\/artifacts(\?|$)/.test(url)) return Response.json({ artifacts: MADE });
+    if (url.includes('/artifacts/')) return Response.json({ error: 'missing' }, { status: 404 });
     if (url.endsWith('/sessions/s1')) return Response.json({ session_id: 's1', project_id: 'p1', status: 'running', agent_name: 'pilot' });
     if (url.endsWith('/sessions/s1/prompts')) return Response.json({ prompts: [], sent: [] });
     if (url.includes('/sessions/s1/')) return Response.json({ error: 'missing', code: 'session_log_missing' }, { status: 404 });
@@ -40,6 +42,9 @@ configureKortix({
   },
 });
 
+const made = (n: number) => ({ artifact_id: `${n}2222222-2222-4222-8222-222222222222`, project_id: '11111111-1111-4111-8111-111111111111', title: `Hero ${n}`, type: 'html', kind: 'page', created_at: `2030-01-0${n}T00:00:00Z`, updated_at: `2030-01-0${n}T00:00:00Z` });
+// The API answers newest change first.
+const MADE = [made(2), made(1)];
 const OWNER = { projectId: 'p1', sessionId: 's1' };
 const NOTES = '/workspace/critique.md';
 const shown = () => useFileOverPageStore.getState().shown;
@@ -117,7 +122,7 @@ test('an artifact link opens over the page only from a chat of the same workspac
   expect(shown()).toEqual({ target: { kind: 'artifact', url: link(PROJECT) }, from: { projectId: PROJECT, sessionId: 's1' }, toPanel: undefined });
 });
 
-test('the window has one close control, and full screen closes it and opens the file in the right panel', async () => {
+test('the window has one close control, and its toolbar moves the file to the right panel', async () => {
   registerChatSidePanel();
   let closed = 0;
   await render(<FileOverPage item={{ target: { kind: 'file', path: NOTES, owner: OWNER }, from: OWNER }} onClose={() => { closed += 1; closeFileOverPage(); }} />);
@@ -128,4 +133,62 @@ test('the window has one close control, and full screen closes it and opens the 
   await act(async () => full!.click());
   expect(closed).toBe(1);
   expect(panel()).toMatchObject({ kind: 'file', path: NOTES, owner: OWNER });
+});
+
+test('back and forward walk everything the session made, and the ends stay put', async () => {
+  registerFileOverPageHost('p1');
+  function Host() {
+    const item = useFileOverPageStore((s) => s.shown);
+    return <FileOverPage item={item} onClose={closeFileOverPage} />;
+  }
+  useFileOverPageStore.setState({ shown: { target: { kind: 'file', path: NOTES, owner: OWNER }, from: OWNER } });
+  await render(<Host />);
+  const bar = () => document.querySelector<HTMLElement>('[data-testid="file-over-page-bar"]')!;
+  const press = async (name: string) => { await act(async () => bar().querySelector<HTMLElement>(`button[aria-label="${name}"]`)!.click()); await settle(); };
+  const place = () => bar().querySelector('[data-testid="made-position"]')?.textContent;
+  // A file the log no longer names still has its place: first.
+  expect(place()).toBe('1 of 3');
+  await press('Previous artifact');
+  expect(place()).toBe('1 of 3');
+  await press('Next artifact');
+  expect(place()).toBe('1 of 2');
+  expect(bar().querySelector('h2')!.textContent).toBe('Hero 1');
+  await press('Next artifact');
+  await press('Next artifact');
+  expect(place()).toBe('2 of 2');
+  expect(bar().querySelector('h2')!.textContent).toBe('Hero 2');
+  await press('Previous artifact');
+  expect(place()).toBe('1 of 2');
+});
+
+test('full screen hides the chat until asked for, and Escape leaves it before it closes the window', async () => {
+  let closed = 0;
+  await render(<FileOverPage item={{ target: { kind: 'file', path: NOTES, owner: OWNER }, from: OWNER }} onClose={() => { closed += 1; }} />);
+  const page = () => document.querySelector<HTMLElement>('[data-testid="file-over-page"]')!;
+  const press = (name: string) => act(async () => page().querySelector<HTMLElement>(`button[aria-label="${name}"]`)!.click());
+  const chat = () => !page().querySelector('aside')!.classList.contains('hidden');
+  const escape = () => act(async () => { page().dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }) as unknown as Event); });
+  expect(chat()).toBe(true);
+  await press('Full screen');
+  expect(page().hasAttribute('data-full')).toBe(true);
+  expect(chat()).toBe(false);
+  await act(async () => [...page().querySelectorAll<HTMLElement>('button')].find((b) => b.textContent === 'Chat')!.click());
+  expect(chat()).toBe(true);
+  await escape();
+  expect(page().hasAttribute('data-full')).toBe(false);
+  expect(closed).toBe(0);
+  await escape();
+  expect(closed).toBe(1);
+});
+
+test('the toolbar hides, and stays hidden for the next file', async () => {
+  const item = { target: { kind: 'file' as const, path: NOTES, owner: OWNER }, from: OWNER };
+  await render(<FileOverPage item={item} onClose={() => {}} />);
+  const hide = () => document.querySelector<HTMLElement>('button[aria-label="Hide toolbar"]');
+  await act(async () => hide()!.click());
+  expect(hide()).toBeNull();
+  await unmount?.();
+  await render(<FileOverPage item={item} onClose={() => {}} />);
+  await act(async () => document.querySelector<HTMLElement>('button[aria-label="Show toolbar"]')!.click());
+  expect(hide()).not.toBeNull();
 });

@@ -44,6 +44,8 @@ export interface BotMessagesView {
   isLoadingOlder: boolean;
   /** The first page has not answered yet. False while the read is disabled. */
   isLoading: boolean;
+  /** No cached page yet while enabled, including offline-paused reads. False while disabled. */
+  isPending?: boolean;
   /** The read failed: an `ApiError` 404 `bot_not_found` when the flag is off or the caller has no chat with the Bot. */
   isError: boolean;
   error: unknown;
@@ -125,6 +127,7 @@ export function useStoredMessages(
   const pages = query.data?.pages;
   const messages = useMemo(() => oldestFirst(pages), [pages]);
   const { hasNextPage, isFetchingNextPage, fetchNextPage, refetch: refetchPages, isLoading, isError, error } = query;
+  const isPending = enabled && query.isPending;
   const loadOlder = useCallback(async () => {
     if (hasNextPage && !isFetchingNextPage) await fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
@@ -132,8 +135,8 @@ export function useStoredMessages(
     await refetchPages();
   }, [refetchPages]);
   return useMemo(
-    () => ({ messages, hasOlder: !!hasNextPage, loadOlder, isLoadingOlder: isFetchingNextPage, isLoading, isError, error, refetch }),
-    [messages, hasNextPage, loadOlder, isFetchingNextPage, isLoading, isError, error, refetch],
+    () => ({ messages, hasOlder: !!hasNextPage, loadOlder, isLoadingOlder: isFetchingNextPage, isLoading, isPending, isError, error, refetch }),
+    [messages, hasNextPage, loadOlder, isFetchingNextPage, isLoading, isPending, isError, error, refetch],
   );
 }
 

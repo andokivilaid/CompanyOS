@@ -12,7 +12,7 @@
  */
 
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, View, type TextInputInstance } from 'react-native';
 import { MagnifyingGlassIcon as Search, XIcon as X, type AppIcon } from '@/lib/icons';
 import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
@@ -26,6 +26,7 @@ export function SearchPill({
   size = 'default',
   filled = true,
   clearable = true,
+  inputRef,
   inputProps,
 }: {
   value: string;
@@ -41,6 +42,8 @@ export function SearchPill({
   filled?: boolean;
   /** The inline clear button while there is text. */
   clearable?: boolean;
+  /** Optional ref to focus the underlying text input imperatively. */
+  inputRef?: React.Ref<TextInputInstance>;
   inputProps?: Omit<React.ComponentProps<typeof Input>, 'value' | 'onChangeText' | 'placeholder'>;
 }) {
   return (
@@ -50,6 +53,7 @@ export function SearchPill({
       className={`${size === 'lg' ? 'h-11' : 'h-10'} flex-1 flex-row items-center rounded-full px-4${filled ? ' bg-secondary' : ''}`}>
       <Icon as={icon} size={size === 'lg' ? 18 : 16} className="text-muted-foreground" />
       <Input
+        ref={inputRef}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}

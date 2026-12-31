@@ -34,13 +34,17 @@ const goalRefetch = {
  * with its capabilities and health. Pass `null` while the `goals` flag is
  * off: nothing loads. A mounted list re-reads every 60 seconds.
  */
-export function useWorkspaceGoals(projectId: string | null | undefined) {
+export function useWorkspaceGoals(
+  projectId: string | null | undefined,
+  options?: { poll?: boolean },
+) {
+  const poll = options?.poll ?? true;
   return useQuery({
     queryKey: qk.project.goals(projectId ?? ''),
     queryFn: () => listWorkspaceGoals(projectId as string),
     enabled: !!projectId,
     ...inventory,
-    ...goalRefetch,
+    ...(poll ? goalRefetch : { refetchInterval: false as const }),
   });
 }
 

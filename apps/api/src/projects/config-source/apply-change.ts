@@ -1422,7 +1422,7 @@ export async function contentDeclarationRefusal(
 }
 
 /** The files of a version for a walk past the manifest: it reads within the compile's read bounds, and fails closed past them. */
-export const boundedFilesOf = (reader: VersionReader): NestedFiles => nestedFilesOf(boundedFileReader(reader, readBudget(CONFIG_COMPILE_MAX_READ_BYTES), nestedReadRefusal));
+export const boundedFilesOf = (reader: VersionReader): NestedFiles => nestedFilesOf(boundedFileReader(reader, readBudget(CONFIG_COMPILE_MAX_READ_BYTES), nestedReadRefusal), { ahead: true });
 
 /**
  * The content paths of the nested declarations (`nestedContentDeclarations`)

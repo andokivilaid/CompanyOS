@@ -40,8 +40,53 @@ const detail = () => ({
 const opened: string[] = [];
 const platform = { OS: 'android' };
 
+// The viewer's reveal, gestures and chrome: they settle at once.
+const Pass = ({ children }: Props) => React.createElement(React.Fragment, {}, children);
+const panChain = () => {
+  const chain: Record<string, (...args: unknown[]) => unknown> = {};
+  for (const method of ['activeOffsetY', 'failOffsetX', 'onUpdate', 'onEnd', 'onFinalize']) {
+    chain[method] = () => chain;
+  }
+  return chain;
+};
+
+mock.module('@rn-primitives/portal', () => ({
+  Portal: (props: Props) => React.createElement('portal', props, props.children),
+}));
+mock.module('expo-image', () => ({ Image: host('image') }));
+mock.module('expo-linear-gradient', () => ({ LinearGradient: host('gradient') }));
+mock.module('react-native-gesture-handler', () => ({
+  Gesture: { Pan: panChain },
+  GestureDetector: Pass,
+  GestureHandlerRootView: host('gesture-root'),
+}));
+mock.module('react-native-reanimated', () => ({
+  default: { View: host('animated-view') },
+  Easing: {
+    bezier: () => (v: number) => v,
+    out: () => (v: number) => v,
+    quad: (v: number) => v,
+  },
+  useSharedValue: <T,>(initial: T) => ({ value: initial }),
+  useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+  useReducedMotion: () => false,
+  withSpring: <T,>(toValue: T, _config?: unknown, cb?: (finished: boolean) => void) => {
+    cb?.(true);
+    return toValue;
+  },
+  withTiming: <T,>(toValue: T, _config?: unknown, cb?: (finished: boolean) => void) => {
+    cb?.(true);
+    return toValue;
+  },
+}));
+mock.module('react-native-worklets', () => ({
+  scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
+}));
 mock.module('react-native', () => ({
   View: host('view'),
+  Pressable: host('pressable'),
+  StyleSheet: { absoluteFill: {}, create: <T,>(styles: T) => styles },
+  Share: { share: async () => {} },
   ScrollView: host('scroll'),
   Platform: platform,
   BackHandler: { addEventListener: () => ({ remove: none }) },
@@ -59,23 +104,45 @@ mock.module('@/contexts/AuthContext', () => ({
 }));
 mock.module('@kortix/sdk/react', () => ({
   useArtifact: () => ({ data: detail(), isError: !!readError, error: readError, refetch }),
+  useArtifactFolders: () => ({ data: [] }),
+  useArtifactMutations: () => ({ pin: { mutate: none }, remove: { mutate: none } }),
 }));
 mock.module('@/components/artifacts/ArtifactActionsSheet', () => ({ ArtifactActionsSheet: none }));
 mock.module('@/components/artifacts/ArtifactWebView', () => ({ ArtifactWebView: host('page') }));
-mock.module('@/components/kortix/sheet', () => ({
-  KortixBottomSheetModal: React.forwardRef<unknown, { children?: React.ReactNode }>(function Sheet({ children }, ref) {
-    React.useImperativeHandle(ref, () => ({ present: none, dismiss: none }));
-    return React.createElement('sheet', {}, children);
-  }),
+mock.module('@/components/kortix/confirm-dialog', () => ({
+  useConfirmDialog: () => ({ confirm: none, dialog: null }),
 }));
-mock.module('@/components/kortix/header-button', () => ({ HEADER_ICON_SIZE: 20 }));
+mock.module('@/lib/utils/fonts', () => ({
+  FONT_FAMILY: { regular: 'Roobert-Regular', medium: 'Roobert-Medium', semibold: 'Roobert-SemiBold' },
+}));
+mock.module('@/components/kortix/header-button', () => ({
+  HEADER_BUTTON_PT: 44,
+  HEADER_BUTTON_SIZE: 'icon-lg',
+  HEADER_ICON_SIZE: 20,
+}));
 mock.module('@/components/kortix/kortix-loader', () => ({ KortixLoader: host('loader') }));
+mock.module('@/components/kortix/liquid-glass', () => ({
+  GlassButtons: Pass,
+  useLiquidGlassAvailable: () => false,
+}));
+mock.module('@/components/kortix/native-menu-button', () => ({
+  NATIVE_MENU_AVAILABLE: false,
+  NativeMenuButton: none,
+}));
+mock.module('@/components/kortix/toast-provider', () => ({
+  useToast: () => ({ error: none, success: none }),
+}));
+mock.module('@/components/markdown/markdown-text', () => ({ MarkdownText: host('text') }));
 mock.module('@/components/ui/button', () => ({ Button: host('button') }));
 mock.module('@/components/ui/icon', () => ({ Icon: none }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
 mock.module('@/lib/icons', () => ({
+  CaretLeftIcon: none,
   DotsThreeIcon: none,
+  ShareNetworkIcon: none,
+  XIcon: none,
   MusicNotesIcon: none,
+  PlayIcon: none,
   WarningCircleIcon: none,
 }));
 mock.module('@/lib/haptics', () => ({ haptics: { tap: none } }));
@@ -86,7 +153,10 @@ mock.module('@/lib/utils/open-link', () => ({
 mock.module('@/lib/utils/resolve-local-url', () => ({ resolveLocalUrl: (link: string) => link }));
 mock.module('@/lib/utils/tone', () => ({ useTone: () => 'light' }));
 mock.module('@/lib/utils/theme', () => ({
-  THEME: { light: { background: 'white' }, dark: { background: 'black' } },
+  THEME: {
+    light: { background: 'white', foreground: 'black', mutedForeground: 'gray' },
+    dark: { background: 'black', foreground: 'white', mutedForeground: 'gray', primaryForeground: 'black' },
+  },
   withAlpha: (color: string) => color,
 }));
 mock.module('@/lib/files/hooks', () => ({
@@ -140,10 +210,13 @@ async function openViewer() {
 const all = (name: string): ReactTestInstance[] =>
   tree?.root.findAll((node) => (node.type as unknown) === name) ?? [];
 const texts = () => all('text').map((node) => node.props.children);
+/** The body's buttons. The top bar's are icons with no text. */
+const bodyButtons = () =>
+  all('button').filter((button) => button.findAll((n) => (n.type as unknown) === 'text').length > 0);
 const buttons = () =>
-  all('button').map((button) => button.findAll((n) => (n.type as unknown) === 'text')[0]?.props.children);
+  bodyButtons().map((button) => button.findAll((n) => (n.type as unknown) === 'text')[0]?.props.children);
 const press = (label: string) =>
-  act(async () => all('button')[buttons().indexOf(label)]?.props.onPress());
+  act(async () => bodyButtons()[buttons().indexOf(label)]?.props.onPress());
 /** What the pdf.js page tells the app. */
 const pageSays = (data: string) =>
   act(async () => all('webview')[0]?.props.onMessage({ nativeEvent: { data } }));
@@ -171,13 +244,13 @@ test('iOS keeps its own PDF page: the artifact WebView on the signed URL', async
   expect(all('page').map((page) => page.props.viewUrl)).toEqual([FIRST]);
 });
 
-test('a file that is not a PDF keeps the Download state and reads nothing', async () => {
+test('a file that is not a PDF keeps Open in browser and Download, and reads nothing', async () => {
   entry = 'deck.pptx';
   await openViewer();
   expect(requests).toHaveLength(0);
   expect(all('webview')).toHaveLength(0);
   expect(texts()).toContain('artifacts.fileNoPreview');
-  expect(buttons()).toEqual(['artifacts.download']);
+  expect(buttons()).toEqual(['artifacts.openInBrowser', 'artifacts.download']);
 });
 
 test('a page whose process Android killed offers Try again and Download', async () => {
@@ -253,7 +326,7 @@ for (const [name, large] of [
     expect(requests[0]?.init?.signal?.aborted).toBe(true);
     expect(all('webview')).toHaveLength(0);
     expect(texts()).toContain('artifacts.fileNoPreview');
-    expect(buttons()).toEqual(['artifacts.download']);
+    expect(buttons()).toEqual(['artifacts.openInBrowser', 'artifacts.download']);
   });
 }
 

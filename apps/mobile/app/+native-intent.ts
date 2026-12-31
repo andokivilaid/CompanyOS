@@ -1,5 +1,6 @@
+import { isMobileAuthCallbackUrl } from '@/lib/auth/web-registration-handoff';
 import { inviteIdFromUrl, rememberInviteLink } from '@/lib/invites/invite-landing';
-import { resolveShareLinkUrl } from '@/lib/share-link';
+import { KORTIX_LINK_HOSTS, resolveShareLinkUrl } from '@/lib/share-link';
 import { isBrowserReturnPath } from '@/lib/session/connect-model';
 import { isAppOpenUrl } from '@/lib/utils/browser-return';
 import { isWorkspaceWebUrl, sessionLinkFromUrl } from '@/lib/session-link';
@@ -7,6 +8,52 @@ import { isShareExtensionUrl } from '@/lib/share-intent';
 import { usePushStore } from '@/stores/push-store';
 
 /**
+ * Auth callback and password-reset deep links are handled by `DeepLinkHandler`
+ * in `app/_layout.tsx` (or iOS `openAuthSessionAsync`). Keep Expo Router off
+ * `+not-found.tsx`: on a warm launch stay on the current screen, on a cold
+ * launch land on the silent `/auth/callback` handoff route.
+ */
+function isAuthCallbackOrResetPath(path: string): boolean {
+  const trimmed = path.trim();
+  if (isMobileAuthCallbackUrl(trimmed)) return true;
+
+  const withoutQuery = trimmed.split(/[?#]/)[0].toLowerCase();
+  if (withoutQuery === '/auth/callback' || withoutQuery === '/auth/reset-password') {
+    return true;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const protocol = parsed.protocol.toLowerCase();
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.toLowerCase();
+    if (protocol === 'kortix:') {
+      if (host === 'auth' && (pathname === '/callback' || pathname === '/reset-password')) {
+        return true;
+      }
+      if (host === '' && (pathname === '/auth/callback' || pathname === '/auth/reset-password')) {
+        return true;
+      }
+    }
+    if (
+      protocol === 'https:' &&
+      KORTIX_LINK_HOSTS.has(host) &&
+      (pathname === '/auth/callback' || pathname === '/auth/reset-password')
+    ) {
+      return true;
+    }
+  } catch {
+    // Non-URL paths are handled by the path check above.
+  }
+  return false;
+}
+
+/**
+ * Auth callbacks (`kortix://auth/callback`, `https://.../auth/callback?...`,
+ * `kortix://auth/reset-password`) are handled by the root layout's deep-link
+ * listener: a warm link keeps the current screen, and a cold start lands on
+ * `app/auth/callback.tsx` instead of `+not-found.tsx`.
+ *
  * Share links (`kortix.com/share/*`) have no in-app route. The root layout's
  * link handler opens them in the in-app browser, so the router must not
  * navigate: a warm link keeps the current screen, a cold start begins at the
@@ -36,6 +83,9 @@ import { usePushStore } from '@/stores/push-store';
  */
 export function redirectSystemPath({ path, initial }: { path: string; initial: boolean }) {
   try {
+    if (isAuthCallbackOrResetPath(path)) {
+      return initial ? '/auth/callback' : null;
+    }
     if (resolveShareLinkUrl(path) || isBrowserReturnPath(path) || isAppOpenUrl(path) || isShareExtensionUrl(path)) {
       return initial ? '/' : null;
     }

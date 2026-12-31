@@ -67,14 +67,16 @@ overrides:
   brace-expansion@>=1.0.0 <1.1.21: 1.1.21
   picomatch@>=2.0.0 <2.3.2: 2.3.2
   diff@>=7.0.0 <8.0.3: 8.0.3
-  js-yaml@>=3.0.0 <4.3.2: 4.3.2
+  js-yaml@>=3.0.0 <4.3.3: 4.3.3
   '@opentelemetry/core@>=2.0.0 <2.8.0': 2.8.0
   '@opentelemetry/propagator-jaeger@>=0.0.0 <2.9.0': 2.9.0
   brace-expansion@>=2.0.0 <2.1.7: 2.1.7
   yaml@>=1.0.0 <1.10.3: 1.10.3
   picomatch@>=4.0.0 <4.0.4: 4.0.4
   picomatch@>=3.0.0 <3.0.2: 3.0.2
-  tar@>=0.0.0 <8.0.5: 8.0.5
+  tar@>=0.0.0 <8.1.10: 8.1.10
+  ua-parser-js@>=0.7.0 <0.7.42: 0.7.42
+  ua-parser-js@>=1.0.0 <1.0.42: 1.0.42
   semver@>=7.0.0 <7.8.6: 7.8.6
   semver@>=6.0.0 <6.3.2: 6.3.2
   file-type@>=21.0.0 <21.3.1: 21.3.1
@@ -100,21 +102,21 @@ overrides:
   dir-compare>minimatch: workspace:@kortix/minimatch-compat@*
   filelist>minimatch: workspace:@kortix/minimatch-compat@*
   '@electron/asar>minimatch': workspace:@kortix/minimatch-compat@*
-  '@earendil-works/pi-coding-agent>minimatch': 11.0.10
-  '@electron/universal>minimatch': 11.0.10
-  '@expo/fingerprint>minimatch': 11.0.10
-  '@linaria/react>minimatch': 11.0.10
-  '@logtail/node>minimatch': 11.0.10
-  '@typescript-eslint/typescript-estree>minimatch': 11.0.10
-  '@wyw-in-js/shared>minimatch': 11.0.10
-  app-builder-lib>minimatch: 11.0.10
-  '@electron/asar>glob': 14.0.6
-  rimraf@2>glob: 14.0.6
+  '@earendil-works/pi-coding-agent>minimatch': 11.0.27
+  '@electron/universal>minimatch': 11.0.27
+  '@expo/fingerprint>minimatch': 11.0.27
+  '@linaria/react>minimatch': 11.0.27
+  '@logtail/node>minimatch': 11.0.27
+  '@typescript-eslint/typescript-estree>minimatch': 11.0.27
+  '@wyw-in-js/shared>minimatch': 11.0.27
+  app-builder-lib>minimatch: 11.0.27
+  '@electron/asar>glob': 15.0.5
+  rimraf@2>glob: 15.0.5
   follow-redirects@>=1.0.0 <1.16.2: 1.16.2
-  glob@>=9.0.0 <14.0.6: 14.0.6
+  glob@>=9.0.0 <15.0.5: 15.0.5
   cross-spawn@>=7.0.0 <7.1.1: 7.1.1
-  ws@>=8.0.0 <8.23.0: 8.23.1
-  ws@>=7.0.0 <7.5.14: 7.5.14
+  ws@>=8.0.0 <8.23.4: 8.23.4
+  ws@>=7.0.0 <7.5.16: 7.5.16
   terser@>=5.0.0 <5.51.3: 5.51.4
   '@convex-dev/better-auth@0.13.0>convex-helpers': 0.1.132
   domutils@<4.1.0: 4.1.0
@@ -132,7 +134,7 @@ patchedDependencies:
     hash: fyccb4gtuigtm6lt43y5xfkoie
     path: patches/@extend-ai__react-xlsx@0.24.4.patch
   '@react-native/virtualized-lists@0.88.1':
-    hash: 6u77wvme6jko4sf5bufuymisna
+    hash: tcdhwjsbos65frhyyumdh2lj3q
     path: patches/@react-native__virtualized-lists@0.88.1.patch
   blume@1.5.3:
     hash: it2pabpg2lgtvij6y2zaubcyqq
@@ -390,8 +392,8 @@ importers:
         specifier: ^14.0.0
         version: 14.25.0
       tar:
-        specifier: 8.0.5
-        version: 8.0.5
+        specifier: 8.1.10
+        version: 8.1.10
       tldts:
         specifier: ^7.6.4
         version: 7.6.4
@@ -492,8 +494,8 @@ importers:
         specifier: 1.9.0
         version: 1.9.0
       tar:
-        specifier: 8.0.5
-        version: 8.0.5
+        specifier: 8.1.10
+        version: 8.1.10
       yaml:
         specifier: ^2.8.2
         version: 2.9.1
@@ -521,8 +523,8 @@ importers:
         version: 6.8.9
     devDependencies:
       electron:
-        specifier: ^42.11.3
-        version: 42.11.18
+        specifier: ^45.8.2
+        version: 45.8.2
       electron-builder:
         specifier: ^26.18.0
         version: 26.18.0(electron-builder-squirrel-windows@26.18.0)
@@ -563,8 +565,8 @@ importers:
         specifier: 3.6.2
         version: 3.6.2
       tar:
-        specifier: 8.0.5
-        version: 8.0.5
+        specifier: 8.1.10
+        version: 8.1.10
       typebox:
         specifier: 1.3.27
         version: 1.3.27
@@ -888,6 +890,9 @@ importers:
       react-native-url-polyfill:
         specifier: ^3.0.0
         version: 3.0.0(react-native@0.88.1)
+      react-native-view-shot:
+        specifier: 6.1.1
+        version: 6.1.1(react-native@0.88.1)(react@19.3.0)
       react-native-web:
         specifier: ~0.21.4
         version: 0.21.4(react-dom@19.3.0)(react@19.3.0)
@@ -934,6 +939,9 @@ importers:
       '@babel/plugin-transform-unicode-regex':
         specifier: ^7.26.0
         version: 7.29.7(@babel/core@7.29.7)
+      '@iconify-json/keyline-icons':
+        specifier: ^1.2.31
+        version: 1.2.31
       '@types/react':
         specifier: 19.2.18
         version: 19.2.18
@@ -1017,7 +1025,7 @@ importers:
         version: 0.5.11
       '@opentui/react':
         specifier: 0.5.11
-        version: 0.5.11(react-devtools-core@7.0.1)(react@19.3.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.1)
+        version: 0.5.11(react-devtools-core@7.0.1)(react@19.3.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.4)
       '@tanstack/react-query':
         specifier: ^5.75.2
         version: 5.103.0(react@19.3.0)
@@ -1732,8 +1740,8 @@ importers:
         specifier: 4.13.26
         version: 4.13.26
       ws:
-        specifier: 8.23.1
-        version: 8.23.1
+        specifier: 8.23.4
+        version: 8.23.4
     devDependencies:
       '@types/bun':
         specifier: ^1.3.9
@@ -1875,8 +1883,8 @@ importers:
   packages/minimatch-compat:
     dependencies:
       minimatch:
-        specifier: 11.0.10
-        version: 11.0.10
+        specifier: 11.0.27
+        version: 11.0.27
       picomatch:
         specifier: 4.0.7
         version: 4.0.7
@@ -2888,7 +2896,7 @@ packages:
     dependencies:
       '@types/hast': 3.0.5
       '@types/mdast': 4.0.4
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       picomatch: 4.0.7
       retext-smartypants: 6.2.0
       shiki: 4.4.3
@@ -2901,7 +2909,7 @@ packages:
     dependencies:
       '@types/hast': 3.0.5
       '@types/mdast': 4.0.4
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       picomatch: 4.0.7
       retext-smartypants: 6.2.0
       shiki: 4.4.3
@@ -3152,7 +3160,7 @@ packages:
     resolution: {integrity: sha512-tFvT2ijEriTe9CPCMP32fh2VPzdQiUupK63MyW7UBDCtENANPZJ0aboZuVPhgBhmqo2TxcHWbZANpmXc5sEFiw==}
     dependencies:
       '@asyncapi/parser': 3.6.3
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       path: 0.12.7
     transitivePeerDependencies:
       - encoding
@@ -3177,7 +3185,7 @@ packages:
       ajv-errors: 3.0.0(ajv@8.18.0)
       ajv-formats: 2.1.1(ajv@8.18.0)
       avsc: 5.7.9
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       jsonpath-plus: 10.4.0
       node-fetch: 2.6.7
     transitivePeerDependencies:
@@ -6100,7 +6108,7 @@ packages:
       ignore: 7.0.8
       jiti: 2.7.0
       lovely-mermaid: 0.3.3
-      minimatch: 11.0.10
+      minimatch: 11.0.27
       proper-lockfile: 4.1.2
       quickjs-wasi: 3.6.2
       semver: 7.8.6
@@ -6167,7 +6175,7 @@ packages:
     hasBin: true
     dependencies:
       commander: 5.1.0
-      glob: 14.0.6
+      glob: 15.0.5
       minimatch: link:packages/minimatch-compat
     dev: true
     patched: true
@@ -6264,7 +6272,7 @@ packages:
       debug: 4.4.3
       dir-compare: 4.2.0
       fs-extra: 11.4.0
-      minimatch: 11.0.10
+      minimatch: 11.0.27
       plist: 5.0.1
     transitivePeerDependencies:
       - supports-color
@@ -7312,7 +7320,7 @@ packages:
       globals: 14.0.0
       ignore: 5.3.2
       import-fresh: 3.3.1
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       minimatch: link:packages/minimatch-compat
       strip-json-comments: 3.1.1
     transitivePeerDependencies:
@@ -7386,7 +7394,7 @@ packages:
       '@expo/router-server': 58.0.21(@expo/metro-runtime@58.0.19)(expo-constants@58.0.14)(expo-font@58.0.11)(expo-router@58.0.29)(expo-server@58.0.6)(expo@58.0.22)(react-dom@19.3.0)(react@19.3.0)
       '@expo/schema-utils': 58.0.3
       '@expo/spawn-async': 1.8.0
-      '@expo/ws-tunnel': 2.0.1(ws@8.23.1)
+      '@expo/ws-tunnel': 2.0.1(ws@8.23.4)
       '@expo/xcpretty': 4.4.7
       '@react-native/asset-utils': 0.88.1
       '@react-native/dev-middleware': 0.88.1
@@ -7406,7 +7414,7 @@ packages:
       expo-server: 58.0.6
       fetch-nodeshim: 0.4.10
       getenv: 2.0.0
-      glob: 14.0.6
+      glob: 15.0.5
       lan-network: 0.2.1
       multitars: 1.0.2
       node-forge: 1.5.0
@@ -7427,7 +7435,7 @@ packages:
       terminal-link: 2.1.1
       toqr: 0.1.1
       wrap-ansi: 7.0.0
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - '@expo/dom-webview'
       - '@expo/metro-runtime'
@@ -7544,9 +7552,9 @@ packages:
       chalk: 4.1.2
       debug: 4.4.3
       getenv: 2.0.0
-      glob: 14.0.6
+      glob: 15.0.5
       ignore: 5.3.2
-      minimatch: 11.0.10
+      minimatch: 11.0.27
       resolve-from: 5.0.0
       semver: 7.8.6
     transitivePeerDependencies:
@@ -7890,12 +7898,12 @@ packages:
       react-native-worklets: 0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.89.0)(react-native@0.88.1)(react@19.3.0)
       sf-symbols-typescript: 2.2.0
 
-  /@expo/ws-tunnel@2.0.1(ws@8.23.1):
+  /@expo/ws-tunnel@2.0.1(ws@8.23.4):
     resolution: {integrity: sha512-mljsRffbOHzmSimYQbQu9h9NR3alwCCwEEouRGFL4QRTt8dNvsNtKEPa/5jHmtDLDtsh4xXsWKwzjN9BTpeXHQ==}
     peerDependencies:
-      ws: 8.23.1
+      ws: 8.23.4
     dependencies:
-      ws: 8.23.1
+      ws: 8.23.4
 
   /@expo/xcpretty@4.4.7:
     resolution: {integrity: sha512-EbxYllZ7/ozONVZd425cm4XnolfW+AmSFT5aP7Jdno6oc3WrYQcHz2CO20z/2rwWwYgztmV2PXvYH+BQ8YFjqg==}
@@ -7903,7 +7911,7 @@ packages:
     dependencies:
       '@babel/code-frame': 7.29.7
       chalk: 4.1.2
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
 
   /@extend-ai/react-docx@0.7.6(react-dom@19.3.0)(react@19.3.0):
     resolution: {integrity: sha512-P4z41fDRx/X4r/TBnZTg1PeR9zpSTyV1fBokvpnU9w0XrvhYQGcNeEAb51Qjwqm1iVSH0TPWtR4ES9Oc5N/fLg==}
@@ -8050,7 +8058,7 @@ packages:
       google-auth-library: 10.9.1
       p-retry: 4.6.2
       protobufjs: 7.6.6
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -8150,6 +8158,12 @@ packages:
   /@humanwhocodes/retry@0.4.3:
     resolution: {integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==}
     engines: {node: '>=18.18'}
+
+  /@iconify-json/keyline-icons@1.2.31:
+    resolution: {integrity: sha512-YGtcHqdj1yQxJIQ2kZhXImWbsBfC78N4VLJ3MApmqkbEEA/SY9GrEM3/wZOWPI/MUFoLaUQw9IdPoCP224EnZg==}
+    dependencies:
+      '@iconify/types': 2.0.0
+    dev: true
 
   /@iconify-json/lucide@1.2.132:
     resolution: {integrity: sha512-YgblweuQSz0AVG+zPvfECiYrJeTEFSKEthFSfwVB3OMJrL3dJ6QS0gX2akImqg3IEMRK1wVooAEAPbd7Kzj4FA==}
@@ -8644,8 +8658,8 @@ packages:
       '@swc/helpers': 0.5.23
     dev: false
 
-  /@isaacs/nonrecursive-glob-match@1.1.0:
-    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+  /@isaacs/nonrecursive-glob-match@1.1.14:
+    resolution: {integrity: sha512-eqjzNmPw1AyLqUOgS+CPLPCYk05vmZ1yXZeUg+Mv0Fg2YTCtPWVT87/Mf9Ybmhdvp4MSpUQofsme45w6pj+p9Q==}
 
   /@isaacs/ttlcache@1.4.1:
     resolution: {integrity: sha512-RQgQ4uQ+pLbqXfOmieB91ejmLwvSgv9nLx6sT6sD83s7umBypgg+OIBOBbEUiJXrfpnp9j0mRhYYdzp9uqq3lA==}
@@ -8916,7 +8930,7 @@ packages:
       '@linaria/core': 6.3.0
       '@wyw-in-js/processor-utils': 0.6.0
       '@wyw-in-js/shared': 0.6.0
-      minimatch: 11.0.10
+      minimatch: 11.0.27
       react: 19.3.0
       react-html-attributes: 1.4.6
       resolve: 1.22.12
@@ -8953,7 +8967,7 @@ packages:
       '@logtail/types': 0.5.8
       '@msgpack/msgpack': 2.8.0
       '@types/stack-trace': 0.0.33
-      minimatch: 11.0.10
+      minimatch: 11.0.27
       stack-trace: 0.0.10
     dev: false
 
@@ -9014,7 +9028,7 @@ packages:
       node-fetch: 2.7.0
       nopt: 8.1.0
       semver: 7.8.6
-      tar: 8.0.5
+      tar: 8.1.10
     transitivePeerDependencies:
       - encoding
       - supports-color
@@ -9791,18 +9805,18 @@ packages:
       - typescript
     dev: false
 
-  /@opentui/react@0.5.11(react-devtools-core@7.0.1)(react@19.3.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.1):
+  /@opentui/react@0.5.11(react-devtools-core@7.0.1)(react@19.3.0)(typescript@5.9.3)(web-tree-sitter@0.25.10)(ws@8.23.4):
     resolution: {integrity: sha512-ACH6Kpl3/O1zdNL0sZtzrnxfw0+auJu4eefIbPTAPuNEessyuhd2xvV4agrdWRJCeogywS7er5k7uS/8YRWnZg==}
     peerDependencies:
       react: '>=19.2.0'
       react-devtools-core: ^7.0.1
-      ws: 8.23.1
+      ws: 8.23.4
     dependencies:
       '@opentui/core': 0.5.11(typescript@5.9.3)(web-tree-sitter@0.25.10)
       react: 19.3.0
       react-devtools-core: 7.0.1
       react-reconciler: 0.33.0(react@19.3.0)
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - typescript
       - web-tree-sitter
@@ -11548,7 +11562,7 @@ packages:
       nullthrows: 1.1.1
       open: 8.4.2
       serve-static: 1.16.3
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -11598,7 +11612,7 @@ packages:
   /@react-native/normalize-colors@0.88.1:
     resolution: {integrity: sha512-2SAKiLyZRf+peBLkhhJWGY5vC26w1Uj9QBgUZvjAnOxjgeEKUGBE5riPS0R7+YoqSrRL0w8ucwZB4M+vvy9HMg==}
 
-  /@react-native/virtualized-lists@0.88.1(patch_hash=6u77wvme6jko4sf5bufuymisna)(@types/react@19.2.18)(react-native@0.88.1)(react@19.3.0):
+  /@react-native/virtualized-lists@0.88.1(patch_hash=tcdhwjsbos65frhyyumdh2lj3q)(@types/react@19.2.18)(react-native@0.88.1)(react@19.3.0):
     resolution: {integrity: sha512-Zt+OGvJE6VgmzgemZL8TSA0VomNWpHMNcG0OvLkkBQEGrzY8OdDHRfjJh7S+f+UFJF77kicRC6o6mt3A7ER9lQ==}
     engines: {node: ^22.13.0 || ^24.3.0 || >= 26.0.0}
     peerDependencies:
@@ -13069,7 +13083,7 @@ packages:
       '@sentry/core': 10.76.2
       dotenv: 17.4.2
       find-up: 5.0.0
-      glob: 14.0.6
+      glob: 15.0.5
       magic-string: 0.30.21
       rollup: 4.63.3
       webpack: 5.113.0(postcss@8.5.23)
@@ -16000,7 +16014,7 @@ packages:
       '@typescript-eslint/types': 8.70.0
       '@typescript-eslint/visitor-keys': 8.70.0
       debug: 4.4.3
-      minimatch: 11.0.10
+      minimatch: 11.0.27
       semver: 7.8.6
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@5.9.3)
@@ -16769,7 +16783,7 @@ packages:
     engines: {node: '>= 20'}
     peerDependencies:
       '@aws-sdk/credential-provider-web-identity': '*'
-      ws: 8.23.1
+      ws: 8.23.4
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-web-identity':
         optional: true
@@ -16795,7 +16809,7 @@ packages:
       async-sema: 3.1.1
       bindings: 1.5.0
       estree-walker: 2.0.2
-      glob: 14.0.6
+      glob: 15.0.5
       graceful-fs: 4.2.12
       node-gyp-build: 4.8.4
       picomatch: 4.0.7
@@ -17230,7 +17244,7 @@ packages:
     dependencies:
       debug: 4.4.3
       find-up: 5.0.0
-      minimatch: 11.0.10
+      minimatch: 11.0.27
     transitivePeerDependencies:
       - supports-color
     dev: false
@@ -17727,16 +17741,16 @@ packages:
       hosted-git-info: 4.1.0
       isbinaryfile: 5.0.7
       jiti: 2.7.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       json5: 2.2.3
       lazy-val: 1.0.5
-      minimatch: 11.0.10
+      minimatch: 11.0.27
       pkijs: 3.4.3
       plist: 5.0.1
       proper-lockfile: 4.1.2
       resedit: 1.7.2
       semver: 7.8.6
-      tar: 8.0.5
+      tar: 8.1.10
       temp-file: 3.4.0
       tiny-async-pool: 1.3.0
       unzipper: 0.12.5
@@ -18487,7 +18501,7 @@ packages:
       html-escaper: 3.0.3
       image-size: 2.0.4
       jiti: 2.7.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       katex: 0.18.7
       markdown-table: 3.0.4
       marked: 18.0.13
@@ -18635,6 +18649,13 @@ packages:
     engines: {node: 20 || >=22}
     dependencies:
       balanced-match: 4.0.4
+    dev: false
+
+  /brace-expansion@5.1.6:
+    resolution: {integrity: sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==}
+    engines: {node: 20 || >=22}
+    dependencies:
+      balanced-match: 4.0.4
 
   /braces@3.0.3:
     resolution: {integrity: sha512-yQbXgO/OSZVD2IsiLlro+7Hf6Q18EJrKSEsdoMzKePKXct3gvD8oLcOQdIzGupr5Fj+EDe8gO/lxc1BzfMpxvA==}
@@ -18728,7 +18749,7 @@ packages:
       fs-extra: 10.1.0
       http-proxy-agent: 7.0.2
       https-proxy-agent: 7.0.6
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       sanitize-filename: 1.6.4
       source-map-support: 0.5.21
       stat-mode: 1.0.0
@@ -19353,7 +19374,7 @@ packages:
       esbuild: 0.28.1
       prettier: 3.9.7
       react: 19.3.0
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -19429,7 +19450,7 @@ packages:
         optional: true
     dependencies:
       import-fresh: 3.3.1
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       parse-json: 5.2.0
       path-type: 4.0.0
       typescript: 6.0.3
@@ -20121,7 +20142,7 @@ packages:
       app-builder-lib: 26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
       builder-util: 26.16.0
       fs-extra: 10.1.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
     transitivePeerDependencies:
       - electron-builder-squirrel-windows
       - supports-color
@@ -20390,10 +20411,10 @@ packages:
       chalk: 5.6.2
       compare-versions: 6.1.1
       dockerfile-ast: 0.7.1
-      glob: 14.0.6
+      glob: 15.0.5
       openapi-fetch: 0.14.1
       platform: 1.3.6
-      tar: 8.0.5
+      tar: 8.1.10
       undici: 7.30.1
     optionalDependencies:
       undici8: /undici@8.12.2(patch_hash=mu6tw5d72jgydn6wat3dblh4w4)
@@ -20522,7 +20543,7 @@ packages:
     dependencies:
       builder-util-runtime: 9.7.0
       fs-extra: 10.1.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       lazy-val: 1.0.5
       lodash.escaperegexp: 4.1.2
       lodash.isequal: 4.5.0
@@ -20548,8 +20569,8 @@ packages:
       - supports-color
     dev: true
 
-  /electron@42.11.18:
-    resolution: {integrity: sha512-hbzodG06x/l7uq+oeyob5ugv6qZBmJRWC7Uto5QEE99xSHUARz6d+++Rz+79T/ssTYTQkONW4ciTTcJuAbXKIQ==}
+  /electron@45.8.2:
+    resolution: {integrity: sha512-m8Nk0X0bvjDBzMiFaOAW55ZuL/Bd8E76RpWfKCLDnQSNck+pVjAVybLfSAd5ju6boPpZsetOKpTs/7/RND9mTQ==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
     dependencies:
@@ -21432,7 +21453,7 @@ packages:
       react-dom: 16.12.0(react@16.12.0)
       semver: 7.8.6
       simply-deferred: github.com/Expensify/simply-deferred/77a08a95754660c7bd6e0b6979fdf84e8e831bf5
-      ua-parser-js: 1.0.41
+      ua-parser-js: 1.0.42
     dev: false
 
   /expo-apple-authentication@58.0.2(expo@58.0.22)(react-native@0.88.1)(react@19.3.0):
@@ -21595,7 +21616,7 @@ packages:
       expo: '*'
     dependencies:
       expo: 58.0.22(@babel/core@7.29.7)(@expo/dom-webview@58.0.2)(@expo/metro-runtime@58.0.19)(expo-router@58.0.29)(react-dom@19.3.0)(react-native-web@0.21.4)(react-native-webview@14.0.1)(react-native-worklets@0.13.0)(react-native@0.88.1)(react@19.3.0)(typescript@6.0.3)
-      ua-parser-js: 0.7.41
+      ua-parser-js: 0.7.42
     dev: false
 
   /expo-document-picker@58.0.4(expo@58.0.22):
@@ -22047,7 +22068,7 @@ packages:
       expo-structured-headers: 58.0.1
       expo-updates-interface: 58.0.1(expo@58.0.22)
       getenv: 2.0.0
-      glob: 14.0.6
+      glob: 15.0.5
       ignore: 5.3.2
       nullthrows: 1.1.1
       react: 19.3.0
@@ -22337,7 +22358,7 @@ packages:
       object-assign: 4.1.1
       promise: 7.3.1
       setimmediate: 1.0.5
-      ua-parser-js: 1.0.41
+      ua-parser-js: 1.0.42
     transitivePeerDependencies:
       - encoding
 
@@ -23001,13 +23022,12 @@ packages:
     dependencies:
       is-glob: 4.0.3
 
-  /glob@14.0.6:
-    resolution: {integrity: sha512-OwXjVP2svY5EyLY75Vek96C8qK43gqrt4xsZ+qSILdnaEiJPXkd62mcfUSNx/TQErQRdu5uM5kF67sfONragKw==}
-    engines: {node: 18 || 20 || >=22}
+  /glob@15.0.5:
+    resolution: {integrity: sha512-mjC33OaVpvGP6fgQfG4IC/NdDnC50EgW0mTvOqMdW43l8UW7tU5iSUEhR8YgZ3z8lEiCCJKVocWcTmQgpnLIzw==}
+    engines: {node: 20 || >=22}
     dependencies:
-      minimatch: 11.0.10
-      minipass: 7.1.3
-      path-scurry: 3.0.0
+      minimatch: 11.0.27
+      path-scurry: 4.1.8
 
   /global-agent@3.0.0:
     resolution: {integrity: sha512-PT6XReJ+D07JvGoxQMkT6qji/jVNfX/h364XHZOWeRzy64sSFr+xJ5OX7LI3b4MPQzdL4H8Y8M0xzPpsVMwA8Q==}
@@ -23114,7 +23134,7 @@ packages:
     resolution: {integrity: sha512-5v6yZd4JK3eMI3FqqCouswVqwugaA9r4dNZB1wwcmrD02QkV5H0y7XBQW8QwQqEaZY1pM9aqORSORhJRdNK44Q==}
     engines: {node: '>=6.0'}
     dependencies:
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       kind-of: 6.0.3
       section-matter: 1.0.0
       strip-bom-string: 1.0.0
@@ -23147,7 +23167,7 @@ packages:
       buffer-image-size: 0.6.4
       entities: 7.0.1
       whatwg-mimetype: 3.0.0
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -24241,8 +24261,8 @@ packages:
   /js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  /js-yaml@4.3.2:
-    resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
+  /js-yaml@4.3.3:
+    resolution: {integrity: sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==}
     hasBin: true
     dependencies:
       argparse: 2.0.1
@@ -25015,6 +25035,7 @@ packages:
   /lru-cache@11.5.3:
     resolution: {integrity: sha512-U4N8FgzmWxc8k1VH8Kr6lQg18U7Fjvby6wXHVRX/ZZ7IwWbRMgrRbP0Wrb5q5NVinryp4SQampHKdvtecItxUg==}
     engines: {node: 20 || >=22}
+    dev: false
 
   /lru-cache@5.1.1:
     resolution: {integrity: sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w==}
@@ -25876,7 +25897,7 @@ packages:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 7.5.14
+      ws: 7.5.16
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -25926,7 +25947,7 @@ packages:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 7.5.14
+      ws: 7.5.16
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -26376,12 +26397,12 @@ packages:
     resolution: {integrity: sha512-z0yWI+4FDrrweS8Zmt4Ej5HdJmky15+L2e6Wgn3+iK5fWzb6T3fhNFq2+MeTRb064c6Wr4N/wv0DzQTjNzHNGQ==}
     engines: {node: '>=10'}
 
-  /minimatch@11.0.10:
-    resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
+  /minimatch@11.0.27:
+    resolution: {integrity: sha512-HQaSFmoT5Cy7s1cXEk2XeYHHywac41rzs7TKboATQgUyaXmgEt+V+MEBknUdMkDTSaEdjUm4UPmOCrWUafR9/Q==}
     engines: {node: 20 || >=22}
     dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.1.0
-      brace-expansion: 5.0.12
+      '@isaacs/nonrecursive-glob-match': 1.1.14
+      brace-expansion: 5.1.6
 
   /minimist@1.2.8:
     resolution: {integrity: sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==}
@@ -26447,10 +26468,6 @@ packages:
       terser: 5.51.4
       webpack: 5.113.0(postcss@8.5.23)
     dev: false
-
-  /minipass@7.1.3:
-    resolution: {integrity: sha512-tEBHqDnIoM/1rXME1zgka9g6Q2lcoCkxHLuc7ODJ5BxbP5d4c2Z5cGgtXAku59200Cx7diuHTOYfSBD8n6mm8A==}
-    engines: {node: '>=16 || 14 >=14.17'}
 
   /mj-context-menu@1.0.0:
     resolution: {integrity: sha512-OSgBFQRCVhrZwRa9lhqnKcJU92dd/YXgBjup0uyeuj9bOaVsf4myOyrjU4PfhYkdDk6AqVUTov7v5uFMvIbduA==}
@@ -26886,7 +26903,7 @@ packages:
       nopt: 9.0.0
       proc-log: 6.1.0
       semver: 7.8.6
-      tar: 8.0.5
+      tar: 8.1.10
       tinyglobby: 0.2.17
       undici: 6.29.1
       which: 6.0.1
@@ -26918,7 +26935,7 @@ packages:
         optional: true
     dependencies:
       '@types/pg': 8.23.1
-      glob: 14.0.6
+      glob: 15.0.5
       pg: 8.23.0
       yargs: 17.7.3
 
@@ -27186,7 +27203,7 @@ packages:
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
       undici: 6.29.1
-      ws: 8.23.1
+      ws: 8.23.4
       zod: 4.6.7
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -27216,7 +27233,7 @@ packages:
       '@smithy/signature-v4': '>=5.4.0 <6'
       google-auth-library: '>=9.15.1 <12'
       undici: 6.29.1
-      ws: 8.23.1
+      ws: 8.23.4
       zod: 4.6.7
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -27524,12 +27541,9 @@ packages:
   /path-parse@1.0.7:
     resolution: {integrity: sha512-LDJzPVEEEPR+y48z93A0Ed0yXb8pAByGWo/k5YYdYgpY2/2EsOsksJrq7lOHxryrVOn1ejG6oAp8ahvOIQD8sw==}
 
-  /path-scurry@3.0.0:
-    resolution: {integrity: sha512-1pTbQqH1wIwMi/eleQ5leFTTCkzFsPcgXNjwOA8YGGW/W4/kHT3dssE7Z6NH+zuqNLOzOB0uaD61yl7cAcVhgg==}
-    engines: {node: 18 || 20 || >=22}
-    dependencies:
-      lru-cache: 11.5.3
-      minipass: 7.1.3
+  /path-scurry@4.1.8:
+    resolution: {integrity: sha512-Mv6fY5Eyc8PaF4BzBYbAWaTzpcF8nEzFF9O6hRVuiPI7TdJg5HYVtqgkilP8HbGAHpfHzI5jtlaB8GDKFMAr3Q==}
+    engines: {node: 20 || >=22}
 
   /path-to-regexp@6.3.0:
     resolution: {integrity: sha512-Yhpw4T9C6hPpgPeA28us07OJeqZ5EzQTkbfwuhsUg0c237RomFoETJgmp2sa3F/41gfLE6G5cqcYwznmeEeOlQ==}
@@ -28576,7 +28590,7 @@ packages:
     resolution: {integrity: sha512-ePrwPfxAnB+7hgnEr8vpKxL9cmnp7F322t8oqcPshbIQQhDKgFDW4tjhF2wjVbdXF9O/nyuy3sQWd9JGpiLPvA==}
     dependencies:
       shell-quote: 1.11.0
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -28585,7 +28599,7 @@ packages:
     resolution: {integrity: sha512-C3yNvRHaizlpiASzy7b9vbnBGLrhvdhl1CbdU6EnZgxPNbai60szdLtl+VL76UNOt5bOoVTOz5rNWZxgGt+Gsw==}
     dependencies:
       shell-quote: 1.11.0
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -28955,6 +28969,23 @@ packages:
       whatwg-url-without-unicode: 8.0.0-3
     dev: false
 
+  /react-native-view-shot@6.1.1(react-native@0.88.1)(react@19.3.0):
+    resolution: {integrity: sha512-eMoNXNgADlcMT5mbquHqueE55bUuJA6vpUj650ZiresuorgdRrhDCfaxI2QGL6TN1UT+76EgQMjDO6Vx/H0ZLA==}
+    engines: {node: '>=20.19.4', npm: '>=10'}
+    peerDependencies:
+      html2canvas-pro: ^2.0.0
+      react: '>=18.0.0'
+      react-native: '>=0.80.0'
+    peerDependenciesMeta:
+      html2canvas-pro:
+        optional: true
+      react-native:
+        optional: true
+    dependencies:
+      react: 19.3.0
+      react-native: 0.88.1(@babel/core@7.29.7)(@react-native/metro-config@0.89.0)(@types/react@19.2.18)(react@19.3.0)
+    dev: false
+
   /react-native-web@0.21.4(react-dom@19.3.0)(react@19.3.0):
     resolution: {integrity: sha512-77B6KlalB4osNIck91TNFixPkYPsTbuNEvw8P7IV+4v4/5wZSBRKZnw0Zhx6YjuauDTz71gc8IW+fVhcBMjr5A==}
     peerDependencies:
@@ -29032,7 +29063,7 @@ packages:
       '@react-native/community-cli-plugin': 0.88.1(@react-native/metro-config@0.89.0)
       '@react-native/gradle-plugin': 0.88.1
       '@react-native/normalize-colors': 0.88.1
-      '@react-native/virtualized-lists': 0.88.1(patch_hash=6u77wvme6jko4sf5bufuymisna)(@types/react@19.2.18)(react-native@0.88.1)(react@19.3.0)
+      '@react-native/virtualized-lists': 0.88.1(patch_hash=tcdhwjsbos65frhyyumdh2lj3q)(@types/react@19.2.18)(react-native@0.88.1)(react@19.3.0)
       '@types/react': 19.2.18
       anser: 1.4.10
       ansi-regex: 5.0.1
@@ -29056,7 +29087,7 @@ packages:
       stacktrace-parser: 0.1.11
       tinyglobby: 0.2.17
       whatwg-fetch: 3.6.20
-      ws: 7.5.14
+      ws: 7.5.16
       yargs: 17.7.3
     transitivePeerDependencies:
       - '@babel/core'
@@ -29815,7 +29846,7 @@ packages:
     deprecated: Rimraf versions prior to v4 are no longer supported
     hasBin: true
     dependencies:
-      glob: 14.0.6
+      glob: 15.0.5
     dev: true
     patched: true
 
@@ -29824,7 +29855,7 @@ packages:
     engines: {node: 20 || >=22}
     hasBin: true
     dependencies:
-      glob: 14.0.6
+      glob: 15.0.5
       package-json-from-dist: 1.0.1
     dev: false
 
@@ -31381,8 +31412,8 @@ packages:
       readable-stream: 3.6.2
     dev: false
 
-  /tar@8.0.5:
-    resolution: {integrity: sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w==}
+  /tar@8.1.10:
+    resolution: {integrity: sha512-2IlAw0dLp0+kNuJYBrd8mqvIWu7TBJUY3+C0iJW2FvjIKGlzxwVVGN37xrdjvMzCmwxBgDSSYUjJa5LvAvw5Cg==}
     engines: {node: '>=22'}
 
   /temp-file@3.4.0:
@@ -31924,13 +31955,13 @@ packages:
       '@typescript/typescript-win32-x64': 7.0.2
     dev: true
 
-  /ua-parser-js@0.7.41:
-    resolution: {integrity: sha512-O3oYyCMPYgNNHuO7Jjk3uacJWZF8loBgwrfd/5LE/HyZ3lUIOdniQ7DNXJcIgZbwioZxk0fLfI4EVnetdiX5jg==}
+  /ua-parser-js@0.7.42:
+    resolution: {integrity: sha512-ul+kFKZWeI3tW5+h4OQdzAOtNh8U8da1AHgoh4BC7u0vPm8dA5RRm1+Wk6Rz0jLXme7E5xgYkJNtOQWj5+szrg==}
     hasBin: true
     dev: false
 
-  /ua-parser-js@1.0.41:
-    resolution: {integrity: sha512-LbBDqdIC5s8iROCUjMbW1f5dJQTEFB1+KO9ogbvlb3nm9n4YHa5p4KTvFPWvh2Hs8gZMBuiB1/8+pdfe/tDPug==}
+  /ua-parser-js@1.0.42:
+    resolution: {integrity: sha512-aJEnHmvqbgJ9BB5LNNApWxdALWqKVLqCJI5hYeDTO63gGhcHbS9dPcn77WoaFE6vkXTX/5P21yuM/G39p3r4Pg==}
     hasBin: true
 
   /uc.micro@2.1.0:
@@ -33094,8 +33125,8 @@ packages:
       signal-exit: 4.1.0
     dev: false
 
-  /ws@7.5.14:
-    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
+  /ws@7.5.16:
+    resolution: {integrity: sha512-8CbXTtQSYrAg8TnuSFQ6ZDRN/hNd5hgzFIaB5M+qintUkMQdDJZ0tfKFUP7J4ZMpv4QKhSohzr+DJvxOJx75PQ==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -33106,8 +33137,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  /ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  /ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -33204,7 +33235,7 @@ packages:
       y-protocols: 1.0.7(yjs@13.6.33)
       yjs: 13.6.33
     optionalDependencies:
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - supports-color

@@ -18,7 +18,7 @@ const host =
 const Empty = () => null;
 
 /** What the preview's text read answers. */
-let content: { data?: { content: string }; isLoading: boolean; isError: boolean };
+let content: { data?: { content: string }; isLoading: boolean; isPending: boolean; isError: boolean };
 /** What the device save answers next; saved when empty. */
 const saveAnswers: Array<() => Promise<unknown>> = [];
 const downloads: Array<{ request: unknown; name: string }> = [];
@@ -115,7 +115,7 @@ const press = () => act(async () => (download().props.onPress as () => void)());
 
 test('Download saves the raw bytes of a binary file, never the text the preview read', async () => {
   // The text read of a PNG: the bytes decoded as UTF-8, not the file.
-  content = { data: { content: '�PNG\r\n�' }, isLoading: false, isError: false };
+  content = { data: { content: '�PNG\r\n�' }, isLoading: false, isPending: false, isError: false };
   await open({ name: 'chart.png', path: 'images/chart.png' });
 
   await press();
@@ -131,11 +131,11 @@ test('Download saves the raw bytes of a binary file, never the text the preview 
 });
 
 test('a file the preview cannot read as text still downloads, and the button waits for no text read', async () => {
-  content = { data: undefined, isLoading: true, isError: false };
+  content = { data: undefined, isLoading: true, isPending: true, isError: false };
   await open({ name: 'archive.zip', path: 'bundle/archive.zip' });
   expect(download().props.disabled).toBe(false);
 
-  content = { data: undefined, isLoading: false, isError: true };
+  content = { data: undefined, isLoading: false, isPending: false, isError: true };
   await open({ name: 'archive.zip', path: 'bundle/archive.zip' });
   await press();
 
@@ -144,7 +144,7 @@ test('a file the preview cannot read as text still downloads, and the button wai
 });
 
 test('a cancel shows nothing, a failure shows its message, and both leave Download usable', async () => {
-  content = { data: { content: 'notes' }, isLoading: false, isError: false };
+  content = { data: { content: 'notes' }, isLoading: false, isPending: false, isError: false };
   await open({ name: 'notes.txt', path: 'notes/notes.txt' });
 
   saveAnswers.push(async () => ({ status: 'cancelled' }));

@@ -4,7 +4,6 @@ import { useRouter } from 'expo-router';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
 import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { CheckIcon as Check, CaretRightIcon as ChevronRight, UserPlusIcon as UserPlus } from '@/lib/icons';
-import { useColorScheme } from 'nativewind';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -39,9 +38,10 @@ export function GlobalUpgradeSheet() {
   const sheetRef = useRef<BottomSheetModal>(null);
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { colorScheme } = useColorScheme();
-  const isDark = colorScheme === 'dark';
-  const { isOpen, accountId, message, closeUpgradeSheet } = useUpgradeSheetStore();
+  const isOpen = useUpgradeSheetStore((s) => s.isOpen);
+  const accountId = useUpgradeSheetStore((s) => s.accountId);
+  const message = useUpgradeSheetStore((s) => s.message);
+  const closeUpgradeSheet = useUpgradeSheetStore((s) => s.closeUpgradeSheet);
   const { markDismissed } = useSheetOpenMove(sheetRef, isOpen);
   const { data: accountState } = useAccountState({
     accountId: accountId ?? undefined,

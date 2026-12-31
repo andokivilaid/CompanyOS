@@ -26,6 +26,24 @@ let rows: Row[] = [];
 let clipboard: string[] = [];
 let shares: unknown[] = [];
 let sharingCalls: unknown[][] = [];
+let accessRefetchCalls = 0;
+let accessState: {
+  isLoading: boolean;
+  isPending: boolean;
+  isError: boolean;
+  data?: { viewer_user_id: string; members: Array<{ user_id: string; email?: string | null }> };
+  refetch: () => Promise<void>;
+};
+const defaultAccessState = () => ({
+  isLoading: false,
+  isPending: false,
+  isError: false,
+  data: { viewer_user_id: 'u-me', members: [{ user_id: 'u-1', email: 'one@example.test' }] },
+  refetch: async () => {
+    accessRefetchCalls += 1;
+  },
+});
+accessState = defaultAccessState();
 
 mock.module('react-native', () => ({
   View: host('View'),
@@ -37,7 +55,7 @@ mock.module('@/components/kortix/settings-list', () => ({
   SettingsGroup: host('Group'),
   SettingsRow: (props: Row) => {
     rows.push(props);
-    return null;
+    return React.createElement('Row', props);
   },
 }));
 mock.module('@/components/kortix/toast-provider', () => ({ useToast: () => ({ success() {}, error() {} }) }));
@@ -46,14 +64,14 @@ mock.module('@/components/session/ParticipantAvatar', () => ({ ParticipantAvatar
 mock.module('@/components/ui/button', () => ({ Button: host('Button') }));
 mock.module('@/components/ui/text', () => ({ Text: host('Text') }));
 mock.module('@/lib/haptics', () => ({ haptics: { tap() {}, selection() {}, success() {}, warning() {} } }));
-mock.module('@/lib/icons', () => ({ ExportIcon: 'Export', LinkSimpleIcon: 'Link', GlobeIcon: 'G', LockIcon: 'L', UsersIcon: 'U' }));
+mock.module('@/lib/icons', () => ({ ShareNetworkIcon: 'Export', LinkSimpleIcon: 'Link', GlobeIcon: 'G', LockIcon: 'L', UsersIcon: 'U' }));
 mock.module('@/lib/kortix-web', () => ({
   sessionWebUrl: (projectId: string, sessionId: string) => `https://kortix.test/workspaces/${projectId}/sessions/${sessionId}`,
 }));
 mock.module('@/lib/session/session-list', () => ({ sessionDisplayTitle: () => 'Pricing page' }));
 mock.module('@/lib/projects/hooks', () => ({
   projectKeys: { projectSessions: () => ['project-sessions'] },
-  useProjectAccess: () => ({ isLoading: false, data: { viewer_user_id: 'u-me', members: [{ user_id: 'u-1', email: 'one@example.test' }] } }),
+  useProjectAccess: () => accessState,
 }));
 mock.module('@/lib/projects/projects-client', () => ({
   setProjectSessionSharing: async (...args: unknown[]) => void sharingCalls.push(args),
@@ -73,6 +91,8 @@ beforeEach(() => {
   clipboard = [];
   shares = [];
   sharingCalls = [];
+  accessRefetchCalls = 0;
+  accessState = defaultAccessState();
 });
 
 const session = (over: Partial<ProjectSession> = {}): ProjectSession =>
@@ -143,5 +163,52 @@ describe('SessionShareForm', () => {
       await (tree.root.findByType('Button').props.onPress as () => Promise<void>)();
     });
     expect(sharingCalls).toEqual([['p-1', 's-1', { mode: 'members', memberIds: ['u-1'], groupIds: ['g-1'] }]]);
+  });
+
+  test('failed member fetch shows an error with retry instead of "No other members yet"', async () => {
+    accessState = {
+      isLoading: false,
+      isPending: false,
+      isError: true,
+      data: undefined,
+      refetch: async () => {
+        accessRefetchCalls += 1;
+      },
+    };
+    const { tree } = render({ visibility: 'restricted', sharing: { mode: 'members', memberIds: [] } });
+    const texts = tree.root.findAllByType('Text').map((n) => String(n.props.children));
+    expect(texts).toContain('Could not load members.');
+    expect(texts).not.toContain('No other members yet');
+    const retry = tree.root.findAllByType('Button').find((b) =>
+      String((b.props.children as any)?.props?.children ?? '') === 'Try again',
+    );
+    expect(retry).toBeDefined();
+    await act(async () => {
+      (retry!.props.onPress as () => void)();
+    });
+    expect(accessRefetchCalls).toBe(1);
+  });
+
+  test('large member lists page incrementally with Show more', async () => {
+    accessState = {
+      ...defaultAccessState(),
+      data: {
+        viewer_user_id: 'u-me',
+        members: Array.from({ length: 65 }, (_, i) => ({ user_id: `u-${i}`, email: `m${i}@example.test` })),
+      },
+    };
+    const { tree } = render({ visibility: 'restricted', sharing: { mode: 'members', memberIds: ['u-60'] } });
+    const mountedMemberRows = () =>
+      tree.root.findAllByType('Row').filter((n) => String(n.props.label).endsWith('@example.test'));
+    expect(mountedMemberRows()).toHaveLength(50);
+    expect(mountedMemberRows()[0]?.props.label).toBe('m60@example.test');
+    const showMore = tree.root.findAllByType('Button').find((b) =>
+      String((b.props.children as any)?.props?.children ?? '') === 'Show more',
+    );
+    expect(showMore).toBeDefined();
+    await act(async () => {
+      (showMore!.props.onPress as () => void)();
+    });
+    expect(mountedMemberRows()).toHaveLength(65);
   });
 });

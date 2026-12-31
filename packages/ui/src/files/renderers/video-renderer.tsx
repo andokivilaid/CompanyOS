@@ -31,6 +31,9 @@ interface VideoRendererProps {
   onError?: () => void;
 }
 
+/** A player that got no data for this long shows its error: a request that hangs fires no event. */
+export const VIDEO_STALL_MS = 60_000;
+
 function formatTime(seconds: number): string {
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);
@@ -152,6 +155,35 @@ export function VideoRenderer({
     previewFit.reportUnmeasurable();
   }, [previewFit, hasError]);
 
+  const fail = useCallback(() => {
+    if (onError) {
+      onError();
+      return;
+    }
+    setHasError(true);
+    setIsLoading(false);
+  }, [onError]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!isLoading || !video) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        // Idle: the browser waits for Play before it downloads (data saver). Nothing failed.
+        if (video.networkState === video.NETWORK_IDLE) setIsLoading(false);
+        else fail();
+      }, VIDEO_STALL_MS);
+    };
+    arm();
+    video.addEventListener('progress', arm);
+    return () => {
+      clearTimeout(timer);
+      video.removeEventListener('progress', arm);
+    };
+  }, [isLoading, url, fail]);
+
   const handleTimeUpdate = () => {
     if (videoRef.current) {
       setCurrentTime(videoRef.current.currentTime);
@@ -170,12 +202,7 @@ export function VideoRenderer({
         networkState: videoElement.networkState,
       });
     }
-    if (onError) {
-      onError();
-      return;
-    }
-    setHasError(true);
-    setIsLoading(false);
+    fail();
   };
 
   const handleCanPlay = () => {

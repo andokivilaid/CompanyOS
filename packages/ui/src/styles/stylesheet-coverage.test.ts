@@ -37,10 +37,12 @@ const HOST_HOOKS = new Set([
   'kx-project-sidebar-toolbar',
   'kx-rail-corner',
   'kx-titlebar-band-height',
+  'kx-titlebar-lead',
   'kx-titlebar-row',
   'kx-titlebar-safe-mt',
   'kx-titlebar-spacer',
   'kx-titlebar-tabs',
+  'kx-titlebar-trail',
 ]);
 
 function walk(dir: string, ext: RegExp, out: string[] = []): string[] {

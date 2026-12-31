@@ -24,7 +24,8 @@ import { canRecheck, nextFailureCount, nextProbeDelay, shouldShowOffline } from 
 // online; a network error or timeout = offline.
 const PROBE_URL = API_URL.replace(/\/v1\/?$/, '') || API_URL;
 
-async function probe(timeoutMs = 4000): Promise<boolean> {
+/** One request to the API origin. True when it answered at all. */
+export async function probe(timeoutMs = 4000): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

@@ -1,9 +1,10 @@
-import type { ApiReviewFile, ApiReviewItem, ArtifactKind } from '@kortix/sdk';
+import type { ApiReviewFile, ApiReviewItem, Artifact, ArtifactKind } from '@kortix/sdk';
 import { parseArtifactUrl } from '@kortix/sdk';
 
 /**
- * The Review tab's folders: the outputs agents handed in for review
- * (`listReviewItems`, kind `output`), one folder per session that made them.
+ * The Review tab's folders: what agents made, one folder per session. That is
+ * the outputs handed in for review (`listReviewItems`, kind `output`) and the
+ * artifacts a session published without asking for a review.
  * Pure: the page reads the pages of the list and draws what this returns.
  */
 
@@ -19,9 +20,12 @@ export type ReviewOutputState =
   | 'approved'
   | 'rejected'
   | 'done'
-  | 'dismissed';
+  | 'dismissed'
+  /** An artifact a session published and never handed in: nobody has to decide anything. */
+  | 'notSubmitted';
 
 export interface ReviewOutput {
+  /** The review's id. For `notSubmitted`, `artifact:<id>`. */
   id: string;
   title: string;
   summary: string;
@@ -89,45 +93,82 @@ const countFiles = (outputs: readonly { files: readonly unknown[] }[]) =>
 
 const newest = (a: string, b: string) => (a > b ? a : b);
 
+/** An output, with what names its folder. */
+type Entry = { output: ReviewOutput; agent: string; sessionTitle?: string };
+
+const entryOf = (item: ApiReviewItem): Entry => ({
+  agent: item.agent,
+  sessionTitle: item.origin_session_title?.trim(),
+  output: {
+    id: item.review_item_id,
+    title: item.title,
+    summary: item.summary,
+    state: stateOf(item),
+    version: item.metadata?.work?.revision ?? null,
+    files: filesOf(item),
+    created: item.created_at,
+    updated: item.updated_at,
+  },
+});
+
+const artifactEntry = (artifact: Artifact): Entry => ({
+  agent: artifact.agent ?? '',
+  sessionTitle: artifact.created_by_session_title?.trim(),
+  output: {
+    id: `artifact:${artifact.artifact_id}`,
+    title: artifact.title,
+    summary: artifact.description ?? '',
+    state: 'notSubmitted',
+    version: null,
+    files: [{ path: artifact.entry, ref: '', artifact_id: artifact.artifact_id, title: artifact.title, kind: artifact.kind }],
+    created: artifact.created_at,
+    updated: artifact.updated_at,
+  },
+});
+
 /**
  * One folder per session. A walk of the paged list can return an item twice:
  * the last copy read wins. `fallbackName` names a session whose title the
  * reader may not see (its agent and day); `noSessionName` the outputs with none.
+ * `artifacts`: the artifacts the reader may view. One a session made joins that
+ * session's folder, unless an output already holds it.
  */
 export function groupReviewOutputs(
   items: readonly ApiReviewItem[],
   names: { fallbackName: (agent: string, created: string) => string; noSessionName: string },
+  artifacts: readonly Artifact[] = [],
 ): ReviewFolder[] {
-  const bySession = new Map<string, ApiReviewItem[]>();
+  const bySession = new Map<string, Entry[]>();
+  const add = (key: string, entry: Entry) => {
+    const group = bySession.get(key);
+    if (group) group.push(entry);
+    else bySession.set(key, [entry]);
+  };
+  const submitted = new Set<string>();
   for (const item of new Map(items.map((i) => [i.review_item_id, i])).values()) {
     if (item.kind !== 'output') continue;
-    const key = item.origin_session_id ?? NO_SESSION;
-    const group = bySession.get(key);
-    if (group) group.push(item);
-    else bySession.set(key, [item]);
+    const entry = entryOf(item);
+    for (const file of entry.output.files) if (file.artifact_id) submitted.add(file.artifact_id);
+    add(item.origin_session_id ?? NO_SESSION, entry);
+  }
+  for (const artifact of artifacts) {
+    if (!artifact.created_by_session_id || submitted.has(artifact.artifact_id)) continue;
+    add(artifact.created_by_session_id, artifactEntry(artifact));
   }
   return [...bySession].map(([key, group]) => {
-    const latest = group.reduce((a, b) => (b.updated_at > a.updated_at ? b : a));
-    const first = group.reduce((a, b) => (b.created_at < a.created_at ? b : a));
-    const outputs = group.map((item) => ({
-      id: item.review_item_id,
-      title: item.title,
-      summary: item.summary,
-      state: stateOf(item),
-      version: item.metadata?.work?.revision ?? null,
-      files: filesOf(item),
-      created: item.created_at,
-      updated: item.updated_at,
-    }));
-    const title = group.find((i) => i.origin_session_title?.trim())?.origin_session_title?.trim();
+    const outputs = group.map((entry) => entry.output);
+    const updated = outputs.map((o) => o.updated).reduce(newest);
+    const agent = group.find((entry) => entry.output.updated === updated)!.agent;
+    const first = outputs.map((o) => o.created).reduce((a, b) => (b < a ? b : a));
+    const title = group.find((entry) => entry.sessionTitle)?.sessionTitle;
     return {
       key,
-      agent: latest.agent,
+      agent,
       // The day the session's first output came: it stays the same as more arrive.
-      name: key === NO_SESSION ? names.noSessionName : title || names.fallbackName(latest.agent, first.created_at),
-      needsYou: group.filter((i) => i.status === 'needs_you').length,
-      created: group.map((i) => i.created_at).reduce(newest),
-      updated: latest.updated_at,
+      name: key === NO_SESSION ? names.noSessionName : title || names.fallbackName(agent, first),
+      needsYou: outputs.filter((o) => o.state === 'needsYou').length,
+      created: outputs.map((o) => o.created).reduce(newest),
+      updated,
       outputs,
       files: countFiles(outputs),
     };
@@ -152,9 +193,12 @@ export function reviewFileKind(path: string): ArtifactKind | null {
   return KIND_BY_EXTENSION.get(name.slice(name.lastIndexOf('.') + 1)) ?? null;
 }
 
+/** The Library kind of a file under review: the artifact's own, else by its name. */
+export const reviewKindOf = (file: ApiReviewFile): ArtifactKind | null => file.kind ?? reviewFileKind(file.path);
+
 function hasKind(output: ReviewOutput, tab: ReviewKindTab): boolean {
   return tab === 'all' || output.files.some((file) => {
-    const kind = reviewFileKind(file.path);
+    const kind = reviewKindOf(file);
     return (kind === 'pdf' ? 'doc' : kind) === tab;
   });
 }

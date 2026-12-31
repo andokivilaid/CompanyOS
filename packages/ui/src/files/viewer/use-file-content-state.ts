@@ -265,9 +265,10 @@ export function useFileContentState({
   const binary = useBinaryBlob(blobPath);
   const rawBlob = binary.blob;
   const blobUrl = mediaStream.active ? mediaStream.url : binary.blobUrl;
-  const binaryLoading = mediaStream.active ? !mediaStream.url : binary.isLoading;
+  const mediaError = (mediaStream.active && mediaStream.error) || null;
+  const binaryLoading = mediaStream.active ? !mediaStream.url && !mediaError : binary.isLoading;
   const blobLoading = sharedImagePath ? sharedImage.loading : binaryLoading;
-  const blobError = sharedImagePath ? sharedImage.error : binary.error;
+  const blobError = sharedImagePath ? sharedImage.error : mediaError ?? binary.error;
   const hasBytes = sharedImagePath ? !!sharedImage.url : mediaStream.active ? !!mediaStream.url : !!rawBlob;
 
   // HEIC conversion — converts the raw HEIC blob to a renderable JPEG URL
@@ -512,5 +513,6 @@ export function useFileContentState({
     handleDownload, handleSave, handleDiscard, handleEditorChange, imageDataUrl,
     needsBlob, isContentReady, contentError, showLoadingState, isSandboxWaking,
     isNotFound, onMediaError: mediaStream.active ? mediaStream.onError : undefined,
+    mediaError, retryMedia: mediaStream.retry, mediaDriveLink: mediaStream.driveLink,
   };
 }

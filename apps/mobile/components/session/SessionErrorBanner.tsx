@@ -9,9 +9,9 @@
  * - out of credits → a warning card with Buy credits (Android/web only; see
  *   iOS note below);
  * - free tier / subscription / budget limit → a warning card with Upgrade plan;
- * - anything else → a red tile with the message as title, the gateway's
- *   suggestion beneath, the `provider · code · request` meta line, and the
- *   attempt chain folded.
+ * - anything else → a red tile with what happened and what to do next in plain
+ *   words (`lib/session/session-issue.ts`); the raw text, the `provider · code ·
+ *   request` line and the attempt chain are folded under "Details".
  *
  * Billing actions on mobile: Upgrade plan opens the global upgrade sheet
  * (`useUpgradeSheetStore`, the Team offer → Plans); the credit action opens
@@ -30,14 +30,14 @@
 import { memo } from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import {
+  ErrorDetails,
   ErrorRow,
-  GatewayAttemptFailureList,
-  GatewayMetaLine,
   ItemContent,
   ItemDescription,
   ItemTitle,
@@ -45,6 +45,7 @@ import {
 } from '@/components/session/turn/error-row';
 import { CreditCardIcon, LightningIcon, WarningCircleIcon } from '@/lib/icons';
 import { canShowExternalPurchase } from '@/lib/billing/store-policy';
+import { plainMessage, readsAsProse, saysItself, turnProblem } from '@/lib/session/session-issue';
 import { webSpace } from '@/lib/session/user-message';
 import {
   parseBalance,
@@ -83,12 +84,13 @@ function UsageLimitCard({ errorText, style }: { errorText: string; style?: Style
       <StatusTile tone="warning" icon={LightningIcon} />
       <ItemContent gap={webSpace(1)}>
         {/* The server sentence is already the headline — no second line restating it. */}
-        <ItemTitle>{errorText}</ItemTitle>
+        <ItemTitle>{plainMessage(errorText) ?? 'Upgrade your plan to keep going'}</ItemTitle>
       </ItemContent>
       {BILLING_ACTIONS_ENABLED ? (
         <RowActions>
           <Button
             size="sm"
+            className="rounded-full"
             onPress={() => openUpgradeSheet({ reason: 'subscription_required', message: errorText })}
           >
             <Icon as={LightningIcon} size={webSpace(3.5)} className="text-primary-foreground" />
@@ -112,14 +114,14 @@ function InsufficientCreditsCard({ errorText, style }: { errorText: string; styl
       <StatusTile tone="warning" icon={CreditCardIcon} />
       <ItemContent gap={webSpace(0.5)}>
         <ItemTitle>You ran out of credits</ItemTitle>
-        {/* The balance is the one number the user needs; without one, the raw server text. */}
+        {/* The balance is the one number the user needs; never the raw server text. */}
         <ItemDescription tabular={canPurchase}>
-          {canPurchase ? (balance ? `Balance ${balance}` : errorText) : 'A workspace owner can add credits.'}
+          {canPurchase ? (balance ? `Balance: ${balance}` : 'Add credits to keep going.') : 'A workspace owner can add credits.'}
         </ItemDescription>
       </ItemContent>
       {BILLING_ACTIONS_ENABLED && canPurchase ? (
         <RowActions>
-          <Button size="sm" onPress={openBilling}>
+          <Button size="sm" className="rounded-full" onPress={openBilling}>
             <Icon as={LightningIcon} size={webSpace(3.5)} className="text-primary-foreground" />
             <Text>Buy credits</Text>
           </Button>
@@ -134,6 +136,7 @@ export interface TurnErrorDisplayProps extends TurnErrorInput {
 }
 
 function TurnErrorDisplayImpl({ style, ...input }: TurnErrorDisplayProps) {
+  const { t } = useTranslation();
   const card = turnErrorCard(input);
   switch (card.kind) {
     case 'none':
@@ -143,15 +146,19 @@ function TurnErrorDisplayImpl({ style, ...input }: TurnErrorDisplayProps) {
     case 'credits':
       return <InsufficientCreditsCard errorText={card.text} style={style} />;
     case 'error': {
+      // The reader gets plain words and the next step; the raw text waits under Details.
+      const problem = turnProblem(card.text);
+      const prose = !saysItself(problem) && readsAsProse(card.text);
       const suggestion = turnErrorSuggestion(card.text, card.gateway);
+      const message =
+        suggestion && readsAsProse(suggestion) ? suggestion : t(`turnProblem.${problem}.message`);
       return (
         <ErrorRow accessibilityRole="alert" style={style}>
-          <StatusTile tone="error" icon={WarningCircleIcon} hasDescription={Boolean(suggestion)} />
+          <StatusTile tone="error" icon={WarningCircleIcon} hasDescription />
           <ItemContent gap={webSpace(1)}>
-            <ItemTitle>{card.text}</ItemTitle>
-            {suggestion ? <ItemDescription>{suggestion}</ItemDescription> : null}
-            <GatewayMetaLine details={card.gateway} />
-            <GatewayAttemptFailureList details={card.gateway} />
+            <ItemTitle>{prose ? card.text : t(`turnProblem.${problem}.title`)}</ItemTitle>
+            <ItemDescription>{message}</ItemDescription>
+            <ErrorDetails text={prose ? undefined : card.text} details={card.gateway} />
           </ItemContent>
         </ErrorRow>
       );

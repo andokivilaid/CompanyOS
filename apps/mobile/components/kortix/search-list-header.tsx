@@ -5,7 +5,7 @@
  */
 
 import * as React from 'react';
-import { View, type TextInputProps } from 'react-native';
+import { View, type TextInputInstance, type TextInputProps } from 'react-native';
 import { PlusIcon as Plus } from '@/lib/icons';
 import { Icon } from '@/components/ui/icon';
 import { Button } from '@/components/ui/button';
@@ -20,6 +20,8 @@ interface SearchListHeaderProps {
   onAdd?: () => void;
   /** Custom right-side button — overrides `onAdd`. Sized 42×42 with pill radius. */
   rightAction?: React.ReactNode;
+  /** Optional ref to focus the underlying text input imperatively. */
+  inputRef?: React.Ref<TextInputInstance>;
   /** Optional text-input props (returnKeyType, autoFocus, etc.). */
   inputProps?: Omit<TextInputProps, 'value' | 'onChangeText' | 'placeholder' | 'placeholderTextColor' | 'style'>;
   /** Side padding: `project` 16pt (`px-4`, default — list pages live in a project), `page` 20pt (`px-5`). */
@@ -32,6 +34,7 @@ export function SearchListHeader({
   placeholder = 'Search…',
   onAdd,
   rightAction,
+  inputRef,
   inputProps,
   gutter = 'project',
 }: SearchListHeaderProps) {
@@ -39,7 +42,13 @@ export function SearchListHeader({
   // already provide the uniform 16pt gap below the title row.
   return (
     <View className={`flex-row items-center gap-2.5 pb-2 ${GUTTER_CLASS[gutter]}`}>
-      <SearchPill value={value} onChangeText={onChangeText} placeholder={placeholder} inputProps={inputProps} />
+      <SearchPill
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        inputRef={inputRef}
+        inputProps={inputProps}
+      />
       {rightAction ?? (onAdd && (
         <Button
           variant="default"

@@ -18,13 +18,18 @@
  */
 
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import { monoFont } from '@/components/session/tool/shared/styles';
 import { Text } from '@/components/ui/text';
 
 /** Web `text-xs`: 13px / 16px. */
-const CHIP_TEXT = { fontSize: 13, lineHeight: 16, fontFamily: monoFont, fontWeight: '500' } as const;
+const CHIP_TEXT = {
+  fontSize: 13,
+  lineHeight: 16,
+  fontFamily: monoFont,
+  ...(Platform.OS === 'ios' ? { fontWeight: '500' as const } : null),
+} as const;
 
 export function CommandOutputCard({
   name,

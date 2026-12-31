@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { UpstreamDescriptor } from '../domain';
 import { UpstreamHttpError } from '../errors';
+import { CircuitBreakers } from './circuit-breaker';
 import {
   type DispatchContext,
   type DispatchPlan,
@@ -70,6 +71,7 @@ function harness(reply: (sent: Sent, index: number) => Response | Error, overrid
   const ctx: DispatchContext = {
     requestId: 'req_test',
     logger: { info() {}, warn() {}, error() {} },
+    breakers: new CircuitBreakers(),
     fetchImpl: async (input, init) => {
       const url = new URL(input);
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -301,6 +303,7 @@ describe('dispatch: one attempt plan', () => {
     ['402', () => status(402)],
     ['403', () => status(403)],
     ['404 (the provider will not serve this model)', () => status(404)],
+    ['424 (upstream dependency failed)', () => status(424)],
     ['429', () => status(429)],
     ['500', () => status(500)],
     ['a network error', () => new TypeError('fetch failed')],

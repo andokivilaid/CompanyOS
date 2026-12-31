@@ -139,6 +139,7 @@ const YEAR_MS = 365 * DAY_MS;
  */
 export function shortRelative(ms: number, now: number): string {
   const diff = now - ms;
+  if (!Number.isFinite(diff)) return '';
   if (diff < MINUTE_MS) return 'now';
   if (diff < HOUR_MS) return `${Math.floor(diff / MINUTE_MS)}m`;
   if (diff < DAY_MS) return `${Math.floor(diff / HOUR_MS)}h`;
@@ -158,6 +159,7 @@ function countOf(value: number, unit: string): string {
  */
 export function spokenRelative(ms: number, now: number): string {
   const diff = now - ms;
+  if (!Number.isFinite(diff)) return '';
   if (diff < MINUTE_MS) return 'just now';
   if (diff < HOUR_MS) return countOf(Math.floor(diff / MINUTE_MS), 'minute');
   if (diff < DAY_MS) return countOf(Math.floor(diff / HOUR_MS), 'hour');

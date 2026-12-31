@@ -26,6 +26,7 @@ mock.module('@/lib/icons', () => ({
   CaretRightIcon: none,
   GlobeIcon: none,
   LifebuoyIcon: none,
+  ReduceMotionIcon: none,
   SignOutIcon: none,
   SpeakerHighIcon: none,
   SquaresFourIcon: none,

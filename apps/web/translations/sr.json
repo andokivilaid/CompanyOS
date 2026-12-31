@@ -3917,15 +3917,9 @@
     },
     "inbox": {
       "title": "Пријемно сандуче",
-      "description": "Новости о сесијама, окидачима и артефактима који вас се тичу, из свих радних простора.",
       "unreadLabel": "Пријемно сандуче: непрочитаних {count}",
       "unreadCount": "непрочитаних {count}",
       "markAllRead": "Означи све као прочитано",
-      "tabAll": "Sve",
-      "tabNeedsYou": "Čeka tebe",
-      "tabDone": "Gotovo",
-      "emptyNeedsYou": "Trenutno ništa ne čeka tebe",
-      "emptyNeedsYouDescription": "Питања, захтеви за дозволу и грешке појављују се на овој картици.",
       "empty": "Обавештења ће се појавити овде",
       "emptyDescription": "Kortix вас обавештава кад се сесија заврши, кад јој треба ваш одговор или кад не успе.",
       "loadError": "Учитавање обавештења није успело",
@@ -3936,7 +3930,50 @@
       "turnOn": "Укључи",
       "dismiss": "Одбаци",
       "settings": "Подешавања обавештења",
-      "emailOptIn": "Имејл је искључен за већину врста док га не укључите."
+      "outcomes": "{count, plural, one {# artefakt} few {# artefakta} other {# artefakata}}",
+      "showAll": "Prikaži sve ({count})",
+      "showLess": "Prikaži manje",
+      "showOlder": "Prikaži starije",
+      "noMatch": "Nema rezultata",
+      "noMatchDescription": "Nijedno ažuriranje ne odgovara ovim filterima.",
+      "clearFilters": "Obriši filtere",
+      "filter": {
+        "title": "Filtriraj i sortiraj",
+        "active": "{count, plural, one {# aktivan filter} few {# aktivna filtera} other {# aktivnih filtera}}",
+        "status": "Status",
+        "types": "Tip",
+        "state": "Pročitanost",
+        "projects": "Radni prostor",
+        "sort": "Sortiraj po",
+        "group": "Grupiši po",
+        "statusOption": {
+          "needs_you": "Čeka te",
+          "updates": "Ažuriranja"
+        },
+        "typesOption": {
+          "question": "Pitanje",
+          "permission": "Zahtev za dozvolu",
+          "review": "Čeka pregled",
+          "finished": "Završeno",
+          "failed": "Neuspešno",
+          "shared": "Podeljeno sa tobom",
+          "recovered": "Ponovo radi"
+        },
+        "stateOption": {
+          "unread": "Nepročitano",
+          "read": "Pročitano"
+        },
+        "sortOption": {
+          "newest": "Najnovije prvo",
+          "oldest": "Najstarije prvo",
+          "unread": "Nepročitano prvo"
+        },
+        "groupOption": {
+          "status": "Status",
+          "workspace": "Radni prostor",
+          "none": "Bez grupisanja"
+        }
+      }
     },
     "arrival": {
       "inProject": "{kind} у радном простору {project}",
@@ -4265,71 +4302,9 @@
   "signup": {
     "home": "Kortix почетна",
     "signIn": "Пријави се",
-    "continue": "Настави",
-    "progress": "Корак {current} од {total}",
-    "skipIntro": "Пређи на регистрацију",
-    "team": {
-      "title": "Где ради твој тим?",
-      "description": "Kortix је CompanyOS отвореног кода. Изабери једну опцију да видиш како се уклапа.",
-      "email": "Имејл",
-      "solo": "За сада само ја",
-      "teams": "Microsoft Teams"
-    },
-    "alone": {
-      "title": "Данас свако користи AI сам",
-      "description": "Одвојена ћаскања, исти контекст који се лепи изнова и изнова, и резултати заглављени у картици једне особе."
-    },
-    "together": {
-      "title": "Radni prostor za ljude i agente",
-      "description": "Radite zajedno u Kortix radnom prostoru. Tim deli agente, veštine i memoriju kompanije preko veba, Slacka ili CLI-ja.",
-      "channel": "Tim zadaje zadatke agentima direktno u {channel}. Svaka nit je sesija u zajedničkom Kortix radnom prostoru."
-    },
-    "memory": {
-      "title": "Framework u osnovi. Repozitorijum je vaš.",
-      "description": "kortix.yaml definiše agente, alate i okidače. Proširite pi agente veštinama, koristite @kortix/sdk i @kortix/ui i čuvajte svaku izmenu u Gitu."
-    },
-    "tools": {
-      "title": "Агенти раде у апликацијама које већ користиш",
-      "description": "Преко 3.000 апликација једним кликом, плус MCP, OpenAPI, Postman, GraphQL и сирови HTTP.",
-      "channel": "Додај Kortix у {channel}, позови бота и помени га уз задатак."
-    },
-    "work": {
-      "title": "Агенти испоручују завршен посао",
-      "description": "Свака сесија ради на сопственом изолованом рачунару у облаку. Рад из сесије стиже у main кроз захтев за промену који одобрава особа."
-    },
     "finish": {
       "title": "Направи налог",
       "description": "Почни бесплатни 7-дневни пробни период са 500 кредита. Потребна је картица."
-    },
-    "art": {
-      "workspace": "Твој радни простор",
-      "chat": "Нови чет",
-      "pasted": "Ево опет пајплајна",
-      "sessions": "Сесије",
-      "agents": "Агенти",
-      "skills": "Вештине",
-      "memory": "Меморија",
-      "launch": "План лансирања",
-      "slackAsk": "@Kortix напиши најаву",
-      "toolsTitle": "Нови лидови",
-      "toolsAsk": "Јави се новим лидовима ове недеље",
-      "apps": "3.000+ апликација",
-      "changeTitle": "Недељни извештај о пајплајну",
-      "changeMeta": "Захтев за промену који је отворио агент",
-      "review": "Спремно за преглед",
-      "approve": "Одобри",
-      "aloneReply": "Наравно. Налепи и бројеве од прошле недеље да могу да упоредим.",
-      "launchReply": "План је спреман: три фазе, власници и рокови.",
-      "toolGmail": "Пронађено 12 нових лидова",
-      "toolHubspot": "Ажурирано 12 контаката",
-      "toolSlack": "Резиме објављен у #sales",
-      "toolsDone": "Написао сам наставак за сваки лид.",
-      "working": "Радим на томе…",
-      "openInKortix": "Отвори у Kortix-у",
-      "changeLeads": "Наставци за 12 нових лидова",
-      "mailToAgent": "за agent@acme.kortix.email",
-      "teamsPosts": "Објаве",
-      "teamsFiles": "Датотеке"
     }
   },
   "workspaceOnboarding": {
@@ -9320,7 +9295,7 @@
     },
     "featuresFilesComponentsFileContentRenderer": {
       "line195JsxTextFileNotFound": "Датотека није пронађена",
-      "line201JsxTextThisFileDoesNotExistOrMayHave": "Ова датотека не постоји или је можда избрисана.",
+      "line201JsxTextThisFileDoesNotExistOrMayHave": "Можда је премештена или избрисана, или немаш приступ.",
       "line554JsxTextViewOnly": "Само приказ",
       "line586JsxAttrTitleSaveS": "Сачувај (⌘С)",
       "line600JsxAttrTitleDiscardChanges": "Одбаци промене",
@@ -15505,7 +15480,6 @@
       "text8654b486889c": "Усклађује трансакције, означава изузетке и чека коначно одобрење.",
       "text865837414ad3": "Један git репозиторијум који је компанија.",
       "text865e89de78d9": "Отпреми",
-      "text866956901fd1": "Све датотеке",
       "text866f4db9c935": "Активност у вези са кредитима ће се приказати овде.",
       "text86771dc859f8": "Шта је промењено у овој сесији?",
       "text86781ce4c5b4": "{value0} поново прати подразумевани модел",
@@ -22746,6 +22720,7 @@
     "filterMenu": {
       "since": "Од",
       "today": "Данас",
+      "yesterday": "Juče",
       "week": "Прошла недеља",
       "month": "Прошли месец",
       "older": "Старије",
@@ -24530,7 +24505,6 @@
     "versionDeleted": "{count, plural, one {# датотека обрисана} few {# датотеке обрисане} other {# датотека обрисано}}",
     "sessionChipLabel": "{count, plural, one {# диск} few {# диска} other {# дискова}}",
     "sessionChipTitle": "Дискови у овој сесији",
-    "sessionCanUse": "Ова сесија може да користи",
     "readOnly": "Само читање",
     "openDrive": "Отвори Диск",
     "unavailableTitle": "Drive је искључен за овај радни простор",
@@ -24669,8 +24643,10 @@
     "you": "Ти",
     "manageFolderAccess": "Управљај приступом",
     "viewFolderAccess": "Прикажи приступ",
-    "myDrive": "My drive",
-    "workspaceFolder": "Radni prostor",
+    "myDrive": "Моји фајлови",
+    "projectFiles": "Фајлови пројекта",
+    "sessionFiles": "Фајлови сесије",
+    "folderUnavailable": "„{name}“ није на Диску или немаш приступ. Приказана је најближа фасцикла коју можеш да отвориш.",
     "namedFolder": "{name} (fascikla)",
     "memory": {
       "title": "Memorija",
@@ -24688,7 +24664,7 @@
     "badgeEveryone": "Everyone",
     "badgePeople": "{count, plural, one {# person} other {# people}}",
     "noTeamFolders": "Још нема фасцикли тима.",
-    "sessionFilesName": "Files",
+    "sessionFilesName": "Диск",
     "sessionFilesHint": "Фасцикле које може да отвори",
     "sessionFilesDescription": "Фасцикле са Диска које ова сесија монтира и где их агент види. Подели фасциклу на Диску да је додаш; престани да је делиш да је уклониш.",
     "readWrite": "Read & write",
@@ -28010,7 +27986,7 @@
     "reviewVersion": "Верзија {number}",
     "reviewFolderName": "{agent}, {date}",
     "reviewNoSession": "Без сесије",
-    "reviewEmpty": "Овде се приказују резултати које агент пошаље на преглед.",
+    "reviewEmpty": "Овде се приказује оно што твоји агенти направе.",
     "reviewLoadFailed": "Није могуће учитати резултате за преглед.",
     "keepInArtifacts": "Задржи у Артефактима",
     "keptInArtifacts": "Задржано у Артефактима",
@@ -29323,14 +29299,13 @@
     "unmount": "Уклони",
     "unmountLabel": "Уклони {path}",
     "unmountTitle": "Уклонити {path}?",
-    "unmountDescription": "New sessions of {agent} stop mounting this folder, and running ones lose it now. The files stay in Files.",
+    "unmountDescription": "New sessions of {agent} stop mounting this folder, and running ones lose it now. The files stay in Drive.",
     "skipped": "Преко ограничења од {slots} фасцикли, па сесије не могу да отворе: {list}",
     "emptyTitle": "Још нема дељених фасцикли",
     "emptyDescription": "Još nema deljenih fascikli.",
     "pickerTitle": "Додај фасциклу",
-    "pickerDescription": "Pick a folder in Files. Sessions of {agent} see it under /drives.",
+    "pickerDescription": "Pick a folder in Drive. Sessions of {agent} see it under /drives.",
     "pickerPath": "Folder path",
-    "pickerRoot": "Files",
     "pickerEmpty": "No folders here.",
     "pickerChoose": "Choose a folder",
     "pickerMount": "Додај {path}",
@@ -29341,16 +29316,15 @@
     "retry": "Try again",
     "title": "Дељене фасцикле",
     "projectLead": "Сви овде и свака нова сесија могу да их отворе.",
-    "unmountProjectDescription": "Сви у радном простору и његове сесије одмах губе овај дељени приступ. Датотеке остају у Датотекама.",
+    "unmountProjectDescription": "Сви у радном простору и његове сесије одмах губе овај дељени приступ. Фајлови остају на Диску.",
     "pickerProjectDescription": "Сви у радном простору и свака нова сесија добијају приступ.",
     "agentTitle": "Фасцикле које може да отвори",
-    "agentLead": "Фасцикле из Датотека које {name} може да отвори док ради.",
+    "agentLead": "Фасцикле са Диска које {name} може да отвори док ради.",
     "canView": "Може да прегледа",
     "canEdit": "Може да уређује",
     "whoAgent": "Само овај агент",
     "whoProject": "Сви у овом радном простору",
-    "sessionPath": "У његовим сесијама: {path}",
-    "openFiles": "Отвори Датотеке"
+    "sessionPath": "У његовим сесијама: {path}"
   },
   "projectAdmin": {
     "tools": "Tools",
@@ -31746,7 +31720,9 @@
       },
       "open": "Отвори задатак {title}, {status}",
       "planning": "Планирање корака…",
-      "earlierSteps": "{count, plural, one {# ранији корак} few {# ранија корака} other {# ранијих корака}}"
+      "earlierSteps": "{count, plural, one {# ранији корак} few {# ранија корака} other {# ранијих корака}}",
+      "showMore": "Prikaži još {count}",
+      "showLess": "Prikaži manje"
     },
     "sections": {
       "label": "Odeljci za {name}"
@@ -31766,6 +31742,20 @@
         "files": "Fajlovi",
         "keys": "Ključevi"
       }
+    },
+    "made": {
+      "search": "Pretraži artefakte i datoteke",
+      "previous": "Prethodni artefakt",
+      "next": "Sledeći artefakt",
+      "showToolbar": "Prikaži traku s alatkama",
+      "hideToolbar": "Sakrij traku s alatkama",
+      "fullScreen": "Ceo ekran",
+      "exitFullScreen": "Izađi iz celog ekrana",
+      "chat": "Ćaskanje",
+      "images": "Slike",
+      "noMatch": "Nema rezultata.",
+      "artifacts": "{count, plural, one {# artefakt} few {# artefakta} other {# artefakata}}",
+      "files": "{count, plural, one {# datoteka} few {# datoteke} other {# datoteka}}"
     }
   },
   "botTasks": {
@@ -32643,7 +32633,6 @@
     "pickerTitle": "Изабери своје фајлове",
     "pickerSessionDescription": "Ова сесија види само оно што изабереш. Memory увек остаје.",
     "pickerAgentDescription": "Сесије које покрећеш са {agent} виде само оно што изабереш. Memory увек остаје.",
-    "pickerRoot": "Твоји фајлови",
     "pickerPath": "Путања фасцикле",
     "pickerEmpty": "Ова фасцикла је празна",
     "pickerLoadError": "Није могуће учитати твоје фајлове",
@@ -32793,6 +32782,7 @@
     "open": "Otvori",
     "openInNewWindow": "Otvori u novom prozoru",
     "openInDefaultApp": "Otvori u podrazumevanoj aplikaciji",
+    "openInDrive": "Отвори на Диску",
     "quickLook": "Brzi pregled",
     "copyLink": "Kopiraj link",
     "copyAbsolutePath": "Apsolutna putanja",
@@ -32835,5 +32825,18 @@
       "next": "Sledeći rezultat",
       "close": "Zatvori"
     }
+  },
+  "downloadPage": {
+    "title": "Преузмите Kortix.",
+    "titleFor": "Kortix за {platform}.",
+    "desktopLine": "Са вашим датотекама и терминалом.",
+    "phoneLine": "Започните сесију било где, наставите касније.",
+    "downloadFor": "Преузми за {platform}",
+    "openAppStore": "Отвори App Store",
+    "openGooglePlay": "Отвори Google Play",
+    "everywhereElse": "За све остало",
+    "terminalSupport": "Kortix за ваш терминал. macOS и Linux, WSL на Windows-у.",
+    "shotAlt": "Kortix апликација за рачунар на macOS-у: сесија која је прегледала продајни ток, са направљеном страницом отвореном поред ћаскања.",
+    "chromeExtension": "Chrome додатак"
   }
 }

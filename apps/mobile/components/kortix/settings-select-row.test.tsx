@@ -23,6 +23,8 @@ await mockGraph(['@/components/kortix/settings-list'], [], {
     useWindowDimensions: () => ({ width: 400 }),
   },
   'components/kortix/native-select': { NATIVE_SELECT_AVAILABLE: false, NativeSelect: host('native-select'), VALUE_TRIGGER_HEIGHT: 44 },
+  // The iOS card with hairlines; Android's tiles have their own test (`row-tiles.test.ts`).
+  'components/kortix/row-tiles': { TILES: false, tileStyle: () => ({}) },
   'components/ui/text': { Text: host('text') },
   'components/ui/icon': { Icon: host('icon') },
   'lib/haptics': { haptics: { selection() {}, tap() {} } },

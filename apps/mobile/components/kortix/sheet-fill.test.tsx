@@ -137,6 +137,8 @@ const registry = (() => {
 type AnimatedStyle = { __animated: true; current: Record<string, unknown> };
 mock.module('react-native-reanimated', () => ({
   default: { View: host('animated-view') },
+  interpolate: (v: number) => v,
+  withTiming: (to: number) => to,
   // `SHEET_MOTION.close` builds its curve at module load.
   Easing: { bezier: () => (t: number) => t },
   useSharedValue: <T,>(value: T) => React.useRef(shared(value)).current,
@@ -181,7 +183,7 @@ mock.module('@/components/ui/icon', () => ({ Icon: host('icon') }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
 mock.module('expo-clipboard', () => ({ setStringAsync: async () => {} }));
 mock.module('@/lib/haptics', () => ({ haptics: { success: () => {} } }));
-mock.module('@/lib/icons', () => ({ CheckIcon: 'check', CopyIcon: 'copy', XIcon: 'x' }));
+mock.module('@/lib/icons', () => ({  ArrowLeftIcon: host('icon-arrow-left'),  CheckIcon: 'check', CopyIcon: 'copy', XIcon: 'x' }));
 mock.module('@/components/kortix/liquid-glass', () => ({
   LIQUID_GLASS_AVAILABLE: false,
   LiquidGlass: ({ children }: { children: React.ReactNode }) => children,
@@ -262,9 +264,11 @@ describe('sheetFillHeight and sheetFillShift', () => {
     expect(step(160, stopped, true, 640)).toEqual({ height: 640, shift: -60 });
   });
 
-  test('drag up past the laid-out height: grows with the drag, so no band shows under the list', () => {
-    expect(step(100, stopped, true, 580)).toEqual({ height: 640, shift: 0 });
-    expect(step(40, stopped, true, 640)).toEqual({ height: 700, shift: 0 });
+  test('drag up past the laid-out height: jumps once to max-detent height; shift glides on UI thread', () => {
+    // Container 800, handle 60 → max-detent height is 740.
+    expect(step(100, stopped, true, 580)).toEqual({ height: 740, shift: -100 });
+    expect(step(40, stopped, true, 740)).toEqual({ height: 740, shift: -40 });
+    expect(step(0, stopped, true, 740)).toEqual({ height: 740, shift: 0 });
   });
 
   test('an animation toward a taller target lays out once at that target', () => {
@@ -416,13 +420,15 @@ describe('SheetFill with a PinnedBar, on the mapper registry model', () => {
     act(() => t.unmount());
   });
 
-  test('drag up past the laid-out height: grows in the same frame, no band under the list', () => {
+  test('drag up past the laid-out height: keeps max-detent height stable across drag frames while PinnedBar shifts', () => {
     reset(160, stopped);
     const t = mount();
     expect(read(t)).toEqual({ height: 580, translateY: 0 });
     for (const p of [140, 100, 60]) {
       frame(p, stopped, GESTURE.ACTIVE);
-      expect(read(t)).toEqual({ height: visibleAt(p), translateY: 0 });
+      // Height stays locked at 740 (container 800 - handle 60) with zero per-frame Yoga mutations.
+      expect(read(t)).toEqual({ height: 740, translateY: visibleAt(p) - 740 });
+      expectOnEdge(t, p);
     }
     act(() => t.unmount());
   });

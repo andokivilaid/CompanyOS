@@ -218,10 +218,10 @@ describe('resolveFeatureFlag — explicit override wins', () => {
     expect(resolveFeatureFlag({ experimental: { sidebar_rail: false } }, 'sidebar_rail')).toBe(false);
   });
 
-  test('review_outcome is an experimental, explicit opt-in flag enforced on its routes: off by default, a stored true turns it on', () => {
-    expect(findCatalogFlag('review_outcome')).toMatchObject({ stability: 'experimental' });
-    expect(resolveFeatureFlag({}, 'review_outcome')).toBe(false);
-    expect(resolveFeatureFlag({ experimental: { review_outcome: true } }, 'review_outcome')).toBe(true);
+  test('review_outcome is on by default and enforced on its routes; a stored false turns it off', () => {
+    expect(findCatalogFlag('review_outcome')).toMatchObject({ enabled: true, default_enabled: true, wip: false });
+    expect(resolveFeatureFlag({}, 'review_outcome')).toBe(true);
+    expect(resolveFeatureFlag({ experimental: { review_outcome: false } }, 'review_outcome')).toBe(false);
   });
 
   test('review_automation is an experimental, explicit opt-in flag enforced by its jobs: off by default, a stored true turns it on', () => {
@@ -941,7 +941,7 @@ describe('experimental flags (Marko, 2026-12-04)', () => {
 
   test('a listed flag that is not experimental is on by default for every project', () => {
     const notExperimental = listed.filter((f) => !f.wip);
-    expect(notExperimental.map((f) => f.key).sort()).toEqual(['reminders', 'shared_drives']);
+    expect(notExperimental.map((f) => f.key).sort()).toEqual(['reminders', 'review_outcome', 'shared_drives']);
     for (const f of notExperimental) expect(f.platformDefault()).toBe(true);
   });
 

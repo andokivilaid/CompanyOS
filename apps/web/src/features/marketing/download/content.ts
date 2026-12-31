@@ -1,9 +1,6 @@
 /**
- * `/download` copy.
- *
- * Plain English lives here, not in `apps/web/translations/*.json`, so copy can
- * iterate before paying the 8-locale parity gate. Same precedent as
- * `features/marketing/self-hosted/content.ts`.
+ * `/download` platform rows. The page's sentences are the `downloadPage`
+ * messages in `apps/web/translations/*.json`.
  *
  * ACCURACY GATE — every string below is checked against the live GitHub release
  * (v0.11.0, 2026-07-28), not against docs:
@@ -12,10 +9,9 @@
  *  2. Linux desktop is x86_64 ONLY. There is no arm64 AppImage. The row says so
  *     rather than letting an ARM visitor download a binary that will not run.
  *  3. There is NO Windows CLI binary. The install script is bash-only, so the
- *     terminal block says "macOS & Linux · WSL on Windows".
+ *     terminal line says "macOS and Linux, WSL on Windows".
  *  4. The Chrome extension (apps/chrome-extension) is public in the Chrome
- *     Web Store since 2026-11-21. Its block links the listing and reuses the
- *     in-app `chrome` strings.
+ *     Web Store since 2026-11-21. Its link names it as an extension.
  *  5. Both mobile apps are public: iOS on the App Store, Android on Google
  *     Play. The rows link the store listings — see MOBILE_ROWS.
  */
@@ -26,23 +22,7 @@ import type { UiTranslator } from '@/i18n/translator';
 import type { DesktopOs, MobileOs } from '@kortix/ui/internal/lib/detect-os';
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from '@kortix/ui/internal/lib/mobile-store-urls';
 
-export const hero = {
-  title: 'Download Kortix',
-  sub: 'Get the app for your desktop, your phone, or your terminal.',
-};
-
-export type CardCopy = { title: string; description: string };
 export type RowCopy = { label: string; hint: string; href: string };
-
-export const DESKTOP_CARD: CardCopy = {
-  title: 'Desktop app',
-  description: 'Run Kortix on your own machine, with your files and your terminal.',
-};
-
-export const MOBILE_CARD: CardCopy = {
-  title: 'Mobile app',
-  description: 'Start a session anywhere and pick up where you left off.',
-};
 
 /**
  * `hint` is the line under the label, and it carries copy ONLY. The live
@@ -53,7 +33,7 @@ export const MOBILE_CARD: CardCopy = {
 export const DESKTOP_ROWS: Record<DesktopOs, RowCopy> = {
   macos: { label: 'macOS', hint: 'Universal', href: '/download/macos' },
   windows: { label: 'Windows', hint: '64-bit', href: '/download/windows' },
-  linux: { label: 'Linux', hint: 'AppImage · x86_64', href: '/download/linux' },
+  linux: { label: 'Linux', hint: 'AppImage, x86_64', href: '/download/linux' },
 };
 
 /** Store URLs live in `mobile-store-urls.ts`. */
@@ -70,6 +50,7 @@ export const MOBILE_ROWS: Record<MobileOs, RowCopy> = {
   },
 };
 
+/** The launch page's terminal block (`terminal-block.tsx`). */
 export const TERMINAL = {
   title: 'Terminal',
   description: 'Install the CLI and drive Kortix from your shell.',
@@ -79,12 +60,8 @@ export const TERMINAL = {
 export function localizedDownloadContent(tI18nComplete: UiTranslator) {
   return localizeUiCatalog(
     {
-      hero,
-      desktopCard: DESKTOP_CARD,
-      mobileCard: MOBILE_CARD,
       desktopRows: DESKTOP_ROWS,
       mobileRows: MOBILE_ROWS,
-      terminal: TERMINAL,
     },
     tI18nComplete,
     REMAINING_UI_TRANSLATION_KEYS,

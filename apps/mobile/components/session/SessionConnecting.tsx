@@ -8,12 +8,9 @@
  * and the composer at the bottom, disabled until the thread replaces
  * this view. No step checklist, no timer, no Cancel bar.
  *
- * When the runtime fails to boot (a repo-materialization / git-clone failure
- * surfaced via /kortix/health `boot_error`, a terminal /start answer, or the
- * connect loop's own timeout), the failure is a card with the composer's
- * surface, the detail, Restart, and a way back to project home, centred in the
- * page, with no composer (Jay, 2026-10-02: nothing can be sent). Web parity with the dashboard's "Session runtime is not ready"
- * screen (apps/web/.../sessions/(detail)/[sessionId]/project-session-view.tsx InlineSessionError).
+ * When the session cannot open, `SessionIssueCard` says why in plain words, with
+ * the way on and a way back to project home, centred in the page, with no
+ * composer (Jay, 2026-10-02: nothing can be sent). The raw cause goes to the log.
  *
  * With a SAVED COPY (`thread`: the copy this device kept, then the server's;
  * `hooks/useSavedCopy.ts`) the view is the thread itself: its turns,
@@ -36,9 +33,11 @@
  */
 
 import { useAuthContext } from '@/contexts/AuthContext';
+import { haptics } from '@/lib/haptics';
 import { SessionFileScope, useOpenSessionFile } from './SessionFileScope';
 import React from 'react';
-import { FlatList, ScrollView, View } from 'react-native';
+import { FlatList, Platform, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { FirstLine } from '@/components/kortix/first-line';
 import { useTranslation } from 'react-i18next';
 import {
   sessionLogTurns,
@@ -47,23 +46,27 @@ import {
   type SessionMessageAuthors,
   type SessionParticipants,
 } from '@kortix/sdk';
-import { useNow } from '@kortix/sdk/react';
+import { useAnswerSessionAsk, useNow, useSessionLogOlder, useSessionNeedsYou } from '@kortix/sdk/react';
 import { useColorScheme } from 'nativewind';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowCounterClockwiseIcon as RotateCcw } from '@/lib/icons';
 import { Text } from '@/components/ui/text';
-import { Button } from '@/components/ui/button';
-import { Icon } from '@/components/ui/icon';
 import { COMPOSER_CARD_CLASS, Composer } from '@/components/kortix/composer';
 import { FLOATING_MENU_CLEARANCE } from '@/components/session/FloatingMenuButton';
 import { ComposerBottomFade, composerSafeAreaPadding } from '@/components/session/composer-bottom-fade';
 import { AttachmentTile } from '@/components/session/attachment-tile';
 import { MessageBody, UserMessageBubble } from '@/components/session/turn/user-message';
 import { SessionTurn } from '@/components/session/SessionTurn';
-import { SessionStartingRow } from './session-busy-indicator';
-import { SessionDotMatrix } from '@/components/session/dot-matrix/session-dot-matrix';
+import { OlderMessagesButton } from '@/components/session/older-messages-button';
+import { SessionIssueCard } from '@/components/session/SessionIssueCard';
+import { PermissionPromptCard } from '@/components/session/PermissionPromptCard';
+import { SessionAccessPrompt } from '@/components/session/SessionAccessPrompt';
+import type { PermissionReply } from '@/components/session/tool/tool-part-renderer';
+import { accessAsksFrom, mergePendingPermissions, parkedAskIdMap } from '@/lib/session/permission-prompt';
+import { SessionStartingRow } from '@/components/session/session-busy-indicator';
 import { ToolFilePreviewHost } from '@/components/session/tool/shared/navigation';
-import { turnTopGap } from '@/lib/session/auto-scroll';
+import { ActivitySheetHost } from '@/components/session/turn/activity-sheet';
+import { ConnectorHandoffContext } from '@/components/session/tool/shared/connector-handoff-context';
+import { AT_END_PX, LIST_END_GAP, turnTopGap, waitForMomentumEnd } from '@/lib/session/auto-scroll';
 import { THEME } from '@/lib/utils/theme';
 import { useTone } from '@/lib/utils/tone';
 import type { AttachedFile } from '@/lib/session/attachments';
@@ -72,22 +75,37 @@ import { splitPastedContent } from '@kortix/shared';
 import { openPastedText } from '@/stores/pasted-text-store';
 import { webSpace } from '@/lib/session/user-message';
 import { useSessionMessageAuthors, useSessionParticipants } from '@/lib/projects/hooks';
-import { messageAvatarPerson } from '@/lib/session/participants';
+import { hasMultipleMemberAuthors, messageAvatarPerson } from '@/lib/session/participants';
+import { recordTimeMs } from '@/lib/session/turn-meta';
+import { resolveTurnTimestampLocale, turnTimestampMap } from '@/lib/session/turn-timestamps';
 import { turnStoppedBy } from '@/lib/session/turn-stop';
+import { openFromEnd, placeOffset } from '@/lib/session/reading-place';
+import { OPENS_AT_END, useTailTurns } from './use-tail-turns';
+import { uncoverNextPage } from '@/lib/session/next-page';
+import type { SessionConnectError } from '@/lib/session/session-issue';
 import { formatImageElapsed, type SessionImageStep } from '@/lib/session/connect-step';
 
-export interface SessionConnectError {
-  title: string;
-  message: string;
-  /** Raw runtime failure detail (e.g. the git clone error). Shown verbatim. */
-  detail?: string;
-  /** The provider removed the box: the primary action is Continue (`recover`), not Restart. */
-  lost?: boolean;
+/**
+ * Fast boot states (`resolving`, `serving_last_ready`, `waiting_for_provider`)
+ * finish in a few seconds during normal session creation. Only show the
+ * `ImageStatus` card immediately for genuine multi-minute build/pull states,
+ * or once a fast state has actually lingered past this grace window.
+ */
+const IMAGE_STATUS_GRACE_MS = 6_000;
+const SLOW_IMAGE_STATES = new Set<string>(['waiting_for_build', 'building', 'copying_to_region']);
+
+export function shouldShowImageStatus(step: SessionImageStep | null | undefined, nowMs: number): boolean {
+  if (!step) return false;
+  if (SLOW_IMAGE_STATES.has(step.state)) return true;
+  const startedAt = Date.parse(step.since);
+  if (!Number.isFinite(startedAt)) return false;
+  return nowMs - startedAt >= IMAGE_STATUS_GRACE_MS;
 }
 
 /** The first prompt has no session mentions yet. */
 const NO_SESSIONS: { id: string; title: string }[] = [];
 const noop = () => {};
+const MAINTAIN_FIRST_VISIBLE = { minIndexForVisible: 0 };
 
 export function SessionConnecting({
   firstMessage,
@@ -95,7 +113,9 @@ export function SessionConnecting({
   error,
   imageStep = null,
   onCancel,
+  onRetry,
   onRestart,
+  canManageLifecycle = true,
   restarting,
   showStatus = true,
   thread,
@@ -114,7 +134,11 @@ export function SessionConnecting({
   imageStep?: SessionImageStep | null;
   /** Leaves the failed start and returns to project home. */
   onCancel: () => void;
+  /** The connection was lost, not the session: open it again without a restart. */
+  onRetry?: () => void;
   onRestart?: () => void;
+  /** Whether the current viewer may restart/recover the session (`can_manage_lifecycle !== false`). */
+  canManageLifecycle?: boolean;
   restarting?: boolean;
   /**
    * Draw the inline status. Hidden while the project drawer covers the view.
@@ -135,14 +159,20 @@ export function SessionConnecting({
   projectId?: string;
   projectSessionId?: string;
 }) {
-  const { t } = useTranslation();
   const { colorScheme } = useColorScheme();
   const { user } = useAuthContext();
   const participants = useSessionParticipants(projectId, projectSessionId).data;
   const messageAuthors = useSessionMessageAuthors(projectId, projectSessionId).data;
   const isDark = colorScheme === 'dark';
   const insets = useSafeAreaInsets();
+  const { t } = useTranslation();
+  const now = useNow();
+  const visibleImageStep = shouldShowImageStatus(imageStep, now) ? imageStep : null;
   // The floating composer area's height: the content above rests over it.
+  // This session is on screen: the drawer's cover can come down.
+  React.useEffect(() => {
+    uncoverNextPage();
+  }, [projectSessionId]);
   const [bottomHeight, setBottomHeight] = React.useState(0);
   const files = firstFiles ?? [];
   // The home send carries pastes inline: tiles here, the typed words in the bubble.
@@ -155,11 +185,15 @@ export function SessionConnecting({
       <SessionFileScope projectId={projectId} sessionId={projectSessionId} userId={user?.id}>
         <SavedThread
           turns={turns}
+          projectId={projectId}
+          projectSessionId={projectSessionId}
           sessionId={sessionId}
-          imageStep={imageStep}
+          imageStep={visibleImageStep}
           error={error}
           onCancel={onCancel}
+          onRetry={onRetry}
           onRestart={onRestart}
+          canManageLifecycle={canManageLifecycle}
           restarting={restarting}
           participants={participants}
           messageAuthors={messageAuthors}
@@ -172,7 +206,7 @@ export function SessionConnecting({
     return (
       <View style={{ flex: 1 }} className="bg-background">
         <FloatingComposerArea>
-          {imageStep ? <ImageStatus step={imageStep} /> : null}
+          {visibleImageStep ? <ImageStatus step={visibleImageStep} /> : null}
           <View className="px-4 pb-3 pt-1">
             <WakingComposer />
           </View>
@@ -227,15 +261,20 @@ export function SessionConnecting({
         ) : null}
         {error ? (
           <View style={{ flex: 1 }} className="justify-center">
-            <ConnectErrorState error={error} onCancel={onCancel} onRestart={onRestart} restarting={restarting} sessionId={sessionId} />
+            <SessionIssueCard
+              issue={error.issue}
+              layout="page"
+              onRetry={onRetry}
+              onRestart={onRestart}
+              onBack={onCancel}
+              busy={restarting}
+              canManage={canManageLifecycle}
+              sessionId={sessionId}
+            />
           </View>
         ) : showStatus && (firstMessage || hasFiles) ? (
-          <View className="px-4" style={{ marginTop: webSpace(2.5) }}>
+          <View style={{ marginTop: webSpace(2.5) }}>
             <SessionStartingRow label={t('bots.chat.starting')} />
-          </View>
-        ) : showStatus && !imageStep ? (
-          <View className="pt-4" accessibilityLiveRegion="polite">
-            <Text variant="muted">{t('common.loading')}</Text>
           </View>
         ) : null}
       </View>
@@ -247,7 +286,7 @@ export function SessionConnecting({
         <View style={{ height: insets.bottom }} />
       ) : (
         <FloatingComposerArea onHeight={setBottomHeight}>
-          {imageStep ? <ImageStatus step={imageStep} /> : null}
+          {showStatus && visibleImageStep ? <ImageStatus step={visibleImageStep} /> : null}
           <View className="px-4 pb-3 pt-1">
             <WakingComposer />
           </View>
@@ -287,7 +326,7 @@ function FloatingComposerArea({ children, onHeight }: { children: React.ReactNod
 
 /** The composer while the computer wakes: disabled, there is no runtime to send to yet. */
 function WakingComposer() {
-  return <Composer value="" onChangeText={noop} onSubmit={noop} disabled onAttach={noop} />;
+  return <Composer collapsible value="" onChangeText={noop} onSubmit={noop} disabled onAttach={noop} />;
 }
 
 /**
@@ -304,12 +343,12 @@ export function ImageStatus({ step }: { step: SessionImageStep }) {
     <View className="px-4 pb-2" accessibilityLiveRegion="polite" testID="session-image-status">
       <View className={COMPOSER_CARD_CLASS}>
         <View className="flex-row items-start gap-2.5 px-2 py-1">
-          <View className="h-5 justify-center">
+          <FirstLine lineHeight={20}>
             <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: yellow }} />
-          </View>
+          </FirstLine>
           <View className="flex-1" accessible accessibilityLabel={`${t('sessionImage.title')}. ${line}`}>
             <View className="flex-row items-baseline justify-between gap-3">
-              <Text variant="small" className="flex-1 leading-5" numberOfLines={1}>
+              <Text variant="small" className="flex-1 leading-5">
                 {t('sessionImage.title')}
               </Text>
               <Text variant="muted" className="leading-5 tabular-nums" testID="session-image-elapsed">
@@ -326,6 +365,9 @@ export function ImageStatus({ step }: { step: SessionImageStep }) {
   );
 }
 
+/** The waking composer's height the last time a thread opened. */
+let lastBottomHeight = 0;
+
 /**
  * The thread as its saved copy shows it: the turns, read-only, opened at the
  * newest message like the live thread; then the status card and the composer.
@@ -333,146 +375,330 @@ export function ImageStatus({ step }: { step: SessionImageStep }) {
  */
 function SavedThread({
   turns,
+  projectId,
+  projectSessionId,
   sessionId,
   imageStep,
   error,
   onCancel,
+  onRetry,
   onRestart,
+  canManageLifecycle = true,
   restarting,
   participants,
   messageAuthors,
 }: {
   turns: SessionLogTurn[];
+  projectId?: string;
+  projectSessionId?: string;
   imageStep?: SessionImageStep | null;
   participants?: SessionParticipants;
   messageAuthors?: SessionMessageAuthors;
   sessionId?: string;
   error?: SessionConnectError | null;
   onCancel: () => void;
+  /** The connection was lost, not the session: open it again without a restart. */
+  onRetry?: () => void;
   onRestart?: () => void;
+  canManageLifecycle?: boolean;
   restarting?: boolean;
 }) {
   const insets = useSafeAreaInsets();
+  const asksEnabled = Boolean(projectId && projectSessionId);
+  const parkedAsks = useSessionNeedsYou(projectId ?? '', projectSessionId ?? '', {
+    enabled: asksEnabled,
+  }).asks;
+  const { mutateAsync: answerParkedAsk } = useAnswerSessionAsk(projectId ?? '');
+  const parkedAskIdByRequest = React.useMemo(() => parkedAskIdMap(parkedAsks), [parkedAsks]);
+  const parkedPermissions = React.useMemo(
+    () => mergePendingPermissions([], parkedAsks, sessionId ?? projectSessionId ?? ''),
+    [parkedAsks, sessionId, projectSessionId],
+  );
+  const accessAsks = React.useMemo(() => accessAsksFrom(parkedAsks), [parkedAsks]);
+  const handleParkedPermissionReply = React.useCallback(
+    async (requestId: string, reply: PermissionReply) => {
+      const askId = parkedAskIdByRequest.get(requestId);
+      if (!askId) throw new Error('Permission request is no longer pending.');
+      await answerParkedAsk({ askId, answer: { reply } });
+    },
+    [parkedAskIdByRequest, answerParkedAsk],
+  );
+  const handoffValue = React.useMemo(
+    () => ({ projectId: projectId ?? null, requestConnect: noop }),
+    [projectId],
+  );
   const scrollRef = React.useRef<FlatList<SessionLogTurn>>(null);
+  // Only auto-scroll on content size changes while the reader stays at the
+  // bottom: dragging up to read earlier messages must never snap back down.
+  // A thread the reader left part way up opens there, as the live page does.
+  const placeRef = React.useRef<number | null>(null);
+  if (placeRef.current === null) placeRef.current = sessionId ? openFromEnd(sessionId, turns) : 0;
+  const followRef = React.useRef(true);
+  // Holds the turn on screen in place while older ones join, as the live page does.
+  const [holdPosition, setHoldPosition] = React.useState(false);
+  const draggingRef = React.useRef(false);
+  const touchingRef = React.useRef(false);
   const openFilePreview = useOpenSessionFile();
+  const markdownActions = React.useMemo(() => ({ onOpenFile: openFilePreview }), [openFilePreview]);
   const viewerId = participants?.participants.find((person) => person.is_viewer)?.user_id;
   // The floating composer area's height: the newest turn rests above it.
-  const [bottomHeight, setBottomHeight] = React.useState(0);
+  // It starts at the last one's, so the first paint already ends above it.
+  const [bottomHeight, setBottomHeight] = React.useState(lastBottomHeight);
+  const handleBottomHeight = React.useCallback((height: number) => {
+    lastBottomHeight = height;
+    setBottomHeight(height);
+  }, []);
+  const handleScrollBeginDrag = React.useCallback(() => {
+    draggingRef.current = true;
+    followRef.current = false;
+    placeRef.current = 0;
+    setHoldPosition(true);
+  }, []);
+  const handleScrollSettle = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (draggingRef.current) return;
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    if (distanceFromBottom <= AT_END_PX) {
+      followRef.current = true;
+      setHoldPosition(false);
+    }
+  }, []);
+  const handleScrollEndDrag = React.useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      draggingRef.current = false;
+      const offset = Math.max(0, event.nativeEvent.contentOffset.y || 0);
+      const target = event.nativeEvent.targetContentOffset;
+      if (
+        waitForMomentumEnd({
+          platform: Platform.OS,
+          offset,
+          velocityY: event.nativeEvent.velocity?.y ?? 0,
+          targetOffsetY: target ? Math.max(0, target.y || 0) : undefined,
+        })
+      ) {
+        return;
+      }
+      handleScrollSettle(event);
+    },
+    [handleScrollSettle],
+  );
+  const handleScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    sizeRef.current.offset = Math.max(0, event.nativeEvent.contentOffset.y || 0);
+    revealRef.current();
+  }, []);
+  const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
+    sizeRef.current.viewport = event.nativeEvent.layout.height;
+    revealRef.current();
+  }, []);
+  const handleTouchStart = React.useCallback(() => {
+    touchingRef.current = true;
+  }, []);
+  const handleTouchEnd = React.useCallback(() => {
+    touchingRef.current = false;
+  }, []);
+  const revealRef = React.useRef<() => void>(noop);
+  const hiddenRef = React.useRef(0);
+  const sizeRef = React.useRef({ content: 0, viewport: 0, offset: 0 });
+  const followToEnd = React.useCallback(() => {
+    if (followRef.current && !touchingRef.current && !draggingRef.current) {
+      const { content, viewport } = sizeRef.current;
+      if (placeRef.current) {
+        if (viewport > 0) scrollRef.current?.scrollToOffset({ offset: placeOffset(placeRef.current, content, viewport), animated: false });
+        return;
+      }
+      // Not the list's own `scrollToEnd`: that ends at the last row and leaves
+      // out the padding, so the last lines opened behind the card below.
+      scrollRef.current?.getScrollResponder()?.scrollToEnd({ animated: false });
+    }
+  }, []);
+  // Android clamps a scroll to the height it has laid out, which can trail this
+  // event: a long thread then opened part way up. The next frame goes again.
+  const followFrameRef = React.useRef<number | null>(null);
+  const handleContentSizeChange = React.useCallback((_width: number, height: number) => {
+    sizeRef.current.content = height;
+    revealRef.current();
+    followToEnd();
+    if (followFrameRef.current !== null) cancelAnimationFrame(followFrameRef.current);
+    followFrameRef.current = requestAnimationFrame(() => {
+      followFrameRef.current = null;
+      followToEnd();
+    });
+  }, [followToEnd]);
+  React.useEffect(
+    () => () => {
+      if (followFrameRef.current !== null) cancelAnimationFrame(followFrameRef.current);
+    },
+    [],
+  );
+  const listContentContainerStyle = React.useMemo(
+    () => ({ paddingTop: insets.top + FLOATING_MENU_CLEARANCE, paddingBottom: bottomHeight + LIST_END_GAP }),
+    [insets.top, bottomHeight],
+  );
+  const sharedSession = React.useMemo(() => hasMultipleMemberAuthors(messageAuthors), [messageAuthors]);
+  // The live thread's date lines, so the text does not jump down when it takes over.
+  const { i18n } = useTranslation();
+  const timestampLocale = resolveTurnTimestampLocale(i18n?.language) ?? undefined;
+  const timestamps = React.useMemo(
+    () =>
+      turnTimestampMap(
+        turns.flatMap((turn) =>
+          turn.compaction || turn.internal
+            ? []
+            : [
+                {
+                  id: turn.id,
+                  ms: recordTimeMs(turn.user.created_at) ?? recordTimeMs(turn.assistant[0]?.created_at) ?? null,
+                },
+              ],
+        ),
+        { locale: timestampLocale },
+      ),
+    [turns, timestampLocale],
+  );
   const renderTurn = React.useCallback(
     ({ item: turn, index }: { item: SessionLogTurn; index: number }) => {
-      const gap = turnTopGap({ index, working: false, pending: false, previousPending: false });
+      const gap = turnTopGap({ index: index + hiddenRef.current, working: false, pending: false, previousPending: false });
       return (
         <View style={gap > 0 ? { marginTop: gap } : undefined}>
           <SessionTurn
             turn={turn}
             sessionId={sessionId}
+            timestampLabel={timestamps.get(turn.id)?.display}
+            timestampA11yLabel={timestamps.get(turn.id)?.accessibilityLabel}
             onFileMention={openFilePreview}
             rewindDisabled
-            sender={messageAvatarPerson(messageAuthors, turn.id)}
+            sender={sharedSession ? messageAvatarPerson(messageAuthors, turn.id) : null}
             stoppedBy={turnStoppedBy(messageAuthors, viewerId, turn.id)}
           />
         </View>
       );
     },
-    [messageAuthors, sessionId, viewerId, openFilePreview],
+    [messageAuthors, sharedSession, sessionId, viewerId, openFilePreview, timestamps],
+  );
+  // A paused session is still a conversation to read back: its older pages
+  // come from the server, no computer needed. As in `SessionPage`, the list
+  // holds the turn on screen in place only while a page lands above it.
+  const { hasOlder, olderFailed, isLoadingOlder, loadOlder } = useSessionLogOlder(
+    { projectId: projectId ?? '', sessionId: projectSessionId ?? '' },
+    sessionId,
+    { enabled: asksEnabled },
+  );
+  // The newest turns first, older ones as the reader nears the top (as the live page).
+  const { listTurns, hiddenCount, reveal, keyOf } = useTailTurns({
+    turns,
+    sessionId: sessionId ?? '',
+    geometry: () => {
+      const { content, viewport, offset } = sizeRef.current;
+      return { viewportHeight: content > 0 ? viewport : 0, above: followRef.current ? content - viewport - (placeRef.current ?? 0) : offset };
+    },
+    onReveal: () => setHoldPosition(!(placeRef.current && sizeRef.current.offset <= 0)),
+    onRevealed: () => {
+      if (followRef.current) setHoldPosition(false);
+    },
+  });
+  revealRef.current = reveal;
+  hiddenRef.current = hiddenCount;
+  const handleLoadOlder = React.useCallback(() => {
+    haptics.tap();
+    followRef.current = false;
+    placeRef.current = 0;
+    setHoldPosition(true);
+    void loadOlder();
+  }, [loadOlder]);
+  const hasTurns = turns.length > 0;
+  // Always a view, as in the live page: the hold counts the list's children.
+  const olderHeader = React.useMemo(
+    () => (
+      <View collapsable={false}>
+        {hiddenCount === 0 && (hasOlder || olderFailed) ? (
+          <OlderMessagesButton hasOlder={hasOlder} olderFailed={olderFailed} isLoadingOlder={isLoadingOlder} turnCount={hasTurns ? 1 : 0} onPress={handleLoadOlder} />
+        ) : null}
+      </View>
+    ),
+    [hiddenCount, hasOlder, olderFailed, isLoadingOlder, hasTurns, handleLoadOlder],
   );
   // Laid out exactly as `SessionPage`'s list: no list-level side padding (each
   // turn pads itself, `px-4` in `SessionTurn`), web's `mt-12` between turns
   // (`turnTopGap`), and attachment tiles / file mentions opening the Recent
   // files sheet (`ToolFilePreviewHost`).
   return (
-    <View style={{ flex: 1 }} className="bg-background">
-      <FlatList
-        ref={scrollRef}
-        data={turns}
-        keyExtractor={savedTurnKey}
-        renderItem={renderTurn}
-        style={{ flex: 1 }}
-        contentContainerStyle={{ paddingTop: insets.top + FLOATING_MENU_CLEARANCE, paddingBottom: bottomHeight + 12 }}
-        onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
-      />
+    <ConnectorHandoffContext.Provider value={handoffValue}>
+      <View style={{ flex: 1 }} className="bg-background">
+        <FlatList
+          ref={scrollRef}
+          data={listTurns}
+          contentOffset={OPENS_AT_END}
+          keyExtractor={keyOf}
+          renderItem={renderTurn}
+          ListHeaderComponent={olderHeader}
+          maintainVisibleContentPosition={holdPosition ? MAINTAIN_FIRST_VISIBLE : undefined}
+          style={{ flex: 1 }}
+          contentContainerStyle={listContentContainerStyle}
+          windowSize={5}
+          maxToRenderPerBatch={5}
+          initialNumToRender={4}
+          updateCellsBatchingPeriod={50}
+          overScrollMode="never"
+          scrollsChildToFocus={false}
+          scrollEventThrottle={16}
+          onScroll={handleScroll}
+          onLayout={handleLayout}
+          onScrollBeginDrag={handleScrollBeginDrag}
+          onScrollEndDrag={handleScrollEndDrag}
+          onMomentumScrollEnd={handleScrollSettle}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
+          onContentSizeChange={handleContentSizeChange}
+        />
 
-      <FloatingComposerArea onHeight={setBottomHeight}>
-        {error ? (
-          <View className="px-4 pb-3 pt-1">
-            <ConnectErrorState error={error} onCancel={onCancel} onRestart={onRestart} restarting={restarting} sessionId={sessionId} />
-          </View>
-        ) : (
-          <>
-            {imageStep ? <ImageStatus step={imageStep} /> : null}
+        <FloatingComposerArea onHeight={handleBottomHeight}>
+          <PermissionPromptCard
+            containerClassName="px-4 pb-2"
+            permissions={parkedPermissions}
+            sessionControls={false}
+            onReply={handleParkedPermissionReply}
+          />
+          {projectId ? (
+            <SessionAccessPrompt
+              containerClassName="px-4 pb-2"
+              projectId={projectId}
+              asks={accessAsks}
+            />
+          ) : null}
+          {error ? (
             <View className="px-4 pb-3 pt-1">
-              <WakingComposer />
+              <SessionIssueCard
+                issue={error.issue}
+                layout="card"
+                onRetry={onRetry}
+                onRestart={onRestart}
+                onBack={onCancel}
+                busy={restarting}
+                canManage={canManageLifecycle}
+                sessionId={sessionId}
+              />
             </View>
-          </>
-        )}
-      </FloatingComposerArea>
+          ) : (
+            <>
+              {imageStep ? <ImageStatus step={imageStep} /> : null}
+              <View className="px-4 pb-3 pt-1">
+                <WakingComposer />
+              </View>
+            </>
+          )}
+        </FloatingComposerArea>
 
-      <ToolFilePreviewHost />
-    </View>
-  );
-}
-
-function savedTurnKey(turn: SessionLogTurn) {
-  return turn.id;
-}
-
-
-/**
- * The failure: the composer card's surface, the words on top, and Back to
- * project · Restart (Continue for a lost computer) side by side, 50/50, the
- * primary on the right. Centred in
- * the page when there is no conversation; in the composer's slot under a
- * saved copy.
- */
-function ConnectErrorState({
-  error,
-  onCancel,
-  onRestart,
-  restarting,
-  sessionId,
-}: {
-  error: SessionConnectError;
-  onCancel: () => void;
-  onRestart?: () => void;
-  restarting?: boolean;
-  /** Picks the restart glyph: the same dot matrix this session shows while it works. */
-  sessionId?: string;
-}) {
-  const { colorScheme } = useColorScheme();
-  // The glyph draws on the `default` pill: its foreground, not the muted dots.
-  const onPrimary = THEME[colorScheme === 'dark' ? 'dark' : 'light'].primaryForeground;
-  return (
-    <View className={COMPOSER_CARD_CLASS} style={{ gap: 12 }}>
-      <View className="gap-1 px-2 pt-1">
-        <Text className="text-[15px] font-roobert-medium text-foreground">{error.title}</Text>
-        <Text className="text-[13px] leading-5 text-muted-foreground">{error.message}</Text>
-      </View>
-      {error.detail ? (
-        <View className="w-full rounded-2xl border border-border bg-muted/40 px-3 py-2">
-          <Text className="font-mono text-[12px] leading-5 text-muted-foreground">{error.detail}</Text>
-        </View>
-      ) : null}
-      <View className="flex-row gap-2">
-        <Button variant="secondary" onPress={onCancel} className="flex-1 rounded-full">
-          <Text>Back to workspace</Text>
-        </Button>
-        {onRestart ? (
-          <Button variant="default" onPress={onRestart} disabled={restarting} className="flex-1 rounded-full">
-            {/* Restarting: the session's dot matrix in place of the icon, inside
-                the disabled pill, never a second loader (Jay, 2026-10-02). */}
-            {restarting ? (
-              <SessionDotMatrix sessionId={sessionId} size={14} color={onPrimary} />
-            ) : (
-              <Icon as={RotateCcw} size={15} />
-            )}
-            <Text>
-              {error.lost
-                ? restarting ? 'Continuing…' : 'Continue session'
-                : restarting ? 'Restarting…' : 'Restart session'}
-            </Text>
-          </Button>
+        <ToolFilePreviewHost />
+        {sessionId ? (
+          <ActivitySheetHost
+            sessionId={sessionId}
+            markdownActions={markdownActions}
+            connectorHandoff={handoffValue}
+          />
         ) : null}
       </View>
-    </View>
+    </ConnectorHandoffContext.Provider>
   );
 }
+

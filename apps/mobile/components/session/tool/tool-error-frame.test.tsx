@@ -230,7 +230,7 @@ describe('ToolError frame characterization', () => {
     expect(texts(tree)).toContain('Required');
   });
 
-  test('on a detail surface the seam stays and the indent drops', async () => {
+  test('on a detail surface there is no frame: the sheet is the card', async () => {
     const tree = await render(
       React.createElement(
         ToolDetailContext.Provider,
@@ -238,13 +238,7 @@ describe('ToolError frame characterization', () => {
         React.createElement(mod.ToolError, { error: ERROR, toolName: 'bash', partId: 'p1' }),
       ),
     );
-    const [frame] = frames(tree);
-    if (!frame) throw new Error('no frame card');
-    const style = flatStyle(frame);
-    expect(style.borderWidth).toBe(1);
-    expect(style.borderRadius).toBe(8); // radiusMd
-    expect(style.padding).toBe(0.23 * 16); // resultFramePad
-    expect(style.marginTop).toBe(1.5 * 0.23 * 16); // mt-1.5 seam survives
-    expect(style.marginLeft).toBeFalsy(); // no row column to indent to
+    expect(frames(tree)).toHaveLength(0);
+    expect(texts(tree)).toContain(ERROR);
   });
 });

@@ -30,6 +30,7 @@ import { configCompiled } from '@kortix/db';
 import { and, eq } from 'drizzle-orm';
 import { DriveStorageError } from '../../drives/volumes';
 import { db } from '../../shared/db';
+import { mapWithConcurrency } from '../../shared/map-with-concurrency';
 import { projectsView } from '../../workspaces/rows';
 import type { ConfigManifestFile, ConfigManifestLegacy } from '../config-source/types';
 import { normalizeTreePath } from '../git/mirror';
@@ -278,7 +279,17 @@ export type BoundedReadRefusal = { path: string; unit: 'file_bytes' | 'bytes'; b
 export interface SizedVersionReader extends VersionReader {
   /** The size of the file at `path` as its folder lists it; undefined when the folder does not list it. */
   size(path: string): Promise<number | undefined>;
+  /**
+   * Fetches files a walk is about to read, {@link READ_AHEAD_CONCURRENCY} at
+   * once, so its reads of them wait for nothing. Decides nothing: it charges
+   * no budget, and never throws. A file over `maxBytes`, past the bytes left,
+   * unlisted, or whose fetch fails is left to `read`, which answers for it.
+   */
+  ahead(paths: readonly string[], maxBytes: number): Promise<void>;
 }
+
+/** The storage calls one {@link SizedVersionReader.ahead} runs at once. */
+const READ_AHEAD_CONCURRENCY = 8;
 
 /**
  * `reader` with the compile's read bounds, for a walk that reads files by
@@ -301,7 +312,18 @@ export function boundedFileReader(reader: VersionReader, budget: ReadBudget, ref
     await done;
     return sizes.get(path);
   };
-  const budgeted = charged(reader, sizes, budget, (path, shared) => refuse({ path, unit: 'bytes', bound: shared.max }));
+  // Files `ahead` fetched and `read` has not taken yet.
+  const held = new Map<string, [string, string]>();
+  const fetched: VersionReader = {
+    list: (folder, recursive) => reader.list(folder, recursive),
+    async read(path) {
+      const file = held.get(path);
+      if (!file) return reader.read(path);
+      held.delete(path);
+      return file;
+    },
+  };
+  const budgeted = charged(fetched, sizes, budget, (path, shared) => refuse({ path, unit: 'bytes', bound: shared.max }));
   return {
     list: (folder, recursive) => listing(reader, sizes, folder, recursive),
     read: async (path) => {
@@ -310,6 +332,24 @@ export function boundedFileReader(reader: VersionReader, budget: ReadBudget, ref
       return budgeted.read(path);
     },
     size,
+    async ahead(paths, maxBytes) {
+      // Each folder once: `size` shares one listing per folder. A listing that fails fails again at the walk's own read.
+      const firstOf = new Map(paths.map((path) => [parentOf(path), path]));
+      await mapWithConcurrency([...firstOf.values()], READ_AHEAD_CONCURRENCY, (path) => size(path).catch(() => undefined));
+      let left = budget.left;
+      const take: string[] = [];
+      for (const path of new Set(paths)) {
+        const bytes = sizes.get(path);
+        if (bytes === undefined || held.has(path) || bytes > Math.min(maxBytes, CONFIG_FILE_MAX_BYTES)) continue;
+        if (bytes > left) break;
+        left -= bytes;
+        take.push(path);
+      }
+      await mapWithConcurrency(take, READ_AHEAD_CONCURRENCY, async (path) => {
+        const file = await reader.read(path).catch(() => null);
+        if (file) held.set(path, file);
+      });
+    },
   };
 }
 

@@ -390,6 +390,46 @@ export function applySessionLogPage(state: SessionLogState, page: SessionLogPage
   };
 }
 
+/**
+ * Forget a thread's messages below `seq`, with their revs, and offer its older pages again: an
+ * older page (`before_seq`) puts them back in order. A queued prompt's seq is no position: it
+ * stays. A tombstone keeps its rev. The same state when nothing leaves.
+ */
+export function dropSessionLogBefore(state: SessionLogState, thread: string, seq: number): SessionLogState {
+  const held = state.messages[thread];
+  if (!held?.length || held[0]!.seq >= seq) return state;
+  const revs = { ...state.revs };
+  const kept: SessionLogMessage[] = [];
+  for (const m of held) {
+    if (m.seq >= seq) kept.push(m);
+    else delete revs[m.message_id];
+  }
+  return { ...state, messages: { ...state.messages, [thread]: kept }, revs, older: { ...state.older, [thread]: true } };
+}
+
+/** How far a trim looks back for the prompt that starts the turn it would cut. */
+const TRIM_TURN_REACH = 200;
+
+/**
+ * Keep a thread's newest `keep` messages, and the rest of the turn the cut falls in. A session
+ * left open for days, or read far back, otherwise holds every message it ever showed. For a
+ * reader at the end of the thread: the messages above leave the screen's list too.
+ */
+export function trimSessionLogThread(state: SessionLogState, thread: string, keep: number): SessionLogState {
+  const held = state.messages[thread];
+  if (!held) return state;
+  let end = held.length;
+  while (end > 0 && held[end - 1]!.seq >= SESSION_LOG_QUEUED_SEQ_FLOOR) end--;
+  let at = end - keep;
+  if (at <= 0) return state;
+  for (let back = at; back >= 0 && at - back <= TRIM_TURN_REACH; back--) {
+    if (held[back]!.role !== 'user') continue;
+    at = back;
+    break;
+  }
+  return dropSessionLogBefore(state, thread, held[at]!.seq);
+}
+
 const logs = new WeakMap<SessionLogState, SessionLog | null>();
 /** The thread built from a head and its message list: a frame that touches neither keeps the thread object. */
 const joined = new WeakMap<SessionLogThreadHead, { messages: SessionLogMessage[] | undefined; thread: SessionLogThread }>();

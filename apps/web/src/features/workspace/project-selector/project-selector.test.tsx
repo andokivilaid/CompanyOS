@@ -157,8 +157,10 @@ describe('ProjectSelectorView — create or join', () => {
   });
 
   test('the account menu (which holds Log out) is always present', () => {
-    expect(render({})).toContain('Logged in as');
-    expect(render({ loading: true })).toContain('Logged in as');
+    // The button names the person to a screen reader; no caption repeats it on screen.
+    expect(render({})).toContain('aria-label="Logged in as user@example.com"');
+    expect(render({ loading: true })).toContain('aria-label="Logged in as user@example.com"');
+    expect(render({})).not.toContain('>Logged in as<');
     expect(render({ name: 'Dogfood Tester' })).toContain('>Dogfood Tester</span>');
     expect(render({ name: '  ' })).toContain('>user@example.com</span>');
   });

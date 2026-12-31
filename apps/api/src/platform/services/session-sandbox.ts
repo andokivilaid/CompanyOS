@@ -1280,17 +1280,15 @@ async function settleSandboxStoppedDuringCreate(
     await provider.remove(result.externalId).catch((err) => {
       console.warn(`[session-sandbox] failed to remove deleted session sandbox ${result.externalId}:`, err);
     });
-    // 'archived', not 'stopped': the box is gone, so GET …/sandbox must
-    // not try to resume it — it reprovisions fresh on reopen instead.
+    // Archive without adopting the removed box. A concurrent create may have
+    // already established another identity on this row; it must stay immutable.
     await transitionSandbox('archive', sandbox.sandboxId, {
-      columns: { externalId: result.externalId, baseUrl: result.baseUrl || null },
       metadata: {
         merge: {
           initStatus: 'failed',
           initAbortedAt: new Date().toISOString(),
           lastInitError: 'Session was stopped before provider create completed',
           provisionTimeline: timeline,
-          providerExternalId: result.externalId,
         },
       },
     });

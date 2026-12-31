@@ -1,52 +1,44 @@
 /**
- * FadeEdges — a scroll view's content fading out at its top and bottom edges,
- * by an alpha mask (the workspace switcher's list; Jay, 2026-11-11).
+ * FadeEdges — a scroll view's content fading out at its top and bottom edges
+ * (the workspace switcher's list; Jay, 2026-11-11).
  *
- * A mask, not a gradient painted over the content: inside an iOS 26 native
- * sheet the surface is the system glass, with no colour to fade to, and a
- * gradient in the sheet colour drew an opaque band over it. A mask fades the
- * rows themselves, so it reads the same on glass, on the sheet colour and on a
- * page. Pad the scroll content by at least the edge size, so the first and
- * last rows can rest outside the fade.
+ * - iOS: uses an alpha mask (`@react-native-masked-view/masked-view`, required
+ *   lazily) because an iOS 26 native sheet sits on system Liquid Glass with no
+ *   solid colour to fade to.
+ * - Android / other: renders children directly with lightweight top/bottom
+ *   `LinearGradient` overlays using the surface background color (never
+ *   `RNCMaskedView`, which forces full-ScrollView offscreen `ARGB_8888` bitmap
+ *   compositing on every scroll frame).
  *
- * The mask view (`@react-native-masked-view/masked-view`) is required, not
- * imported: bun tests cannot load it. Where it fails to load, the children
- * render unmasked.
+ * Pad the scroll content by at least the edge size, so the first and last rows
+ * can rest outside the fade.
  */
 import * as React from 'react';
-import { StyleSheet, View, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 
-type MaskedViewType = React.ComponentType<{ maskElement: React.ReactElement; style?: ViewStyle; children: React.ReactNode }>;
-
-let maskedView: MaskedViewType | null | undefined;
-function loadMaskedView(): MaskedViewType | null {
-  if (maskedView !== undefined) return maskedView;
-  try {
-    maskedView = (require('@react-native-masked-view/masked-view') as { default: MaskedViewType }).default;
-  } catch {
-    maskedView = null;
-  }
-  return maskedView;
-}
+import { useSheetBackground } from '@/components/kortix/sheet';
+import { SurfaceContext } from '@/components/kortix/surface-context';
+import { loadMaskedView } from '@/lib/ui/masked-view';
+import { withAlpha } from '@/lib/utils/theme';
+import { useThemePalette } from '@/lib/utils/use-theme-palette';
 
 /** Only the mask's alpha counts: opaque shows the content, clear hides it. */
 const OPAQUE = 'black';
 const CLEAR = 'rgba(0,0,0,0)'; // hex-allowlist: mask alpha only (black at 0 alpha), never drawn as a colour
 
-export function FadeEdges({
-  top = 16,
-  bottom = 24,
-  style,
-  children,
-}: {
+interface FadeEdgesProps {
   /** Height of the top fade, in points. */
   top?: number;
   /** Height of the bottom fade, in points. */
   bottom?: number;
+  /** Explicit surface background override for Android gradient fades. */
+  background?: string;
   style?: ViewStyle;
   children: React.ReactNode;
-}) {
+}
+
+function IosFadeEdges({ top = 16, bottom = 24, style, children }: FadeEdgesProps) {
   const Masked = loadMaskedView();
   if (!Masked) return <View style={[{ flex: 1 }, style]}>{children}</View>;
   return (
@@ -62,4 +54,36 @@ export function FadeEdges({
       {children}
     </Masked>
   );
+}
+
+function GradientFadeEdges({ top = 16, bottom = 24, background, style, children }: FadeEdgesProps) {
+  const surface = React.useContext(SurfaceContext);
+  const sheetBg = useSheetBackground();
+  const palette = useThemePalette();
+  const fadeBg = background ?? (surface === 'page' ? palette.background : sheetBg);
+
+  return (
+    <View style={[{ flex: 1 }, style]}>
+      {children}
+      {top > 0 ? (
+        <LinearGradient
+          pointerEvents="none"
+          colors={[withAlpha(fadeBg, 1), withAlpha(fadeBg, 0)]}
+          style={{ position: 'absolute', top: 0, left: 0, right: 0, height: top }}
+        />
+      ) : null}
+      {bottom > 0 ? (
+        <LinearGradient
+          pointerEvents="none"
+          colors={[withAlpha(fadeBg, 0), withAlpha(fadeBg, 1)]}
+          style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: bottom }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export function FadeEdges(props: FadeEdgesProps) {
+  if (Platform.OS === 'ios') return <IosFadeEdges {...props} />;
+  return <GradientFadeEdges {...props} />;
 }

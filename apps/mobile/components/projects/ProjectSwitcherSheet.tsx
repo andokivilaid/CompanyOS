@@ -7,8 +7,9 @@
  * user belongs to, the current one checked. No account headings, no account
  * tab, no "New account": a workspace is a project and its account, and a
  * legacy account with several projects shows each as its own row
- * (`workspaceRows`, `lib/projects/switcher.ts`). Then two actions: "Create
- * workspace" and, inside a workspace, "Workspace settings".
+ * (`workspaceRows`, `lib/projects/switcher.ts`). Header trailing glass capsule
+ * holds Workspace settings (inside a workspace) and Create workspace (`+`)
+ * once — never duplicated at the bottom of the list.
  *
  * Opened from the drawer's switcher row (`ProjectLeftDrawer` →
  * `onOpenSwitcher`; the sheet itself is mounted once by `ProjectScreen`,
@@ -40,10 +41,10 @@
  * workspace that did not exist before opens like a row tap.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { SheetScrollView } from '@/components/kortix/sheet-parts';
+import { SheetFlatList } from '@/components/kortix/sheet-parts';
 import { GlassSearchField } from '@/components/kortix/bottom-search-bar';
 import { FadeEdges } from '@/components/kortix/fade-edges';
 import { GlassButtons } from '@/components/kortix/liquid-glass';
@@ -57,7 +58,7 @@ import { Text } from '@/components/ui/text';
 import { Avatar } from '@/components/kortix/avatar';
 import { KortixBottomSheetModal, useSheetOpenMove, type SheetRef } from '@/components/kortix/sheet';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
-import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
+import { SettingsGroupItem, SettingsRow } from '@/components/kortix/settings-list';
 import { useToast } from '@/components/kortix/toast-provider';
 import { WorkspaceInvitations } from '@/components/projects/WorkspaceInvitations';
 import { useWebCreateHandoff } from '@/components/projects/useWebCreateHandoff';
@@ -74,6 +75,12 @@ import { newWorkspaceWebUrl } from '@/lib/projects/web-project-links';
 import { useCurrentAccountStore } from '@/stores/current-account-store';
 import { useCloseThen } from '@/components/kortix/sheet';
 import { useSheetRowLimit } from '@/components/kortix/sheet-settled';
+
+/**
+ * Partial detent so iOS 26 draws the floating Liquid Glass sheet (`KortixBottomSheetModal`
+ * appends the full-height detent automatically via `withFullDetent`).
+ */
+const SWITCHER_SNAP_POINTS = ['85%'];
 
 interface ProjectSwitcherSheetProps {
   open: boolean;
@@ -150,37 +157,161 @@ function useWebCreateWorkspace({
   return { openHandoff, handleHandoffCancel, webCreate, runHandoff };
 }
 
-/** The workspace list: in flight, error, empty, filtered-empty, or the group. */
+const EMPTY_WORKSPACE_ROWS: WorkspaceRow[] = [];
+const workspaceRowKey = (row: WorkspaceRow) => row.project.project_id;
+
+const SwitcherWorkspaceRow = memo(function SwitcherWorkspaceRow({
+  row,
+  index,
+  count,
+  current,
+  busy,
+  actionPending,
+  onOpen,
+  onRunStateAction,
+}: {
+  row: WorkspaceRow;
+  index: number;
+  count: number;
+  current: boolean;
+  busy: boolean;
+  actionPending: boolean;
+  onOpen: (row: WorkspaceRow) => void;
+  onRunStateAction: (row: WorkspaceRow) => void;
+}) {
+  const { t } = useLanguage();
+  const leading = useMemo(
+    () => (
+      <Avatar
+        chalk
+        size={28}
+        fallbackText={row.project.name}
+        emoji={row.project.icon}
+        glyph={row.project.icon_glyph}
+      />
+    ),
+    [row.project.name, row.project.icon, row.project.icon_glyph],
+  );
+  const handleOpen = useCallback(() => onOpen(row), [onOpen, row]);
+  const handleAction = useCallback(() => onRunStateAction(row), [onRunStateAction, row]);
+
+  if (isOpenableWorkspaceRow(row)) {
+    return (
+      <SettingsGroupItem index={index} count={count}>
+        <SettingsRow
+          leading={leading}
+          label={row.project.name}
+          checked={current}
+          right={null}
+          onPress={handleOpen}
+        />
+      </SettingsGroupItem>
+    );
+  }
+  // Set up or Restore first; the workspace opens after.
+  return (
+    <SettingsGroupItem index={index} count={count}>
+      <SettingsRow
+        leading={leading}
+        label={row.project.name}
+        value={row.state === 'deleting' ? t('workspace.restore', 'Restore') : t('workspace.setUp', 'Set up')}
+        disabled={actionPending}
+        // The row in flight shows the spinner in place of its chevron.
+        right={busy ? <KortixLoader size="small" /> : undefined}
+        onPress={handleAction}
+      />
+    </SettingsGroupItem>
+  );
+});
+
+/** The virtualised workspace list (invitations header + rows or state body). */
 function WorkspaceList({
   workspaces,
   filtered,
   query,
   currentProjectId,
   openWorkspace,
+  invites,
+  openInvite,
+  listBottomInset,
 }: {
   workspaces: ReturnType<typeof useWorkspaces>;
   filtered: WorkspaceRow[];
   query: string;
   currentProjectId: string | null;
   openWorkspace: (row: WorkspaceRow) => void;
+  invites: NonNullable<ReturnType<typeof useMyInvites>['data']>;
+  openInvite: (inviteId: string) => void;
+  listBottomInset: number;
 }) {
   const { t } = useLanguage();
   const toast = useToast();
   const stateAction = useWorkspaceStateAction();
-  // While the sheet opens only the rows that fill it mount; the rest once it
-  // is at rest (KRTX-2929). The sheet is fixed at 100%, so it never resizes.
+  // While the sheet opens only the rows that fill it mount; once settled the
+  // full list stays virtualised by `SheetFlatList` (KRTX-2929).
   const rowLimit = useSheetRowLimit(filtered.length);
+  const visibleRows = useMemo(
+    () => (workspaces.rows.length > 0 && filtered.length > 0 ? filtered.slice(0, rowLimit) : EMPTY_WORKSPACE_ROWS),
+    [workspaces.rows.length, filtered, rowLimit],
+  );
+
+  const runStateAction = useCallback(
+    (row: WorkspaceRow) => {
+      stateAction.mutate(
+        {
+          workspaceId: row.project.project_id,
+          state: row.state === 'deleting' ? 'deleting' : 'setup_required',
+        },
+        {
+          onSuccess: () => openWorkspace(row),
+          onError: () => {
+            haptics.warning();
+            toast.error(
+              row.state === 'deleting'
+                ? t('workspace.restoreFailed', "Couldn't restore this workspace")
+                : t('workspace.setUpFailed', "Couldn't set up this workspace"),
+            );
+          },
+        },
+      );
+    },
+    [stateAction, openWorkspace, toast, t],
+  );
+
+  const renderItem = useCallback(
+    ({ item, index }: { item: WorkspaceRow; index: number }) => (
+      <SwitcherWorkspaceRow
+        row={item}
+        index={index}
+        count={visibleRows.length}
+        current={item.project.project_id === currentProjectId}
+        busy={stateAction.isPending && stateAction.variables?.workspaceId === item.project.project_id}
+        actionPending={stateAction.isPending}
+        onOpen={openWorkspace}
+        onRunStateAction={runStateAction}
+      />
+    ),
+    [visibleRows.length, currentProjectId, stateAction.isPending, stateAction.variables?.workspaceId, openWorkspace, runStateAction],
+  );
+
+  const header =
+    invites.length > 0 ? (
+      <View style={{ marginBottom: 18 }}>
+        <WorkspaceInvitations invites={invites} onOpenInvite={openInvite} />
+      </View>
+    ) : undefined;
+
+  let empty: React.ReactElement | undefined;
   if (workspaces.rows.length === 0 && workspaces.isPending) {
     // In flight, or paused offline (`isPending`, not `isLoading`) — never
     // the empty state here: a user with workspaces must not flash it.
-    return (
+    empty = (
       <View className="items-center py-10">
         <KortixLoader size="small" />
       </View>
     );
-  }
-  if (workspaces.rows.length === 0 && workspaces.isError) {
-    return (
+  } else if (workspaces.rows.length === 0 && workspaces.isError) {
+    empty = (
       <View className="items-center gap-3 py-10">
         <Text variant="muted">{t('workspace.loadFailed', "Couldn't load workspaces")}</Text>
         <Button variant="secondary" size="sm" className="rounded-full" onPress={() => void workspaces.refetch()}>
@@ -188,70 +319,36 @@ function WorkspaceList({
         </Button>
       </View>
     );
-  }
-  if (workspaces.rows.length === 0) {
-    return (
+  } else if (workspaces.rows.length === 0) {
+    empty = (
       <Text variant="muted" className="py-8 text-center">
         {t('workspace.emptyTitle', 'No workspaces yet')}
       </Text>
     );
-  }
-  if (filtered.length === 0) {
-    return (
+  } else if (filtered.length === 0) {
+    empty = (
       <Text variant="muted" className="py-8 text-center">
         {t('workspace.noMatches', { defaultValue: 'No matches for "{{query}}"', query: query.trim() })}
       </Text>
     );
   }
+
   return (
-    <SettingsGroup>
-      {filtered.slice(0, rowLimit).map((row) =>
-        isOpenableWorkspaceRow(row) ? (
-          <SettingsRow
-            key={row.project.project_id}
-            leading={<Avatar chalk size={28} fallbackText={row.project.name} emoji={row.project.icon} glyph={row.project.icon_glyph} />}
-            label={row.project.name}
-            checked={row.project.project_id === currentProjectId}
-            right={null}
-            onPress={() => openWorkspace(row)}
-          />
-        ) : (
-          // Set up or Restore first; the workspace opens after.
-          <SettingsRow
-            key={row.project.project_id}
-            leading={<Avatar chalk size={28} fallbackText={row.project.name} emoji={row.project.icon} glyph={row.project.icon_glyph} />}
-            label={row.project.name}
-            value={row.state === 'deleting' ? t('workspace.restore', 'Restore') : t('workspace.setUp', 'Set up')}
-            disabled={stateAction.isPending}
-            // The row in flight shows the spinner in place of its chevron.
-            right={
-              stateAction.isPending && stateAction.variables?.workspaceId === row.project.project_id ? (
-                <KortixLoader size="small" />
-              ) : undefined
-            }
-            onPress={() =>
-              stateAction.mutate(
-                {
-                  workspaceId: row.project.project_id,
-                  state: row.state === 'deleting' ? 'deleting' : 'setup_required',
-                },
-                {
-                  onSuccess: () => openWorkspace(row),
-                  onError: () => {
-                    haptics.warning();
-                    toast.error(
-                      row.state === 'deleting'
-                        ? t('workspace.restoreFailed', "Couldn't restore this workspace")
-                        : t('workspace.setUpFailed', "Couldn't set up this workspace"),
-                    );
-                  },
-                },
-              )
-            }
-          />
-        ),
-      )}
-    </SettingsGroup>
+    <SheetFlatList
+      style={{ flex: 1 }}
+      data={visibleRows}
+      keyExtractor={workspaceRowKey}
+      renderItem={renderItem}
+      ListHeaderComponent={header}
+      ListEmptyComponent={empty}
+      contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: listBottomInset }}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+      windowSize={5}
+      maxToRenderPerBatch={8}
+      initialNumToRender={12}
+      updateCellsBatchingPeriod={50}
+    />
   );
 }
 
@@ -381,7 +478,7 @@ export function ProjectSwitcherSheet({
             </Button>
           </GlassButtons>
         }
-        snapPoints={['100%']}
+        snapPoints={SWITCHER_SNAP_POINTS}
         enableDynamicSizing={false}
         enablePanDownToClose
         onDismiss={() => {
@@ -403,35 +500,16 @@ export function ProjectSwitcherSheet({
           {/* The list fades out at its top and bottom edges (Jay, 2026-11-11):
               an alpha mask, so it reads the same on the iOS 26 glass. */}
           <FadeEdges>
-            <SheetScrollView
-              style={{ flex: 1 }}
-              contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: listBottomInset, gap: 18 }}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}>
-              <WorkspaceInvitations invites={invites} onOpenInvite={openInvite} />
-              <WorkspaceList
-                workspaces={workspaces}
-                filtered={filtered}
-                query={query}
-                currentProjectId={currentProjectId}
-                openWorkspace={openWorkspace}
-              />
-              <SettingsGroup>
-                <SettingsRow
-                  icon={PlusIcon}
-                  label={createLabel}
-                  right={null}
-                  onPress={create.webCreate.pending ? undefined : create.openHandoff}
-                />
-                {onOpenWorkspaceSettings && currentProjectId ? (
-                  <SettingsRow
-                    icon={GearSixIcon}
-                    label={t('workspace.settings', 'Workspace settings')}
-                    onPress={openSettings}
-                  />
-                ) : null}
-              </SettingsGroup>
-            </SheetScrollView>
+            <WorkspaceList
+              workspaces={workspaces}
+              filtered={filtered}
+              query={query}
+              currentProjectId={currentProjectId}
+              openWorkspace={openWorkspace}
+              invites={invites}
+              openInvite={openInvite}
+              listBottomInset={listBottomInset}
+            />
           </FadeEdges>
 
         </View>

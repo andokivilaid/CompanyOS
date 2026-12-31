@@ -75,6 +75,30 @@ async function completeEmailAuthentication(page: Page, action: AuthEmailAction) 
   await expect(page).not.toHaveURL(/\/auth(?:[/?]|$)/, { timeout: 60_000 });
 }
 
+test('signup opens the account form directly and preserves the sign-in query', async ({ page }) => {
+  const query = new URLSearchParams([
+    ['returnUrl', '/invites/sample?tab=members#invite'],
+    ['redirect', '/pricing'],
+    ['utm_source', 'example-campaign'],
+    ['utm_source', 'example-alternate'],
+  ]).toString();
+  await page.goto(`/signup?${query}`, { waitUntil: 'domcontentloaded' });
+
+  await expect(page.getByRole('heading', { name: 'Create your account', exact: true })).toBeVisible();
+  await expect(page.getByText('Start a 7-day free trial with 500 credits. A card is required.')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Email' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeVisible();
+  await expect(page.getByText('Where does your team work?')).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: /step \d+ of \d+/i })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Skip to sign up' })).toHaveCount(0);
+  await expect(page).toHaveURL(new URL(`/signup?${query}`, page.url()).href);
+
+  const signIn = page.getByRole('link', { name: 'Sign in', exact: true });
+  await expect(signIn).toHaveAttribute('href', `/auth?${query}`);
+  await signIn.click({ timeout: 60_000 });
+  await expect(page).toHaveURL(new URL(`/auth?${query}`, page.url()).href);
+});
+
 test.describe("01 - Account authentication", () => {
   test.setTimeout(180_000);
 

@@ -24,6 +24,7 @@ const OPEN = 'member@open.example.test';
 let params: Record<string, string> = {};
 const goTrue: string[] = [];
 const checked: string[] = [];
+const replaced: string[] = [];
 /** Per-test GoTrue answers by method name; a method absent here succeeds. */
 let answers: Record<string, () => Promise<unknown>> = {};
 const ok = async (name: string, input: { email: string }) => {
@@ -33,12 +34,14 @@ const ok = async (name: string, input: { email: string }) => {
 
 mock.module('react-native', () => ({
   View: host('view'),
+  ScrollView: host('scroll'),
+  StyleSheet: { hairlineWidth: 1 },
   BackHandler: { addEventListener: () => ({ remove: none }) },
 }));
 mock.module('expo-router', () => ({
   Stack: { Screen: none },
   useLocalSearchParams: () => params,
-  useRouter: () => ({ replace: none, back: none, canGoBack: () => true }),
+  useRouter: () => ({ replace: (href: string) => replaced.push(href), back: none, canGoBack: () => true }),
 }));
 mock.module('expo-status-bar', () => ({ StatusBar: none }));
 mock.module('expo-haptics', () => ({ selectionAsync: async () => {} }));
@@ -47,14 +50,13 @@ mock.module('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 mock.module('react-native-keyboard-controller', () => ({
-  KeyboardAwareScrollView: host('scroll'),
+  KeyboardAvoidingView: host('view'),
 }));
-mock.module('@/lib/icons', () => ({ CaretLeftIcon: none }));
+mock.module('@/components/kortix/liquid-glass', () => ({ GlassButtons: host('glass') }));
+mock.module('@/lib/utils/use-theme-palette', () => ({ useThemePalette: () => ({ primary: 'black' }) }));
 mock.module('@/components/kortix/pill-input', () => ({ PillInput: host('input') }));
-mock.module('@/lib/ui/use-field-refocus', () => ({ useFieldRefocus: () => none }));
-mock.module('@/components/kortix/settings-list', () => ({ SettingsGroup: host('group') }));
+mock.module('@/components/kortix/settings-list', () => ({ SettingsHeader: host('header') }));
 mock.module('@/components/ui/button', () => ({ Button: host('button') }));
-mock.module('@/components/ui/icon', () => ({ Icon: none }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
 mock.module('@/api/config', () => ({ API_URL: 'http://backend.test/v1' }));
 mock.module('@/api/supabase', () => ({ supabase: { auth: {} } }));
@@ -98,6 +100,7 @@ afterEach(() => {
   answers = {};
   goTrue.length = 0;
   checked.length = 0;
+  replaced.length = 0;
 });
 
 function render() {
@@ -466,5 +469,62 @@ describe('every email door: validate, one loading pass, fresh messages', () => {
     };
     await press('Continue with SSO');
     expect(message()).toBeNull();
+  });
+
+  test('rapid double-tap on email link only sends one request', async () => {
+    let finish: (value: unknown) => void = () => {};
+    answers = {
+      signInWithMagicLink: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    };
+    render();
+    await press('Use email link');
+    type('Email address', OPEN);
+    const btn = buttons('Continue')[0];
+    await act(async () => {
+      btn.props.onPress();
+      btn.props.onPress();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(goTrue).toEqual([`signInWithMagicLink ${OPEN}`]);
+    await act(async () => {
+      finish({ success: true });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  });
+
+  test('thrown resetPassword or signInWithSSO surfaces an error instead of rejecting', async () => {
+    answers = {
+      resetPassword: async () => {
+        throw new Error('reset failed');
+      },
+    };
+    render();
+    type('Email address', OPEN);
+    await press('Forgot password?');
+    expect(message()).toBe('reset failed');
+  });
+
+  test('sign-in with verified TOTP factor routes to /auth/mfa instead of /', async () => {
+    const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+    const aal1Token = `${part({ alg: 'HS256' })}.${part({ aal: 'aal1' })}.sig`;
+    answers = {
+      signIn: async () => ({
+        success: true,
+        data: {
+          session: {
+            access_token: aal1Token,
+            user: { id: 'u1', factors: [{ id: 'f1', factor_type: 'totp', status: 'verified' }] },
+          },
+        },
+      }),
+    };
+    render();
+    type('Email address', OPEN);
+    type('Password', 'synthetic-password');
+    await press('Sign in');
+    expect(replaced).toEqual(['/auth/mfa']);
   });
 });

@@ -35,6 +35,8 @@ export function useFileRefresh(filePath: string | null | undefined) {
     void Promise.all([
       queryClient.invalidateQueries({ queryKey: fileContentKeys.file(serverUrl, filePath) }),
       queryClient.invalidateQueries({ queryKey: binaryBlobKeys.file(serverUrl, filePath) }),
+      // Where it is in Drive (`useSessionDriveFile`): an answer that failed stays cached, and its link with it.
+      queryClient.invalidateQueries({ queryKey: ['drive-file-link'], predicate: ({ queryKey }) => queryKey.at(-1) === filePath }),
     ]).finally(() => setRefreshing(false));
   }, [filePath, queryClient, serverUrl]);
 

@@ -12,7 +12,7 @@
  * A binary without the native module (an OTA update on an older build) never
  * receives a share: the hook is disabled there.
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { ShareIntentModule, useShareIntent } from 'expo-share-intent';
@@ -39,6 +39,19 @@ export function ShareIntentBridge() {
   const currentProjectId =
     segments[0] === 'projects' && segments[1] === '[id]' && typeof routeProjectId === 'string' ? routeProjectId : null;
   const pending = useSharedDraftStore((s) => s.pending);
+  const [lastProjectHydrated, setLastProjectHydrated] = useState(() =>
+    useLastProjectStore.persist.hasHydrated()
+  );
+
+  useEffect(() => {
+    if (useLastProjectStore.persist.hasHydrated()) {
+      setLastProjectHydrated(true);
+      return;
+    }
+    return useLastProjectStore.persist.onFinishHydration(() => {
+      setLastProjectHydrated(true);
+    });
+  }, []);
 
   // A new share: keep it as a draft and clear the native copy, so a resume
   // does not deliver it again.
@@ -55,15 +68,16 @@ export function ShareIntentBridge() {
     if (error) log.warn('[SHARE] Share intent not read:', error);
   }, [error]);
 
-  // Signed in: open the project whose home takes the draft. With no project
-  // known yet, any home takes it (the start screen opens one).
+  // Signed in: open the project whose home takes the draft. On cold start,
+  // wait for `useLastProjectStore` AsyncStorage hydration before falling back.
   useEffect(() => {
     if (!pending || pending.projectId || !signedIn || !userId) return;
+    if (!currentProjectId && !lastProjectHydrated) return;
     const projectId = currentProjectId ?? useLastProjectStore.getState().byUser[userId] ?? null;
     if (!projectId) return;
     useSharedDraftStore.getState().target(projectId);
     usePushStore.getState().requestOpen(projectId, null);
-  }, [pending, signedIn, userId, currentProjectId]);
+  }, [pending, signedIn, userId, currentProjectId, lastProjectHydrated]);
 
   // A sign-out drops a draft the signed-in user did not send.
   const wasSignedIn = useRef(signedIn);

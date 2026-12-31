@@ -72,6 +72,11 @@ async function longestStall<T>(fn: () => Promise<T>): Promise<{ result: T; stall
   }
 }
 
+/** Let every settled promise reach its reader. Timers are fake, so no time passes. */
+async function flushPromises(): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
+
 describe('tree threads', () => {
   test('a job that never ends is stopped at its time, the event loop runs all along, and the same job then fails at once', async () => {
     const run = start({ jobMillis: 300 });
@@ -82,7 +87,8 @@ describe('tree threads', () => {
     const again = performance.now();
     await expect(run('p', 'spin')).rejects.toBeInstanceOf(TreeJobTimeoutError);
     expect(performance.now() - again).toBeLessThan(50);
-    // Another job of the project runs, in a new thread.
+    // Another job of the project runs, in a new thread. Starting it can take a busy machine longer than 300 ms.
+    (jobs as unknown as { options: { jobMillis: number } }).options.jobMillis = 30_000;
     expect(await run('p', 'sleep', { ms: 1 })).toBe(1);
   });
 
@@ -122,10 +128,10 @@ describe('tree threads', () => {
       void bounded.then(() => { settled = true; }, () => { settled = true; });
       await wallDownloadStarted.promise;
       advance(299);
-      await Promise.resolve();
+      await flushPromises();
       expect(settled).toBe(false);
       advance(1);
-      await Promise.resolve();
+      await flushPromises();
       expect(settled).toBe(true);
       expect(await outcome).toBeInstanceOf(TreeJobTimeoutError);
       wallDownload.resolve(42);

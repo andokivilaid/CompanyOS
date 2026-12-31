@@ -203,6 +203,9 @@ export const qk = {
     /** `listNotifications({ limit })` — the newest page. The page size changes the response. */
     inbox: (userId: string | null | undefined, limit: number) =>
       [...qk.notifications.scope(), userId ?? 'anonymous', 'inbox', limit] as const,
+    /** `useNotificationPages`: the whole inbox, one page after another. */
+    pages: (userId: string | null | undefined) =>
+      [...qk.notifications.scope(), userId ?? 'anonymous', 'pages'] as const,
     /** `getNotificationPreferences()`. */
     preferences: (userId: string | null | undefined) =>
       [...qk.notifications.scope(), userId ?? 'anonymous', 'preferences'] as const,

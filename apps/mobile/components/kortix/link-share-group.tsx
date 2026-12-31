@@ -12,7 +12,7 @@ import { Platform, Share } from 'react-native';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
 import { useToast } from '@/components/kortix/toast-provider';
 import { haptics } from '@/lib/haptics';
-import { ExportIcon, LinkSimpleIcon } from '@/lib/icons';
+import { ShareNetworkIcon, LinkSimpleIcon } from '@/lib/icons';
 
 interface LinkShareGroupProps {
   url: string;
@@ -35,7 +35,7 @@ export function LinkShareGroup({ url, title }: LinkShareGroupProps) {
         }}
       />
       <SettingsRow
-        icon={ExportIcon}
+        icon={ShareNetworkIcon}
         label="Share…"
         right={null}
         onPress={() => {

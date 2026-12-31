@@ -23,6 +23,13 @@ const FIXED = {
   'postcss-selector-parser': '>=6.1.5',
   // GHSA-rwwr-mcmf-whxp (plist parser)
   plist: '>=5.0.1',
+  // GHSA-5vw7-xqq4-x9hg, GHSA-q6pp-gp3x-fc7h, GHSA-qxp6-2fh7-hvwj, GHSA-4fq2-59rh-c7cw
+  tar: '>=8.1.9',
+  // GHSA-xmcr-vgrj-vxj8
+  'ua-parser-js': '>=0.7.42 <0.8.0 || >=1.0.42',
+  glob: '>=15.0.5',
+  'js-yaml': '>=4.3.3',
+  ws: '>=7.5.16 <8 || >=8.23.4',
 };
 
 function resolved(keys, name, prefix) {
@@ -44,7 +51,7 @@ test('the workspace lockfile resolves every advisory package at its fixed versio
 test('the independently installed daemon lockfile resolves its advisory packages at fixed versions', () => {
   const lock = Bun.JSONC.parse(readFileSync(new URL('../../apps/kortix-sandbox-agent-server/bun.lock', import.meta.url), 'utf8'));
   const ids = Object.values(lock.packages).map((entry) => entry[0]);
-  for (const name of ['hono', 'node-forge']) {
+  for (const name of ['hono', 'node-forge', 'tar', 'js-yaml', 'ws']) {
     const versions = ids
       .filter((id) => id.startsWith(`${name}@`))
       .map((id) => id.slice(`${name}@`.length));
@@ -60,7 +67,7 @@ test('the independently installed daemon lockfile resolves its advisory packages
 test('the scanner workspace resolves advisory packages at fixed versions', () => {
   const scanner = Bun.YAML.parse(readFileSync(new URL('../../.deepsec/pnpm-lock.yaml', import.meta.url), 'utf8'));
   const keys = Object.keys(scanner.packages);
-  for (const name of ['hono', 'zod']) {
+  for (const name of ['hono', 'zod', 'tar', 'glob', 'ws']) {
     const versions = resolved(keys, name, '');
     expect(versions.length, name).toBeGreaterThan(0);
     for (const version of versions) {

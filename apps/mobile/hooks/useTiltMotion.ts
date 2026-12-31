@@ -14,8 +14,10 @@
  *    is rest, and a quick move away from that pose is the input. Held still,
  *    the values ease back to rest.
  *
- * `running` false (Reduce Motion, another screen, the app in the background)
- * eases the sweep back to 0 and slows the sensor to 1 Hz.
+ * `TiltSensorDriver` mounts ONLY while `running` is true (focused, foregrounded,
+ * and Reduce Motion off), so when the user enters a chat or backgrounds the app
+ * `useAnimatedSensor` unmounts and completely unregisters the hardware IMU
+ * rotation sensor (0 Hz instead of permanent 1 Hz battery drain).
  */
 import * as React from 'react';
 import {
@@ -43,15 +45,24 @@ const SWEEP_EPSILON = 0.01;
 /** Below this sweep the direction is noise, so the angle holds its last value. */
 const DIRECTION_MIN_SWEEP = 0.1;
 const SENSOR_ACTIVE_MS = 40;
-const SENSOR_IDLE_MS = 1000;
 
-export function useTiltMotion(running: boolean): { sweep: SharedValue<number>; angle: SharedValue<number> } {
+/**
+ * Render-nothing sensor driver subcomponent. Mount it ONLY while tilt motion
+ * is active (`focused && appActive && !reduceMotion`). Unmounting tears down
+ * `useAnimatedSensor`, unregistering the hardware IMU rotation listener at 0 Hz
+ * and easing `sweep` smoothly back to the rest frame.
+ */
+export function TiltSensorDriver({
+  sweep,
+  angle,
+}: {
+  sweep: SharedValue<number>;
+  angle: SharedValue<number>;
+}): null {
   const rotation = useAnimatedSensor(SensorType.ROTATION, {
-    interval: running ? SENSOR_ACTIVE_MS : SENSOR_IDLE_MS,
+    interval: SENSOR_ACTIVE_MS,
   });
 
-  const sweep = useSharedValue(0);
-  const angle = useSharedValue(0);
   const sweepTarget = useSharedValue(0);
   const angleTarget = useSharedValue(0);
   const baseline = useSharedValue({ pitch: 0, roll: 0, at: 0, seeded: false });
@@ -60,7 +71,6 @@ export function useTiltMotion(running: boolean): { sweep: SharedValue<number>; a
     () => rotation.sensor.value,
     (v) => {
       'worklet';
-      if (!running) return;
       const now = Date.now();
       const b = baseline.value;
       if (!b.seeded) {
@@ -89,16 +99,16 @@ export function useTiltMotion(running: boolean): { sweep: SharedValue<number>; a
         }
       }
     },
-    [running],
+    [],
   );
 
-  // Not running: the reaction above is off, so ease back to the rest frame
-  // instead of freezing mid-move.
-  React.useEffect(() => {
-    if (running) return;
-    sweepTarget.value = 0;
-    sweep.value = withSpring(0, SPRING);
-  }, [running, sweep, sweepTarget]);
+  // Ease back to rest on unmount instead of freezing mid-move.
+  React.useEffect(
+    () => () => {
+      sweep.value = withSpring(0, SPRING);
+    },
+    [sweep],
+  );
 
-  return { sweep, angle };
+  return null;
 }

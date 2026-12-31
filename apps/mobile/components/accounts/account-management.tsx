@@ -1,7 +1,7 @@
 /** Existing account management destinations, shared by workspace and account settings. */
 import * as React from 'react';
 import { useRouter } from 'expo-router';
-import { GitBranchIcon, ListIcon, UsersIcon } from '@/lib/icons';
+import { CreditCardIcon, GitBranchIcon, ListIcon, UsersIcon } from '@/lib/icons';
 import { SettingsGroup, SettingsRow } from '@/components/kortix/settings-list';
 import { useEffectiveAccountCaps } from '@/components/accounts/account-shared';
 import { useAuthContext, useLanguage } from '@/contexts';
@@ -40,6 +40,7 @@ export function AccountManagement({
   return (
     <SettingsGroup title={t('workspace.management', 'Management')}>
       <SettingsRow
+        icon={CreditCardIcon}
         label={t('workspace.billing', 'Billing')}
         value={billingSummary}
         onPress={() => {

@@ -179,7 +179,8 @@ export class RelayRefusedError extends Error {
      * request was denied". The shim reacts by permanently falling back to the
      * buffered `/broker` transport.
      */
-    readonly downgrade: boolean = false,
+    readonly downgrade: boolean,
+    readonly retryAfter: string | null,
   ) {
     super(`kortix relay refused: ${code ?? status}`)
     this.name = 'RelayRefusedError'
@@ -274,6 +275,7 @@ export async function relayStreaming(
       code,
       detail || JSON.stringify({ error: 'kortix relay refused the request' }),
       isTransportGone(response.status, code),
+      response.headers.get('retry-after'),
     )
   }
 

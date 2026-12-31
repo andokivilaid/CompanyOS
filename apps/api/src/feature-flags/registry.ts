@@ -1127,9 +1127,9 @@ const FLAGS: readonly FeatureFlagDef[] = [
     description:
       'Agents send their finished work to Review as outputs: each new version, its preview and its activity stay in one review, and a person approves it, asks for changes or hands it to another reviewer. Each agent gets review settings (Human review, Agent review or Automatic), questions can show a picture of each option, and with the sidebar rail on, the Review list moves into the sidebar.',
     stability: 'experimental',
-    wip: true,
     available: () => true,
-    platformDefault: () => false,
+    // On by default since 2026-12-30: a project can still turn it off.
+    platformDefault: () => true,
     enforcement: 'routes',
     enforcementNote:
       'ROUTES: POST /v1/workspaces/:id/review/items with `work` answers 403 `feature_disabled` when off (projects/routes/review-items.ts), except a new version of an output that is already in Review. A verdict on such an output works on or off. ' +

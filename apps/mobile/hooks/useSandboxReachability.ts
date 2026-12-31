@@ -16,7 +16,7 @@
  * API, and they keep coming while the computer is down (KRTX-5796).
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import {
   connectionFromHealth,
@@ -79,6 +79,10 @@ export function useSandboxReachability(sandboxUrl: string | undefined): SandboxR
   const mountedRef = useRef(true);
   const settledRef = useRef<SettledConnection>(INITIAL_SETTLED_CONNECTION);
   const runtimeAnswering = useRuntimeAnsweringStore();
+  const streamDriven = useRuntimeConnectionStore((s) => s.streamDriven);
+  const streamHealthy = useRuntimeConnectionStore((s) => s.healthy);
+  const streamParked = useRuntimeConnectionStore((s) => s.parked);
+  const streamCapabilities = useRuntimeConnectionStore((s) => s.runtimeCapabilities);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -87,53 +91,63 @@ export function useSandboxReachability(sandboxUrl: string | undefined): SandboxR
     };
   }, []);
 
+  // A different computer: what we knew about the last one says nothing.
   useEffect(() => {
-    if (!sandboxUrl) return;
+    settledRef.current = INITIAL_SETTLED_CONNECTION;
+  }, [sandboxUrl]);
+
+  const applyObservation = useCallback((observed: SessionConnection) => {
+    if (!mountedRef.current) return;
+    settledRef.current = settleSessionConnection(settledRef.current, observed, Date.now());
+    const connection = settledRef.current.connection;
+    const isReachable = connection === 'live' || connection === 'unknown';
+    setState((prev) => {
+      let downSince = prev.downSince;
+      if (isReachable) {
+        downSince = null;
+      } else if (!downSince) {
+        // Transitioned from reachable → unreachable
+        downSince = settledRef.current.faultSinceMs ?? Date.now();
+      }
+      // Keep the same object when nothing changed so consumers skip the
+      // re-render on every 10 s probe.
+      if (
+        prev.checked &&
+        prev.reachable === isReachable &&
+        prev.downSince === downSince &&
+        prev.connection === connection
+      ) {
+        return prev;
+      }
+      return { checked: true, reachable: isReachable, downSince, connection };
+    });
+  }, []);
+
+  // R5.3: while the session stream feeds the SDK connection store from the
+  // server's own health frames (`streamDriven`), apply those transitions
+  // reactively and do not run the 10 s polling timer.
+  useEffect(() => {
+    if (!sandboxUrl || !streamDriven) return;
+    recordRuntimeCapabilities(sandboxUrl, streamCapabilities);
+    applyObservation(streamHealthy ? 'live' : streamParked ? 'waking' : 'connecting');
+  }, [sandboxUrl, streamDriven, streamHealthy, streamParked, streamCapabilities, applyObservation]);
+
+  useEffect(() => {
+    if (!sandboxUrl || streamDriven) return;
 
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     let initialDelay: ReturnType<typeof setTimeout> | null = null;
-    // A different computer: what we knew about the last one says nothing.
-    settledRef.current = INITIAL_SETTLED_CONNECTION;
-
-    const apply = (observed: SessionConnection) => {
-      if (cancelled || !mountedRef.current) return;
-      settledRef.current = settleSessionConnection(settledRef.current, observed, Date.now());
-      const connection = settledRef.current.connection;
-      const isReachable = connection === 'live' || connection === 'unknown';
-      setState((prev) => {
-        let downSince = prev.downSince;
-        if (isReachable) {
-          downSince = null;
-        } else if (!downSince) {
-          // Transitioned from reachable → unreachable
-          downSince = settledRef.current.faultSinceMs ?? Date.now();
-        }
-        // Keep the same object when nothing changed so consumers skip the
-        // re-render on every 10 s probe.
-        if (
-          prev.checked &&
-          prev.reachable === isReachable &&
-          prev.downSince === downSince &&
-          prev.connection === connection
-        ) {
-          return prev;
-        }
-        return { checked: true, reachable: isReachable, downSince, connection };
-      });
-    };
 
     const probe = async () => {
-      // R5.3: the session stream feeds the SDK connection store from the
-      // server's own health frames. While it does, read that, not the box.
       const store = useRuntimeConnectionStore.getState();
       if (store.streamDriven) {
         recordRuntimeCapabilities(sandboxUrl, store.runtimeCapabilities);
-        apply(store.healthy ? 'live' : store.parked ? 'waking' : 'connecting');
+        if (!cancelled) applyObservation(store.healthy ? 'live' : store.parked ? 'waking' : 'connecting');
         return;
       }
       const observed = await probeSandboxConnection(sandboxUrl);
-      apply(useRuntimeAnsweringStore.getState() ? 'live' : observed);
+      if (!cancelled) applyObservation(useRuntimeAnsweringStore.getState() ? 'live' : observed);
     };
 
     const startPolling = () => {
@@ -178,7 +192,7 @@ export function useSandboxReachability(sandboxUrl: string | undefined): SandboxR
       stopPolling();
       sub.remove();
     };
-  }, [sandboxUrl]);
+  }, [sandboxUrl, streamDriven, applyObservation]);
 
   // A runtime event on the stream is the runtime answering: clear the pill
   // now, not on the next 10s probe.

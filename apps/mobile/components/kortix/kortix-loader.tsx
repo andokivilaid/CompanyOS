@@ -1,5 +1,17 @@
+import { useEffect } from 'react';
 import { ActivityIndicator, View, type ViewStyle } from 'react-native';
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+import { useReduceMotion } from '@/lib/ui/reduce-motion';
 import { useColorScheme } from 'nativewind';
+import { KortixLogo } from '@/components/kortix/KortixLogo';
 import { cn } from '@/lib/utils';
 import { THEME } from '@/lib/utils/theme';
 
@@ -76,79 +88,66 @@ export function KortixLoader({
 // 80 pt: the width of the native splash mark, so the hand-off from the splash
 // does not jump.
 const BRAND_SIZE = 80;
-
-// The shipped animation is white. Light mode needs a black loader, and
-// lottie-react-native's colorFilters keypath matching is unreliable across
-// platforms/versions (the loader rendered white-on-white in light mode), so
-// recolor the animation data itself — deterministic on every renderer.
-// Both LottieView and the recolored JSON are deferred lazily so importing
-// `KortixLoader` at cold boot does zero Lottie/JSON work.
-function recolorLottie(source: unknown, rgb: [number, number, number]) {
-  const clone = JSON.parse(JSON.stringify(source));
-  const walk = (node: any) => {
-    if (Array.isArray(node)) {
-      node.forEach(walk);
-      return;
-    }
-    if (node && typeof node === 'object') {
-      // 'fl' = fill, 'st' = stroke; static colors keep their alpha channel.
-      if ((node.ty === 'fl' || node.ty === 'st') && Array.isArray(node.c?.k)) {
-        node.c.k = node.c.k.length > 3 ? [...rgb, node.c.k[3]] : [...rgb];
-      }
-      Object.values(node).forEach(walk);
-    }
-  };
-  walk(clone);
-  return clone;
-}
-
-let cachedLottieView: typeof import('lottie-react-native').default | null = null;
-let cachedWhiteSource: unknown = null;
-let cachedBlackSource: unknown = null;
-
-function getLottieView() {
-  if (!cachedLottieView) {
-    const mod = require('lottie-react-native') as { default?: typeof import('lottie-react-native').default };
-    cachedLottieView = (mod.default ?? mod) as typeof import('lottie-react-native').default;
-  }
-  return cachedLottieView;
-}
-
-function getBrandSource(theme: 'light' | 'dark'): any {
-  if (!cachedWhiteSource) {
-    cachedWhiteSource = require('@/components/animations/loading.json');
-  }
-  if (theme === 'dark') return cachedWhiteSource;
-  if (!cachedBlackSource) {
-    cachedBlackSource = recolorLottie(cachedWhiteSource, [0, 0, 0]);
-  }
-  return cachedBlackSource;
-}
+const PULSE_DURATION_MS = 750;
 
 /**
- * KortixBrandLoader - the animated Kortix mark (Lottie): white on dark, black
- * on light. Only the start-route screens draw it, once the native splash has
- * hidden and while the landing resolves (`app/index.tsx`, `app/welcome.tsx`).
- * Every other loading state is `KortixLoader`. `kortix-loader-size.test.ts`
- * enforces both sites (KRTX-5412).
+ * KortixBrandLoader - the animated Kortix mark (Reanimated pulse/scale on
+ * `KortixLogo`): white on dark, black on light, static under Reduce Motion.
+ * Only the start-route screens draw it, once the native splash has hidden and
+ * while the landing resolves (`app/index.tsx`, `app/welcome.tsx`). Every other
+ * loading state is `KortixLoader`. `kortix-loader-size.test.ts` enforces both
+ * sites (KRTX-5412).
  */
 export function KortixBrandLoader() {
   const { colorScheme } = useColorScheme();
   const theme = colorScheme === 'dark' ? 'dark' : 'light';
-  const LottieView = getLottieView();
+  const reducedMotion = useReduceMotion();
+  const scale = useSharedValue(1);
+  const opacity = useSharedValue(1);
+
+  useEffect(() => {
+    if (reducedMotion) {
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
+      scale.value = 1;
+      opacity.value = 1;
+      return;
+    }
+
+    const easing = Easing.inOut(Easing.ease);
+    scale.value = withRepeat(
+      withSequence(
+        withTiming(1.06, { duration: PULSE_DURATION_MS, easing }),
+        withTiming(0.96, { duration: PULSE_DURATION_MS, easing }),
+      ),
+      -1,
+      false,
+    );
+    opacity.value = withRepeat(
+      withSequence(
+        withTiming(0.55, { duration: PULSE_DURATION_MS, easing }),
+        withTiming(1, { duration: PULSE_DURATION_MS, easing }),
+      ),
+      -1,
+      false,
+    );
+
+    return () => {
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
+    };
+  }, [reducedMotion, scale, opacity]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+    opacity: opacity.value,
+  }));
 
   return (
     <View className="items-center justify-center">
-      <LottieView
-        // Remount when the theme flips — LottieView doesn't reliably reload
-        // a changed `source` in place.
-        key={theme}
-        source={getBrandSource(theme)}
-        style={{ width: BRAND_SIZE, height: BRAND_SIZE }}
-        autoPlay
-        loop
-        speed={1.2}
-      />
+      <Animated.View style={[{ width: BRAND_SIZE, height: BRAND_SIZE }, animatedStyle]}>
+        <KortixLogo variant="symbol" size={BRAND_SIZE} color={theme} />
+      </Animated.View>
     </View>
   );
 }

@@ -56,3 +56,4 @@ src/sandbox-proxy/routes/preview-env-sync-ports.test.ts
 src/sandbox-proxy/routes/preview-agent-authz.test.ts
 src/__tests__/unit-compile-governance-read-amplification.test.ts
 src/drives/volumes-abort.test.ts
+src/__tests__/unit-logger-transport-failure.test.ts

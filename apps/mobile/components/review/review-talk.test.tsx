@@ -9,7 +9,7 @@ import { act, create } from 'react-test-renderer';
 
 const host = (name: string) => ({ children, ...props }: any) => React.createElement(name, props, children);
 let rows: any[] = [];
-mock.module('react-native', () => ({ View: host('View') }));
+mock.module('react-native', () => ({ View: host('View'), Pressable: host('Pressable') }));
 mock.module('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 mock.module('@/components/kortix/SheetInput', () => ({ SheetTextInput: host('Field') }));
 mock.module('@/components/kortix/settings-list', () => ({
@@ -63,21 +63,28 @@ describe('the reply composer', () => {
     expect(field().props.value).toBe('Which sheet holds the milestones?');
   });
 
-  test('without the Ask for changes leaf only Ask shows; the sent line names Open session', () => {
+  test('without the Ask for changes leaf only Ask shows; the sent line names Open session with a Pressable hit target', () => {
+    let opened = 0;
     act(() => {
       tree = create(
-        <ReviewReplyComposer canAskChanges={false} onSend={async () => {}} sent onTyping={() => {}} onOpenSession={() => {}} />,
+        <ReviewReplyComposer canAskChanges={false} onSend={async () => {}} sent onTyping={() => {}} onOpenSession={() => { opened += 1; }} />,
       );
     });
     expect(button('composer-changes')).toBeUndefined();
     const texts = tree.root.findAllByType('Text').map((t: any) => String(t.props.children));
     expect(texts).toContain('review.v2.composer.sent');
     expect(texts).toContain('review.v2.composer.openSession');
+    const link = tree.root.findByType('Pressable');
+    expect(link.props.accessibilityRole).toBe('link');
+    expect(link.props.hitSlop).toBe(10);
+    act(() => link.props.onPress());
+    expect(opened).toBe(1);
   });
 });
 
-test('choices are numbered rows; the recommended one says so', () => {
+test('choices are numbered rows; the recommended one says so and double taps while pending are ignored', async () => {
   const picked: number[] = [];
+  let release!: () => void;
   act(() => {
     tree = create(
       <ReviewChoices
@@ -85,7 +92,12 @@ test('choices are numbered rows; the recommended one says so', () => {
           { label: 'Merge it', recommended: true },
           { label: 'Add a Gantt sheet', recommended: false },
         ]}
-        onChoose={(index) => picked.push(index)}
+        onChoose={(index) => {
+          picked.push(index);
+          return new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }}
       />,
     );
   });
@@ -93,6 +105,15 @@ test('choices are numbered rows; the recommended one says so', () => {
     ['Merge it', 'review.v2.choices.recommended'],
     ['Add a Gantt sheet', undefined],
   ]);
-  act(() => rows[1].onPress());
+  act(() => {
+    rows[1].onPress();
+    rows[1].onPress();
+  });
   expect(picked).toEqual([1]);
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  act(() => rows[0].onPress());
+  expect(picked).toEqual([1, 0]);
 });

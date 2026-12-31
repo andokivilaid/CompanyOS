@@ -272,6 +272,26 @@ export function requestDeadlineAt(c: Context): number | null {
 }
 
 /**
+ * `work`'s result, or null when this request's deadline passes first: `work`
+ * runs on, and the handler answers that it does. For a handler that claimed
+ * the answer ({@link claimRequestAnswer}): the deadline answers nothing then.
+ * A request no deadline bounds waits for `work`.
+ */
+export async function beforeRequestDeadline<T>(c: Context, work: Promise<T>): Promise<T | null> {
+  const at = requestDeadlineAt(c);
+  if (at === null) return work;
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const passed = new Promise<null>((resolve) => {
+    handle = setTimeout(() => resolve(null), Math.max(0, at - Date.now()));
+  });
+  try {
+    return await Promise.race([work, passed]);
+  } finally {
+    clearTimeout(handle);
+  }
+}
+
+/**
  * The signal that aborts the moment this request's deadline answers its 503,
  * with that exception as its reason; undefined when no deadline bounds the
  * request (exempt, or the guard off). The handler runs on after that answer

@@ -217,6 +217,7 @@ export function KortixUiProvider({ children }: { children: ReactNode }) {
       // apps/web/public/provider-icons holds the provider logos.
       sessionAttachmentMediaPath: '/api/session-attachment-media',
       sessionWorkspaceMediaPath: '/api/session-workspace-media',
+      driveMediaPath: '/api/drive-media',
       providerIconBaseUrl: '/provider-icons',
       settingsShortcut: true,
     }),

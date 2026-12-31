@@ -79,16 +79,63 @@ describe('TokenBucketRateLimiter timing', () => {
 });
 
 describe('createProjectSecretWriteRateLimitMiddleware — the 2026-08-21 storm breaker', () => {
+  const writeLimit = config.KORTIX_PROJECT_SECRET_WRITES_PER_HOUR;
+  afterEach(() => {
+    config.KORTIX_PROJECT_SECRET_WRITES_PER_HOUR = writeLimit;
+    resetRateLimiters();
+  });
+
   function appWithLimit(limit: number) {
     resetRateLimiters();
-    (config as any).KORTIX_PROJECT_SECRET_WRITES_PER_HOUR = limit;
+    config.KORTIX_PROJECT_SECRET_WRITES_PER_HOUR = limit;
     const app = new Hono();
     app.use('/:projectId/secrets/*', createProjectSecretWriteRateLimitMiddleware());
     app.post('/:projectId/secrets', (c) => c.json({ ok: true }));
-    app.post('/:projectId/secrets/:name/broker', (c) => c.json({ ok: true }));
+    app.post('/:projectId/secrets/:identifier/broker', (c) => c.json({ ok: true }));
+    app.post('/:projectId/secrets/:identifier/relay', (c) => c.json({ ok: true }));
     app.get('/:projectId/secrets', (c) => c.json({ ok: true }));
     return app;
   }
+
+  test.each([
+    [undefined, 100],
+    ['2', 2],
+    ['2oops', null],
+    ['0', null],
+    ['2.5', null],
+  ] as const)('configures the secret write budget from %s', (value, limit) => {
+    const key = 'KORTIX_PROJECT_SECRET_WRITES_PER_HOUR';
+    const env = { ...process.env };
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+    const result = Bun.spawnSync({
+      cmd: [process.execPath, '--no-env-file', '-e', `
+        import { Hono } from 'hono';
+        import { createProjectSecretWriteRateLimitMiddleware } from './src/middleware/rate-limit';
+        const app = new Hono();
+        app.use('/:workspaceId/secrets', createProjectSecretWriteRateLimitMiddleware());
+        app.post('/:workspaceId/secrets', c => c.json({ ok: true }));
+        const first = await app.request('/synthetic/secrets', { method: 'POST' });
+        process.stdout.write('limit=' + first.headers.get('x-ratelimit-limit'));
+        if (${limit} !== null) {
+          for (let i = 1; i < ${limit}; i++) {
+            if ((await app.request('/synthetic/secrets', { method: 'POST' })).status !== 200) process.exit(2);
+          }
+          const last = await app.request('/synthetic/secrets', { method: 'POST' });
+          process.stdout.write(' exhausted=' + last.status + ':' + (await last.json()).code);
+        }
+      `],
+      env,
+    });
+    if (limit === null) {
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr.toString()).toContain('Environment validation FAILED');
+      expect(result.stderr.toString()).toContain(key);
+    } else {
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.toString()).toContain(`limit=${limit} exhausted=429:project_secret_write_limit`);
+    }
+  });
 
   test('writes past the budget 429 with the loop-explaining code', async () => {
     const app = appWithLimit(3);
@@ -101,21 +148,18 @@ describe('createProjectSecretWriteRateLimitMiddleware — the 2026-08-21 storm b
     const body = (await blocked.json()) as { code?: string };
     expect(body.code).toBe('project_secret_write_limit');
     expect(blocked.headers.get('Retry-After')).toBeTruthy();
-    delete (config as any).KORTIX_PROJECT_SECRET_WRITES_PER_HOUR;
-    resetRateLimiters();
   });
 
-  test('nested write routes (broker) draw from the same project budget', async () => {
-    const app = appWithLimit(2);
+  test('broker and relay leave the secret-write bucket alone', async () => {
+    const app = appWithLimit(1);
+    for (const transport of ['broker', 'relay']) {
+      expect((await app.request(`/proj-b/secrets/PRIMARY/${transport}`, { method: 'POST' })).status).toBe(200);
+    }
     expect((await app.request('/proj-b/secrets', { method: 'POST' })).status).toBe(200);
-    expect(
-      (await app.request('/proj-b/secrets/TELEGRAM_BOT_TOKEN/broker', { method: 'POST' })).status,
-    ).toBe(200);
-    expect(
-      (await app.request('/proj-b/secrets/TELEGRAM_BOT_TOKEN/broker', { method: 'POST' })).status,
-    ).toBe(429);
-    delete (config as any).KORTIX_PROJECT_SECRET_WRITES_PER_HOUR;
-    resetRateLimiters();
+    expect((await app.request('/proj-b/secrets', { method: 'POST' })).status).toBe(429);
+    for (const transport of ['broker', 'relay']) {
+      expect((await app.request(`/proj-b/secrets/PRIMARY/${transport}`, { method: 'POST' })).status).toBe(200);
+    }
   });
 
   test('reads are never throttled and projects are independent', async () => {
@@ -126,8 +170,6 @@ describe('createProjectSecretWriteRateLimitMiddleware — the 2026-08-21 storm b
       expect((await app.request('/proj-c/secrets', { method: 'GET' })).status).toBe(200);
     }
     expect((await app.request('/proj-d/secrets', { method: 'POST' })).status).toBe(200);
-    delete (config as any).KORTIX_PROJECT_SECRET_WRITES_PER_HOUR;
-    resetRateLimiters();
   });
 });
 

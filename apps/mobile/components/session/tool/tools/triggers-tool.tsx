@@ -12,6 +12,7 @@
 import { useMemo } from 'react';
 import { View } from 'react-native';
 import { TextShimmer } from '@/components/kortix/text-shimmer';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Badge } from '@/components/ui/badge';
 import { Text } from '@/components/ui/text';
 import {
@@ -139,14 +140,13 @@ export function TriggersTool({ call, defaultOpen, forceOpen }: ToolProps) {
                   <TriggerStatusBadge status={t.status} />
                 </View>
               ) : (
-                <Text
+                <MarkdownText
                   key={i}
-                  variant="muted"
                   selectable
                   style={[TURN_TYPE.xs, { paddingVertical: webSpace(0.5), fontFamily: monoFont, color: palette.mutedForeground }]}
                 >
                   {t.raw}
-                </Text>
+                </MarkdownText>
               ),
             )}
           </View>

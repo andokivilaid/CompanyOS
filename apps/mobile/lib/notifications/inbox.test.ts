@@ -5,7 +5,6 @@ import {
   KIND_LABEL,
   NOTIFICATION_INBOX_LIMIT,
   inboxOpenTarget,
-  inboxRowDetail,
   inboxRowLabel,
   inboxRowTitle,
 } from './inbox';
@@ -85,20 +84,6 @@ describe('inboxRowTitle', () => {
   });
 });
 
-describe('inboxRowDetail', () => {
-  test('the kind, then the project', () => {
-    expect(inboxRowDetail(row())).toBe('Question · Website');
-  });
-
-  test('the kind alone when the project has no name', () => {
-    expect(inboxRowDetail(row({ project_name: null }))).toBe('Question');
-  });
-
-  test('a kind this app does not know yet reads as a notification', () => {
-    expect(inboxRowDetail(row({ kind: 'waiting' as InboxNotification['kind'] }))).toBe('Notification · Website');
-  });
-});
-
 describe('inboxRowLabel', () => {
   test('kind, title, project, spoken time, and unread', () => {
     expect(inboxRowLabel(row(), NOW)).toBe('Question, Fix the login page, Website, 5 minutes ago, unread');
@@ -106,6 +91,10 @@ describe('inboxRowLabel', () => {
 
   test('a read row does not say unread', () => {
     expect(inboxRowLabel(row({ read: true, project_name: null }), NOW)).toBe('Question, Fix the login page, 5 minutes ago');
+  });
+
+  test('an invalid created_at omits the time cleanly instead of NaN years ago (F2)', () => {
+    expect(inboxRowLabel(row({ created_at: '' }), NOW)).toBe('Question, Fix the login page, Website, unread');
   });
 });
 

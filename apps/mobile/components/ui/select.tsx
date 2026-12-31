@@ -2,9 +2,11 @@ import { Icon } from '@/components/ui/icon';
 import { NativeOnlyAnimatedView } from '@/components/ui/native-only-animated-view';
 import { TextClassContext } from '@/components/ui/text';
 import { cn } from '@/lib/utils/index';
+import { MENU_BORDER } from '@/components/kortix/menu-border';
 import * as SelectPrimitive from '@rn-primitives/select';
 import { CheckIcon as Check, CaretDownIcon as ChevronDown, CaretUpIcon as ChevronUpIcon } from '@/lib/icons';
 import * as React from 'react';
+import * as RN from 'react-native';
 import { Platform, StyleSheet, View } from 'react-native';
 import { FullWindowOverlay } from '@/components/kortix/full-window-overlay';
 import { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
@@ -64,16 +66,44 @@ function SelectTrigger({
 }
 
 
+const useAndroidSelectRipple = (() => {
+  if (Platform.OS !== 'android') {
+    return () => undefined;
+  }
+  const { useColorScheme } = require('nativewind') as typeof import('nativewind');
+  const { THEME, withAlpha } = require('@/lib/utils/theme') as typeof import('@/lib/utils/theme');
+  return (disabled?: boolean | null) => {
+    const { colorScheme } = useColorScheme();
+    if (disabled) return undefined;
+    const palette = colorScheme === 'dark' ? THEME.dark : THEME.light;
+    return { color: withAlpha(palette.foreground, 0.1), borderless: false, foreground: true } as const;
+  };
+})();
+
 function SelectContent({
   className,
   children,
   position = 'popper',
   portalHost,
+  style,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content> & {
     className?: string;
     portalHost?: string;
   }) {
+  const { open, onOpenChange, setTriggerPosition, setContentLayout } = SelectPrimitive.useRootContext();
+
+  React.useEffect(() => {
+    if (Platform.OS !== 'android' || !open) return;
+    const subscription = RN.BackHandler?.addEventListener?.('hardwareBackPress', () => {
+      setTriggerPosition(null);
+      setContentLayout(null);
+      onOpenChange(false);
+      return true;
+    });
+    return () => subscription?.remove();
+  }, [open, onOpenChange, setTriggerPosition, setContentLayout]);
+
   return (
     <SelectPrimitive.Portal hostName={portalHost}>
       <FullWindowOverlay>
@@ -88,7 +118,8 @@ function SelectContent({
             <TextClassContext.Provider value="text-popover-foreground">
               <SelectPrimitive.Content
                 className={cn(
-                  'bg-popover border-border relative z-50 min-w-[8rem] rounded-md border shadow-md shadow-black/5',
+                  MENU_BORDER,
+                  'bg-popover relative z-50 min-w-[8rem] rounded-md shadow-md shadow-black/5',
                   Platform.select({
                     web: cn(
                       'animate-in fade-in-0 zoom-in-95 origin-(--radix-select-content-transform-origin) max-h-52 overflow-y-auto overflow-x-hidden',
@@ -107,6 +138,11 @@ function SelectContent({
                   className
                 )}
                 position={position}
+                style={
+                  Platform.OS === 'android'
+                    ? (StyleSheet.flatten([{ elevation: 8 }, style]) ?? { elevation: 8 })
+                    : style
+                }
                 {...props}>
                 <SelectScrollUpButton />
                 <SelectPrimitive.Viewport
@@ -135,18 +171,22 @@ function SelectContent({
 function SelectItem({
   className,
   children,
+  android_ripple,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Item>) {
+  const defaultRipple = useAndroidSelectRipple(props.disabled);
   return (
     <SelectPrimitive.Item
       className={cn(
-        'active:bg-accent group relative flex w-full flex-row items-center gap-2 rounded-sm py-2 pl-2 pr-8 sm:py-1.5',
+        'active:bg-accent group relative flex min-h-11 w-full flex-row items-center gap-2 rounded-sm py-2 pl-2 pr-8 sm:min-h-0 sm:py-1.5',
         Platform.select({
+          android: 'overflow-hidden',
           web: 'focus:bg-accent focus:text-accent-foreground *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2 cursor-default outline-none data-[disabled]:pointer-events-none [&_svg]:pointer-events-none',
         }),
         props.disabled && 'opacity-50',
         className
       )}
+      android_ripple={android_ripple ?? defaultRipple}
       {...props}>
       <View className="absolute right-2 flex size-3.5 items-center justify-center">
         <SelectPrimitive.ItemIndicator>

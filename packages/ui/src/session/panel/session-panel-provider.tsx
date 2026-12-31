@@ -48,6 +48,7 @@ import {
 import { useUserPreferencesStore } from '../../internal/stores/user-preferences-store';
 import { getProjectSession, SANDBOX_PORTS, type ProjectSession } from '@kortix/sdk';
 import { qk } from '@kortix/sdk/react';
+import { SessionPanelPending } from './session-panel-pending';
 import { useQueryClient } from '@tanstack/react-query';
 import { FileTextIcon as FileText } from '@phosphor-icons/react';
 import {
@@ -85,11 +86,10 @@ const SessionFilesBooting = lazy(() =>
 const SessionFilesExplorer = lazy(() =>
   import('./session-files-explorer').then((m) => ({ default: m.SessionFilesExplorer })),
 );
-const AppPreview = lazy(() =>
-  import('./easy/app-preview').then((m) => ({ default: m.AppPreview })),
-);
+const loadAppPreview = () => import('./easy/app-preview');
+const AppPreview = lazy(() => loadAppPreview().then((m) => ({ default: m.AppPreview })));
 const AppPreviewBooting = lazy(() =>
-  import('./easy/app-preview').then((m) => ({ default: m.AppPreviewBooting })),
+  loadAppPreview().then((m) => ({ default: m.AppPreviewBooting })),
 );
 const FilePreview = lazy(() =>
   import('./easy/file-preview').then((m) => ({ default: m.FilePreview })),
@@ -204,6 +204,7 @@ export function SessionPanelProvider({
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   const tDesktop = useTranslations('sessionDesktop');
   const tReminders = useTranslations('reminders');
+  const tDrives = useTranslations('drives');
   const queryClient = useQueryClient();
   const { steps, calls, outputs, context, sources, apps, files, isRunning, outcome } = usePanelDerivations({
     sessionId, projectId, projectSessionId, isSessionBusy,
@@ -515,6 +516,10 @@ export function SessionPanelProvider({
       // port landing for that. Guarding on `output.url` here silently ate the
       // click (the browser button did nothing), which reads as broken.
       if (output.kind === 'app') {
+        // Fetch the body with the detail shell, not after it paints. `lazy`
+        // reports a failed import when the body renders.
+        void loadAppPreview().catch(() => {});
+        const pending = <SessionPanelPending preview onClose={closeDetail} />;
         track('deliverable_opened', { kind: output.kind, source });
         openDetail({
           key: `app:${output.sandboxId ? `${output.sandboxId}:` : ''}${output.url || 'landing'}`,
@@ -525,14 +530,14 @@ export function SessionPanelProvider({
           body: (
             <SessionBootGate
               boot={
-                <Suspense fallback={null}>
+                <Suspense fallback={pending}>
                   <AppPreviewBooting onClose={closeDetail}>
                     <SessionBootStatus projectId={projectId} sessionId={projectSessionId} />
                   </AppPreviewBooting>
                 </Suspense>
               }
             >
-              <Suspense fallback={null}>
+              <Suspense fallback={pending}>
                 <AppPreview
                 url={output.url ?? ''}
                 name={displayName}
@@ -676,11 +681,11 @@ export function SessionPanelProvider({
   const openFiles = useCallback(
     (changes = false) => {
       openDetail({
-        // The Changes diff and All files are two landings of one surface, so
+        // The Changes diff and Session files are two landings of one surface, so
         // the key differs — re-opening on the other tab must re-animate rather
         // than be treated as the same detail already showing.
         key: changes ? 'files:changes' : 'files',
-        title: changes ? 'Changes' : 'Files',
+        title: changes ? 'Changes' : tDrives('sessionFiles'),
         padded: false,
         body: (
           <SessionBootGate
@@ -705,7 +710,7 @@ export function SessionPanelProvider({
         ),
       });
     },
-    [openDetail, sessionId, projectId, projectSessionId],
+    [openDetail, sessionId, projectId, projectSessionId, tDrives],
   );
 
   /**

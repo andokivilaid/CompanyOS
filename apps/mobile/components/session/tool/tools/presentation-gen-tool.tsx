@@ -17,6 +17,7 @@
 import { useContext, useMemo } from 'react';
 import { View } from 'react-native';
 import { parsePresentationOutput } from '@kortix/sdk';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -185,9 +186,9 @@ export function PresentationGenTool({ call, defaultOpen, forceOpen, locked }: To
 
       {!parsed && output ? (
         <ToolScroll maxHeight={TURN_SPACE.outputMaxHeight} contentContainerStyle={{ padding: webSpace(2) }}>
-          <Text variant="muted" selectable style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.muted60 }]}>
+          <MarkdownText selectable style={[TURN_TYPE.xs, { fontFamily: monoFont, color: palette.muted60 }]}>
             {output}
-          </Text>
+          </MarkdownText>
         </ToolScroll>
       ) : null}
     </BasicTool>

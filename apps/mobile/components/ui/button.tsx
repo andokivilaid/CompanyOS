@@ -2,57 +2,65 @@ import * as React from 'react';
 import { GlassButtonContext } from '@/components/kortix/glass-button-context';
 import { TextClassContext } from '@/components/ui/text';
 import { cn } from '@/lib/utils/index';
+import { CONTROL_LABEL_MAX_FONT_SCALE, LabelFontScaleContext } from '@/lib/ui/label-font-scale';
 import { defaultButtonHitSlop } from '@/lib/ui/hit-target';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { Platform, Pressable } from 'react-native';
+
+const IOS_SHADOW = Platform.select({ ios: 'shadow-sm shadow-black/5' });
 
 const buttonVariants = cva(
   cn(
     'group shrink-0 flex-row items-center justify-center gap-2 rounded-md shadow-none',
     Platform.select({
-      web: "focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive whitespace-nowrap outline-none transition-all focus-visible:ring-[3px] disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0",
+      android: 'overflow-hidden rounded-full',
+      web: "focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 aria-invalid:border-destructive whitespace-nowrap outline-none transition-colors focus-visible:ring-[3px] disabled:pointer-events-none [&_svg]:pointer-events-none [&_svg]:shrink-0",
     })
   ),
   {
     variants: {
       variant: {
         default: cn(
-          'bg-primary active:bg-primary/90 shadow-sm shadow-black/5',
+          'bg-primary active:bg-primary/90',
+          IOS_SHADOW,
           Platform.select({ web: 'hover:bg-primary/90' })
         ),
         destructive: cn(
-          'bg-destructive active:bg-destructive/90 dark:bg-destructive/60 shadow-sm shadow-black/5',
+          'bg-destructive active:bg-destructive/90',
+          IOS_SHADOW,
           Platform.select({
-            web: 'hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40',
+            web: 'hover:bg-destructive/90 focus-visible:ring-destructive/20',
           })
         ),
         outline: cn(
-          'border-border bg-background active:bg-accent dark:bg-input/30 dark:border-input dark:active:bg-input/50 border shadow-sm shadow-black/5',
+          'border-border bg-background active:bg-accent dark:bg-card dark:shadow-none border', // audit:allow mobile outline button dark card lift
+          IOS_SHADOW,
           Platform.select({
-            web: 'hover:bg-accent dark:hover:bg-input/50',
+            web: 'hover:bg-accent',
           })
         ),
         secondary: cn(
-          'bg-secondary active:bg-secondary/80 shadow-sm shadow-black/5',
+          'bg-secondary active:bg-secondary/80',
+          IOS_SHADOW,
           Platform.select({ web: 'hover:bg-secondary/80' })
         ),
         ghost: cn(
-          'active:bg-accent dark:active:bg-accent/50',
-          Platform.select({ web: 'hover:bg-accent dark:hover:bg-accent/50' })
+          'active:bg-accent',
+          Platform.select({ web: 'hover:bg-accent' })
         ),
         link: '',
       },
       size: {
-        default: cn('h-10 px-4 py-2 sm:h-9', Platform.select({ web: 'has-[>svg]:px-3' })),
-        sm: cn('h-9 gap-1.5 rounded-md px-3 sm:h-8', Platform.select({ web: 'has-[>svg]:px-2.5' })),
-        lg: cn('h-11 rounded-md px-6 sm:h-10', Platform.select({ web: 'has-[>svg]:px-4' })),
-        xl: cn('h-12 rounded-md px-6 sm:h-11', Platform.select({ web: 'has-[>svg]:px-4' })),
-        icon: 'h-10 w-10 sm:h-9 sm:w-9',
+        default: cn('h-11 px-4 py-2', Platform.select({ web: 'has-[>svg]:px-3' })),
+        sm: cn('h-10 gap-1.5 px-3.5', Platform.select({ web: 'has-[>svg]:px-2.5' })),
+        lg: cn('h-12 px-6', Platform.select({ web: 'has-[>svg]:px-4' })),
+        xl: cn('h-[52px] px-6', Platform.select({ web: 'has-[>svg]:px-4' })),
+        icon: 'h-11 w-11',
         'icon-lg': 'h-11 w-11',
         /** The round 56pt actions of the Review deck. */
         'icon-xl': 'h-14 w-14',
-        'icon-md': 'h-9 w-9',
-        'icon-sm': 'h-7 w-7',
+        'icon-md': 'h-10 w-10',
+        'icon-sm': 'h-8 w-8',
       },
     },
     defaultVariants: {
@@ -64,14 +72,14 @@ const buttonVariants = cva(
 
 const buttonTextVariants = cva(
   cn(
-    'text-foreground text-sm font-medium',
+    'text-foreground text-[15.5px] font-roobert-medium', // audit:allow mobile iOS 26 button typography scale
     Platform.select({ web: 'pointer-events-none transition-colors' })
   ),
   {
     variants: {
       variant: {
         default: 'text-primary-foreground',
-        destructive: 'text-white',
+        destructive: 'text-destructive-foreground',
         outline: cn(
           'group-active:text-accent-foreground',
           Platform.select({ web: 'group-hover:text-accent-foreground' })
@@ -84,10 +92,10 @@ const buttonTextVariants = cva(
         ),
       },
       size: {
-        default: '',
-        sm: '',
-        lg: 'text-base font-medium',
-        xl: 'text-base font-medium',
+        default: 'text-[15.5px] font-roobert-medium', // audit:allow mobile iOS 26 button typography scale
+        sm: 'text-[14.5px] font-roobert-medium', // audit:allow mobile iOS 26 button typography scale
+        lg: 'text-[16px] font-roobert-semibold', // audit:allow mobile iOS 26 button typography scale
+        xl: 'text-[17px] font-roobert-semibold', // audit:allow mobile iOS 26 button typography scale
         icon: '',
         'icon-lg': '',
         'icon-xl': '',
@@ -104,27 +112,57 @@ const buttonTextVariants = cva(
 
 type ButtonProps = React.ComponentProps<typeof Pressable> & React.RefAttributes<typeof Pressable> & VariantProps<typeof buttonVariants>;
 
-function Button({ className, variant, size, hitSlop, children, ...props }: ButtonProps) {
-  // Kortix delta: inside `GlassButtons` (iOS 26 Liquid Glass) the content sits
-  // in the glass, and the glass draws the press instead of the pressed fill.
+/**
+ * Android-only contrasting ripple color derived from THEME tokens.
+ * Loaded lazily on Android so web/iOS builds and minimal unit tests never
+ * pull in theme/navigation modules unnecessarily.
+ */
+const useAndroidButtonRipple = (() => {
+  if (Platform.OS !== 'android') {
+    return () => undefined;
+  }
+  const { useColorScheme } = require('nativewind') as typeof import('nativewind');
+  const { THEME, withAlpha } = require('@/lib/utils/theme') as typeof import('@/lib/utils/theme');
+  return (variant: VariantProps<typeof buttonVariants>['variant'], disabled?: boolean | null) => {
+    const { colorScheme } = useColorScheme();
+    if (disabled || variant === 'link') return undefined;
+    const t = colorScheme === 'dark' ? THEME.dark : THEME.light;
+    const color =
+      variant === 'default' || variant === undefined
+        ? withAlpha(t.primaryForeground, 0.18)
+        : variant === 'destructive'
+          ? withAlpha(THEME.light.primaryForeground, 0.22)
+          : withAlpha(t.foreground, 0.12);
+    return { color, borderless: false, foreground: true } as const;
+  };
+})();
+
+function Button({ className, variant, size, hitSlop, android_ripple, children, ...props }: ButtonProps) {
+  // Kortix delta: inside `GlassButtons` (iOS 26 Liquid Glass) the glass draws
+  // the fill and press response; keep `buttonTextVariants` for the caller's
+  // `variant` while stripping opaque fills, pressed fills, and shadow.
   const glass = React.useContext(GlassButtonContext);
+  const defaultRipple = useAndroidButtonRipple(variant, props.disabled);
   return (
-    <TextClassContext.Provider value={buttonTextVariants({ variant, size })}>
-      <Pressable
-        className={cn(
-          props.disabled && 'opacity-50',
-          buttonVariants({ variant, size }),
-          className,
-          glass && 'active:bg-transparent dark:active:bg-transparent'
-        )}
-        role="button"
-        // Kortix delta: sizes under 44pt grow their touch area to 44pt unless
-        // the caller passes its own `hitSlop` (lib/ui/hit-target.ts).
-        hitSlop={hitSlop ?? defaultButtonHitSlop(size)}
-        {...props}>
-        {glass && typeof children !== 'function' ? glass(children, size) : children}
-      </Pressable>
-    </TextClassContext.Provider>
+    <LabelFontScaleContext.Provider value={CONTROL_LABEL_MAX_FONT_SCALE}>
+      <TextClassContext.Provider value={buttonTextVariants({ variant, size })}>
+        <Pressable
+          className={cn(
+            props.disabled && 'opacity-50',
+            buttonVariants({ variant: glass ? 'link' : variant, size }),
+            className,
+            glass && 'bg-transparent active:bg-transparent shadow-none'
+          )}
+          role="button"
+          android_ripple={android_ripple ?? defaultRipple}
+          // Kortix delta: sizes under 44pt grow their touch area to 44pt unless
+          // the caller passes its own `hitSlop` (lib/ui/hit-target.ts).
+          hitSlop={hitSlop ?? defaultButtonHitSlop(size)}
+          {...props}>
+          {glass && typeof children !== 'function' ? glass(children, size) : children}
+        </Pressable>
+      </TextClassContext.Provider>
+    </LabelFontScaleContext.Provider>
   );
 }
 

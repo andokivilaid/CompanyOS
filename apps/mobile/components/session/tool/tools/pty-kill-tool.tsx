@@ -9,7 +9,7 @@
 import { useMemo } from 'react';
 import { isErrorOutput } from '@kortix/sdk';
 import { stripMarkupForToolOutput } from '@kortix/shared';
-import { Text } from '@/components/ui/text';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { TerminalWindowIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
 import { PTY_TEXT, ptyKillId } from '@/lib/session/tools/files-pty';
@@ -39,16 +39,20 @@ export function PtyKillTool({ call, defaultOpen, forceOpen, locked }: ToolProps)
         <ToolOutputFallback output={output} toolName="pty_kill" />
       ) : cleanOutput ? (
         <ToolResultCard>
-          <Text
-            variant="muted"
+          <MarkdownText
             selectable
             style={[
               TURN_TYPE.xsRelaxed,
-              { paddingHorizontal: webSpace(2), paddingVertical: webSpace(1.5), color: palette.mutedForeground },
+              {
+                fontFamily: 'Roobert-Regular',
+                paddingHorizontal: webSpace(2),
+                paddingVertical: webSpace(1.5),
+                color: palette.mutedForeground,
+              },
             ]}
           >
             {cleanOutput}
-          </Text>
+          </MarkdownText>
         </ToolResultCard>
       ) : null}
     </BasicTool>

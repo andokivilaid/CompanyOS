@@ -159,6 +159,8 @@ function turnPalette(isDark: boolean) {
     card: t.card,
     /** `bg-muted/40`, `/30`, `/20`, `/10`, `/60`. */
     muted40Bg: withAlpha(t.muted, 0.4),
+    /** A command or script on the activity sheet: a tint of the text colour, as `muted` is the dark sheet's own colour. */
+    sheetBlockBg: withAlpha(t.foreground, 0.05),
     muted30Bg: withAlpha(t.muted, 0.3),
     muted20Bg: withAlpha(t.muted, 0.2),
     muted10Bg: withAlpha(t.muted, 0.1),

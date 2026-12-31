@@ -43,6 +43,13 @@ const appOrigin = path.join(projectRoot, 'package.json');
 // resolve the import at all.
 const DEFAULT_FONT_PREFIX = '#default-font/';
 const mathjaxTexFontDir = fs.realpathSync(path.resolve(mobileNodeModules, '@mathjax/mathjax-tex-font/mjs'));
+const emptyGrammarFile = path.resolve(projectRoot, 'lib/highlight/empty-grammar.ts');
+const shikiTransitiveRedirects = {
+  './cpp.mjs': './c.mjs',
+  './cpp-macro.mjs': null,
+  './typescript.mjs': './tsx.mjs',
+  './jsx.mjs': './tsx.mjs',
+};
 
 config.resolver = {
   ...config.resolver,
@@ -64,6 +71,16 @@ config.resolver = {
   // Custom resolver to force React resolution from mobile's node_modules
   // This is critical for monorepo setups where shared packages use React hooks
   resolveRequest: (context, moduleName, platform) => {
+    if (
+      context.originModulePath.includes('@shikijs/langs') &&
+      Object.prototype.hasOwnProperty.call(shikiTransitiveRedirects, moduleName)
+    ) {
+      const target = shikiTransitiveRedirects[moduleName];
+      if (target === null) {
+        return { filePath: emptyGrammarFile, type: 'sourceFile' };
+      }
+      return context.resolveRequest(context, target, platform);
+    }
     if (moduleName.startsWith(DEFAULT_FONT_PREFIX)) {
       return {
         filePath: path.join(mathjaxTexFontDir, moduleName.slice(DEFAULT_FONT_PREFIX.length)),

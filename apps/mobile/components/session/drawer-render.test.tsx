@@ -17,11 +17,26 @@ const Empty = () => null;
 const renders = { mark: 0, children: 0 };
 let childrenProps: any[] = [];
 let navPills: any[] = [];
+let botsRenders: any[] = [];
+let markProps: any[] = [];
+let selectionHaptics = 0;
 // The IAM leaves the caller holds; null = every leaf (a project manager).
 let held: string[] | null = null;
 let appCount = 0;
-// The project stores a Drive (`useFeatureFlag(id, 'artifacts')`).
+// Feature flags toggled per test (`artifacts`, `goals`, `kortix_v2_ux`).
 let artifactsAvailable = false;
+let goalsAvailable = false;
+let botsAvailable = false;
+let accentTint = {
+  id: 'default',
+  isCustom: false,
+  ctaFill: 'p',
+  ctaOnFill: '#ffffff',
+  bubbleFill: 'b',
+  bubbleText: 't',
+  selection: 's',
+  swatch: 'sw',
+};
 let paged: Record<string, any> = {};
 /** The options of each list's latest read, by its starter or view. */
 const pagedOptions: Record<string, any> = {};
@@ -46,14 +61,16 @@ const VirtualList = (props: any) => {
 };
 const Cell = React.memo(({ item, renderItem }: any) => renderItem({ item }));
 const fakes: Record<string, Record<string, unknown>> = {
-  'react-native': { View: host('View'), Pressable: host('Pressable'), RefreshControl: Empty, StyleSheet: { absoluteFill: {} } },
+  'react-native': { View: host('View'), Pressable: host('Pressable'), RefreshControl: Empty, StyleSheet: { absoluteFill: {} }, Platform: { OS: 'ios' } },
   'react-native-reanimated': {
-    default: { FlatList: VirtualList, View: host('View') },
+    default: { FlatList: VirtualList, View: host('AnimatedView') },
     Extrapolation: { CLAMP: 'clamp' },
+    FadeIn: { duration: () => ({ __fadeIn: true }) },
     interpolate: () => 0,
     useAnimatedReaction: () => {},
     useAnimatedScrollHandler: () => () => {},
     useAnimatedStyle: () => ({}),
+    useReducedMotion: () => false,
     useSharedValue: (value: unknown) => ({ value }),
   },
   'react-native-drawer-layout': { useDrawerProgress: () => ({ value: 1 }) },
@@ -61,10 +78,30 @@ const fakes: Record<string, Record<string, unknown>> = {
   'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) },
   nativewind: { useColorScheme: () => ({ colorScheme: 'light' }) },
   '@/components/ui/text': { Text: host('Text') },
+  '@/components/ui/icon': { Icon: host('Icon') },
   '@/components/ui/button': { Button: host('Button') },
   '@/components/kortix/kortix-loader': { KortixLoader: host('Loader') },
+  '@/components/kortix/pinned-bar': { PinnedBar: host('PinnedBar'), usePinnedBarInset: () => 0 },
+  '@/components/kortix/liquid-glass': {
+    GlassButtons: host('GlassButtons'),
+    GlassGroup: host('GlassGroup'),
+    LIQUID_GLASS_AVAILABLE: false,
+    useLiquidGlassAvailable: () => false,
+  },
   './DrawerNavRows': { NavPill: (props: any) => { navPills.push(props); return null; } },
-  '@/components/session/SessionStatusMark': { SessionStatusMark: () => { renders.mark++; return null; } },
+  '@/components/bots/DrawerBotsSection': {
+    DrawerBotsSection: (props: any) => {
+      botsRenders.push(props);
+      return React.createElement('DrawerBotsSection', props);
+    },
+  },
+  '@/components/session/SessionStatusMark': {
+    SessionStatusMark: (props: any) => {
+      renders.mark++;
+      markProps.push(props);
+      return null;
+    },
+  },
   '@/components/session/SessionTreeParts': {
     SessionChildren: (props: any) => { renders.children++; childrenProps.push(props); return null; },
   },
@@ -82,7 +119,13 @@ const fakes: Record<string, Record<string, unknown>> = {
     useCans: (_: unknown, actions: string[]) =>
       Object.fromEntries(actions.map((a) => [a, { allowed: held === null || held.includes(a), isLoading: false }])),
     useProjectApps: () => ({ data: Array.from({ length: appCount }) }),
-    useFeatureFlag: (_: string, key: string) => ({ enabled: key === 'artifacts' && artifactsAvailable, isLoading: false }),
+    useFeatureFlag: (_: string, key: string) => ({
+      enabled:
+        (key === 'artifacts' && artifactsAvailable) ||
+        (key === 'goals' && goalsAvailable) ||
+        (key === 'kortix_v2_ux' && botsAvailable),
+      isLoading: false,
+    }),
   },
   '@/contexts': { useAuthContext: () => ({ user: { id: 'me' } }) },
   '@/hooks/useProfileEditor': { useProfileEditor: () => profile },
@@ -90,11 +133,17 @@ const fakes: Record<string, Record<string, unknown>> = {
   '@/components/session/use-refetch-on-open': { useRefetchOnOpen: () => {} },
   '@/lib/utils/index': { cn: (...classes: unknown[]) => classes.filter(Boolean).join(' ') },
   '@/lib/utils/theme': {
-    THEME: { light: { mutedForeground: 'm', foreground: 'f', chromeBackground: 'c' }, dark: { mutedForeground: 'm', foreground: 'f', chromeBackground: 'c' } },
+    THEME: {
+      light: { mutedForeground: 'm', foreground: 'f', chromeBackground: 'c', primary: 'p' },
+      dark: { mutedForeground: 'm', foreground: 'f', chromeBackground: 'c', primary: 'p' },
+    },
+    toHexColor: (color: string) => color,
     withAlpha: (color: string) => color,
   },
+  '@/lib/ui/accent-tint': { useAccentTint: () => accentTint },
   '@/lib/ui/font-scale': { BUTTON_LABEL_MAX_FONT_SCALE: { sm: 1, lg: 1 }, maxFontScaleForBox: () => 1 },
-  '@/lib/haptics': { haptics: { tap() {}, selection() {} } },
+  '@/stores/tab-store': { PAGE_TABS: { 'page:files-nav': { label: 'Files' }, 'page:review': { label: 'Review' } } },
+  '@/lib/haptics': { haptics: { tap() {}, selection() { selectionHaptics++; } } },
   '@/modules/kortix-context-menu': { NativeContextMenu: host('NativeContextMenu') },
   '@/components/session/use-session-actions': {
     useSessionContextMenu: () =>
@@ -121,7 +170,9 @@ const real = new Set([
   '@/lib/session/session-pages',
   '@/lib/session/project-stack',
   '@/lib/session/nav-access',
+  '@/lib/session/next-page',
   '@/stores/session-tree-store',
+  '@/stores/session-filter-store',
   '@kortix/shared/session/session-starter',
   '@/components/session/SessionSubsessionTree',
 ]);
@@ -140,12 +191,25 @@ for (const [name, keys] of named) {
   for (const key of keys) if (!(key in values)) values[key] = Empty;
   mock.module(name, () => values);
 }
-// The drawer's Pinned title and SessionSubsessionTree (real): the key, or the plural default.
-mock.module('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, o?: any) => o?.defaultValue_other ?? key }) }));
+// The drawer's strings: string defaults, template defaults, or bare keys.
+mock.module('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, o?: any) => {
+      if (typeof o === 'string') return o;
+      if (o && typeof o === 'object') {
+        const template = o.defaultValue_other ?? o.defaultValue ?? key;
+        return String(template).replace(/\{\{(\w+)\}\}/g, (_, k) => String(o[k] ?? ''));
+      }
+      return key;
+    },
+  }),
+}));
 
 let Drawer: typeof import('./ProjectLeftDrawer');
+let TreeStore: typeof import('@/stores/session-tree-store');
 beforeAll(async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  TreeStore = await import('@/stores/session-tree-store');
   Drawer = await import('./ProjectLeftDrawer');
 });
 
@@ -164,13 +228,29 @@ const row = (id: string, extra: Record<string, unknown> = {}) => ({ session_id: 
 
 let tree: any;
 beforeEach(() => {
+  TreeStore.useSessionTreeStore.getState().reset();
   renders.mark = renders.children = 0;
   childrenProps = [];
   navPills = [];
+  botsRenders = [];
+  markProps = [];
+  selectionHaptics = 0;
   held = null;
   appCount = 0;
   artifactsAvailable = false;
+  goalsAvailable = false;
+  botsAvailable = false;
   nativeMenuOn = false;
+  accentTint = {
+    id: 'default',
+    isCustom: false,
+    ctaFill: 'p',
+    ctaOnFill: '#ffffff',
+    bubbleFill: 'b',
+    bubbleText: 't',
+    selection: 's',
+    swatch: 'sw',
+  };
   // `p-1` is expanded below: its children block shows.
   paged = {
     me: page([row('s-1'), row('s-2'), row('p-1', { child_count: 2 })]),
@@ -201,6 +281,15 @@ const handlers = {
   },
   onOpenPage(pageId: string) {
     calls.push(`page:${pageId}`);
+  },
+  onOpenSubPage(pageId: string) {
+    calls.push(`subpage:${pageId}`);
+  },
+  onOpenBot(bot: { bot_id: string }) {
+    calls.push(`bot:${bot.bot_id}`);
+  },
+  onOpenSessionById(sessionId: string) {
+    calls.push(`session-id:${sessionId}`);
   },
   onSessionActions() {},
   onOpenSwitcher() {},
@@ -242,7 +331,7 @@ describe('ProjectLeftDrawer renders', () => {
     const menus = tree.root.findAll((node: any) => node.type === 'NativeContextMenu');
     expect(menus.length).toBeGreaterThan(0);
     expect(menus[0].props.actions).toBe(nativeActions);
-    expect(menus[0].props.previewCornerRadius).toBe(12);
+    expect(menus[0].props.previewCornerRadius).toBe(14);
     // VoiceOver cannot long-press the menu open: its actions are the row's
     // named actions, and a double tap (`activate`) still opens the session.
     const s1 = rowFor('s-1');
@@ -349,11 +438,144 @@ describe('ProjectLeftDrawer renders', () => {
     expect(selected[0]).toStartWith('Child 6, sub-session of ');
   });
 
-  test('the nav pills are Search, Files, Library and Review: Notifications is the home bell', async () => {
+  test('the nav pills are Search, Files, Library and Review (with no Explore, Agents, Goals or Triggers), while Avatar and + New session pill sit in the bottom bar', async () => {
     await act(async () => {
       tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
     });
     expect([...new Set(navPills.map((props) => props.label))]).toEqual(['Search', 'Files', 'library.title', 'Review']);
+    expect(botsRenders).toHaveLength(0);
+
+    const accountButtons = tree.root.findAll(
+      (node: any) => node.type === 'Button' && node.props.accessibilityLabel === 'Account'
+    );
+    expect(accountButtons).toHaveLength(1);
+    expect(accountButtons[0].props.size).toBe('icon-lg');
+
+    const searchButtons = tree.root.findAll(
+      (node: any) => node.type === 'Button' && node.props.accessibilityLabel === 'Search'
+    );
+    expect(searchButtons).toHaveLength(0);
+
+    const newSessionButtons = tree.root.findAll(
+      (node: any) => node.type === 'Button' && node.props.accessibilityLabel === 'New session'
+    );
+    expect(newSessionButtons).toHaveLength(1);
+    expect(newSessionButtons[0].props.size).toBe('default');
+    const newSessionText = newSessionButtons[0]
+      .findAll((node: any) => node.type === 'Text')
+      .map((node: any) => (node.children ?? []).join(''));
+    expect(newSessionText).toContain('New session');
+  });
+
+  test('New session pill uses custom accent tint when configured and primaryFill on default', async () => {
+    await act(async () => {
+      tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
+    });
+    let glassPills = tree.root.findAll((node: any) => node.type === 'GlassButtons' && node.props.tintColor != null);
+    expect(glassPills).toHaveLength(1);
+    expect(glassPills[0].props.tintColor).toBe('p');
+    let newBtn = tree.root.find(
+      (node: any) => node.type === 'Button' && node.props.accessibilityLabel === 'New session'
+    );
+    expect(newBtn.props.style).toBeUndefined();
+
+    await act(async () => tree.unmount());
+    accentTint = {
+      id: 'blue',
+      isCustom: true,
+      ctaFill: '#2563EB',
+      ctaOnFill: '#FFFFFF',
+      bubbleFill: '#2563EB',
+      bubbleText: '#FFFFFF',
+      selection: '#2563EB',
+      swatch: '#2563EB',
+    };
+    await act(async () => {
+      tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
+    });
+    glassPills = tree.root.findAll((node: any) => node.type === 'GlassButtons' && node.props.tintColor != null);
+    expect(glassPills).toHaveLength(1);
+    expect(glassPills[0].props.tintColor).toBe('#2563EB');
+    newBtn = tree.root.find(
+      (node: any) => node.type === 'Button' && node.props.accessibilityLabel === 'New session'
+    );
+    expect(newBtn.props.style).toEqual({ backgroundColor: '#2563EB' });
+    const plusIcon = newBtn.find((node: any) => node.type === 'Icon');
+    expect(plusIcon.props.color).toBe('#FFFFFF');
+  });
+
+  test('Needs you section is absent and waiting sessions stay visible in Sessions and Pinned with waiting indicators', async () => {
+    paged.pinned = page([row('pin-wait', { pinned_at: at, archived_at: null })]);
+    const needsYouBySession = new Map([
+      ['s-1', { count: 1, reason: 'Waiting for approval', newestAt: 200, waitingOn: 'answer' as const }],
+      ['pin-wait', { count: 2, reason: 'Needs review', newestAt: 300, waitingOn: 'review' as const }],
+    ]);
+    await act(async () => {
+      tree = create(
+        React.createElement(Drawer.ProjectLeftDrawer, {
+          projectId: 'proj',
+          ...handlers,
+          needsYouBySession,
+          open: true,
+        })
+      );
+    });
+    const pressableLabels = tree.root
+      .findAll((node: any) => node.type === 'Pressable' && typeof node.props.accessibilityLabel === 'string')
+      .map((node: any) => node.props.accessibilityLabel);
+    // Zero Needs you section headers exist.
+    expect(pressableLabels.some((label: string) => label.startsWith('Needs you'))).toBe(false);
+    // Both waiting sessions remain visible in their normal sections (Pinned & Sessions).
+    const s1Row = pressableLabels.find((label: string) => label.startsWith('s-1, '));
+    const pinRow = pressableLabels.find((label: string) => label.startsWith('pin-wait, '));
+    expect(s1Row).toContain('Waiting for approval');
+    expect(pinRow).toContain('Needs review');
+    // Both waiting sessions render the amber indicator dot and needs-you status mark.
+    const dots = tree.root.findAll(
+      (node: any) => node.type === 'View' && node.props?.testID === 'session-needs-you-dot'
+    );
+    expect(dots).toHaveLength(2);
+    for (const dot of dots) expect(String(dot.props.className)).toContain('bg-kortix-orange');
+    expect(markProps.filter((p) => p.status === 'needs-you')).toHaveLength(2);
+  });
+
+  test('Explore, workspace Agents, Goals, and Triggers are hidden in the sidebar', async () => {
+    botsAvailable = true;
+    goalsAvailable = true;
+    await act(async () => {
+      tree = create(
+        React.createElement(Drawer.ProjectLeftDrawer, {
+          projectId: 'proj',
+          ...handlers,
+          activeBotId: 'my-kortix',
+          activeNavKey: 'review',
+          open: true,
+        })
+      );
+    });
+    const labels = [...new Set(navPills.map((p) => p.label))];
+    expect(labels).not.toContain('Explore');
+    expect(labels).not.toContain('Goals');
+    expect(labels).not.toContain('Triggers');
+    expect(labels).toEqual(['Search', 'Files', 'library.title', 'Review']);
+    expect(navPills.find((p) => p.label === 'Review')?.active).toBe(true);
+    expect(botsRenders).toHaveLength(0);
+  });
+
+  test('already-loaded own rows stay visible while Shared and Automated fetch on first open', async () => {
+    paged = {
+      me: page([row('s-1'), row('s-2')]),
+      pinned: page([]),
+      others: { ...page([]), isPending: true },
+      automated: { ...page([]), isPending: true },
+    };
+    await act(async () => {
+      tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true }));
+    });
+    expect(tree.root.findAll((node: any) => node.type === 'Loader')).toHaveLength(0);
+    expect(
+      tree.root.findAll((node: any) => node.type === 'Pressable' && String(node.props.accessibilityLabel).startsWith('s-1, '))
+    ).toHaveLength(1);
   });
 
   test('a plain member sees neither Review nor Library; an existing App brings Library back', async () => {
@@ -456,6 +678,16 @@ describe('ProjectLeftDrawer closes before it navigates', () => {
     expect(calls).toEqual(['close', 'route:files']);
   });
 
+  test('unmounting before the queued navigation frame runs cancels navigation', async () => {
+    await mount();
+    await press('Files');
+    expect(calls).toEqual(['close']);
+    await act(async () => tree.unmount());
+    tree = undefined;
+    flushFrame();
+    expect(calls).toEqual(['close']);
+  });
+
   const sessionRow = (id: string) =>
     tree.root.find(
       (node: any) => node.type === 'Pressable' && String(node.props.accessibilityLabel).startsWith(`${id}, `)
@@ -467,6 +699,24 @@ describe('ProjectLeftDrawer closes before it navigates', () => {
     expect(calls).toEqual(['close']);
     flushFrame();
     expect(calls).toEqual(['close', 'session:s-1']);
+  });
+
+  test('the tapped page covers the old one as the drawer closes; the open session has nothing to cover', async () => {
+    const { Platform } = await import('react-native');
+    const os = Platform.OS;
+    (Platform as { OS: string }).OS = 'android';
+    const { useNextPage } = await import('@/lib/session/next-page');
+    await mount();
+    await press('Files');
+    expect(useNextPage.getState().page).toEqual({ kind: 'page', title: 'Files' });
+    useNextPage.setState({ page: null });
+    await act(async () => tree.unmount());
+    await act(async () => {
+      tree = create(React.createElement(Drawer.ProjectLeftDrawer, { projectId: 'proj', ...handlers, open: true, activeProjectSessionId: 's-1' }));
+    });
+    await act(async () => sessionRow('s-1').props.onPress());
+    expect(useNextPage.getState().page).toBeNull();
+    (Platform as { OS: string }).OS = os;
   });
 
   test('mixed taps before the drawer has closed open only the first: a row, a pill, another row', async () => {
@@ -744,6 +994,57 @@ describe('ProjectLeftDrawer past page one', () => {
     expect(labels.some((label: string) => label.startsWith('sessions.pinnedSection'))).toBe(false);
     expect(labels.filter((label: string) => label.startsWith('s-1, '))).toHaveLength(1);
   });
+});
+
+describe('sidebar and accent locale parity', () => {
+  const LOCALES = ['en', 'de', 'es', 'fr', 'it', 'ja', 'pt', 'zh'] as const;
+  const SIDEBAR_KEYS = [
+    'files',
+    'review',
+    'reviewPending',
+    'goals',
+    'explore',
+    'triggers',
+    'sessions',
+    'shared',
+    'automated',
+    'closeMenu',
+    'newSession',
+    'search',
+    'account',
+    'accountPlan',
+    'loadErrorTitle',
+    'loadErrorSubtitle',
+    'tryAgain',
+    'noSessions',
+    'showMore',
+    'loading',
+  ] as const;
+  const ACCENT_KEYS = ['default', 'blue', 'cyan', 'green', 'yellow', 'orange', 'pink', 'purple'] as const;
+  const placeholders = (text: string) => (text.match(/\{\{\w+\}\}/g) ?? []).sort();
+
+  const readLocale = (locale: string) =>
+    JSON.parse(readFileSync(`${import.meta.dir}/../../locales/${locale}.json`, 'utf8'));
+  const en = readLocale('en');
+
+  for (const locale of LOCALES) {
+    test(`${locale} has every sidebar and theme.accent key with matching placeholders`, () => {
+      const catalog = readLocale(locale);
+      expect(Object.keys(catalog.sidebar).sort()).toEqual([...SIDEBAR_KEYS].sort());
+      for (const key of SIDEBAR_KEYS) {
+        expect(typeof catalog.sidebar[key]).toBe('string');
+        expect(catalog.sidebar[key].length).toBeGreaterThan(0);
+        expect(placeholders(catalog.sidebar[key])).toEqual(placeholders(en.sidebar[key]));
+      }
+      expect(typeof catalog.theme.accentTitle).toBe('string');
+      expect(catalog.theme.accentTitle.length).toBeGreaterThan(0);
+      expect(Object.keys(catalog.theme.accent).sort()).toEqual([...ACCENT_KEYS].sort());
+      for (const key of ACCENT_KEYS) {
+        expect(typeof catalog.theme.accent[key]).toBe('string');
+        expect(catalog.theme.accent[key].length).toBeGreaterThan(0);
+      }
+    });
+  }
 });
 
 // KRTX-5918: Slack-started sessions stay out of the sidebar, with no control

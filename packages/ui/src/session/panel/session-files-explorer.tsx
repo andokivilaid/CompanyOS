@@ -37,7 +37,7 @@ export type { SessionPanelMode };
 /**
  * The session panel's Files surface: two tabs, two panels.
  *
- *   • All files — the Drive-style explorer pointed at the live sandbox.
+ *   • Session files — the Drive-style explorer pointed at the live sandbox.
  *   • Changes   — the diff for everything this session changed.
  *
  * It is a plain `Tabs`. It used to be a hand-rolled tablist in a
@@ -165,7 +165,7 @@ function SessionFilesExplorerInner({
       className="flex h-full min-h-0 flex-col gap-0"
     >
       {mode === 'files' ? (
-        // The tabs ride in the explorer's OWN action row, so All files shows
+        // The tabs ride in the explorer's OWN action row, so Session files shows
         // one row — tabs left, the explorer's + and ... right — instead of a
         // tab row stacked over a half-empty toolbar. `listingAs` makes the
         // listing the tab panel; it is a sibling of that row, so the panel
@@ -253,7 +253,7 @@ export function SessionFilesBooting({
 }) {
   return (
     <Tabs value={mode} className="bg-background flex h-full min-h-0 flex-col gap-0">
-      {/* The live row for each tab: All files carries New and View options,
+      {/* The live row for each tab: Session files carries New and View options,
           Changes only the tabs (its change-request button needs changes). */}
       <DriveActionRow
         leading={<PanelTabs changedCount={0} disabled />}
@@ -275,6 +275,7 @@ const noop = () => {};
 
 /** The tab strip, shared by both branches so it renders identically on each. */
 function PanelTabs({ changedCount, disabled }: { changedCount: number; disabled?: boolean }) {
+  const tDrives = useTranslations('drives');
   const tI18nComplete = useTranslations('hardcodedUi.i18nComplete');
   return (
     // The row draws the rule, so the list keeps only the sliding underline,
@@ -283,7 +284,7 @@ function PanelTabs({ changedCount, disabled }: { changedCount: number; disabled?
     // own left edge.
     <TabsList type="underline" className="h-full gap-5 border-b-0">
       <TabsTrigger value="files" disabled={disabled} className="w-fit flex-none px-0">
-        {tI18nComplete.raw('text866956901fd1')}
+        {tDrives('sessionFiles')}
       </TabsTrigger>
       <TabsTrigger value="changes" disabled={disabled} className="w-fit flex-none gap-1.5 px-0">
         {tI18nComplete.raw('textbbd4b6a86bc6')}
@@ -296,7 +297,7 @@ function PanelTabs({ changedCount, disabled }: { changedCount: number; disabled?
 }
 
 /**
- * The All files panel — the explorer's listing region, wearing the tab-panel
+ * The Session files panel — the explorer's listing region, wearing the tab-panel
  * role. Declared at module scope rather than inline, so the listing is not
  * torn down and remounted on every render of its host.
  */

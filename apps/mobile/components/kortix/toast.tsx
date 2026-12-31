@@ -13,21 +13,23 @@
  */
 
 import * as React from 'react';
-import { StyleSheet, View, type TextStyle, type ViewStyle } from 'react-native';
-import MaskedViewNative from '@react-native-masked-view/masked-view';
-// masked-view 0.3.2 types its class on `NativeMethods`, which react-native
-// 0.88's strict types no longer export, so its JSX type does not resolve.
-const MaskedView = MaskedViewNative as unknown as React.ComponentType<
-  React.ComponentProps<typeof View> & { maskElement: React.ReactElement }
->;
+import { Platform, StyleSheet, View, type TextStyle, type ViewStyle } from 'react-native';
 import { useColorScheme } from 'nativewind';
 import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 
 import { KortixLoader } from '@/components/kortix/kortix-loader';
+import { LiquidGlass } from '@/components/kortix/liquid-glass';
 import { Icon } from '@/components/ui/icon';
 import { CheckCircleIcon, InfoIcon, WarningCircleIcon, XCircleIcon, type AppIcon } from '@/lib/icons';
+import { loadMaskedView } from '@/lib/ui/masked-view';
 import { THEME, withAlpha } from '@/lib/utils/theme';
 import type { ToastType } from '@/lib/ui/toast-model';
+
+// Android drops `RNCMaskedView` from `ToastEntityIcon` (plain icon + badge),
+// and iOS checks native component availability before requiring it.
+const MaskedView = loadMaskedView();
+
+const TOAST_GLASS_RADIUS = 16;
 
 type StatusType = Exclude<ToastType, 'loading'>;
 
@@ -122,30 +124,32 @@ export function ToastEntityIcon({
   return (
     <View style={[ICON_NUDGE, { width: TOAST_ICON_SIZE, height: TOAST_ICON_SIZE }]}>
       <Icon as={icon} size={TOAST_ICON_SIZE} color={theme.mutedForeground} />
-      <MaskedView
-        pointerEvents="none"
-        style={StyleSheet.absoluteFill}
-        maskElement={
-          <Svg width={TOAST_ICON_SIZE} height={TOAST_ICON_SIZE}>
-            <Defs>
-              <RadialGradient
-                id="toast-reflection"
-                cx={REFLECTION_CENTRE}
-                cy={REFLECTION_CENTRE}
-                r={REFLECTION_RADIUS}
-                gradientUnits="userSpaceOnUse"
-              >
-                {/* Only the mask's alpha is read, so any opaque token works. */}
-                <Stop offset="0.45" stopColor={THEME.light.foreground} stopOpacity={1} />
-                <Stop offset="1" stopColor={THEME.light.foreground} stopOpacity={0} />
-              </RadialGradient>
-            </Defs>
-            <Rect width={TOAST_ICON_SIZE} height={TOAST_ICON_SIZE} fill="url(#toast-reflection)" />
-          </Svg>
-        }
-      >
-        <Icon as={icon} size={TOAST_ICON_SIZE} color={status.color} />
-      </MaskedView>
+      {Platform.OS === 'ios' && MaskedView ? (
+        <MaskedView
+          pointerEvents="none"
+          style={StyleSheet.absoluteFill}
+          maskElement={
+            <Svg width={TOAST_ICON_SIZE} height={TOAST_ICON_SIZE}>
+              <Defs>
+                <RadialGradient
+                  id="toast-reflection"
+                  cx={REFLECTION_CENTRE}
+                  cy={REFLECTION_CENTRE}
+                  r={REFLECTION_RADIUS}
+                  gradientUnits="userSpaceOnUse"
+                >
+                  {/* Only the mask's alpha is read, so any opaque token works. */}
+                  <Stop offset="0.45" stopColor={THEME.light.foreground} stopOpacity={1} />
+                  <Stop offset="1" stopColor={THEME.light.foreground} stopOpacity={0} />
+                </RadialGradient>
+              </Defs>
+              <Rect width={TOAST_ICON_SIZE} height={TOAST_ICON_SIZE} fill="url(#toast-reflection)" />
+            </Svg>
+          }
+        >
+          <Icon as={icon} size={TOAST_ICON_SIZE} color={status.color} />
+        </MaskedView>
+      ) : null}
       <View
         style={{
           position: 'absolute',
@@ -178,9 +182,29 @@ const SMOOTH_SHADOW = [
   `0px 0px 0px 1px ${withAlpha(THEME.light.border, 0.6)}`,
 ].join(', ');
 
+/**
+ * Wraps a toast card surface in iOS 26 Liquid Glass (`radius={16}`, non-interactive).
+ * Falls back to children unchanged on Android, pre-iOS 26, and Reduce Transparency.
+ */
+export function ToastGlassCard({
+  children,
+  style,
+}: {
+  children: React.ReactNode;
+  style?: ViewStyle;
+}) {
+  return (
+    <LiquidGlass radius={TOAST_GLASS_RADIUS} interactive={false} style={style}>
+      {children}
+    </LiquidGlass>
+  );
+}
+
 interface ToastSkin {
   /** The card. */
   toast: ViewStyle;
+  /** iOS 26 Liquid Glass background layer for `sonner-native`'s `toastOptions.backgroundComponent`. */
+  backgroundComponent?: React.ReactNode;
   /** Row inside the card: icon · text · buttons. */
   toastContent: ViewStyle;
   title: TextStyle;
@@ -191,29 +215,34 @@ interface ToastSkin {
 }
 
 /**
- * The card follows the app's floating-surface rule (`FloatingTabBar`,
- * design.md §6; Jay, 2026-09-22 — a bordered light card was rejected): light
- * is the page colour lifted by a shadow with NO border, dark is the card
- * colour with a hairline, because a shadow is invisible on black.
+ * The toast card surface stays opaque on every platform (AGENTS.md:
+ * `sonner-native` renders toasts inside `FullWindowOverlay` and forces a
+ * transparent card under any `backgroundComponent`, making Liquid Glass
+ * invisible on iOS 26).
+ * - Android: crisp `1px` `border` + `elevation: 4` (no 6-layer `boxShadow`).
+ * - iOS: light smooth shadow, dark hairline.
  */
 export function useToastSkin(): ToastSkin {
   const { colorScheme } = useColorScheme();
   const isDark = colorScheme === 'dark';
   const theme = isDark ? THEME.dark : THEME.light;
+  const isAndroid = Platform.OS === 'android';
 
   return React.useMemo<ToastSkin>(
     () => ({
       toast: {
         backgroundColor: isDark ? theme.card : theme.background,
-        // `rounded-xl` (12pt): --radius is 10, so lg = 10 and xl = 12. Bigger
-        // read as a pill (Jay, 2026-09-22).
         borderRadius: 12,
-        borderWidth: isDark ? StyleSheet.hairlineWidth : 0,
+        ...(Platform.OS === 'ios' ? { borderCurve: 'continuous' as const } : null),
+        borderWidth: isAndroid ? 1 : isDark ? StyleSheet.hairlineWidth : 0,
         borderColor: theme.border,
         paddingHorizontal: 16,
         paddingVertical: 12,
-        // Light: web's smooth shadow; its 1px ring is part of the shadow, not a border.
-        ...(isDark ? null : { boxShadow: SMOOTH_SHADOW }),
+        ...(isAndroid
+          ? { elevation: 4 }
+          : !isDark
+            ? { boxShadow: SMOOTH_SHADOW }
+            : null),
       },
       // Top-aligned, so a description or an action never drags the icon and
       // the close button to the middle of the card.
@@ -226,7 +255,7 @@ export function useToastSkin(): ToastSkin {
         color: theme.foreground,
       },
       description: {
-        fontFamily: 'Roobert',
+        fontFamily: 'Roobert-Regular',
         fontSize: 14,
         lineHeight: 19,
         color: theme.mutedForeground,
@@ -254,7 +283,7 @@ export function useToastSkin(): ToastSkin {
         marginTop: ICON_NUDGE.marginTop,
       },
     }),
-    [isDark, theme],
+    [isAndroid, isDark, theme],
   );
 }
 

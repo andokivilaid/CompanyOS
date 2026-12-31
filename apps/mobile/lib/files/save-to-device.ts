@@ -42,6 +42,12 @@ interface FileExporter {
   exportFile(uri: string): Promise<{ name: string; folder: string } | null>;
 }
 
+/** The top folders of Files carry internal names on disk: never show those. */
+const FILES_ROOTS: Record<string, string> = {
+  'File Provider Storage': 'Files',
+  'com~apple~CloudDocs': 'iCloud Drive',
+};
+
 let exportSeq = 0;
 
 /**
@@ -57,7 +63,9 @@ async function exportOnIos(exporter: FileExporter, sourceUri: string, name: stri
     const staged = new File(staging, name);
     await new File(sourceUri).copy(staged);
     const saved = await exporter.exportFile(staged.uri);
-    return saved ? { status: 'saved', ...saved } : { status: 'cancelled' };
+    return saved
+      ? { status: 'saved', name: saved.name, folder: FILES_ROOTS[saved.folder] ?? saved.folder }
+      : { status: 'cancelled' };
   } finally {
     staging.delete();
   }

@@ -12,7 +12,7 @@
  * verbatim, and everything else rides in `x-kortix-relay-meta`.
  *
  * That is also what keeps already-deployed daemons working. `/broker` is not
- * modified, not capped differently, not deprecated. A sandbox image built today
+ * deprecated or replaced. A sandbox image built today
  * can be resumed months from now and must still find its transport, so the
  * buffered route is PERMANENT.
  *
@@ -77,7 +77,7 @@ export function registerSecretRelayRoutes(): void {
           content: { 'application/octet-stream': { schema: z.any() } },
         },
         204: { description: 'Capability probe acknowledged.' },
-        ...errors(400, 403, 404, 409, 413, 502, 503, 504),
+        ...errors(400, 403, 404, 409, 413, 429, 502, 503, 504),
       },
     }),
     async (c) => {
@@ -158,7 +158,7 @@ export function registerSecretRelayRoutes(): void {
         agentName: agentGrant.agent,
       });
       if (prepared instanceof Response) return prepared;
-      return runRelayHops(prepared);
+      return runRelayHops(prepared, projectId);
     },
   );
 }

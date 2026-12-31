@@ -5,11 +5,10 @@ import { useAllBotRuns, useSession } from '@kortix/sdk/react';
 import { createContext, useContext, useEffect } from 'react';
 
 import { markSessionOnScreen } from '../../internal/lib/web-notifications';
-import { cn } from '../../lib/utils';
 import { useOptionalSessionPanel } from '../../session/panel/session-panel-provider';
 import { SubagentBody, SubagentMessageBox, useSubagent } from '../../session/agents/subagent-dialog-content';
 import { useLinkedSession, linkedStatusOf } from '../../session/reference/linked-session';
-import { useSessionMadeRow } from '../../session/reference/session-made-pills';
+import { useMadeRow } from '../../session/reference/session-made-pills';
 import type { SessionDisplayStatus } from '../../session/actions/session-label';
 import { TranscriptPlanContext } from '../../session/thread/plan-surface';
 import { TranscriptFloatContext } from '../../session/thread/transcript-float';
@@ -61,7 +60,7 @@ function LiveSession({ projectId, sessionId }: { projectId: string; sessionId: s
   const session = useSession(projectId, sessionId);
   // The route names the Agent, not this session: say it is on screen, so its notifications stay quiet.
   useEffect(() => markSessionOnScreen(sessionId), [sessionId]);
-  const made = usePanelMadeRow(projectId, sessionId);
+  const made = useMadeRow(projectId, sessionId);
   return (
     <TranscriptFloatContext.Provider value={made}>
       <SessionThread session={session} hideHeader density="compact" />
@@ -69,20 +68,15 @@ function LiveSession({ projectId, sessionId }: { projectId: string; sessionId: s
   );
 }
 
-/** What the session made, over the end of its transcript. */
-function usePanelMadeRow(projectId: string, sessionId: string) {
-  const row = useLinkedSession(projectId, sessionId).data;
-  return useSessionMadeRow(projectId, sessionId, !!row && linkedStatusOf(row) === 'running');
-}
-
 function SessionBesideChat({ projectId, sessionId }: { projectId: string; sessionId: string }) {
   const sub = useSubagent(projectId, sessionId, undefined, true);
-  const made = usePanelMadeRow(projectId, sessionId);
+  const made = useMadeRow(projectId, sessionId);
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className={cn('relative flex min-h-0 flex-1 flex-col', made && '[&_[data-testid=session-peek-to-bottom]]:-translate-y-8')}>
-        <SubagentBody sub={sub} projectId={projectId} sessionId={sessionId} density="compact" showPending />
-        {made ? <div className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex justify-center">{made}</div> : null}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <TranscriptFloatContext.Provider value={made}>
+          <SubagentBody sub={sub} projectId={projectId} sessionId={sessionId} density="compact" showPending />
+        </TranscriptFloatContext.Provider>
       </div>
       {sub.kind === 'peek' ? (
         <SubagentMessageBox projectId={projectId} sessionId={sessionId} name={sub.name} onSent={sub.refreshRow} className="px-3 pb-3" autoFocus={false} />

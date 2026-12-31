@@ -46,6 +46,8 @@ let logtail: Logtail | null = null;
 if (LOG_TOKEN) {
   logtail = new Logtail(LOG_TOKEN, {
     ...(LOG_HOST ? { endpoint: `https://${LOG_HOST}` } : {}),
+    // The SDK otherwise calls patched console.error once per dropped log.
+    ignoreExceptions: true,
   });
 }
 
@@ -85,14 +87,27 @@ export function isLoggingTransportError(message: string): boolean {
  * a full queue and the returned promise rejects on a failed sync; either way we
  * swallow it. Losing a log line is always better than a logging spiral.
  */
+let reportedDroppedLogs = 0;
+let lastTransportWarningAt = -Infinity;
+
+function reportTransportFailure(): void {
+  if (!logtail || logtail.dropped <= reportedDroppedLogs) return;
+  reportedDroppedLogs = logtail.dropped;
+  const now = Date.now();
+  if (now - lastTransportWarningAt < 60_000) return;
+  lastTransportWarningAt = now;
+  // Bypass the console patch: diagnostics must not enter the failed queue.
+  originalConsoleWarn('[WARN] Logging transport failed; logs dropped', { dropped: reportedDroppedLogs });
+}
+
 function safeShip(send: () => unknown): void {
   try {
     const result = send();
     if (result && typeof (result as Promise<unknown>).then === 'function') {
-      (result as Promise<unknown>).then(undefined, () => {});
+      (result as Promise<unknown>).then(reportTransportFailure, reportTransportFailure);
     }
   } catch {
-    /* swallow — never let a logging failure reach request handling */
+    reportTransportFailure();
   }
 }
 

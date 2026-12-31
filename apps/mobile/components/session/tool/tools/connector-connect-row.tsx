@@ -42,18 +42,18 @@ export function ConnectRowShell({
   title,
   status,
   statusTone = 'muted',
-  titleLines = 1,
-  statusLines = 1,
+  titleLines = 2,
+  statusLines = 2,
   action,
   footer,
 }: {
   media: React.ReactNode;
   title: string;
-  /** A connect link's title names the app and the project: it may wrap once. */
+  /** The app's name (and the project, on a connect link) may wrap once. */
   titleLines?: number;
   status: string;
   statusTone?: 'muted' | 'success';
-  /** A status that is a sentence, not a state word, may wrap. */
+  /** Wraps once by default, so large text never cuts a state word. */
   statusLines?: number;
   action?: React.ReactNode;
   /** Drawn under the text column, aligned with it. */

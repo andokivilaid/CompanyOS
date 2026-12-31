@@ -1,9 +1,11 @@
 /**
  * Email auth screen — sign in or create an account with email.
  *
- * Pushed from the welcome screen's "Continue with email". Layout follows the
- * Raycast iOS sign-up screen: back button + title, stacked pill fields, one
- * primary button; the account switch sits at the bottom.
+ * Pushed from the welcome screen's "Continue with email". The app's header
+ * (system glass Go back, centred title), the fields as plain rows on the page
+ * colour with a hairline under each, one filled button. Everything else is
+ * a quiet text button: the other sign-in method and "Forgot password?" under
+ * the button, the account switch at the bottom.
  * Google and Apple live only on the welcome screen.
  *
  * Email methods come from env (lib/auth/auth-config): an emailed sign-in link
@@ -24,38 +26,44 @@
  */
 
 import * as React from 'react';
-import { BackHandler, View, type TextInputInstance } from 'react-native';
+import { BackHandler, ScrollView, StyleSheet, View, type TextInputInstance } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useColorScheme } from 'nativewind';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
-import { CaretLeftIcon as ChevronLeft } from '@/lib/icons';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import * as Haptics from 'expo-haptics';
 import { checkAccessEmail } from '@kortix/sdk';
 
+import { GlassButtons } from '@/components/kortix/liquid-glass';
 import { PillInput } from '@/components/kortix/pill-input';
-import { SettingsGroup } from '@/components/kortix/settings-list';
+import { SettingsHeader } from '@/components/kortix/settings-list';
 import { Button } from '@/components/ui/button';
-import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
 import { API_URL } from '@/api/config';
 import { useAuthContext, useLanguage } from '@/contexts';
 import { magicLinkEnabled, passwordEnabled, type AuthMethod } from '@/lib/auth/auth-config';
+import { mfaChallengeRequired } from '@/lib/auth/mfa';
 import { emailRequiresSso } from '@/lib/auth/sso-required';
 import { log } from '@/lib/logger';
+import { useThemePalette } from '@/lib/utils/use-theme-palette';
 
-/**
- * Email and password sit in one settings group (Jay, 2026-10-08): each field is
- * a `SettingsGroup` row tile, so the pill input drops its own fill and radius
- * and takes a settings row's height (`py-3` around 16px text) and inset.
- */
+/** A field is a plain row: no fill, no radius, its text on the page margin. */
 const FIELD_ROW_STYLE = {
-  height: 48,
+  height: 52,
   borderRadius: 0,
   backgroundColor: 'transparent',
-  paddingHorizontal: 16,
+  paddingHorizontal: 0,
 } as const;
+
+function FieldRow({ children }: { children: React.ReactNode }) {
+  return (
+    <View>
+      {children}
+      <View className="bg-border" style={{ height: StyleSheet.hairlineWidth }} />
+    </View>
+  );
+}
 
 const MIN_PASSWORD_LENGTH = 8;
 
@@ -90,6 +98,7 @@ export default function EmailAuthScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colorScheme } = useColorScheme();
+  const palette = useThemePalette();
   const { t } = useLanguage();
   const { signIn, signUp, signInWithMagicLink, signInWithSSO, resetPassword } = useAuthContext();
   const params = useLocalSearchParams<{ method?: string; reason?: string; email?: string }>();
@@ -112,6 +121,8 @@ export default function EmailAuthScreen() {
   const [sentEmail, setSentEmail] = React.useState<string | null>(null);
 
   const passwordRef = React.useRef<TextInputInstance>(null);
+  // Synchronous guard against double-taps before React renders `disabled={busy}`.
+  const submittingRef = React.useRef(false);
   // Set when the user switches to a password, so the new field takes focus.
   const focusPasswordOnMount = React.useRef(false);
 
@@ -152,10 +163,12 @@ export default function EmailAuthScreen() {
   // whether the domain requires single sign-on first (every door but SSO's).
   const submitEmail = React.useCallback(
     async (invalid: string | null, run: (trimmedEmail: string) => Promise<void>, checkSso = true) => {
+      if (submittingRef.current) return;
       if (invalid) {
         setErrorMessage(invalid);
         return;
       }
+      submittingRef.current = true;
       setLoading(true);
       clearMessages();
       try {
@@ -165,7 +178,11 @@ export default function EmailAuthScreen() {
           return;
         }
         await run(trimmedEmail);
+      } catch (err: any) {
+        log.error('Email auth exception:', err);
+        setErrorMessage(err?.message || 'Could not complete your request. Try again.');
       } finally {
+        submittingRef.current = false;
         setLoading(false);
       }
     },
@@ -192,7 +209,7 @@ export default function EmailAuthScreen() {
           setErrorMessage(friendlySignInError(res?.error?.message));
           return;
         }
-        router.replace('/');
+        router.replace(mfaChallengeRequired(res.data?.session ?? null) ? '/auth/mfa' : '/');
       } catch (err: any) {
         log.error('Email sign-in exception:', err);
         setErrorMessage(err?.message || 'Could not sign in.');
@@ -218,7 +235,7 @@ export default function EmailAuthScreen() {
           setInfo('Check your email to confirm your account, then sign in.');
           return;
         }
-        router.replace('/');
+        router.replace(mfaChallengeRequired(res.data?.session ?? null) ? '/auth/mfa' : '/');
       } catch (err: any) {
         log.error('Sign-up exception:', err);
         setErrorMessage(err?.message || 'Could not create your account.');
@@ -304,7 +321,7 @@ export default function EmailAuthScreen() {
       ? 'Sign in with SSO'
       : isSignup
       ? 'Create your account'
-      : 'Sign in to your account';
+      : 'Sign in';
 
   const primaryLabel = ssoOnly
     ? loading
@@ -323,13 +340,37 @@ export default function EmailAuthScreen() {
         : 'Sign in';
 
   const messageText = errorMessage ? (
-    <Text variant="muted" className="mt-3 text-destructive">
+    <Text variant="muted" className="mt-3 text-destructive" accessibilityRole="alert">
       {errorMessage}
     </Text>
   ) : info ? (
     <Text variant="muted" className="mt-3">
       {info}
     </Text>
+  ) : null;
+
+  // Glass only while it can be pressed: the disabled button is see-through, and
+  // UIKit does not draw glass inside a see-through view.
+  const blocked = busy || !canSubmit;
+  const submitButton = (
+    <Button
+      size="lg"
+      variant={loading ? 'secondary' : 'default'}
+      className="rounded-full"
+      disabled={blocked}
+      onPress={() => void submit()}>
+      <Text className={loading ? undefined : 'text-primary-foreground'}>{primaryLabel}</Text>
+    </Button>
+  );
+
+  // On the link step, switching to a password returns to the form, keeps the
+  // email and focuses the password field.
+  const methodSwitch = canSwitchMethod ? (
+    <Button variant="ghost" size="sm" disabled={busy} onPress={toggleMethod}>
+      <Text className="text-muted-foreground">
+        {method === 'magic' ? 'Use password' : 'Use email link'}
+      </Text>
+    </Button>
   ) : null;
 
   return (
@@ -340,164 +381,142 @@ export default function EmailAuthScreen() {
       <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
 
       <View className="flex-1 bg-background">
-        {/* Header — back button + title */}
-        <View className="flex-row items-center gap-3 px-5 pb-2" style={{ paddingTop: insets.top + 8 }}>
-          <Button
-            variant="outline"
-            size="icon"
-            className="rounded-full"
-            accessibilityLabel={awaitingLink ? 'Back to email' : 'Back'}
-            onPress={handleBack}>
-            <Icon as={ChevronLeft} size={20} />
-          </Button>
-          <Text variant="large" className="flex-1" numberOfLines={1}>
-            {title}
-          </Text>
-        </View>
+        <SettingsHeader title={title} onBack={handleBack} />
 
-        <KeyboardAwareScrollView
-          bottomOffset={24}
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{
-            // flexGrow lets the spacer below pin the account switch to the
-            // bottom of the screen when the form is short.
-            flexGrow: 1,
-            paddingHorizontal: 20,
-            paddingTop: 16,
-            paddingBottom: insets.bottom + 16,
-          }}>
-          {awaitingLink ? (
-            /* ── Link step: the email holds a link, never a code ── */
-            <View>
-              <Text variant="muted">Open the link we sent to</Text>
-              <Text variant="small" className="mt-1.5">
-                {sentEmail}
-              </Text>
-              <Text variant="muted" className="mt-4">
-                Open it on this phone to sign in to the app.
-              </Text>
-
-              {messageText}
-
-              <View className="mt-5 flex-row items-center justify-center">
-                <Button variant="ghost" size="sm" disabled={busy} onPress={() => void handleSignIn()}>
-                  <Text>Resend link</Text>
-                </Button>
-                <Button variant="ghost" size="sm" disabled={busy} onPress={resetToForm}>
-                  <Text>Change email</Text>
-                </Button>
-              </View>
-            </View>
-          ) : (
-            /* ── Sign in / Create account ── */
-            <View>
-              {ssoRequired && (
-                <Text variant="muted" className="mb-5">
-                  {t(
-                    'auth.ssoRequired',
-                    'Your organization requires single sign-on. Continue with SSO instead.'
-                  )}
+        {/* The form fits above the keyboard, so nothing scrolls. The scroll
+            view is for text too large to fit, and closes the keyboard on a tap
+            outside a field. */}
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <ScrollView
+            bounces={false}
+            overScrollMode="never"
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{
+              // flexGrow lets the spacer below pin the account switch to the
+              // bottom of the screen when the form is short.
+              flexGrow: 1,
+              paddingHorizontal: 20,
+              paddingTop: 12,
+              paddingBottom: insets.bottom + 16,
+            }}>
+            {awaitingLink ? (
+              /* ── Link step: the email holds a link, never a code ── */
+              <View>
+                <Text variant="muted">
+                  We sent a sign-in link to <Text variant="muted" className="text-foreground">{sentEmail}</Text>.
+                  Open it on this phone.
                 </Text>
-              )}
-              <SettingsGroup>
-                <PillInput
-                  style={FIELD_ROW_STYLE}
-                  value={email}
-                  onChangeText={(value) => {
-                    setEmail(value);
-                    clearMessages();
-                  }}
-                  placeholder={ssoOnly ? 'Work email' : 'Email address'}
-                  accessibilityLabel="Email address"
-                  keyboardType="email-address"
-                  // `username`, not `emailAddress`/`email`: iOS AutoFill and
-                  // Android password managers pair a saved password with the
-                  // field marked as the account name, even when it is an email.
-                  textContentType="username"
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  editable={!busy}
-                  returnKeyType={showPasswordField ? 'next' : 'go'}
-                  submitBehavior={showPasswordField ? 'submit' : 'blurAndSubmit'}
-                  onSubmitEditing={() => {
-                    if (showPasswordField) passwordRef.current?.focus();
-                    else void submit();
-                  }}
-                />
 
-                {showPasswordField && (
+                {messageText}
+
+                <View className="-ml-3 mt-4 flex-row items-center">
+                  <Button variant="ghost" size="sm" disabled={busy} onPress={() => void handleSignIn()}>
+                    <Text>Resend link</Text>
+                  </Button>
+                  {methodSwitch}
+                </View>
+              </View>
+            ) : (
+              /* ── Sign in / Create account ── */
+              <View>
+                {ssoRequired && (
+                  <Text variant="muted" className="mb-3">
+                    {t(
+                      'auth.ssoRequired',
+                      'Your organization requires single sign-on. Continue with SSO instead.'
+                    )}
+                  </Text>
+                )}
+                <FieldRow>
                   <PillInput
-                    ref={passwordRef}
                     style={FIELD_ROW_STYLE}
-                    value={password}
+                    value={email}
                     onChangeText={(value) => {
-                      setPassword(value);
+                      setEmail(value);
                       clearMessages();
                     }}
-                    placeholder={
-                      isSignup ? `Password (${MIN_PASSWORD_LENGTH}+ characters)` : 'Password'
-                    }
-                    accessibilityLabel="Password"
-                    secureTextEntry
-                    textContentType={isSignup ? 'newPassword' : 'password'}
-                    autoComplete={isSignup ? 'new-password' : 'password'}
+                    placeholder={ssoOnly ? 'Work email' : 'Email address'}
+                    accessibilityLabel="Email address"
+                    keyboardType="email-address"
+                    // `username`, not `emailAddress`/`email`: iOS AutoFill and
+                    // Android password managers pair a saved password with the
+                    // field marked as the account name, even when it is an email.
+                    textContentType="username"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect={false}
                     editable={!busy}
-                    returnKeyType="go"
-                    onSubmitEditing={() => void submit()}
+                    returnKeyType={showPasswordField ? 'next' : 'go'}
+                    submitBehavior={showPasswordField ? 'submit' : 'blurAndSubmit'}
+                    onSubmitEditing={() => {
+                      if (showPasswordField) passwordRef.current?.focus();
+                      else void submit();
+                    }}
                   />
+                </FieldRow>
+
+                {showPasswordField && (
+                  <FieldRow>
+                    <PillInput
+                      ref={passwordRef}
+                      style={FIELD_ROW_STYLE}
+                      value={password}
+                      onChangeText={(value) => {
+                        setPassword(value);
+                        clearMessages();
+                      }}
+                      placeholder={
+                        isSignup ? `Password (${MIN_PASSWORD_LENGTH}+ characters)` : 'Password'
+                      }
+                      accessibilityLabel="Password"
+                      secureTextEntry
+                      textContentType={isSignup ? 'newPassword' : 'password'}
+                      autoComplete={isSignup ? 'new-password' : 'password'}
+                      editable={!busy}
+                      returnKeyType="go"
+                      onSubmitEditing={() => void submit()}
+                    />
+                  </FieldRow>
                 )}
-              </SettingsGroup>
 
-              {messageText}
+                {messageText}
 
-              <Button
-                size="lg"
-                variant={loading ? 'secondary' : 'default'}
-                className="mt-3 rounded-full"
-                disabled={busy || !canSubmit}
-                onPress={() => void submit()}>
-                <Text>{primaryLabel}</Text>
-              </Button>
+                <View className="mt-6">
+                  {blocked ? (
+                    submitButton
+                  ) : (
+                    <GlassButtons tintColor={palette.primary} radius={24}>
+                      {submitButton}
+                    </GlassButtons>
+                  )}
+                </View>
 
-              {!ssoOnly && !isSignup && method === 'password' && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="mt-2 self-center"
-                  disabled={busy}
-                  onPress={handleForgotPassword}>
-                  <Text>Forgot password?</Text>
-                </Button>
-              )}
+                {!ssoOnly && !isSignup && (
+                  <View className="mt-2 flex-row items-center justify-center">
+                    {methodSwitch}
+                    {method === 'password' && (
+                      <Button variant="ghost" size="sm" disabled={busy} onPress={() => void handleForgotPassword()}>
+                        <Text className="text-muted-foreground">Forgot password?</Text>
+                      </Button>
+                    )}
+                  </View>
+                )}
+              </View>
+            )}
 
-            </View>
-          )}
-
-          {/* Pinned to the bottom: the account switch, then the sign-in
-              method switch. */}
-          <View className="flex-1" />
-          <View className="pt-8">
+            {/* Pinned to the bottom: the account switch. */}
+            <View className="flex-1" />
             {!awaitingLink && !ssoOnly && (
-              <Button size="lg" className="rounded-full" disabled={busy} onPress={toggleMode}>
-                <Text>{isSignup ? 'Sign in' : 'Create account'}</Text>
-              </Button>
+              <View className="flex-row items-center justify-center pt-8">
+                <Text variant="muted">{isSignup ? 'Already have an account?' : 'New to Kortix?'}</Text>
+                <Button variant="ghost" size="sm" disabled={busy} onPress={toggleMode}>
+                  <Text>{isSignup ? 'Sign in' : 'Create account'}</Text>
+                </Button>
+              </View>
             )}
-            {/* Also shown on the link step: switching to a password leaves the
-                link step for the form, keeps the email, and focuses the
-                password field. */}
-            {canSwitchMethod && (
-              <Button
-                size="lg"
-                variant="secondary"
-                className={awaitingLink ? 'rounded-full' : 'mt-3 rounded-full'}
-                disabled={busy}
-                onPress={toggleMethod}>
-                <Text>{method === 'magic' ? 'Use password' : 'Use email link'}</Text>
-              </Button>
-            )}
-          </View>
-        </KeyboardAwareScrollView>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </View>
     </>
   );

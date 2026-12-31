@@ -9,7 +9,7 @@
  */
 
 import { useMemo } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { Text } from '@/components/ui/text';
 import { CheckIcon, ClockIcon, EyeglassesIcon, WarningCircleIcon } from '@/lib/icons';
 import { disclosureKey } from '@/lib/session/disclosure-store';
@@ -96,7 +96,7 @@ export function SessionReadTool({ call, defaultOpen, forceOpen, locked }: ToolPr
                     flexShrink: 0,
                     paddingVertical: webSpace(1),
                     fontFamily: monoFont,
-                    fontWeight: '500',
+                    ...(Platform.OS === 'ios' ? { fontWeight: '500' } : null),
                     color: palette.foreground80,
                   },
                 ]}

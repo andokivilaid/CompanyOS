@@ -1,7 +1,10 @@
 'use client';
 
-import { uiRoutes } from '../../lib/routes';
+import { driveLocationLabel } from './drive-display-label';
+import { driveFolderHref } from './drive-path-param';
 import { Button } from '../../primitives/button';
+import { ErrorState } from '../../primitives/error-state';
+import { Skeleton } from '../../primitives/skeleton';
 import { warningToast } from '../../primitives/toast';
 import { Home } from '../../internal/icons/home';
 import { useSessionDrives } from './use-drives';
@@ -38,14 +41,16 @@ const DESKTOP_PATH = '~/Desktop';
 export function SessionDrivesList({ projectId, sessionId }: { projectId: string; sessionId: string }) {
   const t = useTranslations('drives');
   const Link = useUiLink();
-  const driveHref = uiRoutes().drive(projectId);
+  const driveHref = driveFolderHref(projectId, '/');
   const locale = useLocale();
   const session = useSessionDrives(projectId, sessionId);
   const rows = session.data?.drives ?? [];
   const skipped = session.data?.skipped ?? [];
   // A folder too large to mount names its size: the number to get it under.
-  const named = (d: NonNullable<SessionDrives['skipped']>[number]) =>
-    d.reason === 'too_large' && typeof d.bytes === 'number' ? `${d.name} (${formatStorageBytes(d.bytes, locale)})` : d.name;
+  const named = (d: NonNullable<SessionDrives['skipped']>[number]) => {
+    const name = driveLocationLabel(d.name, t);
+    return d.reason === 'too_large' && typeof d.bytes === 'number' ? `${name} (${formatStorageBytes(d.bytes, locale)})` : name;
+  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -61,16 +66,23 @@ export function SessionDrivesList({ projectId, sessionId }: { projectId: string;
           </Link>
         </Button>
       ) : null}
-      {rows.length === 0 ? (
-        <p className="text-muted-foreground py-2 text-xs">
-          {session.isLoading ? t('sessionCanUse') : t('sessionNoFolders')}
-        </p>
+      {session.isPending ? (
+        <Skeleton className="h-10 w-full rounded-xl" />
+      ) : !session.data ? (
+        // A failed read says nothing about what is mounted: never "no folders".
+        <ErrorState
+          size="sm"
+          title={t('loadError')}
+          action={<Button variant="outline" onClick={() => void session.refetch()}>{t('retry')}</Button>}
+        />
+      ) : rows.length === 0 ? (
+        <p className="text-muted-foreground py-2 text-xs">{t('sessionNoFolders')}</p>
       ) : (
         // Up to 8 mount (the sandbox's volume limit), so the list stays short.
         <ul className="border-border divide-border divide-y rounded-xl border">
           {rows.map((row) => (
             <li key={row.mountPath}>
-              <SessionFolderRow driveHref={driveHref} row={row} />
+              <SessionFolderRow projectId={projectId} row={row} />
             </li>
           ))}
         </ul>
@@ -108,18 +120,18 @@ export function SessionDrivesWatch({ projectId, sessionId }: { projectId: string
  * opens the folder in Drive. A host without a Drive page shows the row without
  * the link.
  */
-function SessionFolderRow({ driveHref, row }: { driveHref: string | null; row: SessionDrive }) {
+function SessionFolderRow({ projectId, row }: { projectId: string; row: SessionDrive }) {
   const t = useTranslations('drives');
   const Link = useUiLink();
   const mine = row.role === 'me';
-  const path = mine ? '~' : (row.subdir || '/').replace(/^\/+/, '');
+  const href = driveFolderHref(projectId, row.subdir);
   const Glyph = mine ? Home : FolderIcon;
   const className = 'flex min-w-0 items-center gap-2.5 px-3 py-2 outline-none';
   const body = (
     <>
       <Glyph className="text-muted-foreground size-4 shrink-0" />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm">{mine ? t('myDrive') : row.name}</span>
+        <span className="truncate text-sm">{mine ? t('myDrive') : driveLocationLabel(row.subdir, t)}</span>
         <span className="text-muted-foreground truncate font-mono text-xs">
           {mine ? `${row.mountPath} · ${DESKTOP_PATH}` : row.mountPath}
         </span>
@@ -127,12 +139,9 @@ function SessionFolderRow({ driveHref, row }: { driveHref: string | null; row: S
       <span className="text-muted-foreground shrink-0 text-xs">{row.readOnly ? t('readOnly') : t('readWrite')}</span>
     </>
   );
-  if (!driveHref) return <div className={className}>{body}</div>;
+  if (!href) return <div className={className}>{body}</div>;
   return (
-    <Link
-      href={`${driveHref}${path ? `?path=${encodeURI(path)}` : ''}`}
-      className={`${className} hover:bg-accent/60 focus-visible:bg-accent`}
-    >
+    <Link href={href} className={`${className} hover:bg-accent/60 focus-visible:bg-accent`}>
       {body}
     </Link>
   );

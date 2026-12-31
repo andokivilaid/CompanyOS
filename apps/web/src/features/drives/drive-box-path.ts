@@ -1,17 +1,18 @@
 'use client';
 
 import type { Drive } from '@kortix/sdk';
+import { driveMountHint } from '@kortix/ui/files';
 
 const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
 
 /**
  * Where sessions see a folder of the Drive: your own folder at ~/Desktop in
- * your sessions. Null for any other folder: a shared Drive mounts only in the
+ * your sessions, the project folder at /drives/project. Null for any other folder: a shared Drive mounts only in the
  * sessions of the agents added to it, under the name their README gives.
  */
 function boxPathOf(path: string, personal: string | null): string | null {
   if (personal && within(path, personal)) return `~/Desktop${path.slice(personal.length)}`;
-  return null;
+  return driveMountHint(path);
 }
 
 /** {@link boxPathOf} for this drive's caller. */

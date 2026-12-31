@@ -1,7 +1,7 @@
-import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
-import type { Bot } from '@kortix/sdk';
+import { afterAll, afterEach, expect, jest, spyOn, test } from 'bun:test';
+import { configureKortix, type Bot } from '@kortix/sdk';
 import { qk } from '@kortix/sdk/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Window } from 'happy-dom';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -79,6 +79,43 @@ test('a mark draws the saved avatar from the cached roster, and a new one at onc
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   expect(drawn(host)).toEqual(['vinyl-neko/ceramic']);
+});
+
+test('on a page with no Agents list, a roster that failed is read again after 30 s and gives the saved avatar', async () => {
+  let reads = 0;
+  let failing = true;
+  configureKortix({
+    backendUrl: 'http://test.local',
+    getToken: async () => 'token',
+    fetch: async () => {
+      reads += 1;
+      return failing ? Response.json({}, { status: 500 }) : Response.json({ bots: [bot({ avatar: saved })] });
+    },
+  });
+  const client = cachedWorkspace([]);
+  client.removeQueries({ queryKey: qk.project.botList('p1', true) });
+  // query-core loaded before this file's window: without this it schedules no refetch.
+  environmentManager.setIsServer(() => false);
+  jest.useFakeTimers();
+  const pass = (ms: number) =>
+    act(async () => {
+      jest.advanceTimersByTime(ms);
+      for (let hop = 0; hop < 50; hop++) await Promise.resolve();
+      jest.advanceTimersByTime(1);
+    });
+  try {
+    const host = await render(workspace(client, <AgentMark slug="writer" hint={false} />));
+    await pass(0);
+    failing = false;
+    await pass(29_000);
+    expect(reads).toBe(1);
+    await pass(1_000);
+    expect(reads).toBe(2);
+    expect(drawn(host)).toEqual(['vinyl-neko/flat2d']);
+  } finally {
+    jest.useRealTimers();
+    environmentManager.setIsServer(() => true);
+  }
 });
 
 test('an agent the roster leaves out draws the avatar its config holds', async () => {

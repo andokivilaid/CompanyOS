@@ -126,12 +126,30 @@ function shorten(piece: string, max: number): string[] {
  * dots, underscores, and colons only inside a piece still longer than
  * `INLINE_CODE_SEGMENT.max`; then at fixed lengths.
  *
+ * `fits`: the characters one line has room for, in a narrow table column. No
+ * piece is longer: Android cuts off the part of a chip that does not fit.
+ *
  * Lossless: `splitInlineCode(code).join('') === code`, and no piece is empty.
  */
-export function splitInlineCode(code: string): string[] {
-  if (code.length <= INLINE_CODE_SEGMENT.splitAbove) return [code];
+export function splitInlineCode(code: string, fits = Infinity): string[] {
+  if (code.length <= Math.min(INLINE_CODE_SEGMENT.splitAbove, fits)) return [code];
   const pieces = cutWhere(code, (i) => breaksAfter(code, i)).flatMap((piece) =>
-    shorten(piece, INLINE_CODE_SEGMENT.max),
+    shorten(piece, Math.min(INLINE_CODE_SEGMENT.max, fits)),
   );
-  return pack(pieces, INLINE_CODE_SEGMENT.merge);
+  return pack(pieces, Math.min(INLINE_CODE_SEGMENT.merge, fits));
+}
+
+/**
+ * Past this many characters a span is not drawn as chips. Each chip is three
+ * native views inside the paragraph's text: a 1 MB span was 150,000 views and
+ * ran an Android phone out of memory. A longer span is one text span with the
+ * chip's fill, as on iOS's text view.
+ */
+export const INLINE_CODE_CHIP_MAX_CHARS = 1000;
+
+/** The chips a span draws as, or null when it is too long to draw as chips. */
+export function inlineCodeChips(code: string, kind: InlineCodeKind, fits?: number): string[] | null {
+  if (kind === 'hex') return [code];
+  if (code.length > INLINE_CODE_CHIP_MAX_CHARS) return null;
+  return splitInlineCode(code, fits);
 }

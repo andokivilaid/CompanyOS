@@ -52,12 +52,14 @@ mock.module('@/components/ui/icon', () => ({ Icon: none }));
 mock.module('@/components/ui/text', () => ({ Text: host('text') }));
 mock.module('@/components/ui/badge', () => ({ Badge: none }));
 mock.module('@/components/session/tool/shared/surface', () => ({
+  ToolDetailContext: React.createContext(null),
   ToolCopyButton: none,
   ToolScroll: host('tool-scroll'),
   useToolCardFrame: () => ({}),
   useToolCardPad: () => ({}),
   useToolIndent: () => 0,
 }));
+mock.module('@/lib/utils/fonts', () => ({ FONT_FAMILY: { regular: 'regular', medium: 'medium', semibold: 'semibold' }, MONO_FONT_FAMILY: 'mono' }));
 mock.module('@/lib/haptics', () => ({ haptics: { tap: noop } }));
 mock.module('@/lib/icons', () => ({ ArrowsOutSimpleIcon: none, FileTextIcon: none }));
 mock.module('@/components/markdown/copy-button', () => ({ CopyButton: host('copy-button') }));
@@ -92,6 +94,7 @@ mock.module('@/components/files/file-preview-documents', () => ({
   DocumentPreview: none,
   MediaPreview: none,
 }));
+mock.module('@/components/markdown/markdown-parse', () => ({ MARKDOWN_IT: { parse: () => [] } }));
 mock.module('@/components/files/file-preview-html', () => ({ generateHighlightedCodeHtml: () => '' }));
 
 /** Synthetic: punctuation, non-ASCII, an empty line, a long wrapped line. */
@@ -153,7 +156,7 @@ test('the full-screen `text` sheet selects natively, holds the whole source, and
   act(() => (expand.props.onPress as () => void)());
 
   const sheet = root.find((n) => n.type === Sheet);
-  expect(sheet.props.title).toBe('text');
+  expect(sheet.props.title).toBe('Plain text');
   expect(selectableTexts(sheet)).toEqual([{ selectable: true, text: SOURCE }]);
   expect(sheet.find((n) => n.type === CopyContentButton).props.text).toBe(SOURCE);
 });

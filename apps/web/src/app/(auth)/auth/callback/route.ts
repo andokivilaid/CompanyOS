@@ -87,8 +87,42 @@ export async function POST(request: NextRequest) {
   return handleCallback(request, searchParams, 303);
 }
 
+/** True for an expired, used or invalid link: a known code, or a message that says so. */
+function isExpiredLink(code: string | null | undefined, ...messages: (string | null | undefined)[]): boolean {
+  return ['otp_expired', 'expired_token', 'token_expired'].includes(code ?? '') || messages.some((message) => /expired|invalid/i.test(message ?? ''));
+}
+
+/** Where billing sends this account instead of its destination, or null to keep the destination. */
+async function billingDestination(backendUrl: string, accessToken: string): Promise<'/workspaces' | '/settings/billing' | null> {
+  try {
+    const accountState = await fetchAccountStateWithToken({
+      backendUrl,
+      accessToken,
+      timeoutMs: 5000,
+    });
+
+    // The ONLY backend call left on this redirect's critical path, and
+    // the only reason to override the destination here. Nothing is
+    // created at sign-up (Workspaces D3): a new user has no workspace
+    // until they create or join one, on the chooser the door opens.
+    // `PROJECT_LANDING_PATH` paints instantly and decides there.
+    // `/settings/billing`, not `/workspaces/start`: this branch exists
+    // so an account with no app access lands on billing first. The
+    // door never creates anything: with no workspace it shows the
+    // create-or-join chooser.
+    // A person with no workspace has nothing to bill: they go straight
+    // to the chooser, where the billing route would send them anyway.
+    if (accountHasNoWorkspace(accountState)) return '/workspaces';
+    if (!accountHasAppAccess(accountState)) return '/settings/billing';
+  } catch (err) {
+    console.warn('Could not check account state from backend:', err);
+  }
+  return null;
+}
+
 async function handleCallback(request: NextRequest, searchParams: URLSearchParams, redirectStatus: 303 | 307) {
   const redirect = (url: string | URL) => NextResponse.redirect(url, redirectStatus);
+  const bounce = (html: string) => new NextResponse(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
   const code = searchParams.get('code');
   const token = searchParams.get('token_hash') || searchParams.get('token');
   const type = searchParams.get('type'); // signup, recovery, etc.
@@ -107,22 +141,14 @@ async function handleCallback(request: NextRequest, searchParams: URLSearchParam
     // The deep link is built from attacker-influenced query params, so the
     // HTML is rendered by a helper that escapes both the href attribute and the
     // inline <script> payload for their respective contexts (see desktop-bounce).
-    const html = buildDesktopBounceHtml(searchParams);
-    return new NextResponse(html, {
-      status: 200,
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
-    });
+    return bounce(buildDesktopBounceHtml(searchParams));
   }
 
   // Mobile registration begins in the installed app but completes in the web
   // browser. If a universal link was not intercepted, safely bounce the code
   // and opaque state back to the app; the app validates state before use.
   if (mobile) {
-    const html = buildMobileBounceHtml(searchParams);
-    return new NextResponse(html, {
-      status: 200,
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
-    });
+    return bounce(buildMobileBounceHtml(searchParams));
   }
 
   // Prefer the request origin for redirects (most reliable for local dev — keeps
@@ -137,6 +163,8 @@ async function handleCallback(request: NextRequest, searchParams: URLSearchParam
   const error = searchParams.get('error');
   const errorCode = searchParams.get('error_code');
   const errorDescription = searchParams.get('error_description');
+  // Redirect to auth page with expired state to show resend form
+  const resendForm = () => redirect(`${baseUrl}/auth?${new URLSearchParams({ expired: 'true', returnUrl: next })}`);
 
   // Handle errors FIRST - before any Supabase operations that might affect session
   if (error) {
@@ -147,23 +175,7 @@ async function handleCallback(request: NextRequest, searchParams: URLSearchParam
     console.warn('Auth callback error:', JSON.stringify({ error, errorCode, errorDescription }));
 
     // Check if the error is due to expired/invalid link
-    const isExpiredOrInvalid =
-      errorCode === 'otp_expired' ||
-      errorCode === 'expired_token' ||
-      errorCode === 'token_expired' ||
-      error?.toLowerCase().includes('expired') ||
-      error?.toLowerCase().includes('invalid') ||
-      errorDescription?.toLowerCase().includes('expired') ||
-      errorDescription?.toLowerCase().includes('invalid');
-
-    if (isExpiredOrInvalid) {
-      // Redirect to auth page with expired state to show resend form
-      const expiredUrl = new URL(`${baseUrl}/auth`);
-      expiredUrl.searchParams.set('expired', 'true');
-      if (next) expiredUrl.searchParams.set('returnUrl', next);
-
-      return redirect(expiredUrl);
-    }
+    if (isExpiredLink(errorCode, error, errorDescription)) return resendForm();
 
     // For other errors, redirect to auth page with error
     return redirect(`${baseUrl}/auth?error=${encodeURIComponent(error)}`);
@@ -179,209 +191,52 @@ async function handleCallback(request: NextRequest, searchParams: URLSearchParam
   }
 
   // Both exchanges establish the identity used by the same success path below.
-  if (code || token) {
-    try {
-      const exchange = token && otpType
-        ? await supabase.auth.verifyOtp({ token_hash: token, type: otpType })
-        : code
-          ? await supabase.auth.exchangeCodeForSession(code)
-          : null;
-      // Unreachable (the branch guarantees one credential) — the type system
-      // needs the narrowing.
-      if (!exchange) return redirect(`${baseUrl}/auth`);
-      const { data, error } = exchange;
+  try {
+    const exchange = token && otpType
+      ? await supabase.auth.verifyOtp({ token_hash: token, type: otpType })
+      : code
+        ? await supabase.auth.exchangeCodeForSession(code)
+        : null;
+    // No code or token - redirect to auth page
+    if (!exchange) return redirect(`${baseUrl}/auth`);
+    const { data, error } = exchange;
 
-      if (error) {
-        // The PKCE verifier lives in a browser cookie that must survive the
-        // mailbox detour and a redirect chain before this handler runs. When it
-        // does not, auth-js throws pkce_code_verifier_not_found BEFORE any
-        // request leaves the server: the code is untouched and still fresh.
-        // Hand it back to the browser that started the flow — it re-seeds the
-        // verifier it snapshotted at send time and re-enters THIS handler,
-        // which then runs the normal exchange and the normal success path
-        // (return-URL demotion, terms stamp, billing-aware landing). Every
-        // other exchange failure keeps today's behavior below.
-        if (!token && code && error.code === 'pkce_code_verifier_not_found') {
-          console.warn('Auth callback: no PKCE verifier, resuming the exchange in the browser that started it');
-          const resumeUrl = new URL(`${baseUrl}/auth`);
-          resumeUrl.searchParams.set('pkce_code', code);
-          if (next) resumeUrl.searchParams.set('returnUrl', next);
-          return redirect(resumeUrl);
-        }
-
-        // Check if the error is due to expired/invalid link
-        const isExpired =
-          error.message?.toLowerCase().includes('expired') ||
-          error.message?.toLowerCase().includes('invalid') ||
-          error.status === 400 ||
-          error.code === 'expired_token' ||
-          error.code === 'token_expired' ||
-          error.code === 'otp_expired';
-
-        if (isExpired) {
-          // An expired or already used link: the user gets the resend form.
-          console.warn('Auth callback: expired or invalid link:', error.code ?? error.message);
-          const expiredUrl = new URL(`${baseUrl}/auth`);
-          expiredUrl.searchParams.set('expired', 'true');
-              if (next) expiredUrl.searchParams.set('returnUrl', next);
-
-          return redirect(expiredUrl);
-        }
-
-        console.error('Error exchanging code for session:', error);
-        return redirect(`${baseUrl}/auth?error=${encodeURIComponent(error.message)}`);
+    if (error) {
+      // The PKCE verifier lives in a browser cookie that must survive the
+      // mailbox detour and a redirect chain before this handler runs. When it
+      // does not, auth-js throws pkce_code_verifier_not_found BEFORE any
+      // request leaves the server: the code is untouched and still fresh.
+      // Hand it back to the browser that started the flow — it re-seeds the
+      // verifier it snapshotted at send time and re-enters THIS handler,
+      // which then runs the normal exchange and the normal success path
+      // (return-URL demotion, terms stamp, billing-aware landing). Every
+      // other exchange failure keeps today's behavior below.
+      if (!token && code && error.code === 'pkce_code_verifier_not_found') {
+        console.warn('Auth callback: no PKCE verifier, resuming the exchange in the browser that started it');
+        return redirect(`${baseUrl}/auth?${new URLSearchParams({ pkce_code: code, returnUrl: next })}`);
       }
 
-      // A verified recovery link opens the new-password form, whatever else
-      // the account's landing rules would pick.
-      const isRecovery = Boolean(token) && otpType === 'recovery';
-      let finalDestination = isRecovery ? RECOVERY_LANDING_PATH : next;
-      let shouldClearReferralCookie = false;
-      let authEvent = 'login';
-      let authMethod = 'email';
-
-      if (data.user) {
-        // TODO(sso-identity-mismatch-notice): an IdP can return an already
-        // authenticated identity that differs from the email the user typed
-        // on /auth (IdP session reuse) — they land signed in as someone else
-        // with zero indication anything unusual happened. Once the typed
-        // email travels through the redirect (query param or short-lived
-        // cookie set before the IdP hop), compare it to data.user.email here
-        // and carry a "You signed in as {actual_email}" notice through to the
-        // redirect instead of proceeding silently.
-        // Determine if this is a new user (for analytics tracking)
-        const createdAt = new Date(data.user.created_at).getTime();
-        const now = Date.now();
-        const isNewUser = now - createdAt < 60000; // Created within last 60 seconds
-        // An email account exists from the moment the link is SENT, and people
-        // open it minutes later. The sign-up is the first sign-in: the one that
-        // stamps `terms_accepted_at` below. The week is the window the API
-        // gives `user_signed_up` (`signup-event.ts`); it keeps an old account
-        // that never got a stamp a login.
-        const firstSignIn =
-          termsAccepted && !data.user.user_metadata?.terms_accepted_at && now - createdAt < SIGNUP_EVENT_WINDOW_MS;
-        authEvent = isNewUser || firstSignIn ? 'signup' : 'login';
-        authMethod = data.user.app_metadata?.provider || 'email';
-
-        // OAuth/SSO signups reach this handler seconds after the account is
-        // created, so this is where a provider signup gets the rule the
-        // email flows already applied when they minted their link: a return
-        // URL the new account cannot own does not survive the signup.
-        //
-        // The same rule covers an EXISTING account that signed in on a screen
-        // the middleware bounced here for somebody else — an IdP hop keeps the
-        // browser, so the bounce cookie is still readable and the account is
-        // now known. No cookie, or one with no owner, means the bounce was
-        // unattributed and the return URL stands.
-        if (
-          !isRecovery &&
-          shouldDemoteReturnUrl({
-            bouncedOwnerId: parseAuthBounceOwner(request.cookies.get(AUTH_BOUNCE_COOKIE)?.value),
-            signedInUserId: data.user.id,
-            isNewUser,
-          })
-        ) {
-          finalDestination = resolveNewAccountReturnUrl(next);
-        }
-
-        const pendingReferralCode = request.cookies.get('pending-referral-code')?.value;
-        if (pendingReferralCode) {
-          try {
-            await supabase.auth.updateUser({
-              data: {
-                referral_code: pendingReferralCode,
-              },
-            });
-            shouldClearReferralCookie = true;
-          } catch (error) {
-            console.error('Failed to add referral code to OAuth user:', error);
-          }
-        }
-
-        // Both are written once, on one request: the terms stamp, and where a
-        // new person came from. Google and SSO bring the source in the callback
-        // URL (lib/analytics/signup-source.ts); an email sign-up already has it.
-        // Awaited: the API reads it on the browser's first request after this
-        // redirect (`user_signed_up`).
-        const currentMetadata = data.user.user_metadata || {};
-        const signupSource =
-          authEvent === 'signup' && !currentMetadata[SIGNUP_SOURCE_KEY]
-            ? decodeSignupSource(searchParams.get(SIGNUP_SOURCE_KEY))
-            : null;
-        const stampTerms = termsAccepted && !currentMetadata.terms_accepted_at;
-        if (stampTerms || signupSource) {
-          try {
-            await supabase.auth.updateUser({
-              data: {
-                ...currentMetadata,
-                ...(stampTerms ? { terms_accepted_at: new Date().toISOString() } : {}),
-                ...(signupSource ? { [SIGNUP_SOURCE_KEY]: signupSource } : {}),
-              },
-            });
-          } catch (updateError) {
-            console.warn('Failed to save sign-up metadata:', updateError);
-          }
-        }
-
-        // Check subscription status via backend API (has direct DB access)
-        const backendUrl = process.env.BACKEND_URL || runtimeEnv.BACKEND_URL || '';
-        const { data: sessionData } = await supabase.auth.getSession();
-        const accessToken = sessionData?.session?.access_token;
-
-        const billingEnabled = runtimeEnv.BILLING_ENABLED;
-        // Skip the billing-aware landing for invited users: a returnUrl pointing
-        // at /invites/:id must be honored verbatim so they reach the accept/decline
-        // dialog, instead of being bounced to the billing page or the door
-        // (either of which skips the dialog and leaves the invite unaccepted).
-        if (billingEnabled && backendUrl && accessToken && !isRecovery && !isInviteReturnUrl(next)) {
-          try {
-            const accountState = await fetchAccountStateWithToken({
-              backendUrl,
-              accessToken,
-              timeoutMs: 5000,
-            });
-
-            // The ONLY backend call left on this redirect's critical path, and
-            // the only reason to override the destination here. Nothing is
-            // created at sign-up (Workspaces D3): a new user has no workspace
-            // until they create or join one, on the chooser the door opens.
-            // `PROJECT_LANDING_PATH` paints instantly and decides there.
-            // `/settings/billing`, not `/workspaces/start`: this branch exists
-            // so an account with no app access lands on billing first. The
-            // door never creates anything: with no workspace it shows the
-            // create-or-join chooser.
-            // A person with no workspace has nothing to bill: they go straight
-            // to the chooser, where the billing route would send them anyway.
-            if (accountHasNoWorkspace(accountState)) {
-              finalDestination = '/workspaces';
-            } else if (accountState && !accountHasAppAccess(accountState)) {
-              finalDestination = '/settings/billing';
-            }
-          } catch (err) {
-            console.warn('Could not check account state from backend:', err);
-          }
-        }
-
-        // Returning users skip the landing door's resolve step entirely: the
-        // browser already told us which project they had open last. Reading a
-        // cookie costs nothing, so this is a strictly free hop to remove.
-        if (finalDestination === PROJECT_LANDING_PATH) {
-          // Scoped to THIS user. The cookie survives sign-out, so an unscoped
-          // read sent the next account to sign in on this browser straight into
-          // the previous account's project — i.e. onto "Request access to this
-          // project", on every login.
-          const lastProjectPath = projectPathFromId(
-            parseLastProjectForUser(request.cookies.get(LAST_PROJECT_COOKIE)?.value, data.user.id),
-          );
-          if (lastProjectPath) finalDestination = lastProjectPath;
-        }
+      // Check if the error is due to expired/invalid link
+      if (error.status === 400 || isExpiredLink(error.code, error.message)) {
+        // An expired or already used link: the user gets the resend form.
+        console.warn('Auth callback: expired or invalid link:', error.code ?? error.message);
+        return resendForm();
       }
 
+      console.error('Error exchanging code for session:', error);
+      return redirect(`${baseUrl}/auth?error=${encodeURIComponent(error.message)}`);
+    }
+
+    // A verified recovery link opens the new-password form, whatever else
+    // the account's landing rules would pick.
+    const isRecovery = Boolean(token) && otpType === 'recovery';
+    let finalDestination = isRecovery ? RECOVERY_LANDING_PATH : next;
+    const land = (destination: string, authEvent: 'signup' | 'login' = 'login', authMethod = 'email', clearReferralCookie = false) => {
       // Web redirect - include auth event params for client-side tracking
       // An installed desktop shell loads only its own app paths (/projects):
       // a redirect to /workspaces would open in the system browser.
-      if (!isRecovery && isDesktopShell(request.headers?.get('user-agent'))) finalDestination = desktopShellPath(finalDestination);
-      const redirectUrl = new URL(`${baseUrl}${finalDestination}`);
+      const isShellLanding = !isRecovery && isDesktopShell(request.headers?.get('user-agent'));
+      const redirectUrl = new URL(`${baseUrl}${isShellLanding ? desktopShellPath(destination) : destination}`);
       redirectUrl.searchParams.set('auth_event', authEvent);
       redirectUrl.searchParams.set('auth_method', authMethod);
       const response = redirect(redirectUrl);
@@ -394,17 +249,127 @@ async function handleCallback(request: NextRequest, searchParams: URLSearchParam
       response.cookies.set(ACTIVE_INSTANCE_COOKIE, '', CLEARED_COOKIE);
 
       // Clear referral cookie if it was processed
-      if (shouldClearReferralCookie) {
-        response.cookies.set('pending-referral-code', '', CLEARED_COOKIE);
-      }
-
+      if (clearReferralCookie) response.cookies.set('pending-referral-code', '', CLEARED_COOKIE);
       return response;
-    } catch (error) {
-      console.error('Unexpected error in auth callback:', error);
-      return redirect(`${baseUrl}/auth?error=unexpected_error`);
-    }
-  }
+    };
 
-  // No code or token - redirect to auth page
-  return redirect(`${baseUrl}/auth`);
+    const { user } = data;
+    if (!user) return land(finalDestination);
+
+    // TODO(sso-identity-mismatch-notice): an IdP can return an already
+    // authenticated identity that differs from the email the user typed
+    // on /auth (IdP session reuse) — they land signed in as someone else
+    // with zero indication anything unusual happened. Once the typed
+    // email travels through the redirect (query param or short-lived
+    // cookie set before the IdP hop), compare it to data.user.email here
+    // and carry a "You signed in as {actual_email}" notice through to the
+    // redirect instead of proceeding silently.
+    // Determine if this is a new user (for analytics tracking)
+    const createdAt = new Date(user.created_at).getTime();
+    const now = Date.now();
+    const isNewUser = now - createdAt < 60000; // Created within last 60 seconds
+    // An email account exists from the moment the link is SENT, and people
+    // open it minutes later. The sign-up is the first sign-in: the one that
+    // stamps `terms_accepted_at` below. The week is the window the API
+    // gives `user_signed_up` (`signup-event.ts`); it keeps an old account
+    // that never got a stamp a login.
+    const firstSignIn =
+      termsAccepted && !user.user_metadata?.terms_accepted_at && now - createdAt < SIGNUP_EVENT_WINDOW_MS;
+    const authEvent = isNewUser || firstSignIn ? 'signup' : 'login';
+    const authMethod = user.app_metadata?.provider || 'email';
+
+    // OAuth/SSO signups reach this handler seconds after the account is
+    // created, so this is where a provider signup gets the rule the
+    // email flows already applied when they minted their link: a return
+    // URL the new account cannot own does not survive the signup.
+    //
+    // The same rule covers an EXISTING account that signed in on a screen
+    // the middleware bounced here for somebody else — an IdP hop keeps the
+    // browser, so the bounce cookie is still readable and the account is
+    // now known. No cookie, or one with no owner, means the bounce was
+    // unattributed and the return URL stands.
+    if (
+      !isRecovery &&
+      shouldDemoteReturnUrl({
+        bouncedOwnerId: parseAuthBounceOwner(request.cookies.get(AUTH_BOUNCE_COOKIE)?.value),
+        signedInUserId: user.id,
+        isNewUser,
+      })
+    ) {
+      finalDestination = resolveNewAccountReturnUrl(next);
+    }
+
+    const pendingReferralCode = request.cookies.get('pending-referral-code')?.value;
+    let referralSaved = false;
+    if (pendingReferralCode) {
+      try {
+        await supabase.auth.updateUser({
+          data: {
+            referral_code: pendingReferralCode,
+          },
+        });
+        referralSaved = true;
+      } catch (error) {
+        console.error('Failed to add referral code to OAuth user:', error);
+      }
+    }
+
+    // Both are written once, on one request: the terms stamp, and where a
+    // new person came from. Google and SSO bring the source in the callback
+    // URL (lib/analytics/signup-source.ts); an email sign-up already has it.
+    // Awaited: the API reads it on the browser's first request after this
+    // redirect (`user_signed_up`).
+    const currentMetadata = user.user_metadata || {};
+    const signupSource =
+      authEvent === 'signup' && !currentMetadata[SIGNUP_SOURCE_KEY]
+        ? decodeSignupSource(searchParams.get(SIGNUP_SOURCE_KEY))
+        : null;
+    const stampTerms = termsAccepted && !currentMetadata.terms_accepted_at;
+    if (stampTerms || signupSource) {
+      try {
+        await supabase.auth.updateUser({
+          data: {
+            ...currentMetadata,
+            ...(stampTerms ? { terms_accepted_at: new Date().toISOString() } : {}),
+            ...(signupSource ? { [SIGNUP_SOURCE_KEY]: signupSource } : {}),
+          },
+        });
+      } catch (updateError) {
+        console.warn('Failed to save sign-up metadata:', updateError);
+      }
+    }
+
+    // Check subscription status via backend API (has direct DB access)
+    const backendUrl = process.env.BACKEND_URL || runtimeEnv.BACKEND_URL || '';
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData?.session?.access_token;
+
+    const billingEnabled = runtimeEnv.BILLING_ENABLED;
+    // Skip the billing-aware landing for invited users: a returnUrl pointing
+    // at /invites/:id must be honored verbatim so they reach the accept/decline
+    // dialog, instead of being bounced to the billing page or the door
+    // (either of which skips the dialog and leaves the invite unaccepted).
+    if (billingEnabled && backendUrl && accessToken && !isRecovery && !isInviteReturnUrl(next)) {
+      finalDestination = (await billingDestination(backendUrl, accessToken)) ?? finalDestination;
+    }
+
+    // Returning users skip the landing door's resolve step entirely: the
+    // browser already told us which project they had open last. Reading a
+    // cookie costs nothing, so this is a strictly free hop to remove.
+    if (finalDestination === PROJECT_LANDING_PATH) {
+      // Scoped to THIS user. The cookie survives sign-out, so an unscoped
+      // read sent the next account to sign in on this browser straight into
+      // the previous account's project — i.e. onto "Request access to this
+      // project", on every login.
+      const lastProjectPath = projectPathFromId(
+        parseLastProjectForUser(request.cookies.get(LAST_PROJECT_COOKIE)?.value, user.id),
+      );
+      if (lastProjectPath) finalDestination = lastProjectPath;
+    }
+
+    return land(finalDestination, authEvent, authMethod, referralSaved);
+  } catch (error) {
+    console.error('Unexpected error in auth callback:', error);
+    return redirect(`${baseUrl}/auth?error=unexpected_error`);
+  }
 }

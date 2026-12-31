@@ -23,7 +23,7 @@ index b0516e6f7af1cc2d1447d41a24d14b833ea34e9b..d3dca48647c54928732f0762a0606fbf
     * Returns the exact metrics of a cell if it has already been laid out
     */
 diff --git a/Lists/VirtualizedList.js b/Lists/VirtualizedList.js
-index 413d14d53d29e73cde6f00baf067052af190c03f..ad20fd4b93b8f2dc0ab277d1b92315ae1721fe20 100644
+index 413d14d53d29e73cde6f00baf067052af190c03f..2f20907a74f46081497528e885027f5e0ff7b9ed 100644
 --- a/Lists/VirtualizedList.js
 +++ b/Lists/VirtualizedList.js
 @@ -1034,16 +1034,35 @@ class VirtualizedList extends StateSafePureComponent<
@@ -72,3 +72,16 @@ index 413d14d53d29e73cde6f00baf067052af190c03f..ad20fd4b93b8f2dc0ab277d1b92315ae
            cells.push(
              <View
                key={`$spacer-${section.first}`}
+@@ -1944,6 +1963,12 @@ class VirtualizedList extends StateSafePureComponent<
+     this._updateViewableItems(this.props, this.state.cellsAroundViewport);
+ 
+     this.setState<'cellsAroundViewport' | 'renderMask'>((state, props) => {
++      // The data changed in this same update: `getDerivedStateFromProps` moves
++      // the window first, and it knows the change by the mask's cell count. A
++      // mask made here would hide it, and the kept position with it.
++      if (props.getItemCount(props.data) !== state.renderMask.numCells()) {
++        return null;
++      }
+       const cellsAroundViewport = this._adjustCellsAroundViewport(
+         props,
+         state.cellsAroundViewport,

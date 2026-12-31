@@ -16,14 +16,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import {
-  ArrowClockwiseIcon as RotateCw,
-  WarningCircleIcon as AlertCircle,
-} from '@/lib/icons';
 import { formatUsdAsCredits } from '@kortix/shared';
 
+import { Button } from '@/components/ui/button';
+import { Text } from '@/components/ui/text';
 import { KortixLoader } from '@/components/kortix/kortix-loader';
-import { SettingsGroup, SettingsHeader, SettingsPage, SettingsRow } from '@/components/kortix/settings-list';
+import { SettingsHeader, SettingsPage } from '@/components/kortix/settings-list';
 import { useEffectiveAccountCaps } from '@/components/accounts/account-shared';
 import { useAuthContext, useLanguage } from '@/contexts';
 import { useAccountState } from '@/lib/billing';
@@ -56,26 +54,30 @@ export default function AccountDetailScreen() {
       <SettingsHeader title={account?.name ?? t('account.workspace', 'Workspace')} />
 
       {accountQuery.isError ? (
-        <SettingsPage>
-          <SettingsGroup>
-            <SettingsRow
-              icon={AlertCircle}
-              label={(accountQuery.error as Error)?.message || t('workspace.loadOneFailed', "Couldn't load this workspace")}
-              destructive
-            />
-            <SettingsRow
-              icon={RotateCw}
-              label={t('common.retry', 'Try again')}
-              onPress={() => {
-                haptics.tap();
-                void accountQuery.refetch();
-              }}
-            />
-          </SettingsGroup>
-        </SettingsPage>
-      ) : accountQuery.isLoading || !account ? (
+        <View className="flex-1 items-center justify-center gap-4 px-6">
+          <Text variant="muted" className="text-center">
+            {(accountQuery.error as Error)?.message || t('workspace.loadOneFailed', "Could not load this workspace.")}
+          </Text>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="rounded-full"
+            onPress={() => {
+              haptics.tap();
+              void accountQuery.refetch();
+            }}>
+            <Text>{t('common.retry', 'Try again')}</Text>
+          </Button>
+        </View>
+      ) : !!accountId && accountQuery.isLoading ? (
         <View className="items-center py-16">
           <KortixLoader />
+        </View>
+      ) : !account ? (
+        <View className="flex-1 items-center justify-center gap-4 px-6">
+          <Text variant="muted" className="text-center">
+            {t('workspace.notFound', 'Workspace not found.')}
+          </Text>
         </View>
       ) : (
         <SettingsPage>

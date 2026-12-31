@@ -336,7 +336,6 @@
     "./internal/lib/onboarding/last-project-cookie": "./src/internal/lib/onboarding/last-project-cookie.ts",
     "./internal/lib/onboarding/use-app-home": "./src/internal/lib/onboarding/use-app-home.ts",
     "./internal/lib/project-preamble": "./src/internal/lib/project-preamble.ts",
-    "./internal/lib/promo-art": "./src/internal/lib/promo-art.ts",
     "./internal/lib/provider-branding": "./src/internal/lib/provider-branding.tsx",
     "./internal/lib/query-client-singleton": "./src/internal/lib/query-client-singleton.ts",
     "./internal/lib/relative-time": "./src/internal/lib/relative-time.ts",
@@ -574,7 +573,6 @@
     "./workspace/home/access-requests-bell": "./src/workspace/home/access-requests-bell.tsx",
     "./workspace/home/first-chat": "./src/workspace/home/first-chat.tsx",
     "./workspace/home/mobile-app-promo": "./src/workspace/home/mobile-app-promo.tsx",
-    "./workspace/home/onboarding-art": "./src/workspace/home/onboarding-art.tsx",
     "./workspace/home/onboarding-cover": "./src/workspace/home/onboarding-cover.tsx",
     "./workspace/home/onboarding-draft": "./src/workspace/home/onboarding-draft.ts",
     "./workspace/home/onboarding-frame": "./src/workspace/home/onboarding-frame.tsx",
@@ -1880,10 +1878,6 @@
         "types": "./dist/internal/lib/project-preamble.d.ts",
         "import": "./dist/internal/lib/project-preamble.js"
       },
-      "./internal/lib/promo-art": {
-        "types": "./dist/internal/lib/promo-art.d.ts",
-        "import": "./dist/internal/lib/promo-art.js"
-      },
       "./internal/lib/provider-branding": {
         "types": "./dist/internal/lib/provider-branding.d.ts",
         "import": "./dist/internal/lib/provider-branding.js"
@@ -2813,10 +2807,6 @@
       "./workspace/home/mobile-app-promo": {
         "types": "./dist/workspace/home/mobile-app-promo.d.ts",
         "import": "./dist/workspace/home/mobile-app-promo.js"
-      },
-      "./workspace/home/onboarding-art": {
-        "types": "./dist/workspace/home/onboarding-art.d.ts",
-        "import": "./dist/workspace/home/onboarding-art.js"
       },
       "./workspace/home/onboarding-cover": {
         "types": "./dist/workspace/home/onboarding-cover.d.ts",

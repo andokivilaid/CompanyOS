@@ -33,6 +33,7 @@ import {
   DEFAULT_FETCH_TIMEOUT_MS,
   withDefaultTimeout,
   withTokenRetry,
+  type TokenRetryOptions,
 } from '../../platform/auth-core';
 import { abortable, createAbortError } from './abort';
 import { ApiError, AuthError } from './api/errors';
@@ -51,6 +52,8 @@ export interface SendOptions {
    * transport deadline, the caller's signal is the only one.
    */
   timeoutMs?: number | null;
+  /** How to wait for a host that has no token yet. Default: one read, then `AuthError`. */
+  tokenRetry?: TokenRetryOptions;
   /** The `fetch` to send with. Default `configureKortix({ fetch })`, then the global. */
   fetch?: Fetch;
 }
@@ -178,8 +181,8 @@ function dispatch(
 let lastIssuedToken: string | null = null;
 
 /** The host's current token, remembered as the last one issued. */
-export async function hostToken(options?: { attempts: number; baseDelayMs: number }): Promise<string | null> {
-  const token = await withTokenRetry(() => platformConfig().getToken(), options);
+export async function hostToken(options?: TokenRetryOptions): Promise<string | null> {
+  const token = await withTokenRetry(() => platformConfig().getToken(), options, () => invalidateHostToken());
   if (token) lastIssuedToken = token;
   return token;
 }
@@ -229,7 +232,8 @@ export async function send(
       : withDefaultTimeout(input, init, timeoutMs);
   if (signal?.aborted) throw createAbortError();
 
-  const token = await (signal ? abortable(currentToken(), signal) : currentToken());
+  const issued = currentToken(options.tokenRetry);
+  const token = await (signal ? abortable(issued, signal) : issued);
   if (!token) throw new AuthError();
 
   const canRetry =

@@ -123,7 +123,12 @@ test.each(['message', 'idle_notice', 'shutdown_request', 'shutdown_response'] as
   const html = renderRow(turn);
   expect(html).toContain('data-testid="peer-message-turn"');
   expect(html).toContain('reviewer');
-  expect(html).toContain('The synthetic check passed.');
+  if (kind === 'message') {
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain('The synthetic check passed.');
+  } else {
+    expect(html).toContain('The synthetic check passed.');
+  }
   expect(html).not.toContain('carries no authority');
 });
 

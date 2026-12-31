@@ -21,7 +21,7 @@
  */
 
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -111,9 +111,15 @@ export default function WelcomeScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
-      <View
-        className="flex-1 bg-background px-4"
-        style={{ paddingTop: insets.top + 24, paddingBottom: Math.max(insets.bottom, 16) }}>
+      <ScrollView
+        className="flex-1 bg-background"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{
+          flexGrow: 1,
+          paddingHorizontal: 16,
+          paddingTop: insets.top + 24,
+          paddingBottom: Math.max(insets.bottom, 16),
+        }}>
         <View className="flex-1 justify-center gap-6">
           <View className="items-center">
             <Text variant="h3">{t('upgrade.creditsPlan', 'Kortix Credits')}</Text>
@@ -134,7 +140,7 @@ export default function WelcomeScreen() {
           </SettingsGroup>
         </View>
 
-        <View className="gap-2.5 pt-3">
+        <View className="gap-2.5 pt-6">
           {offer.action === 'upgrade' ? (
             <Button size="lg" className="rounded-full" disabled={opening} onPress={upgrade}>
               <Text>{t('plans.upgradeTo', { defaultValue: 'Upgrade to {{plan}}', plan: 'Credits' })}</Text>
@@ -154,7 +160,7 @@ export default function WelcomeScreen() {
             <Text>{t('upgrade.continueFree', 'Continue with Free')}</Text>
           </Button>
         </View>
-      </View>
+      </ScrollView>
     </>
   );
 }

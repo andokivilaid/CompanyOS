@@ -9,6 +9,7 @@ import {
   isStaleSessionLogPage,
   selectSessionLog,
   selectSessionLogThread,
+  trimSessionLogThread,
   type SessionLogState,
 } from './store';
 import type { SessionLog, SessionLogMessage, TextBlock } from './types';
@@ -623,5 +624,52 @@ describe('selectSessionLog / selectSessionLogThread', () => {
     expect(selectSessionLogThread(state)).toBe(assembled.threads[0]!);
     expect(selectSessionLogThread(state, CHILD)).toBe(assembled.threads[1]!);
     expect(selectSessionLogThread(state, 'ses_none')).toBeNull();
+  });
+});
+
+describe('trimSessionLogThread: a long thread keeps its newest messages in memory', () => {
+  const template = rootMessages()[0]!;
+  const many = (count: number): SessionLogMessage[] =>
+    Array.from({ length: count }, (_, index) => ({
+      ...structuredClone(template),
+      message_id: `msg_trim${String(index).padStart(6, '0')}`,
+      role: index % 2 ? 'assistant' : 'user',
+      seq: index + 1,
+    }));
+  const held = (count: number) => applySessionLogPage(EMPTY_SESSION_LOG_STATE, page(many(count)));
+
+  test('the newest messages stay, from the start of a turn, and the older ones are offered again', () => {
+    const state = held(100);
+    const trimmed = trimSessionLogThread(state, ROOT, 11);
+    // 11 from the end is an assistant reply: its prompt stays with it.
+    expect(ids(trimmed)).toEqual(ids(state).slice(-12));
+    expect(trimmed.messages[ROOT]![0]!.role).toBe('user');
+    expect(trimmed.older[ROOT]).toBe(true);
+  });
+
+  test('an older page read after a trim puts the dropped messages back, the streamed ones too', () => {
+    const all = many(20);
+    let state = held(20);
+    state = applySessionLogEvent(state, ev('log.message', { rev: 5, message: { ...all[3]! } }));
+    const trimmed = trimSessionLogThread(state, ROOT, 10);
+    expect(Object.keys(trimmed.revs)).toEqual([]);
+    const back = applySessionLogPage(trimmed, page(all.slice(0, 10)), 11);
+    expect(ids(back)).toEqual(ids(state));
+    expect(back.older[ROOT]).toBe(false);
+  });
+
+  test('a queued prompt is not counted and never leaves; a tombstone keeps its rev', () => {
+    const queued = { ...structuredClone(template), message_id: 'msg_queued', seq: Number.MAX_SAFE_INTEGER };
+    let state = applySessionLogPage(EMPTY_SESSION_LOG_STATE, page([...many(20), queued]));
+    state = applySessionLogEvent(state, ev('log.message', { rev: 7, message_id: 'msg_gone' }));
+    const trimmed = trimSessionLogThread(state, ROOT, 4);
+    expect(ids(trimmed)).toEqual([...ids(state).slice(16, 20), 'msg_queued']);
+    expect(trimmed.revs).toEqual({ msg_gone: 7 });
+  });
+
+  test('a thread within the limit, or an unknown thread, keeps the same state', () => {
+    const state = held(10);
+    expect(trimSessionLogThread(state, ROOT, 10)).toBe(state);
+    expect(trimSessionLogThread(state, 'missing', 1)).toBe(state);
   });
 });

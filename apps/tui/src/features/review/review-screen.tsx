@@ -301,6 +301,8 @@ export function ReviewView({
               if (openCrIdRef.current === row.crId) void openDiff(row);
               throw new Error(staleMergeText(error, row.number));
             }
+            // The server runs a merge of it on: it can still land.
+            if (action === 'merge' && (error as { code?: string }).code === 'CR_HELD_MERGE_BUSY') return `#${row.number} is still merging. Refresh to see when it lands.`;
             throw new Error(`${action === 'merge' ? 'Merge' : 'Close'} failed: ${errorText(error)}`);
           }
         },

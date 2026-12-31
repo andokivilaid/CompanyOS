@@ -91,6 +91,13 @@ bootTimelineRouter.openapi(
       return c.json({ error: 'sandbox token is not scoped to this session' }, 403);
     }
 
+    // The shared schema strips every non-contract field. No guest log tails,
+    // paths, boot identifiers or added customer identifiers enter this event.
+    if (body.daemon_stop) logger.info('[daemon-stop] previous daemon observation', {
+      ...body.daemon_stop,
+      boot_loop_lag_ms: body.boot_loop_lag_ms ?? null,
+    });
+
     // Pin the sandbox's egress address on the way past. THIS call is the right
     // moment: it is the daemon, authenticated with the SANDBOX credential, and
     // it happens before the agent can run — so the pin cannot be set by whoever

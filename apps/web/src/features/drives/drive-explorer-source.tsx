@@ -11,9 +11,9 @@
  */
 
 import type { FileNode } from '@kortix/ui/internal/files/types';
-import { FILE_SAVE_SUGGESTED, type FileContentResult, type FileSource, type ListedRefusal } from '@kortix/ui/file-viewer';
+import { FILE_SAVE_SUGGESTED, getFileCategory, type FileContentResult, type FileSource, type ListedRefusal } from '@kortix/ui/file-viewer';
 import type { ExplorerQueryResult, FileExplorerSource, ListedAccessRequest } from '@kortix/ui/files';
-import { saveDriveFile, useDriveLimitMessage, useFolderAccess } from '@kortix/ui/files';
+import { saveDriveFile, useDriveLimitMessage, useDriveMediaStream, useFolderAccess } from '@kortix/ui/files';
 import { useHeldWriteToast } from '@kortix/ui/internal/lib/held-write-toast';
 import { blobToFileContent, typedDriveBlob } from '@kortix/ui/internal/files/session-drive-files';
 import {
@@ -281,6 +281,19 @@ function useDriveBlob(filePath: string | null) {
 }
 
 /**
+ * A video or audio file, played from byte ranges: its first frame does not wait for the whole file. One still going
+ * up (`useUploadPreview`) is not in the drive yet: it plays the bytes this page holds, also after it lands.
+ */
+function useDriveStream(filePath: string | null) {
+  const driveId = useDriveId();
+  const key = blobKey(driveId, filePath ?? '');
+  const uploading = useQueryClient().getQueryData<{ version: string | null }>(key)?.version === null;
+  const [heldPath, setHeldPath] = useState<string | null>(null);
+  if (uploading && heldPath !== filePath) setHeldPath(filePath);
+  return useDriveMediaStream(filePath && heldPath !== filePath ? { driveId, path: toDrivePath(filePath) } : null, key);
+}
+
+/**
  * Save an edit over `filePath`, conditional on the version the viewer read: a
  * file someone changed since is refused (409 `file_changed`), never clobbered.
  */
@@ -330,7 +343,10 @@ function useDriveFileContent(filePath: string | null): FileContentResult {
  */
 function useDriveListedRefusal(filePath: string | null): ListedRefusal | null {
   const { projectId } = useDriveFilesContext();
-  const { error } = useDriveBlob(filePath);
+  const category = getFileCategory(filePath?.split('/').pop() ?? '');
+  const stream = useDriveStream(category === 'video' || category === 'audio' ? filePath : null);
+  const blob = useDriveBlob(stream.active ? null : filePath);
+  const error = stream.active ? stream.refusal : blob.error;
   return useMemo(() => {
     const request = driveListOnlyRefusal(error) ? requestAccessOf(error) : null;
     return request && projectId ? { workspaceId: projectId, request } : null;
@@ -403,6 +419,7 @@ function useDriveFileViewerSource(): FileSource {
       bytesOnly: true,
       useFileContent: useDriveFileContent,
       useBinaryBlob: useDriveBinaryBlob,
+      useMediaStream: useDriveStream,
       useListedRefusal: useDriveListedRefusal,
       download: (filePath, fileName) => saveDriveFile(driveId, toDrivePath(filePath), fileName),
       upload: (file, targetPath) => upload(file, targetPath),

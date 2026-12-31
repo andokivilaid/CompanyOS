@@ -18,7 +18,8 @@ const host =
   ({ children, ...props }: { children?: React.ReactNode }) =>
     React.createElement(name, props, children);
 
-let sheetProps: { title?: string; titleLeading?: React.ReactElement<{ onPress: () => void }>; onDismiss?: () => void } = {};
+let sheetProps: { title?: string; titleLeading?: React.ReactElement<{ onPress: () => void }>; onDismiss?: () => void; warm?: boolean } = {};
+let presents = 0;
 let dismissed = 0;
 // `useCloseThen`'s one slot: set before the sheet closes, taken once it has.
 let afterClose: string | null = null;
@@ -44,7 +45,7 @@ await mockGraph(['@/components/session/SessionActionsSheet'], ['@/lib/session/se
     useSessionActionsContext: () => ({}),
     useSessionMenuSnapshot: () => ({ live, activeSession: null }),
   },
-  'react-native': { View: host('view') },
+  'react-native': { View: host('view'), Platform: { OS: 'android' } },
   'react-native-reanimated': { default: { View: host('animated') } },
   'react-i18next': { useTranslation: () => ({ t: (key: string) => key }) },
   '@tanstack/react-query': {
@@ -53,7 +54,9 @@ await mockGraph(['@/components/session/SessionActionsSheet'], ['@/lib/session/se
   'components/kortix/sheet': {
     KortixBottomSheetModal: React.forwardRef(function Sheet(props: any, ref) {
       React.useImperativeHandle(ref, () => ({
-        present() {},
+        present() {
+          presents += 1;
+        },
         dismiss() {
           dismissed += 1;
         },
@@ -105,6 +108,7 @@ afterEach(() => {
   sheetProps = {};
   openFile = undefined;
   dismissed = 0;
+  presents = 0;
   afterClose = null;
 });
 
@@ -119,7 +123,7 @@ function mount(onOpenSubAgents?: () => void) {
   return ref;
 }
 
-test('the open thread with sub-agents: Subagents leads the options with its count, then opens their list', () => {
+test('the open thread with sub-agents: Subagents sits under Find in chat with its count, then opens their list', () => {
   let opened = 0;
   const ref = mount(() => {
     opened += 1;
@@ -128,10 +132,10 @@ test('the open thread with sub-agents: Subagents leads the options with its coun
   const rows = tree?.root.findAll((node) => String(node.type) === 'row') ?? [];
   const labels = rows.map((row) => row.props.label);
   expect(labels.filter((label) => label === 'Subagents')).toHaveLength(1);
-  expect(labels[0]).toBe('Subagents');
-  expect(rows[0].props.value).toBe('2');
+  expect(labels.slice(0, 2)).toEqual(['findInChat.title', 'Subagents']);
+  expect(rows[1].props.value).toBe('2');
 
-  act(() => rows[0].props.onPress());
+  act(() => rows[1].props.onPress());
   // The sheet closes first; the list opens only once it has (never two overlays).
   expect(dismissed).toBe(1);
   expect(opened).toBe(0);
@@ -209,4 +213,55 @@ test('the string form keeps Back to the options', () => {
   expect(sheetProps.titleLeading).toBeDefined();
   act(() => sheetProps.titleLeading!.props.onPress());
   expect(sheetProps.title).toBe('Plan');
+});
+
+// Android builds the open thread's sheet before the tap: `present` only slides it up.
+const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
+function mountWarm(warmSession: any) {
+  const ref = React.createRef<any>();
+  const element = (next: any) => <SessionActionsSheet ref={ref} projectId="p-1" actions={actions} warmSession={next} />;
+  act(() => {
+    tree = create(element(warmSession));
+  });
+  return { ref, update: (next: any) => act(() => tree!.update(element(next))) };
+}
+const realSetTimeout = globalThis.setTimeout;
+const skipDelay = () => {
+  globalThis.setTimeout = ((run: () => void) => realSetTimeout(run, 0)) as typeof setTimeout;
+};
+afterEach(() => {
+  globalThis.setTimeout = realSetTimeout;
+});
+
+test('the open thread: its rows are built, closed, before the tap, and the tap presents them as they are', async () => {
+  skipDelay();
+  const { ref } = mountWarm(session);
+  expect(tree!.root.findAllByType('sheet' as any)).toHaveLength(0);
+  await settle();
+  expect(sheetProps.warm).toBe(true);
+  expect(presents).toBe(0);
+  act(() => ref.current.present(session));
+  expect(presents).toBe(1);
+});
+
+test('a page, or another session, does not reuse the sheet built ahead', async () => {
+  skipDelay();
+  const { ref } = mountWarm(session);
+  await settle();
+  act(() => ref.current.present(session, { page: 'share' }));
+  expect(presents).toBe(1);
+  expect(sheetProps.title).toBe('Share session');
+});
+
+test('leaving the thread drops the sheet built ahead; closing an opened one builds it again', async () => {
+  skipDelay();
+  const { ref, update } = mountWarm(session);
+  await settle();
+  act(() => ref.current.present(session));
+  act(() => sheetProps.onDismiss?.());
+  expect(tree!.root.findAllByType('sheet' as any)).toHaveLength(0);
+  await settle();
+  expect(sheetProps.warm).toBe(true);
+  update(null);
+  expect(tree!.root.findAllByType('sheet' as any)).toHaveLength(0);
 });

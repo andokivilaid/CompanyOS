@@ -51,18 +51,18 @@ export function LineHook({ next = false }: { next?: boolean }) {
   return <span aria-hidden className={cn('border-foreground/20 w-3 shrink-0 self-start rounded-bl-lg border-b border-l', next ? '-mt-6 h-9' : '-mt-2.5 h-5.5')} />;
 }
 
-/** A plan this long folds its finished steps; a shorter one shows them all. */
-const FOLD_OVER = 8;
+/** The steps a plan shows before "Show more". */
+const PLAN_STEPS = 5;
 
 /**
- * The plan of a session, in its conversation: every step, a finished one checked. It scrolls with the messages.
+ * The plan of a session, in its conversation: every step, a finished one checked. It scrolls with the messages, and it is as wide as its words, never wider than the column.
  * `status`: what the session does now, so a step left open spins only while it works.
  */
 export function PlanCard({ steps, status }: { steps: readonly BotRunStep[]; status: BotRun['status'] }) {
   if (steps.length === 0) return null;
   return (
-    <div data-testid="plan-card" className="bg-secondary w-full rounded-2xl px-4 py-3 text-left">
-      <BotTaskSteps steps={shownSteps({ status, steps })} fold={steps.length > FOLD_OVER} />
+    <div data-testid="plan-card" className="bg-secondary w-fit max-w-full rounded-2xl px-4 py-3 text-left">
+      <BotTaskSteps steps={shownSteps({ status, steps })} limit={PLAN_STEPS} />
     </div>
   );
 }

@@ -45,9 +45,9 @@ export function ReviewFileDiff({ patch, path, isLoading, isError, isDark, bottom
 
   const empty = isLoading ? (
     <View className="gap-2 px-4 pt-2">
-      <Skeleton className="h-4 w-full rounded" />
-      <Skeleton className="h-4 w-4/5 rounded" />
-      <Skeleton className="h-4 w-3/5 rounded" />
+      <Skeleton className="h-4 w-full rounded-md" />
+      <Skeleton className="h-4 w-4/5 rounded-md" />
+      <Skeleton className="h-4 w-3/5 rounded-md" />
     </View>
   ) : isError ? (
     <View className="items-start gap-3 px-6 pt-2">
@@ -82,7 +82,6 @@ export function ReviewFileDiff({ patch, path, isLoading, isError, isDark, bottom
       initialNumToRender={40}
       maxToRenderPerBatch={40}
       windowSize={9}
-      removeClippedSubviews
       showsVerticalScrollIndicator
       contentContainerStyle={{ paddingBottom: bottomInset }}
     />

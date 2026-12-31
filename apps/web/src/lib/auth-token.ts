@@ -26,9 +26,6 @@ const TOKEN_MAX_RETRIES = 2;
 const TOKEN_RETRY_BASE_DELAY = 300;
 /** How long to cache a resolved token (ms) */
 const TOKEN_CACHE_TTL = 30_000;
-/** Extra retries while auth cookies/session hydrate on first load */
-const TOKEN_HYDRATION_RETRIES = 3;
-const TOKEN_HYDRATION_BASE_DELAY = 250;
 
 // ── Token cache ──
 let cachedToken: string | null = null;
@@ -150,32 +147,6 @@ export async function getSupabaseAccessToken(): Promise<string | null> {
  */
 export function pendingTokenReadMs(now = Date.now()): number {
   return inflight ? now - inflightStartedAt : 0;
-}
-
-/**
- * Retry token acquisition for initial auth hydration / stale cache recovery.
- */
-export async function getSupabaseAccessTokenWithRetry(options?: {
-  attempts?: number;
-  baseDelayMs?: number;
-  invalidateBetweenAttempts?: boolean;
-}): Promise<string | null> {
-  const {
-    attempts = TOKEN_HYDRATION_RETRIES,
-    baseDelayMs = TOKEN_HYDRATION_BASE_DELAY,
-    invalidateBetweenAttempts = true,
-  } = options ?? {};
-
-  let token = await getSupabaseAccessToken();
-  for (let attempt = 0; !token && attempt < attempts; attempt++) {
-    await sleep(baseDelayMs * 2 ** attempt);
-    if (invalidateBetweenAttempts) {
-      invalidateTokenCache();
-    }
-    token = await getSupabaseAccessToken();
-  }
-
-  return token;
 }
 
 /**

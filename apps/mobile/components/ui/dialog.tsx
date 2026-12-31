@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils/index';
 import * as DialogPrimitive from '@rn-primitives/dialog';
 import { XIcon as X } from '@/lib/icons';
 import * as React from 'react';
+import * as RN from 'react-native';
 import { Platform, Text, View, type GestureResponderEvent, type ViewProps } from 'react-native';
 import { FullWindowOverlay } from '@/components/kortix/full-window-overlay';
 import { FadeIn, FadeOut, ReduceMotion } from 'react-native-reanimated';
@@ -23,7 +24,16 @@ function DialogOverlay({
 }: Omit<React.ComponentProps<typeof DialogPrimitive.Overlay>, 'asChild'> & {
   children?: React.ReactNode;
 }) {
-  const { onOpenChange } = DialogPrimitive.useRootContext();
+  const { open, onOpenChange } = DialogPrimitive.useRootContext();
+
+  React.useEffect(() => {
+    if (Platform.OS !== 'android' || !open) return;
+    const subscription = RN.BackHandler?.addEventListener?.('hardwareBackPress', () => {
+      onOpenChange(false);
+      return true;
+    });
+    return () => subscription?.remove();
+  }, [open, onOpenChange]);
 
   function onOverlayPress(event: GestureResponderEvent) {
     onPress?.(event);
@@ -78,6 +88,7 @@ function DialogContent({
             'bg-popover z-50 mx-auto flex w-full max-w-[calc(100%-2rem)] flex-col gap-4 rounded-lg p-4 py-5 shadow-lg shadow-black/5 sm:max-w-lg',
             Platform.select({
               web: 'animate-in fade-in-0 zoom-in-95 duration-200',
+              android: 'rounded-[28px] p-6',
             }),
             className
           )}
@@ -114,7 +125,11 @@ function DialogHeader({ className, ...props }: ViewProps) {
 function DialogTitle({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Title>) {
   return (
     <DialogPrimitive.Title
-      className={cn('text-foreground text-lg font-semibold leading-none', className)}
+      className={cn(
+        'text-foreground font-roobert-semibold text-lg leading-none',
+        Platform.select({ web: 'font-semibold' }),
+        className
+      )}
       {...props}
     />
   );

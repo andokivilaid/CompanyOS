@@ -77,6 +77,7 @@ const { connectRuntimeStream } = await import('./connect-stream');
 type ConnectRuntimeStreamDeps = import('./connect-stream').ConnectRuntimeStreamDeps;
 const { createStreamRevival } = await import('./stream-revival');
 const { subscribeRuntimeStream } = await import('./runtime-stream-signals');
+const { qk } = await import('../query-keys');
 
 /** A revival with fake timers, so a park's revival tick is manual. */
 function revivalHarness() {
@@ -281,5 +282,32 @@ describe('connectRuntimeStream', () => {
     if (!cleanup) throw new Error('expected a cleanup');
     cleanup();
     expect(openedEventStream(0).handle.closed).toBe(true);
+  });
+
+  test('permission events invalidate asks and needsInput using options.projectId when route projectId is null', () => {
+    const queryClient = new QueryClient();
+    const invalidated: unknown[][] = [];
+    queryClient.invalidateQueries = ((filters?: { queryKey?: unknown[] }) => {
+      if (filters?.queryKey) invalidated.push(filters.queryKey);
+      return Promise.resolve();
+    }) as QueryClient['invalidateQueries'];
+
+    const { deps } = baseDeps({
+      options: { enabled: true, projectId: 'proj-mobile', sessionId: 'sess-1' },
+    });
+    deps.wiring.queryClient = queryClient;
+    deps.wiring.projectId = null;
+
+    const cleanup = connectRuntimeStream(deps);
+    const onEvent = openedEventStream(0).opts.onEvent as (event: unknown) => void;
+    onEvent({
+      type: 'permission.parked',
+      properties: { requestID: 'perm-1' },
+    });
+
+    expect(invalidated).toContainEqual([...qk.project.asks('proj-mobile')]);
+    expect(invalidated).toContainEqual([...qk.project.needsInput('proj-mobile')]);
+
+    cleanup?.();
   });
 });

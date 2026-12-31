@@ -56,15 +56,18 @@ import { useRouter } from 'expo-router';
 import { useColorScheme } from 'nativewind';
 import * as WebBrowser from 'expo-web-browser';
 import type { BottomSheetModal } from '@gorhom/bottom-sheet';
-import { SheetView } from '@/components/kortix/sheet-parts';
+import { SheetScrollView } from '@/components/kortix/sheet-parts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { PROJECT_ACTIONS } from '@kortix/sdk';
 import { useCans, useFeatureFlag } from '@kortix/sdk/react';
 
 import {
+  CheckCircleIcon,
   ClockCounterClockwiseIcon,
+  FileCodeIcon,
   GitBranchIcon as GitBranch,
+  TextTIcon,
   TrashIcon as Trash2,
   UserPlusIcon as UserPlus,
   GithubLogoIcon as Github,
@@ -188,27 +191,28 @@ const EditFieldSheet = React.forwardRef<EditFieldSheetRef, unknown>(function Edi
 
   return (
     <KortixBottomSheetModal ref={modalRef} title={config?.title} keyboardBehavior="interactive" keyboardBlurBehavior="restore">
-      <SheetView>
-        <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 16 }}>
-          <SheetTextInput
-            value={draft}
-            onChangeText={setDraft}
-            placeholder={config?.placeholder}
-            mono={config?.mono}
-            maxLength={config?.maxLength}
-            autoCapitalize={config?.mono ? 'none' : 'sentences'}
-            autoCorrect={!config?.mono}
-            spellCheck={!config?.mono}
-            editable={!saving}
-            returnKeyType="done"
-            onSubmitEditing={save}
-            accessibilityLabel={config?.title}
-          />
-          <Button size="lg" className="rounded-full" disabled={!canSave} onPress={save}>
-            <Text>{saving ? 'Saving…' : 'Save'}</Text>
-          </Button>
-        </View>
-      </SheetView>
+      <SheetScrollView
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 16 }}>
+        <SheetTextInput
+          value={draft}
+          onChangeText={setDraft}
+          placeholder={config?.placeholder}
+          mono={config?.mono}
+          maxLength={config?.maxLength}
+          autoCapitalize={config?.mono ? 'none' : 'sentences'}
+          autoCorrect={!config?.mono}
+          spellCheck={!config?.mono}
+          editable={!saving}
+          returnKeyType="done"
+          onSubmitEditing={save}
+          accessibilityLabel={config?.title}
+        />
+        <Button size="lg" className="rounded-full" disabled={!canSave} onPress={save}>
+          <Text>{saving ? 'Saving…' : 'Save'}</Text>
+        </Button>
+      </SheetScrollView>
     </KortixBottomSheetModal>
   );
 });
@@ -243,52 +247,56 @@ function AddCollaboratorSheet({ projectId, modalRef }: { projectId: string; moda
 
   return (
     <KortixBottomSheetModal ref={modalRef} title="Add collaborator" keyboardBehavior="interactive" keyboardBlurBehavior="restore">
-      <SheetView>
-        <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 16 }}>
-          <Text variant="muted">
-            Kortix owns this repo. Add a GitHub user as a collaborator so they can clone, browse, and work on it
-            directly on github.com.
-          </Text>
-          <SheetTextInput
-            value={username}
-            onChangeText={setUsername}
-            placeholder="GitHub username"
-            autoCapitalize="none"
-            autoCorrect={false}
-            spellCheck={false}
-            returnKeyType="done"
-          />
-          <View className="flex-row gap-2">
-            {(['write', 'read'] as const).map((p) => {
-              const active = permission === p;
-              return (
-                <PressableSurface
-                  key={p}
-                  onPress={() => {
-                    haptics.selection();
-                    setPermission(p);
-                  }}
-                  className="flex-1 flex-row items-center justify-center gap-1.5 rounded-full py-2"
-                  style={() => ({
-                    backgroundColor: active ? theme.primaryLight : withAlpha(fg, 0.05),
-                  })}>
-                  {active ? <Check size={13} color={theme.primary} /> : null}
-                  <Text
-                    variant="small"
-                    style={{ color: active ? theme.primary : undefined }}
-                    className={active ? undefined : 'text-muted-foreground'}>
-                    {p === 'write' ? 'Can edit' : 'Can view'}
-                  </Text>
-                </PressableSurface>
-              );
-            })}
-          </View>
-          <Button size="lg" className="rounded-full" disabled={!canSubmit} onPress={() => invite.mutate()}>
-            {invite.isPending ? null : <UserPlus size={14} color={theme.primaryForeground} />}
-            <Text>{invite.isPending ? 'Sending…' : 'Add'}</Text>
-          </Button>
+      <SheetScrollView
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 16 }}>
+        <Text variant="muted">
+          Kortix owns this repo. Add a GitHub user as a collaborator so they can clone, browse, and work on it
+          directly on github.com.
+        </Text>
+        <SheetTextInput
+          value={username}
+          onChangeText={setUsername}
+          placeholder="GitHub username"
+          autoCapitalize="none"
+          autoCorrect={false}
+          spellCheck={false}
+          returnKeyType="done"
+        />
+        <View className="flex-row gap-2">
+          {(['write', 'read'] as const).map((p) => {
+            const active = permission === p;
+            return (
+              <PressableSurface
+                key={p}
+                onPress={() => {
+                  haptics.selection();
+                  setPermission(p);
+                }}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                className="flex-1 flex-row items-center justify-center gap-1.5 rounded-full py-2"
+                style={() => ({
+                  backgroundColor: active ? theme.primaryLight : withAlpha(fg, 0.05),
+                })}>
+                {active ? <Check size={13} color={theme.primary} /> : null}
+                <Text
+                  variant="small"
+                  style={{ color: active ? theme.primary : undefined }}
+                  className={active ? 'leading-5' : 'leading-5 text-muted-foreground'}>
+                  {p === 'write' ? 'Can edit' : 'Can view'}
+                </Text>
+              </PressableSurface>
+            );
+          })}
         </View>
-      </SheetView>
+        <Button size="lg" className="rounded-full" disabled={!canSubmit} onPress={() => invite.mutate()}>
+          {invite.isPending ? null : <UserPlus size={14} color={theme.primaryForeground} />}
+          <Text>{invite.isPending ? 'Sending…' : 'Add'}</Text>
+        </Button>
+      </SheetScrollView>
     </KortixBottomSheetModal>
   );
 }
@@ -322,40 +330,46 @@ function DeleteProjectSheet({
   };
 
   return (
-    <KortixBottomSheetModal ref={modalRef} title={t('workspace.delete', 'Delete workspace')} onDismiss={handleDismiss}>
-      <SheetView>
-        <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 16 }}>
-          <Text variant="muted">
-            {t('workspace.deleteBody', {
-              defaultValue:
-                'Removes “{{workspace}}” and everything inside it, for every member. This cannot be undone. Type the workspace name to confirm.',
-              workspace: project.name,
-            })}
-          </Text>
-          <SheetTextInput
-            value={typed}
-            onChangeText={setTyped}
-            placeholder={project.name}
-            autoCapitalize="none"
-            autoCorrect={false}
-            spellCheck={false}
-            returnKeyType="done"
-            accessibilityLabel={t('workspace.deleteTypeName', 'Type the workspace name to confirm')}
-          />
-          <Button
-            variant="destructive"
-            size="lg"
-            className="rounded-full"
-            disabled={!matches}
-            onPress={() => {
-              haptics.tap();
-              deferAfterClose(true);
-              modalRef.current?.dismiss();
-            }}>
-            <Text>{t('common.continue', 'Continue')}</Text>
-          </Button>
-        </View>
-      </SheetView>
+    <KortixBottomSheetModal
+      ref={modalRef}
+      title={t('workspace.delete', 'Delete workspace')}
+      keyboardBehavior="interactive"
+      keyboardBlurBehavior="restore"
+      onDismiss={handleDismiss}>
+      <SheetScrollView
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: Math.max(insets.bottom, 16) + 8, gap: 16 }}>
+        <Text variant="muted">
+          {t('workspace.deleteBody', {
+            defaultValue:
+              'Removes “{{workspace}}” and everything inside it, for every member. This cannot be undone. Type the workspace name to confirm.',
+            workspace: project.name,
+          })}
+        </Text>
+        <SheetTextInput
+          value={typed}
+          onChangeText={setTyped}
+          placeholder={project.name}
+          autoCapitalize="none"
+          autoCorrect={false}
+          spellCheck={false}
+          returnKeyType="done"
+          accessibilityLabel={t('workspace.deleteTypeName', 'Type the workspace name to confirm')}
+        />
+        <Button
+          variant="destructive"
+          size="lg"
+          className="rounded-full"
+          disabled={!matches}
+          onPress={() => {
+            haptics.tap();
+            deferAfterClose(true);
+            modalRef.current?.dismiss();
+          }}>
+          <Text>{t('common.continue', 'Continue')}</Text>
+        </Button>
+      </SheetScrollView>
     </KortixBottomSheetModal>
   );
 }
@@ -381,7 +395,7 @@ export function SettingsNavPage({
   const toast = useToast();
   const { t } = useLanguage();
 
-  const { data: project, isLoading, isError, error, refetch } = useProject(projectId);
+  const { data: project, isPending, isError, error, refetch } = useProject(projectId);
   const cans = useCans({ projectId, accountId: project?.account_id }, SETTINGS_ACTIONS);
   const allowed = (...actions: string[]) => actions.every((action) => cans[action]?.allowed === true);
   const canEdit = allowed(PROJECT_WRITE, PROJECT_SETTINGS_WRITE);
@@ -389,6 +403,7 @@ export function SettingsNavPage({
   const canDelete = allowed(PROJECT_WRITE, PROJECT_DELETE);
   // Versions (Config Volume Plan P5.2): only while the workspace keeps its config on its config volume.
   const configVolume = useFeatureFlag(projectId, 'config_volume').enabled;
+  const showGoals = useFeatureFlag(projectId, 'goals').enabled;
   const canReadVersions = configVolume && allowed(PROJECT_FILE_READ);
   const visibleItems = visibleCustomizeItems(cans);
   const customizeItems = visibleItems.filter((item) => item.icon !== 'members');
@@ -475,6 +490,7 @@ export function SettingsNavPage({
     haptics.tap();
     openLink(projectCustomizeWebUrl(KORTIX_WEB_URL, projectId)).catch((error) => {
       log.error('Error opening project customize page:', error);
+      toast.error(t('common.openLinkFailed', 'Could not open the link'));
     });
   };
 
@@ -510,7 +526,7 @@ export function SettingsNavPage({
 
       <PageContent>
         <PageList
-          isLoading={isLoading}
+          isLoading={!!projectId && isPending}
           errorMessage={isError ? ((error as Error)?.message ?? t('workspace.loadOneFailed', "Couldn't load this workspace")) : null}
           onRetry={() => void refetch()}>
           {project?.project_id === projectId ? (
@@ -523,8 +539,18 @@ export function SettingsNavPage({
                   }} />
                 ) : null}
               </AccountManagement>
-              {customizeItems.length > 0 ? (
+              {showGoals || customizeItems.length > 0 ? (
               <SettingsGroup title="Customize">
+                {showGoals ? (
+                  <SettingsRow
+                    icon={CheckCircleIcon}
+                    label={t('sidebar.goals', 'Goals')}
+                    onPress={() => {
+                      haptics.tap();
+                      onOpenPage('page:goals');
+                    }}
+                  />
+                ) : null}
                 {customizeItems.map((item) => (
                   <SettingsRow
                     key={item.label}
@@ -537,12 +563,15 @@ export function SettingsNavPage({
                     }}
                   />
                 ))}
-                <SettingsRow icon={Globe} label="More on kortix.com" external onPress={openCustomizeOnWeb} />
+                {customizeItems.length > 0 ? (
+                  <SettingsRow icon={Globe} label="More on kortix.com" external onPress={openCustomizeOnWeb} />
+                ) : null}
               </SettingsGroup>
               ) : null}
 
               <SettingsGroup title="Details">
                 <SettingsRow
+                  icon={TextTIcon}
                   label="Name"
                   value={project.name}
                   onPress={canEdit ? () => openNameEditor(project) : undefined}
@@ -552,7 +581,16 @@ export function SettingsNavPage({
                   label="Repository"
                   value={repoLabel ?? '—'}
                   external={!!githubUrl}
-                  onPress={githubUrl ? () => { haptics.tap(); void openLink(githubUrl).catch(() => {}); } : undefined}
+                  onPress={
+                    githubUrl
+                      ? () => {
+                          haptics.tap();
+                          void openLink(githubUrl).catch(() =>
+                            toast.error(t('common.openLinkFailed', 'Could not open the link')),
+                          );
+                        }
+                      : undefined
+                  }
                 />
                 {canReadVersions ? (
                   <SettingsRow
@@ -565,11 +603,13 @@ export function SettingsNavPage({
                   />
                 ) : null}
                 <SettingsRow
+                  icon={GitBranch}
                   label="Default branch"
                   value={project.default_branch}
                   onPress={canEdit ? () => openBranchEditor(project) : undefined}
                 />
                 <SettingsRow
+                  icon={FileCodeIcon}
                   label="Manifest path"
                   value={project.manifest_path || '—'}
                   onPress={canEdit ? () => openManifestEditor(project) : undefined}

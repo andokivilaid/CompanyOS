@@ -11,7 +11,7 @@
  *   session" at once; a failure puts the text back and hides the line.
  */
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { ChangeRequestReplyMode } from '@kortix/sdk';
 
@@ -26,9 +26,19 @@ export function ReviewChoices({
   onChoose,
 }: {
   choices: { label: string; recommended: boolean }[];
-  onChoose: (index: number) => void;
+  onChoose: (index: number) => void | Promise<unknown>;
 }) {
   const { t } = useTranslation();
+  const [choosing, setChoosing] = React.useState(false);
+  const choosingRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  React.useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
+
   if (choices.length === 0) return null;
   return (
     <SettingsGroup title={t('review.v2.choices.title')}>
@@ -43,13 +53,23 @@ export function ReviewChoices({
           label={choice.label}
           description={choice.recommended ? t('review.v2.choices.recommended') : undefined}
           multiline
+          disabled={choosing}
           right={null}
           accessibilityLabel={
             choice.recommended ? `${index + 1}. ${choice.label}, ${t('review.v2.choices.recommended')}` : `${index + 1}. ${choice.label}`
           }
           onPress={() => {
+            if (choosingRef.current) return;
             haptics.tap();
-            onChoose(index);
+            const pending = onChoose(index);
+            if (pending && typeof (pending as PromiseLike<unknown>).then === 'function') {
+              choosingRef.current = true;
+              setChoosing(true);
+              Promise.resolve(pending).finally(() => {
+                choosingRef.current = false;
+                if (mountedRef.current) setChoosing(false);
+              });
+            }
           }}
         />
       ))}
@@ -117,24 +137,25 @@ export function ReviewReplyComposer({
           </Button>
         ) : null}
       </View>
-      {/* Reserved height: the line appears without moving the sheet's content. */}
-      <View className="h-5 flex-row items-center justify-center gap-1.5" testID="composer-sent">
+      {/* Reserved height: the line appears without moving the sheet's content, and expands with Large Text. */}
+      <View className="min-h-6 flex-row flex-wrap items-center justify-center gap-1.5" testID="composer-sent">
         {sent ? (
           <>
             <Text variant="muted">{t('review.v2.composer.sent')}</Text>
             {onOpenSession ? (
               <>
                 <Text variant="muted">·</Text>
-                <Text
-                  variant="small"
-                  className="leading-5"
+                <Pressable
                   accessibilityRole="link"
+                  hitSlop={10}
                   onPress={() => {
                     haptics.tap();
                     onOpenSession();
                   }}>
-                  {t('review.v2.composer.openSession')}
-                </Text>
+                  <Text variant="small" className="leading-5">
+                    {t('review.v2.composer.openSession')}
+                  </Text>
+                </Pressable>
               </>
             ) : null}
           </>

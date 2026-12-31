@@ -1329,6 +1329,43 @@ export async function revertConfigVersion(
   return withoutUnreadable(await writeChange(writer, project, change, undefined, deadline), unreadable, head);
 }
 
+/** The most files of a version {@link revertedPathChanges} reads; the agent boundary holds the revert of a larger one for a person. */
+const REVERT_BOUNDARY_MAX_FILES = 50;
+const REVERT_BOUNDARY_MS = 10_000;
+
+/**
+ * What a revert of version `id` writes, for the agent boundary to decide it
+ * as a save of the same paths: each file the version changed, null when the
+ * version added it (the revert removes it), else the parent's text for a YAML
+ * file, whose keys and triggers name agents (another file's text is not read:
+ * `content` undefined). Both versions never change, so a head that moves
+ * before the save does not change this answer. Null when it cannot be told
+ * (no such version, no parent, more than {@link REVERT_BOUNDARY_MAX_FILES}
+ * files, a large YAML file, a failed read): the boundary then counts every agent.
+ */
+export async function revertedPathChanges(cv: ConfigVolume, id: string): Promise<Array<{ path: string; content?: string | null }> | null> {
+  if (versionIdRefusal(id)) return null;
+  const signal = AbortSignal.timeout(REVERT_BOUNDARY_MS);
+  try {
+    const commit = await readVersion(cv, id, signal);
+    const parent = commit && (await parentOf(cv, commit, signal));
+    if (!parent) return null;
+    const files: ConfigFileChange[] = [];
+    for await (const file of configFileChanges(cv, parent, id, { signal })) {
+      if (files.length === REVERT_BOUNDARY_MAX_FILES) return null;
+      files.push(file);
+    }
+    return await mapWithConcurrency(files, READ_CONCURRENCY, async ({ path, from }) => {
+      if (!from) return { path, content: null };
+      if (!/\.ya?ml$/i.test(path) || from.size > CONFIG_VERSION_DIFF_TEXT_MAX_BYTES) return { path };
+      const text = textOf(await fileAt(cv, parent, path, signal));
+      return text === null ? { path } : { path, content: text };
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** Thrown reads of an unknown version answer 404; anything else is the caller's to classify. */
 export function versionReadRefusal(err: unknown): ConfigRouteRefusal | null {
   return err instanceof ConfigVersionInvalidError ? refusal(404, CONFIG_VERSION_NOT_FOUND_CODE, `The config has no version "${err.version}".`, { version: err.version }) : null;

@@ -348,6 +348,13 @@ test('iOS exports the file under its own name, whatever the cache file is called
   expect(panel.exported[0]).toEndWith('/Q3 report.pdf');
 });
 
+test('a file saved at the top of Files never names the folder on disk', async () => {
+  platform.OS = 'ios';
+  addSource('file:///cache/a.png', [chunkOf(512, 1)]);
+  exportPanel(async () => ({ name: 'a.png', folder: 'File Provider Storage' }));
+  expect(await saveFileToDevice('file:///cache/a.png', 'a.png')).toEqual({ status: 'saved', name: 'a.png', folder: 'Files' });
+});
+
 test('each iOS export stages in a folder of its own, removed once the panel closes', async () => {
   platform.OS = 'ios';
   addSource('file:///cache/a.txt', [chunkOf(512, 1)]);

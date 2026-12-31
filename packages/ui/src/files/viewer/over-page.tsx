@@ -15,7 +15,7 @@ export interface OverPage {
 
 const OverPageContext = createContext<OverPage | null>(null);
 
-/** Around a viewer in the window over the page (`FileOverPage`): the chat beside it owns close, and full screen moves the file to the right panel. */
+/** Around a viewer in the window over the page (`FileOverPage`): the window's own bar names what is shown and holds full screen, and the chat beside it owns close. A viewer marks its toolbar `data-viewer-bar`, which that bar can hide; `data-viewer-bar="keep"` stays, for what the reader must see. */
 export function OverPageProvider({ value, children }: { value: OverPage; children: ReactNode }) {
   return <OverPageContext.Provider value={value}>{children}</OverPageContext.Provider>;
 }

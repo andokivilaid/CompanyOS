@@ -9,6 +9,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { View, ScrollView } from 'react-native';
+import { MarkdownText } from '@/components/markdown/markdown-text';
 import { Text } from '@/components/ui/text';
 import { FilePlusIcon as FilePlus, FileMinusIcon as FileMinus, NotePencilIcon as FilePen, type AppIcon } from '@/lib/icons';
 import type { ProjectCommitFile } from '@/lib/projects/projects-client';
@@ -75,12 +76,15 @@ export const DiffRowView = React.memo(function DiffRowView({
   return (
     <View style={{ flexDirection: 'row', alignItems: 'flex-start', backgroundColor: bg, paddingVertical: 1, minHeight: 18 }}>
       <Text
+        selectable={false}
         style={{ width: 44, textAlign: 'right', paddingRight: 8, fontSize: 11, lineHeight: 18, fontFamily: MONO_FONT_FAMILY, color: palette.muted }}>
         {row.kind === 'hunk' ? '' : (row.num ?? '')}
       </Text>
-      <Text style={{ flex: wrap ? 1 : undefined, fontSize: 12, lineHeight: 18, fontFamily: MONO_FONT_FAMILY, color, paddingRight: 12 }}>
+      <MarkdownText
+        selectable
+        style={{ flex: wrap ? 1 : undefined, fontSize: 12, lineHeight: 18, fontFamily: MONO_FONT_FAMILY, color, paddingRight: 12 }}>
         {row.kind === 'hunk' ? row.text : `${sign} ${row.text}`}
-      </Text>
+      </MarkdownText>
     </View>
   );
 });

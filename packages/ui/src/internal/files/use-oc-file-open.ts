@@ -1,6 +1,7 @@
 'use client';
 
 import { readRuntimeFileWithRetry } from './runtime-file-read';
+import { sessionDriveMountPath } from './session-drive-files';
 import { useFilePreview } from '../stores/file-preview-store';
 import {
   getRuntimePathInfo,
@@ -155,7 +156,9 @@ async function discoverPrefixViaFileApi(absPath: string): Promise<string | null>
  * file was right there. One implementation, two callers.
  */
 export async function resolveRuntimePath(filePath: string): Promise<string> {
-  if (!filePath.startsWith('/')) return filePath;
+  // A Drive mount's path is whole, and /workspace is the root every reader knows: a probe by name could only find another file.
+  if (!filePath.startsWith('/') || sessionDriveMountPath(filePath)) return filePath;
+  if (filePath.startsWith('/workspace/')) return filePath.slice('/workspace/'.length);
 
   const pfx = await fetchPrefixesFromSdk();
   if (pfx.length > 0) {
